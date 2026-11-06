@@ -1,0 +1,26 @@
+node_modules/
+dist/
+build/
+coverage/
+.vite/
+.cache/
+*.log
+*.tmp
+*.swp
+*.tsbuildinfo
+.DS_Store
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+# Local design exports and reference material: review licensing and storage before sharing.
+/*.png
+/*.svg
+/portfolio/
+/phase02-svg/
+/背景/
+/VberAI Studio screenshots/
+# Local-only demo images, including brand SVGs.
+/public/assets/
