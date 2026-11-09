@@ -10,20 +10,23 @@ import type {AssetService} from '../asset/asset-service.ts'
 import type {TaskService} from '../task/task-service.ts'
 import type {WorkflowService} from '../workflow/workflow-service.ts'
 import type {ReviewService} from '../review/review-service.ts'
+import type {AgentService} from '../agent/agent-service.ts'
+import {key,scopeKey} from '../../infrastructure/identity/persistent-id-generator.ts'
 
-type Services={exports:ExportService;project:ProjectService;canvas:CanvasService;asset:AssetService;task:TaskService;workflow:WorkflowService;review:ReviewService}
+type Services={exports:ExportService;project:ProjectService;canvas:CanvasService;asset:AssetService;task:TaskService;workflow:WorkflowService;review:ReviewService;agent:AgentService}
 const failed=(code:string,message:string,recoveryId?:string)=>fail(contractError(code as import('../../infrastructure/result/result.ts').ContractErrorCode,message,false,{recoveryId}))
 const isJson=(value:unknown):value is Json=>value===null||typeof value==='string'||typeof value==='boolean'||typeof value==='number'||Array.isArray(value)&&value.every(isJson)||!!value&&typeof value==='object'&&Object.values(value).every(isJson)
 
 export function createOperationRecoveryService(deps:ServiceDependencies,services:Services){
  async function receiptForTarget(runtime:ServiceRuntime,operation:ProjectCommandOperation,target:ProjectCommandOperation['targets'][number]):Promise<CommandReceipt|null>{
+  if(operation.service==='AgentRuntimeService')return runtime.db.transaction(['command_receipts'],'readonly',tx=>tx.get<CommandReceipt&{commandKey:string}>('command_receipts',key(scopeKey(operation.commandScope),operation.service,operation.operationName,operation.idempotencyKey))).then(result=>{if(!result.ok)throw serviceError(result.error.code,result.error.message,result.error.retryable,{recoveryId:operation.id});const receipt=result.value;if(!receipt)return null;if(receipt.projectId!==operation.targetProjectId||receipt.operationId!==operation.id||receipt.payloadHash!==operation.payloadHash||receipt.service!==operation.service||receipt.operationName!==operation.operationName)throw serviceError('RECOVERY_REQUIRED','Agent Runtime 收据与 Journal 不匹配。',false,{recoveryId:operation.id});return receipt})
   if(target.repository==='project_directory'){const receipt=unwrap(await runtime.repos.project.getDirectoryReceipt({operationId:operation.id}));return receipt}
   if(target.repository==='material')return null
   const repo=target.repository==='project'?runtime.repos.project:target.repository==='canvas'?runtime.repos.canvas!:target.repository==='asset'?runtime.repos.asset!:target.repository==='task'?runtime.repos.task:target.repository==='workflow'?runtime.repos.workflow:target.repository==='export'?runtime.repos.export:runtime.repos.review
   return unwrap(await repo.getCommandReceipt({projectId:operation.targetProjectId,aggregateId:target.aggregateId,operationId:operation.id} as never))
  }
  async function settlePreparedChild(operation:ProjectCommandOperation):Promise<Commit<Json>|null>{
-  if(!operation.operationName.includes('.'))return null
+  if(!operation.operationName.includes('.')&&operation.service!=='AgentRuntimeService')return null
   const scope=operation.commandScope
   const settle=async(runtime:ServiceRuntime)=>{
    const targets=operation.targets.filter(target=>target.repository!=='material');if(targets.length!==1)return null
@@ -50,6 +53,7 @@ export function createOperationRecoveryService(deps:ServiceDependencies,services
  async function dispatch(op:ProjectCommandOperation):Promise<unknown>{
   const input=operationPayload<Record<string,unknown>>(op),semantic=(input.semantic??input) as Record<string,unknown>,base={actorId:op.actorId,idempotencyKey:op.idempotencyKey}
   if(op.state==='completed')return op.resultSnapshot
+  if(op.service==='AgentRuntimeService'&&op.operationName.startsWith('save_')){const result=await services.agent.recoverRecord({recordType:input.recordType as 'invocation'|'plan_detail'|'run_detail',record:input.record});if(!result.ok)throw serviceError(result.error.code,result.error.message,result.error.retryable,{recoveryId:op.id});return result.value}
   if(op.service==='ExportService'&&['create','generate'].includes(op.operationName))return unwrap(await services.exports.recoverOperation({projectId:op.targetProjectId,...base,operationId:op.id}))
   if(op.service==='ProjectService'&&op.operationName==='create')return unwrap(await services.project.create({...base,name:String(input.name),context:input.context as never,gameSpec:(input.gameSpec??null) as never}))
   if(op.service==='ProjectService'&&op.operationName==='updateDetails')return unwrap(await services.project.updateDetails({...base,projectId:op.targetProjectId,expectedRevision:Number(semantic.expectedRevision),name:String(semantic.name),context:semantic.context as never}))
@@ -164,7 +168,7 @@ export function createOperationRecoveryService(deps:ServiceDependencies,services
      const pin=unwrap(await runtime.materials.getPinReceipt({projectId:operation.targetProjectId,operationId:operation.id,materialId:target.aggregateId}));evidence.push({target,commandReceipt:null,assetReceipt:null,materialPresent:!!row.value,pinReceipt:pin!==null});continue
     }
     const repo=target.repository==='project'?runtime.repos.project:target.repository==='canvas'?runtime.repos.canvas!:target.repository==='asset'?runtime.repos.asset!:target.repository==='task'?runtime.repos.task:target.repository==='workflow'?runtime.repos.workflow:target.repository==='export'?runtime.repos.export:runtime.repos.review
-    const receipt=unwrap(await repo.getCommandReceipt({projectId:operation.targetProjectId,aggregateId:target.aggregateId,operationId:operation.id} as never))
+    const receipt=operation.service==='AgentRuntimeService'?await receiptForTarget(runtime,operation,target):unwrap(await repo.getCommandReceipt({projectId:operation.targetProjectId,aggregateId:target.aggregateId,operationId:operation.id} as never))
     let assetReceipt:boolean|null=null
     if(target.repository==='asset'){const asset=await runtime.repos.asset!.getReceipt({projectId:operation.targetProjectId,operationId:operation.id});assetReceipt=asset.ok}
     evidence.push({target,commandReceipt:receipt!==null,assetReceipt,materialPresent:null,pinReceipt:null})

@@ -54,6 +54,11 @@ export function useCanvasController(projectId:string){
 
  const load=useCallback(async()=>{
   setStatus('loading');setError('');setRecoveryWarning('');setReadyProjectId(null)
+  if(!projectId){
+   releaseAllUrls();documentRef.current=null;objectsRef.current=[]
+   setDocument(null);setObjects([]);setMaterials([]);setAgentTasks([]);setObjectIdMap({})
+   setSaveState('Saved');setStatus('ready');setReadyProjectId('');return
+  }
   try{
    const connected=accessRef.current?{ok:true as const,value:accessRef.current}:await runtime.connectExisting()
    if(!connected.ok){setError(connected.error.message);setStatus('error');return}
@@ -67,7 +72,7 @@ export function useCanvasController(projectId:string){
    if(linked.ok){const related=linked.value.items.filter(task=>task.source.kind==='canvas'&&task.source.canvasDocumentId===docId&&!!task.source.canvasObjectId);const withRuns=await Promise.all(related.map(async task=>{if(!task.latestRunId)return{task,run:null};const result=await connected.value.task.run(projectId,task.latestRunId);return{task,run:result.ok?result.value:null}}));setAgentTasks(withRuns)}
    trimUrls(mapped,choices);saveBlocked.current=false;documentRef.current=loaded.value.document;objectsRef.current=mapped;setDocument(loaded.value.document);setObjects(mapped);setMaterials(choices);setSaveState('Saved');setStatus('ready');setReadyProjectId(projectId)
   }catch(cause){setError(errorMessage(cause)||'画布读取失败，请重试。');setStatus('error')}
- },[loadAssetMaterials,mapObjects,projectId,runtime,trimUrls])
+ },[loadAssetMaterials,mapObjects,projectId,releaseAllUrls,runtime,trimUrls])
 
  useEffect(()=>{
   alive.current=true
@@ -80,6 +85,7 @@ export function useCanvasController(projectId:string){
  useEffect(()=>{if(recovery.projectId!==projectId||recovery.revision===seenRecoveryRevision.current||status!=='ready'||saveState!=='Saved')return;seenRecoveryRevision.current=recovery.revision;void load()},[recovery.projectId,recovery.revision,projectId,status,saveState,load])
 
  const persist=useCallback((next:CanvasObjectView[])=>{
+  if(!projectId){objectsRef.current=next;setObjects(next);setSaveState('Saved');setError('');return}
   const sequence=++saveSequence.current
   objectsRef.current=next;setObjects(next);setSaveState('Pending')
   queue.current=queue.current.then(async()=>{

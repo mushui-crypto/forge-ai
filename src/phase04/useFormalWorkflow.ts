@@ -65,7 +65,8 @@ export function useFormalWorkflow(project:ProjectView){
    const startedRun=await access.agent.startConfirmed({projectId:project.id,actorId,idempotencyKey:`${key}:task-run`,taskId:submitted.value.task.id,confirmedPlanRevision:confirmed.value.revision,assetVersionIds:[],budget});if(!startedRun.ok){setError(startedRun.error.message);return null}
    const started=await access.workflow.start({projectId:project.id,actorId,idempotencyKey:`${key}:workflow`,runId:startedRun.value.id,definitionId:definition.id,revision:definition.revision});if(!started.ok){setError(`${started.error.message}${started.error.recoveryId?` · 恢复 ID ${started.error.recoveryId}`:''}`);return null}
    if(started.value.state!=='committed'){setError('Workflow 启动仍待恢复，保留原操作标识。');return null}
-   sessionStorage.removeItem(sessionKey(project.id));await refresh();setNotice('WorkflowExecution 已创建并关联正式 TaskRun。');return started.value.value
+   const executed=await access.agent.executePlan({projectId:project.id,actorId,idempotencyKey:`agent-execute:${submitted.value.task.id}:run:${startedRun.value.runNumber}`,taskId:submitted.value.task.id,budget,targetAssetId:null,workflow:true,createCanvasResult:false});if(!executed.ok){setError(`${executed.error.message}${executed.error.recoveryId?` · 恢复 ID ${executed.error.recoveryId}`:''}`);return null}
+   sessionStorage.removeItem(sessionKey(project.id));await refresh();setNotice(executed.value.run.status==='awaiting_approval'?'Agent 已在 Workflow 审核节点暂停；ReviewRecord 与 TaskRun 已关联。':'Workflow 已调用 Agent 并完成正式 TaskRun。');return started.value.value
   }catch{setError('启动状态未确认；命令可安全重试，恢复记录会保留。');return null}finally{inFlight.current=false;setBusy(false)}
  },[access,project.id,refresh])
 

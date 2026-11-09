@@ -103,7 +103,7 @@ test('v2 to current schema upgrade keeps all legacy rows and adds repository ind
   const retained=await db.transaction(['materials','material_metadata','material_pin_receipts','operation_journal'],'readonly',async tx=>({blob:await tx.get('materials','legacy-material'),metadata:await tx.get('material_metadata','legacy-material'),pin:await tx.get('material_pin_receipts','old-pin'),journal:await tx.get('operation_journal','old-operation')}))
   assert.equal(retained.value.blob.blob.size,8);assert.equal(retained.value.metadata.projectId,'legacy-project');assert.equal(retained.value.pin.operationId,'old-op');assert.equal(retained.value.journal.preserved,true)
   const schema=await new Promise((resolve,reject)=>{const req=indexedDB.open(name);req.onsuccess=()=>{const db=req.result,out={version:db.version,stores:[...db.objectStoreNames],indexes:[...db.transaction('assets').objectStore('assets').indexNames]};db.close();resolve(out)};req.onerror=()=>reject(req.error)})
-  assert.equal(schema.version,4);assert.ok(schema.stores.includes('export_records'));assert.ok(schema.stores.includes('export_files'));assert.ok(schema.stores.includes('projects'));assert.ok(schema.stores.includes('review_records'));assert.ok(schema.indexes.includes('projectId'))
+  assert.equal(schema.version,5);assert.ok(schema.stores.includes('export_records'));assert.ok(schema.stores.includes('export_files'));assert.ok(schema.stores.includes('agent_plan_details'));assert.ok(schema.stores.includes('agent_run_details'));assert.ok(schema.stores.includes('agent_invocations'));assert.ok(schema.stores.includes('projects'));assert.ok(schema.stores.includes('review_records'));assert.ok(schema.indexes.includes('projectId'))
   db.close()
 })
 

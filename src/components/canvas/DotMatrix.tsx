@@ -8,6 +8,7 @@ export type DotMatrixHandle = {
 
 type Point = { x: number; y: number }
 type View = { zoom: number; panX: number; panY: number }
+type GlowBounds = Point & { radius: number }
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
 
 function gridSpacing(zoom: number) {
@@ -19,14 +20,21 @@ function gridSpacing(zoom: number) {
 }
 
 export const DotMatrix = forwardRef<DotMatrixHandle>(function DotMatrix(_, ref) {
-  const canvasRef = useRef<HTMLCanvasElement>(null)
-  const centerRef = useRef<Point | null>(null)
+  const gridCanvasRef = useRef<HTMLCanvasElement>(null)
+  const glowCanvasRef = useRef<HTMLCanvasElement>(null)
+  const targetCenterRef = useRef<Point | null>(null)
+  const currentCenterRef = useRef<Point | null>(null)
+  const targetOpacityRef = useRef(0)
+  const currentOpacityRef = useRef(0)
   const viewRef = useRef<View>({ zoom: 1, panX: 0, panY: 0 })
   const invalidateRef = useRef<(rebuild?: boolean) => void>(() => {})
 
   useImperativeHandle(ref, () => ({
     setCenter(x, y) {
-      centerRef.current = { x, y }
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return
+      if (currentOpacityRef.current < 0.01) currentCenterRef.current = { x, y }
+      targetCenterRef.current = { x, y }
+      targetOpacityRef.current = 1
       invalidateRef.current()
     },
     setView(zoom, panX, panY) {
@@ -36,35 +44,36 @@ export const DotMatrix = forwardRef<DotMatrixHandle>(function DotMatrix(_, ref) 
       invalidateRef.current(true)
     },
     clear() {
-      if (centerRef.current) {
-        centerRef.current = null
-        invalidateRef.current()
-      }
+      if (targetOpacityRef.current === 0) return
+      targetOpacityRef.current = 0
+      invalidateRef.current()
     },
   }), [])
 
   useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas) return
-    const context = canvas.getContext('2d')
-    const base = document.createElement('canvas')
-    const baseContext = base.getContext('2d')
-    if (!context || !baseContext) return
+    const gridCanvas = gridCanvasRef.current
+    const glowCanvas = glowCanvasRef.current
+    if (!gridCanvas || !glowCanvas) return
+    const gridContext = gridCanvas.getContext('2d')
+    const glowContext = glowCanvas.getContext('2d')
+    if (!gridContext || !glowContext) return
 
     const initialDpr = window.devicePixelRatio || 1
+    const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)')
     let width = 0
     let height = 0
     let dpr = initialDpr
     let frame = 0
+    let lastFrameTime = 0
     let baseDirty = true
-    let background = '#111519'
     let isDark = true
     let spacing = 20
     let offsetX = 0
     let offsetY = 0
     let minorWeight = 1
     let transitioning = false
-    let backgroundRGB = [17, 21, 25]
+    let backgroundRGB = [9, 10, 9]
+    let previousGlowBounds: GlowBounds | null = null
 
     const smoothstep = (value: number) => {
       const t = clamp(value, 0, 1)
@@ -76,12 +85,11 @@ export const DotMatrix = forwardRef<DotMatrixHandle>(function DotMatrix(_, ref) 
       Math.round(backgroundRGB[channel] + (value - backgroundRGB[channel]) * weight)
 
     const rebuildBase = () => {
-      const parent = canvas.parentElement
+      const parent = gridCanvas.closest('.canvas-main') || gridCanvas.parentElement
       if (parent) {
         const color = getComputedStyle(parent).backgroundColor
         const rgb = color.match(/[\d.]+/g)?.map(Number)
         if (rgb && rgb.length >= 3 && (rgb.length < 4 || rgb[3] > 0)) {
-          background = color
           backgroundRGB = rgb.slice(0, 3)
           isDark = (rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722) < 128
         }
@@ -89,8 +97,8 @@ export const DotMatrix = forwardRef<DotMatrixHandle>(function DotMatrix(_, ref) 
       const view = viewRef.current
       const primarySpacing = gridSpacing(view.zoom)
       if (!primarySpacing) return
-      // Crossfade only the added/removed points near each density boundary.
-      // Shared points remain fully visible and both grids use the same origin.
+
+      // Crossfade only added or removed points near density boundaries.
       transitioning = primarySpacing > 38 || primarySpacing < 11
       const coarseSpacing = primarySpacing > 38 ? primarySpacing : primarySpacing * 2
       spacing = primarySpacing > 38 ? primarySpacing / 2 : primarySpacing
@@ -101,9 +109,9 @@ export const DotMatrix = forwardRef<DotMatrixHandle>(function DotMatrix(_, ref) 
       offsetX = ((view.panX % originSpacing) + originSpacing) % originSpacing
       offsetY = ((view.panY % originSpacing) + originSpacing) % originSpacing
       if (transitioning) { offsetX -= originSpacing; offsetY -= originSpacing }
-      baseContext.fillStyle = background
-      baseContext.fillRect(0, 0, width, height)
-      const channel = Math.round((isDark ? 0.18 : 0.82) * 255)
+
+      gridContext.clearRect(0, 0, width, height)
+      const channel = Math.round((isDark ? 0x3d / 255 : 0.82) * 255)
       const baseRadius = 0.8 * initialDpr / dpr
       const drawPoints = (minor: boolean) => {
         const weight = minor ? minorWeight : 1
@@ -111,103 +119,161 @@ export const DotMatrix = forwardRef<DotMatrixHandle>(function DotMatrix(_, ref) 
         const red = blendWithBackground(channel, 0, weight)
         const green = blendWithBackground(channel, 1, weight)
         const blue = blendWithBackground(channel, 2, weight)
-        baseContext.fillStyle = `rgb(${red}, ${green}, ${blue})`
-        baseContext.beginPath()
+        gridContext.fillStyle = `rgb(${red}, ${green}, ${blue})`
+        gridContext.beginPath()
         for (let col = 0, x = offsetX; x <= width; col++, x = offsetX + col * spacing) {
           for (let row = 0, y = offsetY; y <= height; row++, y = offsetY + row * spacing) {
             if (transitioning && (pointWeight(col, row) !== 1) !== minor) continue
             if (!transitioning && minor) continue
-            baseContext.moveTo(x + baseRadius, y)
-            baseContext.arc(x, y, baseRadius, 0, Math.PI * 2)
+            gridContext.moveTo(x + baseRadius, y)
+            gridContext.arc(x, y, baseRadius, 0, Math.PI * 2)
           }
         }
-        baseContext.fill()
+        gridContext.fill()
       }
       drawPoints(false)
       if (transitioning && minorWeight < 1) drawPoints(true)
       baseDirty = false
     }
 
-    const draw = () => {
-      if (baseDirty) rebuildBase()
-      context.clearRect(0, 0, width, height)
-      context.drawImage(base, 0, 0, base.width, base.height, 0, 0, width, height)
-      const center = centerRef.current
-      if (!center || !spacing) return
+    const drawGradient = (center: Point, radius: number, color: string, peak: number) => {
+      const gradient = glowContext.createRadialGradient(center.x, center.y, 0, center.x, center.y, radius)
+      gradient.addColorStop(0, `${color}${peak})`)
+      gradient.addColorStop(0.38, `${color}${peak * 0.42})`)
+      gradient.addColorStop(1, `${color}0)`)
+      glowContext.fillStyle = gradient
+      glowContext.fillRect(center.x - radius, center.y - radius, radius * 2, radius * 2)
+    }
 
-      // Preserve the screen radius across browser zoom after the editor opens.
-      const glowRadius = 220 * initialDpr / dpr
-      const glowOpacity = 1
-      const minX = Math.max(0, Math.ceil((center.x - glowRadius - offsetX) / spacing))
-      const maxX = Math.floor((Math.min(width, center.x + glowRadius) - offsetX) / spacing)
-      const minY = Math.max(0, Math.ceil((center.y - glowRadius - offsetY) / spacing))
-      const maxY = Math.floor((Math.min(height, center.y + glowRadius) - offsetY) / spacing)
-      const bounds = canvas.getBoundingClientRect()
-      const nodes = Array.from(canvas.parentElement?.querySelectorAll('.canvas-object') || []).map(node => {
-        const rect = node.getBoundingClientRect()
-        return { left: rect.left - bounds.left, right: rect.right - bounds.left, top: rect.top - bounds.top, bottom: rect.bottom - bounds.top }
-      })
-      const baseColor = isDark ? 0.18 : 0.82
-      const direction = isDark ? 1 : -1
-      for (let col = minX; col <= maxX; col++) {
-        const x = offsetX + col * spacing
-        for (let row = minY; row <= maxY; row++) {
-          const y = offsetY + row * spacing
-          if (nodes.some(node => x >= node.left && x <= node.right && y >= node.top && y <= node.bottom)) continue
-          const distance = Math.hypot(x - center.x, y - center.y)
-          if (distance >= glowRadius) continue
-          const weight = pointWeight(col, row)
-          if (weight <= 0) continue
-          const intensity = 0.5 * (1 - distance / glowRadius) ** 3 * glowOpacity
-          const radius = 0.8 * initialDpr / dpr * (1 + 2.5 * intensity)
-          const red = Math.round(clamp(baseColor + direction * intensity * 1.2, 0, 1) * 255)
-          const green = Math.round(clamp(baseColor + direction * intensity * 1.2, 0, 1) * 255)
-          const blue = Math.round(clamp(baseColor + direction * intensity, 0, 1) * 255)
-          // Replace the cached dot so antialiasing does not accumulate at the edge.
-          context.fillStyle = background
-          context.fillRect(x - 3, y - 3, 6, 6)
-          context.fillStyle = `rgb(${blendWithBackground(red, 0, weight)}, ${blendWithBackground(green, 1, weight)}, ${blendWithBackground(blue, 2, weight)})`
-          context.beginPath()
-          context.arc(x, y, radius, 0, Math.PI * 2)
-          context.fill()
+    const draw = (timestamp: number) => {
+      const target = targetCenterRef.current
+      const current = currentCenterRef.current
+      const delta = lastFrameTime ? Math.min(timestamp - lastFrameTime, 48) : 16
+      lastFrameTime = timestamp
+      if (motionPreference.matches) {
+        currentCenterRef.current = target ? { ...target } : current
+        currentOpacityRef.current = targetOpacityRef.current
+      } else {
+        if (!current && target) currentCenterRef.current = { ...target }
+        else if (current && target) {
+          const follow = 1 - Math.exp(-delta / 58)
+          currentCenterRef.current = {
+            x: current.x + (target.x - current.x) * follow,
+            y: current.y + (target.y - current.y) * follow,
+          }
         }
+        const fade = 1 - Math.exp(-delta / 135)
+        currentOpacityRef.current += (targetOpacityRef.current - currentOpacityRef.current) * fade
       }
+      const opacitySettled = Math.abs(targetOpacityRef.current - currentOpacityRef.current) < 0.003
+      if (opacitySettled) currentOpacityRef.current = targetOpacityRef.current
+
+      const center = currentCenterRef.current
+      const opacity = currentOpacityRef.current
+      if (previousGlowBounds) {
+        const previous = previousGlowBounds
+        const currentRadius = 220 * initialDpr / dpr
+        const left = Math.min(previous.x - previous.radius, (center?.x ?? previous.x) - currentRadius)
+        const top = Math.min(previous.y - previous.radius, (center?.y ?? previous.y) - currentRadius)
+        const right = Math.max(previous.x + previous.radius, (center?.x ?? previous.x) + currentRadius)
+        const bottom = Math.max(previous.y + previous.radius, (center?.y ?? previous.y) + currentRadius)
+        glowContext.clearRect(left, top, right - left, bottom - top)
+      }
+
+      const glowRadius = 220 * initialDpr / dpr
+      if (center && opacity > 0.002) {
+        // Two very low-contrast brand tints make the light read as atmosphere,
+        // while the exact-size dots above them carry most of the response.
+        drawGradient(center, 50 * initialDpr / dpr, 'rgba(255,118,47,', 0.045 * opacity)
+        drawGradient(center, glowRadius, 'rgba(255,118,47,', 0.022 * opacity)
+        drawGradient({ x: center.x - 34 * initialDpr / dpr, y: center.y + 22 * initialDpr / dpr }, glowRadius, 'rgba(119,203,209,', 0.012 * opacity)
+
+        const minX = Math.max(0, Math.ceil((center.x - glowRadius - offsetX) / spacing))
+        const maxX = Math.floor((Math.min(width, center.x + glowRadius) - offsetX) / spacing)
+        const minY = Math.max(0, Math.ceil((center.y - glowRadius - offsetY) / spacing))
+        const maxY = Math.floor((Math.min(height, center.y + glowRadius) - offsetY) / spacing)
+        const bounds = glowCanvas.getBoundingClientRect()
+        const nodes = Array.from(gridCanvas.closest('.canvas-main')?.querySelectorAll('.canvas-object') || []).map(node => {
+          const rect = node.getBoundingClientRect()
+          return { left: rect.left - bounds.left, right: rect.right - bounds.left, top: rect.top - bounds.top, bottom: rect.bottom - bounds.top }
+        })
+        const baseColor = isDark ? 0x3d / 255 : 0.82
+        const warm = [0.96, 0.86, 0.68]
+        const cool = [0.47, 0.8, 0.82]
+        const dotRadius = 0.8 * initialDpr / dpr
+        for (let col = minX; col <= maxX; col++) {
+          const x = offsetX + col * spacing
+          for (let row = minY; row <= maxY; row++) {
+            const y = offsetY + row * spacing
+            if (nodes.some(node => x >= node.left && x <= node.right && y >= node.top && y <= node.bottom)) continue
+            const distance = Math.hypot(x - center.x, y - center.y)
+            if (distance >= glowRadius) continue
+            const falloff = Math.exp(-3.2 * (distance / glowRadius) ** 2) * opacity
+            const weight = pointWeight(col, row)
+            if (weight <= 0) continue
+            const warmMix = 0.58 * falloff
+            const coolMix = 0.08 * falloff
+            const channels = [0, 1, 2].map(index => {
+              const value = baseColor + (warm[index] - baseColor) * warmMix + (cool[index] - baseColor) * coolMix
+              return blendWithBackground(Math.round(clamp(value, 0, 1) * 255), index, weight)
+            })
+            glowContext.fillStyle = `rgb(${channels[0]}, ${channels[1]}, ${channels[2]})`
+            glowContext.beginPath()
+            glowContext.arc(x, y, dotRadius, 0, Math.PI * 2)
+            glowContext.fill()
+          }
+        }
+        previousGlowBounds = { ...center, radius: glowRadius }
+      } else {
+        previousGlowBounds = null
+      }
+
+      const next = targetCenterRef.current
+      const rendered = currentCenterRef.current
+      const positionSettled = !next || !rendered || Math.hypot(next.x - rendered.x, next.y - rendered.y) < 0.25
+      return !motionPreference.matches && (!positionSettled || !opacitySettled)
     }
 
     const invalidate = (rebuild = false) => {
       if (rebuild) baseDirty = true
       if (document.hidden || frame) return
-      frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(timestamp => {
         frame = 0
-        draw()
+        if (baseDirty) rebuildBase()
+        if (draw(timestamp)) invalidateRef.current()
       })
     }
     invalidateRef.current = invalidate
+
     const resize = () => {
-      const rect = canvas.getBoundingClientRect()
+      const rect = glowCanvas.getBoundingClientRect()
       width = rect.width
       height = rect.height
       dpr = window.devicePixelRatio || 1
-      for (const target of [canvas, base]) {
+      for (const target of [gridCanvas, glowCanvas]) {
         target.width = Math.max(1, Math.round(width * dpr))
         target.height = Math.max(1, Math.round(height * dpr))
       }
-      context.setTransform(dpr, 0, 0, dpr, 0, 0)
-      baseContext.setTransform(dpr, 0, 0, dpr, 0, 0)
+      gridContext.setTransform(dpr, 0, 0, dpr, 0, 0)
+      glowContext.setTransform(dpr, 0, 0, dpr, 0, 0)
+      previousGlowBounds = null
       invalidate(true)
     }
     const observer = new ResizeObserver(resize)
-    observer.observe(canvas)
+    observer.observe(glowCanvas)
     const themeObserver = new MutationObserver(() => invalidate(true))
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] })
     themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] })
     const onVisibilityChange = () => {
       if (frame) cancelAnimationFrame(frame)
       frame = 0
+      lastFrameTime = 0
       if (!document.hidden) invalidate(true)
     }
+    const onMotionPreferenceChange = () => invalidate()
     document.addEventListener('visibilitychange', onVisibilityChange)
     window.addEventListener('resize', resize)
+    motionPreference.addEventListener('change', onMotionPreferenceChange)
     resize()
     return () => {
       invalidateRef.current = () => {}
@@ -215,9 +281,13 @@ export const DotMatrix = forwardRef<DotMatrixHandle>(function DotMatrix(_, ref) 
       themeObserver.disconnect()
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('resize', resize)
+      motionPreference.removeEventListener('change', onMotionPreferenceChange)
       if (frame) cancelAnimationFrame(frame)
     }
   }, [])
 
-  return <canvas ref={canvasRef} className="canvas-dot-matrix" aria-hidden="true" />
+  return <>
+    <canvas ref={gridCanvasRef} className="canvas-dot-matrix" aria-hidden="true" />
+    <canvas ref={glowCanvasRef} className="canvas-cursor-glow" aria-hidden="true" />
+  </>
 })

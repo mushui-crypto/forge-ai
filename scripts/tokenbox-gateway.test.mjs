@@ -106,13 +106,84 @@ test('provider and model stay separate in their registries', () => {
   assert.equal(modelDefinition('vendor/model-x').capabilities.includes('tool-calling'), false)
 })
 
-test('upstream errors are returned without exposing the server credential', async () => {
-  await withApi({ env: configured, fetchImpl: async () => Response.json({ error: { message: 'model unavailable' } }, { status: 404 }) }, async base => {
+test('upstream error bodies are suppressed so provider messages cannot leak credentials', async () => {
+  const providerError = `model unavailable; credential=${configured.TOKENBOX_LLM_API_KEY}; Authorization: Bearer another-secret`
+  await withApi({ env: configured, fetchImpl: async () => Response.json({ error: { message: providerError } }, { status: 404 }) }, async base => {
     const response = await fetch(`${base}/api/ai/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ projectId: 'p1', prompt: 'hello' }) })
     const body = await response.text()
     assert.equal(response.status, 404)
-    assert.match(body, /model unavailable/)
+    assert.match(body, /TokenBox LLM returned HTTP 404/)
+    assert.equal(body.includes('model unavailable'), false)
     assert.equal(body.includes(configured.TOKENBOX_LLM_API_KEY), false)
+    assert.equal(body.includes('another-secret'), false)
+  })
+})
+
+test('upstream timeout is generic and the gateway does not retry', async () => {
+  let calls = 0
+  await withApi({ env: configured, fetchImpl: async () => {
+    calls += 1
+    throw Object.assign(new Error(`timeout while using ${configured.TOKENBOX_LLM_API_KEY}`), { name: 'TimeoutError' })
+  } }, async base => {
+    const response = await fetch(`${base}/api/ai/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ projectId: 'p1', prompt: 'hello' }) })
+    const body = await response.text()
+    assert.equal(response.status, 502)
+    assert.match(body, /request timed out/)
+    assert.equal(body.includes(configured.TOKENBOX_LLM_API_KEY), false)
+    assert.equal(calls, 1)
+  })
+})
+
+test('client cancellation aborts the upstream request without retry', async () => {
+  let calls = 0
+  let resolveStarted
+  const started = new Promise(resolve => { resolveStarted = resolve })
+  let aborted = false
+  await withApi({ env: configured, fetchImpl: async (_url, options) => {
+    calls += 1
+    resolveStarted()
+    return new Promise((_resolve, reject) => options.signal.addEventListener('abort', () => {
+      aborted = true
+      reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+    }, { once: true }))
+  } }, async base => {
+    const controller = new AbortController()
+    const pending = fetch(`${base}/api/ai/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ projectId: 'p1', prompt: 'hello' }), signal: controller.signal })
+    await started
+    controller.abort()
+    await assert.rejects(pending)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(aborted, true)
+    assert.equal(calls, 1)
+  })
+})
+
+test('image provider errors are generic and image timeout is not retried', async () => {
+  const imageError = `image failed; credential=${dualConfigured.TOKENBOX_IMAGE_API_KEY}`
+  let calls = 0
+  await withApi({ env: dualConfigured, fetchImpl: async () => {
+    calls += 1
+    return Response.json({ error: { message: imageError } }, { status: 503 })
+  } }, async base => {
+    const response = await fetch(`${base}/api/ai/image`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ projectId: 'p1', prompt: 'blue square' }) })
+    const body = await response.text()
+    assert.equal(response.status, 502)
+    assert.match(body, /TokenBox Image returned HTTP 503/)
+    assert.equal(body.includes(imageError), false)
+    assert.equal(body.includes(dualConfigured.TOKENBOX_IMAGE_API_KEY), false)
+    assert.equal(calls, 1)
+  })
+
+  calls = 0
+  await withApi({ env: dualConfigured, fetchImpl: async () => {
+    calls += 1
+    throw Object.assign(new Error('timeout'), { name: 'TimeoutError' })
+  } }, async base => {
+    const response = await fetch(`${base}/api/ai/image`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ projectId: 'p1', prompt: 'blue square' }) })
+    const body = await response.text()
+    assert.equal(response.status, 502)
+    assert.match(body, /TokenBox Image request timed out/)
+    assert.equal(calls, 1)
   })
 })
 

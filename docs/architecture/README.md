@@ -1,6 +1,6 @@
 # FORGE AI 架构审查与演进方案
 
-> P05 的实际任务执行模型与旧数据兼容说明见 [Task / Run / Workflow 执行架构](p05-task-run-workflow.md)；P07 TokenBox Gateway 接入与技术验证见 [P07 报告](p07-tokenbox-integration.md)。以下 2026-11-07 审查保留为历史基线，提案不代表当前实现。
+> P05 的实际任务执行模型与旧数据兼容说明见 [Task / Run / Workflow 执行架构](p05-task-run-workflow.md)；P07 TokenBox Gateway 接入与验证见 [P07 报告](p07-tokenbox-integration.md)；P08 Agent Runtime 扩展提议见 [ADR 14（待批准）](14-p08-agent-orchestration-adr.md)。以下 2026-11-07 审查保留为历史基线，提案不代表当前实现。
 
 审查日期：2026-11-07。本文的目标模型为**待确认提案**，不是当前数据格式；不直接修改运行时结构或迁移用户数据。
 

@@ -8,12 +8,13 @@ import {createAgentService} from './agent/agent-service.ts'
 import {createWorkflowService} from './workflow/workflow-service.ts'
 import {createReviewService} from './review/review-service.ts'
 import {createOperationRecoveryService} from './recovery/operation-recovery-service.ts'
+import type {ProviderAdapter} from '../ai/tokenbox-adapter.ts'
 
 /** Construct the B04 service graph. Repository instances are bound per lock context at command entry. */
-export function createServiceLayer(dependencies:ServiceDependencies,adapter?:MockAdapter){
- const project=createProjectService(dependencies),canvas=createCanvasService(dependencies),asset=createAssetService(dependencies),task=createTaskService(dependencies),workflow=createWorkflowService(dependencies,task),review=createReviewService(dependencies,asset,task,workflow),agent=createAgentService(dependencies,task,asset,workflow,adapter,canvas)
+export function createServiceLayer(dependencies:ServiceDependencies,adapter?:MockAdapter,provider?:ProviderAdapter){
+ const project=createProjectService(dependencies),canvas=createCanvasService(dependencies),asset=createAssetService(dependencies),task=createTaskService(dependencies),workflow=createWorkflowService(dependencies,task),review=createReviewService(dependencies,asset,task,workflow),agent=createAgentService(dependencies,task,asset,workflow,adapter,canvas,provider,project,review)
  const exports=createExportService(dependencies)
- const recovery=createOperationRecoveryService(dependencies,{project,canvas,asset,task,workflow,review,exports})
+ const recovery=createOperationRecoveryService(dependencies,{project,canvas,asset,task,workflow,review,exports,agent})
  return {project,canvas,asset,task,agent,workflow,review,exports,recovery}
 }
 export type ServiceLayer=ReturnType<typeof createServiceLayer>
