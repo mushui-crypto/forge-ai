@@ -1,0 +1,97 @@
+:root {
+  /* FORGE AI Industrial Creative foundations */
+  --forge-graphite: #0b0f14;
+  --forge-carbon: #141b22;
+  --forge-orange: #f08a3c;
+  --forge-cyan: #39c6d6;
+  --forge-violet: #9476f6;
+  --forge-gradient: linear-gradient(115deg, #f08a3c 0%, #d58b79 36%, #8da9b1 68%, #39c6d6 100%);
+
+  --color-background: var(--forge-graphite);
+  --color-surface: var(--forge-carbon);
+  --color-surface-elevated: #1c252e;
+  --color-surface-overlay: rgb(20 27 34 / 96%);
+  --color-border: #303b45;
+  --color-border-subtle: #25303a;
+  --color-text-primary: #e8eaed;
+  --color-text-secondary: #b1bac3;
+  --color-text-muted: #929ca6;
+  --color-accent-orange: var(--forge-orange);
+  --color-accent-cyan: var(--forge-cyan);
+  --color-accent-violet: var(--forge-violet);
+  --color-success: #55c98a;
+  --color-warning: #f0bd58;
+  --color-danger: #ee6b72;
+  --color-info: #61b9e8;
+
+  --font-sans: "PingFang SC", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Oxanium", var(--font-sans);
+  --font-size-xs: 0.75rem;
+  --font-size-sm: 0.875rem;
+  --font-size-md: 1rem;
+  --font-size-lg: 1.125rem;
+  --font-size-xl: 1.5rem;
+  --line-height-tight: 1.25;
+  --line-height-normal: 1.5;
+  --letter-spacing-display: -0.025em;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  --radius-sm: 4px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
+  --radius-xl: 16px;
+  --radius-full: 9999px;
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 24%);
+  --shadow-md: 0 8px 24px rgb(0 0 0 / 28%);
+  --shadow-lg: 0 18px 48px rgb(0 0 0 / 36%);
+  --shadow-overlay: 0 24px 72px rgb(0 0 0 / 48%);
+  --duration-fast: 120ms;
+  --duration-normal: 180ms;
+  --duration-slow: 260ms;
+  --easing-standard: cubic-bezier(.2, 0, 0, 1);
+  --easing-emphasized: cubic-bezier(.2, .8, .2, 1);
+
+  --layer-base: 0;
+  --layer-sticky: 10;
+  --layer-dropdown: 40;
+  --layer-popover: 50;
+  --layer-modal: 60;
+  --layer-toast: 80;
+  --layer-tooltip: 90;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --duration-fast: 0ms; --duration-normal: 0ms; --duration-slow: 0ms; }
+}
+
+.forge-status-badge {
+  display: inline-flex;
+  min-height: 24px;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  color: var(--color-text-secondary);
+  background: var(--color-surface-elevated);
+  font: 500 var(--font-size-xs)/1.4 var(--font-sans);
+  white-space: nowrap;
+}
+.forge-status-badge__mark { width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; }
+.forge-status-badge--planning, .forge-status-badge--running { color: var(--color-accent-orange); }
+.forge-status-badge--approval, .forge-status-badge--warning { color: var(--color-warning); }
+.forge-status-badge--success { color: var(--color-success); }
+.forge-status-badge--danger { color: var(--color-danger); }
+.forge-status-badge--info { color: var(--color-info); }
+.forge-status-badge--neutral, .forge-status-badge--paused { color: var(--color-text-secondary); }
+.panel { border-radius: var(--radius-lg); }
+.panel-head { gap: var(--space-3); }
+.panel-body { line-height: var(--line-height-normal); }

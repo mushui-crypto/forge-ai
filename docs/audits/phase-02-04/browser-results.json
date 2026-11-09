@@ -1,0 +1,97 @@
+{
+  "generatedAt": "2026-11-08T07:51:56.226Z",
+  "passed": 18,
+  "failed": 0,
+  "checks": [
+    {
+      "name": "Page load: main workspace",
+      "pass": true,
+      "detail": "dashboard rendered"
+    },
+    {
+      "name": "P02: canvas loads with project objects and local persistence",
+      "pass": true,
+      "detail": "7 objects; Ashfall key present"
+    },
+    {
+      "name": "P02: mock generation creates a task-linked canvas result and formal asset",
+      "pass": true,
+      "detail": "Mock TaskRun → canvas artifact → AssetVersion reference saved"
+    },
+    {
+      "name": "P02: refresh restores canvas data",
+      "pass": true,
+      "detail": "8 canvas objects reloaded"
+    },
+    {
+      "name": "P03: standalone Asset prototype loads and exposes all six screens",
+      "pass": true,
+      "detail": "资产详情 / 资产规范 / 版本历史 / 版本对比 / 资产演化 / 生命周期"
+    },
+    {
+      "name": "P03: specification save is demonstrably a no-op",
+      "pass": true,
+      "detail": "Save button reports specification was not saved; no shared asset record"
+    },
+    {
+      "name": "P03: version controls expose static history and do not create a persisted version",
+      "pass": true,
+      "detail": "Four hard-coded versions render; create-version control reports not implemented"
+    },
+    {
+      "name": "P03: comparison view renders",
+      "pass": true,
+      "detail": "view rendered from prototype state"
+    },
+    {
+      "name": "P03: lineage view renders",
+      "pass": true,
+      "detail": "view rendered from prototype state"
+    },
+    {
+      "name": "P03: lifecycle view renders",
+      "pass": true,
+      "detail": "view rendered from prototype state"
+    },
+    {
+      "name": "P04: project Workflow Studio loads template and editable definition",
+      "pass": true,
+      "detail": "7 nodes; editable template copy opened"
+    },
+    {
+      "name": "P04: Agent plans a project-scoped Task and starts a linked WorkflowRun",
+      "pass": true,
+      "detail": "Task → TaskRun → WorkflowRun linked; status paused"
+    },
+    {
+      "name": "P04: Human Review approval continues the run and creates an asset artifact",
+      "pass": true,
+      "detail": "{\"workflow\":\"succeeded\",\"review\":\"approved\",\"asset\":\"phase04-run-fee28dff\",\"versionCount\":1,\"artifact\":true}"
+    },
+    {
+      "name": "P04: browser refresh restores task, WorkflowRun, review and asset association",
+      "pass": true,
+      "detail": "approved WorkflowRun and generated Asset remain linked after reload"
+    },
+    {
+      "name": "Runtime diagnostics: no broken images on final page",
+      "pass": true,
+      "detail": "none"
+    },
+    {
+      "name": "Runtime diagnostics: no uncaught console/runtime errors",
+      "pass": true,
+      "detail": "none"
+    },
+    {
+      "name": "Runtime diagnostics: no failed network resources",
+      "pass": true,
+      "detail": "none"
+    },
+    {
+      "name": "Runtime diagnostics: no unexpected HTTP error responses",
+      "pass": true,
+      "detail": "none (browser-requested favicon.ico 404 ignored)"
+    }
+  ]
+}
