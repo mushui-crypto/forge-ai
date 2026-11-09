@@ -24,3 +24,5 @@ coverage/
 /VberAI Studio screenshots/
 # Local-only demo images, including brand SVGs.
 /public/assets/
+# Per-machine Codex skill runtime state.
+/.impeccable/live/config.json

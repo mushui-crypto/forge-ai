@@ -1,0 +1,155 @@
+{
+  "projects": [
+    "project-c0886d1e-d6dd-4484-8f78-a6e4ba261a0d",
+    "project-d1a5c029-2020-40aa-a58d-80ba2b682062"
+  ],
+  "simple": [
+    {
+      "projectId": "project-c0886d1e-d6dd-4484-8f78-a6e4ba261a0d",
+      "taskId": "task-eb94afac-fc8b-48b2-853b-0ce93e4de29f",
+      "runId": "task_run-8e52500d-112e-4856-8870-e48a7ca94684",
+      "documentId": "canvas_document-63fc04af-1841-4690-8195-9b14bda68f03",
+      "objectId": "canvas_object-20f7dcb7-f49f-4430-91f3-9f084990ab59",
+      "assetId": "asset-2a0170fd-9f82-475e-8fca-8c201b98c09d",
+      "v1": "asset_version-6acd71e9-46b8-451a-b239-0c53dd98e9cc",
+      "approvedVersionId": "asset_version-62a823e6-1c64-425d-bdce-2149053d8d86",
+      "reviewId": "review-eeee5f07-09fe-4e27-b33d-9197d902993c",
+      "reviewRunId": "task_run-6f282ba7-cd63-4c94-9df2-09240a8cc78d",
+      "original": {
+        "id": "export-493cac32-0bde-46a2-a955-61bd060f7a88",
+        "fileId": "export_file-20d17ceb-25da-4536-b093-200cb9d6f574",
+        "size": 121,
+        "sha256": "88df04b28cbbb7733dfec29f8e25ea0d001aa55fc2acb1b09e5dbc33baa62af6"
+      },
+      "zip": {
+        "id": "export-38b10ae7-0b1c-4d25-8baa-6aa51099ec96",
+        "fileId": "export_file-01aba256-df46-4db7-9da6-3d42a21467a3",
+        "size": 4185,
+        "sha256": "6be34bef8310e7975485ee9e9c92d9848f35e71988afeb46d0dcfe75266af122"
+      }
+    },
+    {
+      "projectId": "project-d1a5c029-2020-40aa-a58d-80ba2b682062",
+      "taskId": "task-890795ef-f7ae-466b-8a03-43fbc9447f1d",
+      "runId": "task_run-0817a0cf-124c-4e4e-b10f-9faf6425c66b",
+      "documentId": "canvas_document-40004b33-ca53-48a6-8157-2ce582c29c9e",
+      "objectId": "canvas_object-fb9d4952-0776-412c-b36a-3036f13837ed",
+      "assetId": "asset-7fa79562-d2ba-4db8-94d4-8f24915aa542",
+      "v1": "asset_version-5ae40ab0-80e7-4585-94b7-7f96d8ddefe3",
+      "approvedVersionId": "asset_version-4f416d17-3e66-444b-933a-76abdddbd876",
+      "reviewId": "review-c93c18c9-d27e-41ab-a0f8-619bd37b53c7",
+      "reviewRunId": "task_run-3b4f9dc7-71dc-4416-82c0-5dc626caadc3",
+      "original": {
+        "id": "export-3c323aee-f80d-49d9-986c-0e25c34b1c0a",
+        "fileId": "export_file-4133d0be-4afa-4277-8f18-18a343b21139",
+        "size": 119,
+        "sha256": "0ecf812e69bd38091c9e2ffa39222bbe06f64685fe6cd406955822a5f488bb06"
+      },
+      "zip": {
+        "id": "export-d5dd3c23-24f1-41cd-adc7-6ea69bda5167",
+        "fileId": "export_file-fe8fe875-1ebd-48bf-b1fc-90404e3bb6f9",
+        "size": 4181,
+        "sha256": "1fdf35dcbf283938cf64d1518069bf66c5bdb5e196812f4ffe230637a2e55b79"
+      }
+    }
+  ],
+  "complex": [
+    {
+      "projectId": "project-c0886d1e-d6dd-4484-8f78-a6e4ba261a0d",
+      "definitionId": "workflow_definition-a4458db1-0219-48a6-8f1b-57b49d06b5af",
+      "executionId": "workflow_execution-82602447-f427-43e8-bdd2-ae0c90869571",
+      "taskId": "task-8b36ccfd-6465-41f7-b1be-2f792bc0a18c",
+      "runId": "task_run-bb3a1f38-8026-49c6-b522-570e17a59aac",
+      "reviewId": "review-1cd7f6a6-07d3-4d29-ae49-ebee321fb812",
+      "versionId": "asset_version-4dd56f73-c19d-4f2a-a85e-c5ededcc2d65",
+      "export": {
+        "id": "export-b6fbe58b-d508-481d-9235-7b275502cca5",
+        "fileId": "export_file-18fdd815-5726-4f36-b9d0-08479b6dd0d1",
+        "size": 4296,
+        "sha256": "f0bc3d7521a1c5802709e65815f34400380bde72cb70decdb9de8a1df617471e"
+      }
+    },
+    {
+      "projectId": "project-d1a5c029-2020-40aa-a58d-80ba2b682062",
+      "definitionId": "workflow_definition-2dc24c51-772d-4adb-84f6-bfb52d76b70b",
+      "executionId": "workflow_execution-11f4b3b4-5d55-4432-a774-cff46d0d41ca",
+      "taskId": "task-89e5c208-c0cb-4194-9d8e-9e8dedee3a6c",
+      "runId": "task_run-fab8b5b9-0c4e-46ef-b0d2-052b5695a93f",
+      "reviewId": "review-19d2fdc9-0c71-4fcf-9a2a-c0473df2ad65",
+      "versionId": "asset_version-abfc1473-c9fc-4a3d-ac29-a83d176c7879",
+      "export": {
+        "id": "export-7e46e42a-b225-4f5d-a277-ce7487503f04",
+        "fileId": "export_file-e4faada9-4ce0-4197-bf8f-e0b396cec368",
+        "size": 4291,
+        "sha256": "0245a091c0fe37d886f45a0ba588006390cebcbe5b8552a588e1c4a65911737e"
+      }
+    }
+  ],
+  "decisions": [
+    {
+      "projectId": "project-c0886d1e-d6dd-4484-8f78-a6e4ba261a0d",
+      "decision": "approve",
+      "reviewId": "review-1cd7f6a6-07d3-4d29-ae49-ebee321fb812",
+      "actionId": "approval-205f0b22-bea2-47e3-ba6b-e7dca5c0fdfe"
+    },
+    {
+      "projectId": "project-c0886d1e-d6dd-4484-8f78-a6e4ba261a0d",
+      "decision": "reject",
+      "reviewId": "review-b7dde6b9-bcd3-490e-a471-a1b4b4778774",
+      "actionId": "approval-e84969b8-d554-45aa-ac88-e0b716c4ce9f"
+    },
+    {
+      "projectId": "project-c0886d1e-d6dd-4484-8f78-a6e4ba261a0d",
+      "decision": "request_changes",
+      "reviewId": "review-bf590b03-cb08-4a34-8845-5b5c68001ca6",
+      "actionId": "approval-f1798ead-d4f8-4e96-85eb-eb9b972e6eb7"
+    },
+    {
+      "projectId": "project-d1a5c029-2020-40aa-a58d-80ba2b682062",
+      "decision": "approve",
+      "reviewId": "review-19d2fdc9-0c71-4fcf-9a2a-c0473df2ad65",
+      "actionId": "approval-74bbcd62-ec8e-49ac-8b3f-db69f5b6ecaf"
+    },
+    {
+      "projectId": "project-d1a5c029-2020-40aa-a58d-80ba2b682062",
+      "decision": "reject",
+      "reviewId": "review-d2a7cd3f-9e4b-4677-ba24-a791705a6511",
+      "actionId": "approval-51f9fe18-616e-4bf8-a6a9-8c9e6eb26e44"
+    },
+    {
+      "projectId": "project-d1a5c029-2020-40aa-a58d-80ba2b682062",
+      "decision": "request_changes",
+      "reviewId": "review-d98f3f87-ec79-4876-9049-68b8cbd1802c",
+      "actionId": "approval-0162919d-c77a-4349-afe4-24bd586eab44"
+    }
+  ],
+  "isolation": [
+    {
+      "projectId": "project-c0886d1e-d6dd-4484-8f78-a6e4ba261a0d",
+      "rejected": 6
+    },
+    {
+      "projectId": "project-d1a5c029-2020-40aa-a58d-80ba2b682062",
+      "rejected": 6
+    }
+  ],
+  "retry": {
+    "oldRunId": "task_run-87f4b253-569d-4ef5-925e-3462f1835729",
+    "newRunId": "task_run-e2a53d49-9bfd-4ca0-8235-1d8f24c55877",
+    "oldExecutionId": "workflow_execution-2058a6aa-7dc7-4478-9670-844925b49b61",
+    "newExecutionId": "workflow_execution-31cf4bb6-1255-4dba-8333-2032e4f08196"
+  },
+  "interrupted": {
+    "projectId": "project-c0886d1e-d6dd-4484-8f78-a6e4ba261a0d",
+    "reviewId": "review-cd88661c-1933-4693-b4b3-13023dae74fb",
+    "runId": "task_run-bd0a4fe8-a89e-4bb1-9220-c3922f7888c1",
+    "operationId": "operation-1f7eedc9-1e92-4f23-bc92-156ec0ce7ae8",
+    "assetId": "asset-2a0170fd-9f82-475e-8fca-8c201b98c09d",
+    "versionsBefore": 3
+  },
+  "indexedDBFailure": {
+    "code": "STORAGE_UNAVAILABLE",
+    "recoveredObjectId": "canvas_object-dea6f06d-67f1-4b5e-99e0-083fa19c903c",
+    "originalObjectsPreserved": true
+  }
+}

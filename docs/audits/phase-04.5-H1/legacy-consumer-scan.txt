@@ -1,0 +1,6 @@
+scripts/execution-domain.test.mjs:3: import {emptyExecutionStore,createTask,finishPlanning,createRun,tickRun,controlRun,retryRun,taskStatus,attachWorkflow,updateWorkflowStatus,linkArtifact,setCanvasPresence,completeMo
+scripts/execution-domain.test.mjs:4: import {loadExecutionStore,saveExecutionStore,validExecutionStore,executionStorageKey} from '../src/execution/storage.ts'
+scripts/execution-domain.test.mjs:5: import {adaptLegacyDefinition,adaptLegacyRun,readLegacyHistory} from '../src/execution/legacy.ts'
+scripts/execution-domain.test.mjs:17: test('Phase 04 runs in the unified project scope, pauses for review, and keeps definition unchanged',async()=>{const {prepareLegacyRun,startWorkflow,tickWorkflow,controlWorkflow}=a
+scripts/execution-domain.test.mjs:18: test('failed Phase 04 retry creates a new run and cannot resurrect cancelled runs',async()=>{const {prepareLegacyRun,startWorkflow,tickWorkflow,retryWorkflow,controlWorkflow}=await
+scripts/execution-domain.test.mjs:30: test('explicit continuation from old task creates a new task without changing legacy history',async()=>{const {prepareLegacyRun,startWorkflow}=await import('../src/execution/workfl

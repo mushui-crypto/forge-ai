@@ -1,0 +1,27 @@
+{
+  "results": {
+    "D": "PASS",
+    "A": "PASS",
+    "M": "PASS",
+    "G": "PASS",
+    "E": "PASS",
+    "B": "PASS",
+    "C": "PASS",
+    "F": "PASS",
+    "H": "PASS",
+    "J": "PASS",
+    "corrupt": "PASS",
+    "quota": "PASS",
+    "L": "PASS",
+    "missing": "PASS",
+    "guard": "PASS",
+    "I": "PASS",
+    "K": "PASS",
+    "N": "PASS"
+  },
+  "interruptedId": "export-b3ec5c3b-c4a5-4cd8-aed4-fe3ec48d561d",
+  "operationId": "operation-e7f11ced-59a3-4a51-ad09-bc39cc908f2c",
+  "originalId": "export-53fd49e2-c265-4477-a5a7-4ca41c72a25b",
+  "multiId": "export-98ad4593-f91e-47e8-bcc0-9997e01865c6",
+  "projectId": "project-77bc654b-764e-4494-8776-95d4797b5443"
+}

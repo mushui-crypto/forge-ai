@@ -1,0 +1,39 @@
+// Optional browser regression suite. It uses an isolated temporary Chrome profile.
+import assert from 'node:assert/strict'
+import {spawn} from 'node:child_process'
+import {existsSync} from 'node:fs'
+import {mkdtemp,rm} from 'node:fs/promises'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+
+const chrome=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome','/usr/bin/chromium'].find(x=>x&&existsSync(x))
+if(!chrome)throw Error('Chrome not found. Set CHROME_BIN to a Chrome or Chromium executable.')
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+const port=()=>new Promise((resolve,reject)=>{const server=net.createServer();server.on('error',reject);server.listen(0,'127.0.0.1',()=>{const address=server.address();server.close(()=>resolve(address.port))})})
+const waitFor=async(fn,label)=>{for(let i=0;i<120;i++){try{const value=await fn();if(value)return value}catch{}await sleep(150)}throw Error(`Timed out: ${label}`)}
+const webPort=await port(),debugPort=await port(),profile=await mkdtemp(path.join(os.tmpdir(),'forge-browser-'))
+let vite,browser,ws
+try{
+ vite=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port',String(webPort),'--strictPort'],{stdio:'ignore'})
+ await waitFor(async()=>(await fetch(`http://127.0.0.1:${webPort}/`)).ok,'Vite')
+ const args=['--headless=new','--disable-gpu',`--remote-debugging-port=${debugPort}`,`--user-data-dir=${profile}`,`http://127.0.0.1:${webPort}/`]
+ if(process.platform==='linux'&&process.getuid?.()===0)args.unshift('--no-sandbox')
+ browser=spawn(chrome,args,{stdio:'ignore'})
+ const tab=await waitFor(async()=>(await(await fetch(`http://127.0.0.1:${debugPort}/json`)).json()).find(t=>t.type==='page'),'Chrome')
+ ws=new WebSocket(tab.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true})})
+ let next=0;const pending=new Map()
+ ws.addEventListener('message',event=>{const message=JSON.parse(event.data);if(message.method==='Runtime.exceptionThrown')console.error('CHROME EXCEPTION:',message.params.exceptionDetails?.text,message.params.exceptionDetails?.exception?.description);if(message.method==='Runtime.consoleAPICalled'&&message.params.type==='error')console.error('CHROME CONSOLE:',message.params.args?.map(arg=>arg.value??arg.description).join(' '));if(!message.id||!pending.has(message.id))return;const {resolve,reject}=pending.get(message.id);pending.delete(message.id);message.error?reject(Error(message.error.message)):resolve(message.result)})
+ const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++next;pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}))})
+ await call('Runtime.enable')
+ const evaluate=async expression=>{const result=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(result.exceptionDetails)throw Error(result.exceptionDetails.text);return result.result.value}
+ const screenshot=async name=>{const result=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});const fs=await import('node:fs/promises');const directory='docs/audits/phase-04.5-B06-01-R1-Canvas-C2';await fs.mkdir(directory,{recursive:true});await fs.writeFile(`${directory}/${name}.png`,Buffer.from(result.data,'base64'))}
+ const until=expression=>waitFor(()=>evaluate(expression),expression)
+ const click=async text=>assert.ok(await evaluate(`(()=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent.trim()===${JSON.stringify(text)}&&!x.disabled);if(!b)return false;b.click();return true})()`),`Missing button: ${text}`)
+ const label=async text=>assert.ok(await evaluate(`(()=>{const b=document.querySelector('button[aria-label=${JSON.stringify(text)}]');if(!b)return false;b.click();return true})()`),`Missing button: ${text}`)
+ const prompt=async text=>evaluate(`(()=>{const e=document.querySelector('.agent-conversation textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,${JSON.stringify(text)});e.dispatchEvent(new Event('input',{bubbles:true}))})()`)
+ await call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
+ await until(`location.origin==='http://127.0.0.1:${webPort}'&&document.readyState==='complete'`)
+ const result=await evaluate(`(async()=>{const {createLockManager}=await import('/src/infrastructure/concurrency/lock-manager.ts'),{DatabaseManager}=await import('/src/infrastructure/database/database.ts'),{createServiceLayer}=await import('/src/services/index.ts');let readonly=false,interrupt=false,lose=false;const locks=createLockManager({isReadOnly:()=>readonly}),db=new DatabaseManager(locks.guard,indexedDB,'forge-c2-r1-browser-faults'),init=await locks.withGlobalDirectoryLock(ctx=>db.initialize(ctx));if(!init.ok)return{init};const services=createServiceLayer({db,locks,browserLocks:navigator.locks,fault:point=>{if(interrupt&&point==='canvas.material.after-stage')throw Error('stop');if(lose&&point==='canvas.material.before-canvas-commit')readonly=true}}),p=await services.project.create({actorId:'browser',idempotencyKey:'p',name:'Fault',context:{description:'x',visualStyle:'dark',constraints:[]},gameSpec:null}),projectId=p.value.project.id,d=await services.canvas.create({projectId,actorId:'browser',idempotencyKey:'d'}),documentId=d.value.id,bytes=new Blob([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XWf8AAAAASUVORK5CYII='),x=>x.charCodeAt(0))],{type:'image/png'}),cmd={projectId,documentId,expectedRevision:1,mode:'create',objectId:null,object:{kind:'image',position:{x:0,y:0},size:{width:100,height:100},content:{name:'fault'},references:[],source:{kind:'manual'}},bytes,fileName:'x.png',mediaType:'image/png',mock:false,actorId:'browser',idempotencyKey:'quota'},original=IDBObjectStore.prototype.add;let quota;try{IDBObjectStore.prototype.add=function(value,...args){if(this.name==='materials')throw new DOMException('quota','QuotaExceededError');return original.call(this,value,...args)};quota=await services.canvas.importMaterial(cmd)}finally{IDBObjectStore.prototype.add=original}const afterQuota=await services.canvas.get({projectId,documentId}),pendingAfterQuota=await services.recovery.listPending({scope:{kind:'project',projectId}});interrupt=true;const staged=await services.canvas.importMaterial({...cmd,idempotencyKey:'guard'});interrupt=false;lose=true;const recovery={scope:{kind:'project',projectId},operationId:staged.error.recoveryId,actorId:'browser',idempotencyKey:'recover'},denied=await services.recovery.recover(recovery);readonly=false;lose=false;const pendingAfterGuard=await services.recovery.listPending({scope:recovery.scope}),beforeRetry=await services.canvas.get({projectId,documentId}),retry=await services.recovery.recover(recovery),final=await services.canvas.get({projectId,documentId});db.close();return{quota,afterQuota,pendingAfterQuota,staged,denied,pendingAfterGuard,beforeRetry,retry,final}})()`)
+ assert.equal(result.quota.ok,false,JSON.stringify(result));assert.equal(result.quota.error.code,'STORAGE_UNAVAILABLE');assert.equal(result.afterQuota.value.objects.length,0);assert.equal(result.pendingAfterQuota.value.items.length,0);assert.equal(result.denied.ok,false);assert.equal(result.pendingAfterGuard.value.items.length,1);assert.equal(result.beforeRetry.value.objects.length,0);assert.equal(result.retry.ok,true,JSON.stringify(result));assert.equal(result.final.value.objects.length,1);console.log('PASS Chrome quota rollback and guard loss during recovery with safe retry')
+}finally{ws?.close();browser?.kill();vite?.kill();await sleep(250);await rm(profile,{recursive:true,force:true})}

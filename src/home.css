@@ -1,0 +1,460 @@
+.home-top-context {
+  color: #e8eaed;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.home-nav {
+  flex: 1;
+  min-height: 0;
+  align-content: start;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #41434a transparent;
+}
+
+.nav-group {
+  display: grid;
+  gap: 4px;
+}
+
+.nav-group + .nav-group {
+  margin-top: 15px;
+}
+
+.nav-group > h2 {
+  padding: 8px 12px 5px;
+  color: #7f838c;
+  font: 600 10px/1.2 Oxanium, "Noto Sans SC", sans-serif;
+  letter-spacing: .09em;
+}
+
+.home-dashboard {
+  width: min(100%, 1320px);
+  margin: 0 auto;
+  padding: 0 0 56px;
+}
+
+.home-hero {
+  display: grid;
+  place-items: center;
+  padding: clamp(46px, 7vh, 82px) 0 55px;
+}
+
+.home-hero-content {
+  width: min(100%, 860px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.home-hero h1 {
+  color: #f5f5f6;
+  font-family: "Noto Sans SC", sans-serif;
+  font-size: clamp(29px, 3.2vw, 43px);
+  font-weight: 650;
+  letter-spacing: -.045em;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.home-mode-switch {
+  display: inline-flex;
+  gap: 3px;
+  margin: 24px 0 30px;
+  padding: 4px;
+  border: 1px solid #2d3035;
+  border-radius: 999px;
+  background: #191b1f;
+}
+
+.home-mode-switch button {
+  display: inline-flex;
+  min-width: 118px;
+  min-height: 40px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 17px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: #a7abb3;
+  font-size: 13px;
+  font-weight: 600;
+  transition: color .16s ease, background .16s ease, border-color .16s ease;
+}
+
+.home-mode-switch button:hover {
+  color: #fff;
+}
+
+.home-mode-switch button.selected {
+  border-color: #46494f;
+  background: #303238;
+  color: #fff;
+  box-shadow: 0 1px 4px #0005;
+}
+
+.home-mode-switch button.selected svg {
+  color: #ff9b65;
+}
+
+.home-composer {
+  width: 100%;
+  min-height: 174px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 19px 20px 14px;
+  overflow: hidden;
+  border: 1px solid #373a40;
+  border-radius: 18px;
+  background: linear-gradient(145deg, #24262b, #1d1f23 72%);
+  box-shadow: 0 18px 48px #0002, inset 0 1px #ffffff08;
+  transition: border-color .18s ease, box-shadow .18s ease;
+}
+
+.home-composer:focus-within {
+  border-color: #8b573b;
+  box-shadow: 0 0 0 1px #f4773330, 0 18px 48px #0002;
+}
+
+.home-composer textarea {
+  width: 100%;
+  min-height: 91px;
+  resize: vertical;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #f0f1f2;
+  font-size: 15px;
+  line-height: 1.65;
+}
+
+.home-agent-panel {
+  min-height: 100%;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.home-composer textarea:focus-visible {
+  outline: 0;
+}
+
+.home-composer-footer {
+  display: flex;
+  min-height: 42px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.home-composer-footer > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: #c9cbd0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.home-composer-footer > span svg {
+  color: #ff9b65;
+}
+
+.home-submit.ui-button {
+  width: 42px;
+  min-width: 42px;
+  height: 42px;
+  min-height: 42px;
+  padding: 0;
+  border-radius: 50%;
+}
+
+.home-tool-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.home-tool-grid > button {
+  min-width: 0;
+  min-height: 76px;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 13px 15px;
+  border: 1px solid #303238;
+  border-radius: 10px;
+  background: #191b1f;
+  color: #e6e7e9;
+  text-align: left;
+  transition: background .16s ease, border-color .16s ease, transform .16s ease;
+}
+
+.home-tool-grid > button:hover {
+  transform: translateY(-1px);
+  border-color: #59402f;
+  background: #202125;
+}
+
+.home-tool-grid > button:active {
+  transform: translateY(0);
+}
+
+.home-tool-grid > button > span {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  flex: none;
+  place-items: center;
+  border: 1px solid #393b41;
+  border-radius: 8px;
+  background: #25272c;
+  color: #d6d8dc;
+}
+
+.home-tool-grid > button strong {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-tool-grid > button > svg {
+  flex: none;
+  color: #848891;
+}
+
+.home-section {
+  margin-top: 11px;
+}
+
+.home-section-heading {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.home-section-heading h2 {
+  color: #e8e9eb;
+  font-size: 15px;
+}
+
+.home-section-heading > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 0 6px 8px;
+  border: 0;
+  background: transparent;
+  color: #9da1aa;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.home-section-heading > button:hover {
+  color: #ffad7f;
+}
+
+.home-project-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 13px;
+}
+
+.home-project-card {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid #2d3035;
+  border-radius: 10px;
+  background: #191b1f;
+  color: #f0f1f2;
+  text-align: left;
+  transition: border-color .17s ease, transform .17s ease, background .17s ease;
+}
+
+.home-project-card:hover {
+  transform: translateY(-2px);
+  border-color: #5d4433;
+  background: #1d1f23;
+}
+
+.home-project-art,
+.home-project-art .project-cover {
+  width: 100%;
+  height: clamp(112px, 12vw, 160px);
+}
+
+.home-project-art .project-cover {
+  border: 0;
+  border-bottom: 1px solid #2d3035;
+  font: 500 48px Oxanium, sans-serif;
+}
+
+.home-project-info {
+  min-height: 55px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 14px;
+}
+
+.home-project-info strong {
+  display: block;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-project-info > svg {
+  flex: none;
+  color: #8a8e97;
+}
+
+.home-asset-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.home-asset-grid .asset-card {
+  border-color: #2d3035;
+  border-radius: 9px;
+  background: #191b1f;
+}
+
+.home-asset-grid .asset-card-info {
+  min-height: 47px;
+  align-items: center;
+  padding: 8px 11px;
+}
+
+.home-asset-grid .asset-card-info strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-asset-grid .asset-card-info small,
+.home-asset-grid .asset-card-info .badge {
+  display: none;
+}
+
+@media (max-width: 1100px) {
+  .home-asset-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 800px) {
+  .home-dashboard {
+    padding-bottom: 40px;
+  }
+
+  .home-hero {
+    padding: 52px 0 42px;
+  }
+
+  .home-tool-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .home-project-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .home-project-card:last-child:nth-child(odd) {
+    display: none;
+  }
+
+  .home-asset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .home-hero {
+    padding: 42px 0 35px;
+  }
+
+  .home-hero h1 {
+    font-size: 29px;
+  }
+
+  .home-mode-switch {
+    margin: 19px 0 23px;
+  }
+
+  .home-mode-switch button {
+    min-width: 105px;
+    min-height: 38px;
+  }
+
+  .home-composer {
+    min-height: 157px;
+    padding: 14px 14px 12px;
+    border-radius: 14px;
+  }
+
+  .home-composer textarea {
+    min-height: 82px;
+    font-size: 14px;
+  }
+
+  .home-tool-grid {
+    gap: 8px;
+  }
+
+  .home-tool-grid > button {
+    min-height: 66px;
+    gap: 9px;
+    padding: 9px;
+  }
+
+  .home-tool-grid > button > span {
+    width: 34px;
+    height: 34px;
+  }
+
+  .home-tool-grid > button strong {
+    font-size: 12px;
+  }
+
+  .home-project-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .home-project-card:nth-child(n + 2) {
+    display: none;
+  }
+
+  .home-project-art,
+  .home-project-art .project-cover {
+    height: 146px;
+  }
+
+  .home-asset-grid .asset-art {
+    height: 105px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-mode-switch button,
+  .home-tool-grid > button,
+  .home-project-card,
+  .home-composer {
+    transition: none;
+  }
+}

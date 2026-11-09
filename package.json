@@ -4,11 +4,27 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
+    "dev": "node scripts/dev.mjs",
     "build": "tsc -b && vite build",
+    "start": "node server/index.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src vite.config.ts"
+    "lint": "eslint src vite.config.ts",
+    "test": "node --experimental-strip-types --test scripts/*.test.mjs",
+    "test:browser:p045-b03": "node scripts/infrastructure-b03-browser.mjs",
+    "test:browser:p045-b04": "node scripts/p045-b04-browser.mjs",
+    "test:browser:p045-b06-01": "node scripts/p045-b06-01-browser.mjs",
+    "test:browser:project": "node scripts/p045-project-browser.mjs",
+    "test:browser:project-empty": "node scripts/p045-project-empty-browser.mjs",
+    "test:browser": "node scripts/agent-browser.mjs",
+    "test:browser:d1": "node scripts/d1-asset-browser.mjs",
+    "export:figma:agent": "node scripts/export-agent-native-figma.mjs",
+    "test:browser:f1": "node scripts/f1-workflow-browser.mjs",
+    "test:browser:g1": "node scripts/g1-review-browser.mjs",
+    "test:browser:phase-02-04": "node scripts/phase-02-04-audit.mjs",
+    "test:browser:e1": "node scripts/e1-agent-browser.mjs",
+    "test:browser:h1": "node scripts/h1-export-browser.mjs",
+    "test:browser:i1": "node scripts/i1-production-browser.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.0",
@@ -30,6 +46,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "eslint": "^10.14.0",
+    "fake-indexeddb": "^6.2.7",
     "typescript": "~5.7.2",
     "typescript-eslint": "^8.72.1"
   }
