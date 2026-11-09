@@ -111,9 +111,7 @@ export function createTokenBoxHandler({ env = process.env, fetchImpl = fetch, us
         upstream = await fetchImpl(`${config.baseUrl}/v1/images/generations`, { method: 'POST', headers: { authorization: `Bearer ${activeProvider.key}`, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.any([abortController.signal, AbortSignal.timeout(180000)]) })
       } catch (error) { return json(res, 502, { error: { message: error?.name === 'TimeoutError' ? 'TokenBox Image request timed out' : 'Could not connect to TokenBox Image' } }) }
       if (!upstream.ok) {
-        let message = `TokenBox Image returned HTTP ${upstream.status}`
-        try { const data = await upstream.json(); message = data?.error?.message || data?.message || message } catch { /* keep generic error */ }
-        return json(res, upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502, { error: { message: String(message).slice(0, 500) } })
+        return json(res, upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502, { error: { message: `TokenBox Image returned HTTP ${upstream.status}` } })
       }
       try {
         const data = await upstream.json()
@@ -147,9 +145,7 @@ export function createTokenBoxHandler({ env = process.env, fetchImpl = fetch, us
     }
 
     if (!upstream.ok) {
-      let message = `TokenBox LLM returned HTTP ${upstream.status}`
-      try { const data = await upstream.json(); message = data?.error?.message || data?.message || message } catch { /* keep generic error */ }
-      return json(res, upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502, { error: { message: String(message).slice(0, 500) }, requestId })
+      return json(res, upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502, { error: { message: `TokenBox LLM returned HTTP ${upstream.status}`, requestId } })
     }
 
     const usageRecord = { requestId, projectId: body.projectId, taskId: body.taskId || null, providerId: 'tokenbox', keyRole: 'llm', modelId: activeProvider.modelId,

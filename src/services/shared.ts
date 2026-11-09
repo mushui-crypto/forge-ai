@@ -15,6 +15,7 @@ import { createReviewRepository } from '../infrastructure/repository/review-repo
 import { createTaskRepository } from '../infrastructure/repository/task-repository.ts'
 import { createWorkflowRepository } from '../infrastructure/repository/workflow-repository.ts'
 import { createMaterialReferenceChecks } from '../infrastructure/repository/material-reference-checks.ts'
+import {createAgentRuntimeRepository} from '../infrastructure/repository/agent-runtime-repository.ts'
 
 export type ServiceDependencies = {
   db: DatabaseManager
@@ -95,6 +96,7 @@ export function createRuntime(deps: ServiceDependencies, context: LockContext) {
     task: createTaskRepository({ db, guard, context }),
     workflow: createWorkflowRepository({ db, guard, context }),
     review: createReviewRepository({ db, guard, context }),
+    agentRuntime:createAgentRuntimeRepository({db,guard,context}),
     journal: createOperationJournalRepository({ db, guard, context }),
   }
   const refs = createMaterialReferenceChecks({ db, guard, context })

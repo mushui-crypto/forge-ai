@@ -113,6 +113,10 @@ export function createOperationJournalRepository(config:{db:DatabaseManager;guar
       if(c.next.state==='aborted'){
         let domainCommitted=false
         if(old.service==='AssetService'&&old.operationName==='permanent_delete'&&await tx.get('command_receipts',assetDeletionReceiptKey(old.targetProjectId,old.id)))domainCommitted=true
+        if(old.service==='AgentRuntimeService'){
+          const receipt=await tx.get<{projectId:string;operationId:string;payloadHash:string}>('command_receipts',commandKey(c.scope,old.service,old.operationName,old.idempotencyKey))
+          if(receipt&&receipt.projectId===old.targetProjectId&&receipt.operationId===old.id&&receipt.payloadHash===old.payloadHash)domainCommitted=true
+        }
         for(const target of old.targets){
           if(target.repository==='material')continue // A pin is preserved; it is not deleted by abort.
           if(target.repository==='project_directory'){const directory=await tx.get<{receipts:{operationId:string}[]}>('project_directory','directory');if(directory?.receipts.some(item=>item.operationId===old.id))domainCommitted=true;continue}
@@ -129,6 +133,10 @@ export function createOperationJournalRepository(config:{db:DatabaseManager;guar
         if(old.service==='AssetService'&&old.operationName==='permanent_delete'){
           const marker=await tx.get<{projectId:string;assetId:string;operationId:string;payloadHash:string}>('command_receipts',assetDeletionReceiptKey(old.targetProjectId,old.id))
           if(marker&&marker.projectId===old.targetProjectId&&marker.operationId===old.id&&marker.payloadHash===old.payloadHash&&old.targets.some(t=>t.repository==='asset'&&t.aggregateId===marker.assetId))found=true
+        }
+        if(old.service==='AgentRuntimeService'){
+          const receipt=await tx.get<{projectId:string;operationId:string;payloadHash:string;resultSnapshot:unknown;committedAt:string}>('command_receipts',commandKey(c.scope,old.service,old.operationName,old.idempotencyKey))
+          if(receipt&&receipt.projectId===old.targetProjectId&&receipt.operationId===c.next.domainReceiptOperationId&&receipt.payloadHash===old.payloadHash&&receipt.resultSnapshot&&Number.isFinite(Date.parse(receipt.committedAt)))found=true
         }
         for(const target of old.targets){
           if(target.repository==='project_directory'){const d=await tx.get<{receipts:{operationId:string}[]}>('project_directory','directory');if(d?.receipts.some(r=>r.operationId===c.next.domainReceiptOperationId))found=true;continue}

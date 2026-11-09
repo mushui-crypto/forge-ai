@@ -3,10 +3,12 @@ import type { IdScope } from '../identity/id-types.ts'
 import { contractError, fail, ok, type AsyncResult, type ContractError, type Result } from '../result/result.ts'
 
 export const DATABASE_NAME = 'forge-p045-infrastructure'
-export const DATABASE_VERSION = 4
+export const DATABASE_VERSION = 5
 const V2_STORES = ['id_registry','legacy_id_mappings','materials','material_metadata','material_pin_receipts','command_receipts','operation_journal'] as const
 const V3_STORES = ['project_directory','projects','canvas_documents','assets','tasks','workflow_definitions','workflow_executions','review_records'] as const
-export const STORES = [...V2_STORES,...V3_STORES,'export_records','export_files'] as const
+const V4_STORES = ['export_records','export_files'] as const
+const V5_STORES = ['agent_plan_details','agent_run_details','agent_invocations'] as const
+export const STORES = [...V2_STORES,...V3_STORES,...V4_STORES,...V5_STORES] as const
 export type Store = typeof STORES[number]
 export class StorageFailure extends Error {
   readonly detail: ContractError
@@ -20,9 +22,63 @@ export function storageError(cause: unknown): ContractError {
   return contractError('STORAGE_UNAVAILABLE','浏览器存储不可用或事务失败，数据未提交。',true,{cause})
 }
 const request = <T>(r: IDBRequest<T>): Promise<T> => new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)})
-const keyPaths:Record<Store,string>={id_registry:'idKey',legacy_id_mappings:'legacyKey',materials:'materialId',material_metadata:'materialId',material_pin_receipts:'receiptKey',command_receipts:'commandKey',operation_journal:'operationKey',project_directory:'id',projects:'id',canvas_documents:'id',assets:'id',tasks:'id',workflow_definitions:'id',workflow_executions:'id',review_records:'id',export_records:'id',export_files:'id'}
+const transactionDone=(tx:IDBTransaction)=>new Promise<void>((resolve,reject)=>{tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error??new DOMException('transaction aborted','AbortError'));tx.onerror=()=>{}})
+const keyPaths:Record<Store,string>={id_registry:'idKey',legacy_id_mappings:'legacyKey',materials:'materialId',material_metadata:'materialId',material_pin_receipts:'receiptKey',command_receipts:'commandKey',operation_journal:'operationKey',project_directory:'id',projects:'id',canvas_documents:'id',assets:'id',tasks:'id',workflow_definitions:'id',workflow_executions:'id',review_records:'id',export_records:'id',export_files:'id',agent_plan_details:'id',agent_run_details:'taskRunId',agent_invocations:'id'}
+type DatabaseInfo={name?:string;version?:number}
+type IDBFactoryWithDatabases=IDBFactory&{databases?:()=>Promise<DatabaseInfo[]>}
+export const databaseBackupName=(name:string,version:number)=>`${name}.__backup_v${version}_to_v5`
+function existingDatabase(factory:IDBFactory,name:string):Promise<IDBDatabase|null>{
+ return new Promise((resolve,reject)=>{
+  let created=false,done=false
+  const finish=(value:IDBDatabase|null,error?:unknown)=>{if(done)return;done=true;if(error)reject(error);else resolve(value)}
+  let open:IDBOpenDBRequest
+  try{open=factory.open(name)}catch(error){finish(null,error);return}
+  open.onupgradeneeded=event=>{if(event.oldVersion===0){created=true;open.transaction?.abort()}}
+  open.onsuccess=()=>{if(created){open.result.close();finish(null);return}finish(open.result)}
+  open.onerror=()=>{if(created&&open.error?.name==='AbortError')finish(null);else finish(null,open.error)}
+  open.onblocked=()=>finish(null,new Error('Existing database is blocked while preparing its v5 backup.'))
+ })
+}
+function deleteDatabase(factory:IDBFactory,name:string):Promise<void>{
+ return new Promise((resolve,reject)=>{const r=factory.deleteDatabase(name);r.onsuccess=()=>resolve();r.onerror=()=>reject(r.error);r.onblocked=()=>reject(new Error('Database backup is blocked by another open tab.'))})
+}
+async function backupExistingDatabase(factory:IDBFactory,name:string):Promise<void>{
+ const listed=await (factory as IDBFactoryWithDatabases).databases?.().catch(()=>undefined)
+ const info=listed?.find(item=>item.name===name)
+ const source=info?await new Promise<IDBDatabase>((resolve,reject)=>{const r=factory.open(name,info.version);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.onblocked=()=>reject(new Error('Existing database is blocked while preparing its v5 backup.'))}):await existingDatabase(factory,name)
+ if(!source)return
+ if(source.version>=DATABASE_VERSION){source.close();return}
+ const tx=source.transaction([...source.objectStoreNames],'readonly')
+ if(!validSchema(source,tx,source.version)){source.close();throw new Error('Existing database schema cannot be safely backed up for v5.')}
+ const nameOfBackup=databaseBackupName(name,source.version)
+ const estimate=typeof navigator!=='undefined'?await navigator.storage?.estimate().catch(()=>undefined):undefined
+ if(estimate?.quota!==undefined&&estimate.usage!==undefined&&estimate.quota-estimate.usage<estimate.usage){source.close();throw new DOMException('Insufficient estimated storage for a recoverable pre-v5 backup.','QuotaExceededError')}
+ let backup:IDBDatabase|undefined
+ try{
+  await deleteDatabase(factory,nameOfBackup).catch(error=>{if(!(error instanceof DOMException&&error.name==='NotFoundError'))throw error})
+  backup=await new Promise<IDBDatabase>((resolve,reject)=>{
+   const r=factory.open(nameOfBackup,1)
+   r.onupgradeneeded=()=>{
+    const db=r.result
+    for(const storeName of [...source.objectStoreNames]){
+     const original=source.transaction(storeName,'readonly').objectStore(storeName)
+     const store=db.createObjectStore(storeName,{keyPath:original.keyPath,autoIncrement:original.autoIncrement})
+     for(const indexName of [...original.indexNames]){const index=original.index(indexName);store.createIndex(index.name,index.keyPath,{unique:index.unique,multiEntry:index.multiEntry})}
+    }
+   }
+   r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.onblocked=()=>reject(new Error('Could not open the pre-v5 backup database.'))
+  })
+  for(const storeName of [...source.objectStoreNames]){
+   const values=await request(source.transaction(storeName,'readonly').objectStore(storeName).getAll())
+   if(values.length){const target=backup.transaction(storeName,'readwrite');for(const value of values)target.objectStore(storeName).put(value);await transactionDone(target)}
+   const count=await request(backup.transaction(storeName,'readonly').objectStore(storeName).count())
+   if(count!==values.length)throw new Error(`Pre-v5 backup verification failed for store ${storeName}.`)
+  }
+ }catch(error){backup?.close();source.close();await deleteDatabase(factory,nameOfBackup).catch(()=>undefined);throw error}
+ backup?.close();source.close()
+}
 function validSchema(db:IDBDatabase,tx:IDBTransaction,version:number):boolean {
-  const expected=version===1?V2_STORES.filter(name=>name!=='operation_journal'):version===2?V2_STORES:version===3?[...V2_STORES,...V3_STORES]:STORES
+  const expected=version===1?V2_STORES.filter(name=>name!=='operation_journal'):version===2?V2_STORES:version===3?[...V2_STORES,...V3_STORES]:version===4?[...V2_STORES,...V3_STORES,...V4_STORES]:STORES
   if(db.objectStoreNames.length!==expected.length||expected.some(name=>!db.objectStoreNames.contains(name)))return false
   for(const name of expected)if(tx.objectStore(name).keyPath!==keyPaths[name])return false
   const ids=tx.objectStore('id_registry'),legacy=tx.objectStore('legacy_id_mappings')
@@ -33,7 +89,12 @@ function validSchema(db:IDBDatabase,tx:IDBTransaction,version:number):boolean {
     for(const name of V3_STORES.filter(name=>name!=='project_directory'))if(!tx.objectStore(name).indexNames.contains('projectId'))return false
     if(!tx.objectStore('assets').indexNames.contains('materialIds')||!tx.objectStore('canvas_documents').indexNames.contains('materialIds')||!tx.objectStore('workflow_executions').indexNames.contains('taskRunId')||!tx.objectStore('review_records').indexNames.contains('taskRunId'))return false
   }
-  if(version===4){for(const name of ['export_records','export_files'] as const){if(!tx.objectStore(name).indexNames.contains('projectId'))return false}if(!tx.objectStore('export_files').indexNames.contains('exportId')||!tx.objectStore('export_files').index('exportId').unique)return false}
+  if(version>=4){for(const name of V4_STORES){if(!tx.objectStore(name).indexNames.contains('projectId'))return false}if(!tx.objectStore('export_files').indexNames.contains('exportId')||!tx.objectStore('export_files').index('exportId').unique)return false}
+  if(version>=5){
+    if(!tx.objectStore('agent_plan_details').indexNames.contains('projectId')||!tx.objectStore('agent_plan_details').indexNames.contains('taskId')||!tx.objectStore('agent_plan_details').index('planKey').unique)return false
+    if(!tx.objectStore('agent_run_details').indexNames.contains('projectId')||!tx.objectStore('agent_run_details').indexNames.contains('taskId'))return false
+    for(const name of ['agent_invocations'] as const)for(const index of ['projectId','taskId','taskRunId'])if(!tx.objectStore(name).indexNames.contains(index))return false
+  }
   return (version===1 || (pins.indexNames.contains('materialId') && pins.index('materialId').keyPath==='materialId' && !pins.index('materialId').unique))
     && ids.indexNames.contains('allocationKey') && ids.index('allocationKey').unique && ids.index('allocationKey').keyPath==='allocationKey'
     && legacy.indexNames.contains('mappingCommandKey') && legacy.index('mappingCommandKey').unique && legacy.index('mappingCommandKey').keyPath==='mappingCommandKey'
@@ -62,6 +123,10 @@ export class DatabaseManager {
     if (!checked.ok) return checked
     if (!this.factory) return fail(contractError('STORAGE_UNAVAILABLE','IndexedDB 不可用。',true))
     if(this.version!==DATABASE_VERSION)return fail(contractError('UNSUPPORTED_SCHEMA','数据库版本不受支持。',false))
+    // Keep a verified copy of the current schema before applying the additive v5 upgrade.
+    // Fresh databases have nothing to back up; read-only opens never migrate.
+    try { await backupExistingDatabase(this.factory,this.name) }
+    catch (cause) { return fail(storageError(cause)) }
     return new Promise(resolve=>{
       let done=false
       const finish=(result:Result<void>)=>{if(!done){done=true;resolve(result)}}
@@ -73,7 +138,7 @@ export class DatabaseManager {
         if(done || !permission.ok) {r.transaction?.abort();if(!permission.ok)finish(permission);return}
         const db=r.result
         if(event.oldVersion===0&&!options.initialize){r.transaction?.abort();finish(fail(contractError('STORAGE_UNAVAILABLE','数据库未初始化或已被清除；请检查备份后显式初始化。',false)));return}
-        if (![0,1,2,3].includes(event.oldVersion)) {r.transaction?.abort();finish(fail(contractError('UNSUPPORTED_SCHEMA','缺少明确的数据库升级方案。',false)));return}
+        if (![0,1,2,3,4].includes(event.oldVersion)) {r.transaction?.abort();finish(fail(contractError('UNSUPPORTED_SCHEMA','缺少明确的数据库升级方案。',false)));return}
         try {
           const check=()=>{const result=this.guard.check(context,{kind:'global'});if(!result.ok)throw new StorageFailure(result.error)}
           if(event.oldVersion===0){
@@ -101,7 +166,12 @@ export class DatabaseManager {
             if(name==='workflow_executions'||name==='review_records'){check();store.createIndex('taskRunId','taskRunId',{unique:false})}
           }
           }
-          for(const name of ['export_records','export_files'] as const){check();const store=db.createObjectStore(name,{keyPath:'id'});check();store.createIndex('projectId','projectId',{unique:false});if(name==='export_files'){check();store.createIndex('exportId','exportId',{unique:true})}}
+          if(event.oldVersion<4)for(const name of V4_STORES){check();const store=db.createObjectStore(name,{keyPath:'id'});check();store.createIndex('projectId','projectId',{unique:false});if(name==='export_files'){check();store.createIndex('exportId','exportId',{unique:true})}}
+          if(event.oldVersion<5){
+            check();const plans=db.createObjectStore('agent_plan_details',{keyPath:'id'});check();plans.createIndex('projectId','projectId',{unique:false});check();plans.createIndex('taskId','taskId',{unique:false});check();plans.createIndex('planKey','planKey',{unique:true})
+            check();const runs=db.createObjectStore('agent_run_details',{keyPath:'taskRunId'});check();runs.createIndex('projectId','projectId',{unique:false});check();runs.createIndex('taskId','taskId',{unique:false})
+            check();const invocations=db.createObjectStore('agent_invocations',{keyPath:'id'});check();invocations.createIndex('projectId','projectId',{unique:false});check();invocations.createIndex('taskId','taskId',{unique:false});check();invocations.createIndex('taskRunId','taskRunId',{unique:false})
+          }
         } catch(cause) {r.transaction?.abort();finish(fail(storageError(cause)))}
       }
       r.onerror=()=>finish(fail(storageError(r.error)))

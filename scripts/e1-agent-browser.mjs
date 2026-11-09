@@ -39,7 +39,7 @@ try{
  await page.screenshot('agent-workspace-before-task')
  const intent='Create a browser test guardian'
  await page.evaluate("(()=>{const field=document.querySelector('.agent-conversation textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,"+JSON.stringify(intent)+");field.dispatchEvent(new Event('input',{bubbles:true}))})()")
- await page.click('生成执行计划');await page.click('生成执行计划').catch(()=>{})
+ await page.click('生成 Mock 计划');await page.click('生成 Mock 计划').catch(()=>{})
  const created=await wait(()=>page.evaluate("(async()=>{const {appRuntime}=await import('/src/app/bootstrap/runtime.ts'),access=(await appRuntime.connectExisting()).value,projectId=localStorage.getItem('forge-ui-current-project-v1'),page=await access.task.list({projectId});if(!page.ok)return null;const task=page.value.items.filter(item=>item.intent==="+JSON.stringify(intent)+").sort((a,b)=>b.createdAt.localeCompare(a.createdAt))[0];if(!task)return null;const record=await access.task.get({projectId,taskId:task.id});return record.ok&&record.value.plan.status==='awaiting_confirmation'?{id:task.id,plan:record.value.plan.status,runs:record.value.runs.length}:null})()"),'formal Task creation')
  assert.equal(created.plan,'awaiting_confirmation');assert.equal(created.runs,0);const taskCount=await page.evaluate("(async()=>{const {appRuntime}=await import('/src/app/bootstrap/runtime.ts'),access=(await appRuntime.connectExisting()).value,listed=await access.task.list({projectId:localStorage.getItem('forge-ui-current-project-v1')});return listed.value.items.filter(item=>item.intent==="+JSON.stringify('Create a browser test guardian')+").length})()");assert.equal(taskCount,1)
  await page.click('确认并执行')
