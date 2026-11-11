@@ -1,0 +1,41 @@
+services:
+  postgres-dev:
+    image: postgres:17-alpine
+    container_name: forge-ai-p085b-postgres-dev
+    environment:
+      POSTGRES_DB: forge_ai_dev
+      POSTGRES_USER: forge_ai
+      POSTGRES_PASSWORD: ${FORGE_PG_PASSWORD:?Run npm run db:setup first}
+    ports:
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - forge_ai_p085b_dev_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U forge_ai -d forge_ai_dev"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  postgres-test:
+    image: postgres:17-alpine
+    container_name: forge-ai-p085b-postgres-test
+    profiles: ["test"]
+    environment:
+      POSTGRES_DB: forge_ai_test
+      POSTGRES_USER: forge_ai
+      POSTGRES_PASSWORD: ${FORGE_PG_PASSWORD:?Run npm run db:setup first}
+    ports:
+      - "127.0.0.1:54330:5432"
+    volumes:
+      - forge_ai_p085b_test_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U forge_ai -d forge_ai_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  forge_ai_p085b_dev_data:
+  forge_ai_p085b_test_data:

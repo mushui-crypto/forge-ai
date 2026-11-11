@@ -1,0 +1,1071 @@
+{
+  "generatedAt": "2026-11-09T19:56:22.461Z",
+  "chromeVersion": "Chrome/156.0.8078.80",
+  "events": [
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/main.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/@react-refresh",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/app/providers/ProjectProvider.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/app/providers/ServiceProvider.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/@vite/client",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/react.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/app/providers/ProjectGate.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/app/providers/RecoveryProvider.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/home.css",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/design-system/tokens.css",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/chunk-O6UGEITD.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/react-dom_client.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/App.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/chunk-ILHRZGIS.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/infrastructure/result/result.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/presentation/project.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/app/bootstrap/runtime.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/chunk-3ETZLPG7.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/vite/dist/client/env.mjs",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/components/ui/panel.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/components/ui/button.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/components/ui/select.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/agent/useFormalAgentTasks.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/agent/AgentWorkspace.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/class-variance-authority.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/infrastructure/database/database.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/lib/utils.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/assets/legacy-ui-store.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/infrastructure/concurrency/lock-manager.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/components/ui/status-badge.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/lucide-react.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/agent/agent.css",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/chunk-U7P2NEEE.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/ai/useAiTaskManager.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/clsx.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/components/ui/status.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/tailwind-merge.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/infrastructure/validation/scope-validator.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/radix-ui.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/ai/tokenbox-adapter.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/chunk-7T2UUC7V.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/index.css",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/assets/forge-mark.svg",
+      "status": 200,
+      "mime": "text/html"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/assets/forge-wordmark.svg",
+      "status": 200,
+      "mime": "text/html"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&family=Oxanium:wght@400;500;600;700&display=swap",
+      "status": 200,
+      "mime": "text/css"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/favicon.ico",
+      "status": 404,
+      "mime": "text/plain"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/api/client.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/api/v1/health",
+      "status": 200,
+      "mime": "application/json"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/api/v1/system/info",
+      "status": 200,
+      "mime": "application/json"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/api/v1/missing",
+      "status": 404,
+      "mime": "application/json"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58661/api/v1/health",
+      "status": 200,
+      "mime": "application/json"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/",
+      "status": 200,
+      "mime": "text/html"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/main.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/@vite/client",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/@react-refresh",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/node_modules/.vite/deps/react.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/app/providers/ProjectGate.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/app/providers/ProjectProvider.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/index.css",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/design-system/tokens.css",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/app/providers/RecoveryProvider.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/App.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/home.css",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/node_modules/vite/dist/client/env.mjs",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/node_modules/.vite/deps/chunk-O6UGEITD.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/node_modules/.vite/deps/react-dom_client.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/app/providers/ServiceProvider.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/infrastructure/result/result.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/components/ui/button.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/node_modules/.vite/deps/chunk-ILHRZGIS.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/presentation/project.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/components/ui/panel.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/agent/AgentWorkspace.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/node_modules/.vite/deps/lucide-react.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/agent/useFormalAgentTasks.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/components/ui/select.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/node_modules/.vite/deps/class-variance-authority.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/app/bootstrap/runtime.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/lib/utils.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/assets/legacy-ui-store.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/node_modules/.vite/deps/chunk-3ETZLPG7.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/ai/useAiTaskManager.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/node_modules/.vite/deps/chunk-U7P2NEEE.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/components/ui/status-badge.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/agent/agent.css",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/infrastructure/database/database.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/ai/tokenbox-adapter.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/node_modules/.vite/deps/clsx.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/node_modules/.vite/deps/tailwind-merge.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/infrastructure/concurrency/lock-manager.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/components/ui/status.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/src/infrastructure/validation/scope-validator.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/node_modules/.vite/deps/radix-ui.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/node_modules/.vite/deps/chunk-7T2UUC7V.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/assets/forge-mark.svg",
+      "status": 200,
+      "mime": "text/html"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/assets/forge-wordmark.svg",
+      "status": 200,
+      "mime": "text/html"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&family=Oxanium:wght@400;500;600;700&display=swap",
+      "status": 200,
+      "mime": "text/css"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALRLoKI2w328g.woff2",
+      "status": 200,
+      "mime": "font/woff2"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.gstatic.com/s/oxanium/v21/RrQQboN_4yJ0JmiMe2LE0ZJCZ4c.woff2",
+      "status": 200,
+      "mime": "font/woff2"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.116.woff2",
+      "status": 200,
+      "mime": "font/woff2"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.119.woff2",
+      "status": 200,
+      "mime": "font/woff2"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.118.woff2",
+      "status": 200,
+      "mime": "font/woff2"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.115.woff2",
+      "status": 200,
+      "mime": "font/woff2"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.117.woff2",
+      "status": 200,
+      "mime": "font/woff2"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.114.woff2",
+      "status": 200,
+      "mime": "font/woff2"
+    },
+    {
+      "type": "response",
+      "url": "http://localhost:58662/favicon.ico",
+      "status": 404,
+      "mime": "text/plain"
+    },
+    {
+      "type": "failed",
+      "requestId": "34183.464",
+      "error": "net::ERR_FAILED"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/",
+      "status": 200,
+      "mime": "text/html"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/main.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/@vite/client",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/react.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/@react-refresh",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/App.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/app/providers/ServiceProvider.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/app/providers/ProjectProvider.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/chunk-O6UGEITD.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/chunk-ILHRZGIS.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/home.css",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/app/providers/ProjectGate.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/app/providers/RecoveryProvider.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/components/ui/button.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/vite/dist/client/env.mjs",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/class-variance-authority.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/react-dom_client.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/index.css",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/agent/AgentWorkspace.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/assets/legacy-ui-store.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/agent/useFormalAgentTasks.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/chunk-U7P2NEEE.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/components/ui/select.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/components/ui/panel.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/design-system/tokens.css",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/chunk-3ETZLPG7.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/app/bootstrap/runtime.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/infrastructure/result/result.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/presentation/project.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/lib/utils.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/lucide-react.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/components/ui/status-badge.tsx",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/agent/agent.css",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/radix-ui.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/infrastructure/concurrency/lock-manager.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/clsx.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/infrastructure/database/database.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/ai/useAiTaskManager.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/tailwind-merge.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/node_modules/.vite/deps/chunk-7T2UUC7V.js?v=dcc3591a",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/components/ui/status.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/infrastructure/validation/scope-validator.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/ai/tokenbox-adapter.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&family=Oxanium:wght@400;500;600;700&display=swap",
+      "status": 200,
+      "mime": "text/css"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.118.woff2",
+      "status": 200,
+      "mime": "font/woff2"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALRLoKI2w328g.woff2",
+      "status": 200,
+      "mime": "font/woff2"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.117.woff2",
+      "status": 200,
+      "mime": "font/woff2"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.116.woff2",
+      "status": 200,
+      "mime": "font/woff2"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/assets/forge-mark.svg",
+      "status": 200,
+      "mime": "text/html"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/assets/forge-wordmark.svg",
+      "status": 200,
+      "mime": "text/html"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.gstatic.com/s/oxanium/v21/RrQQboN_4yJ0JmiMe2LE0ZJCZ4c.woff2",
+      "status": 200,
+      "mime": "font/woff2"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.119.woff2",
+      "status": 200,
+      "mime": "font/woff2"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.115.woff2",
+      "status": 200,
+      "mime": "font/woff2"
+    },
+    {
+      "type": "response",
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.114.woff2",
+      "status": 200,
+      "mime": "font/woff2"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58661/api/v1/missing",
+      "status": 204,
+      "mime": ""
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58661/api/v1/missing",
+      "status": 413,
+      "mime": "application/json"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/src/api/client.ts",
+      "status": 200,
+      "mime": "text/javascript"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/api/v1/health",
+      "status": 500,
+      "mime": "text/plain"
+    },
+    {
+      "type": "response",
+      "url": "http://127.0.0.1:58662/api/v1/health",
+      "status": 200,
+      "mime": "application/json"
+    }
+  ],
+  "consoleExceptions": [],
+  "checks": {
+    "health": {
+      "status": "ok"
+    },
+    "info": {
+      "name": "FORGE AI API",
+      "apiVersion": "v1"
+    },
+    "absent": {
+      "typed": true,
+      "code": "NOT_FOUND",
+      "status": 404,
+      "requestId": "a32fcbdd-6087-4093-b933-4fb99db8726e"
+    },
+    "cors": {
+      "status": 200,
+      "body": {
+        "data": {
+          "status": "ok"
+        },
+        "error": null,
+        "meta": {
+          "requestId": "639bc966-5a96-48fe-93d7-b729443c5a02"
+        }
+      }
+    },
+    "denied": "TypeError",
+    "oversized": {
+      "status": 413,
+      "body": {
+        "data": null,
+        "error": {
+          "code": "PAYLOAD_TOO_LARGE",
+          "message": "Request body exceeds the configured limit.",
+          "retryable": false
+        },
+        "meta": {
+          "requestId": "32e4122c-ac57-48e5-9258-182b31c5783f"
+        }
+      }
+    },
+    "stopped": {
+      "isApiError": true,
+      "code": "INVALID_RESPONSE",
+      "status": 500,
+      "message": "The API returned an invalid response."
+    },
+    "recovered": {
+      "status": "ok"
+    }
+  }
+}

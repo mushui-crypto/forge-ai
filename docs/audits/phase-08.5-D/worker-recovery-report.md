@@ -1,0 +1,13 @@
+# Worker and Recovery Report
+
+`AgentJobQueue` uses project-scoped PostgreSQL rows, idempotent enqueue, `FOR UPDATE SKIP LOCKED`, lease owner/expiry, heartbeat, control requests, append-only events, and immutable recovery records. A process-owned server starts the polling loop unless `FORGE_AGENT_RUNTIME_ENABLED=false`.
+
+On shutdown, the polling loop stops scheduling and the runner refuses new claims. The server waits for the active poll/execution to settle before ending its owned PostgreSQL pool. A real PostgreSQL lifecycle test holds the recovery poll open, requests stop, confirms the idle wait remains pending, then releases it and verifies no claim occurred and the queued job remains available for another worker.
+
+Worker revalidates C1 Session, active Membership/current role, and lease inside each step transaction. A completed step is persisted before proceeding. Resume skips succeeded steps and is rejected while Invocation outcome is pending/unknown or a step remains running. Pause/cancel requests are observed between steps; an in-flight model cancellation is recorded outcome_unknown because upstream completion may be uncertain.
+
+PostgreSQL/API coverage includes pause during the structured next-step decision after one committed Tool step: the decision is retained as `outcome_unknown`, the following Tool is not executed, and resume is rejected. A separate image-provider cancellation case covers the same uncertainty rule during image generation.
+
+Lease recovery distinguishes safe checkpoints from ambiguous work. If every TaskRun step is `pending` or `succeeded`, every persisted Invocation succeeded, the number of successful Tool Invocations matches the number of succeeded steps, and any Model Invocation belongs to a succeeded step, the expired job is durably requeued. The runner skips the already succeeded steps and continues at the next pending step. If those checkpoint conditions fail, recovery records `outcome_unknown`, closes pending Invocations as uncertain, pauses the TaskRun, and does not replay. PostgreSQL coverage exercises the same job at three points: before work starts, after one committed Tool step, and during a pending image-model request.
+
+PostgreSQL tests verify competing claims, safe checkpoint and ambiguous lease recovery, durable task confirmation and worker completion, queued cancellation, step-boundary pause/resume, and pause during an abortable fake provider request. Independent Chrome also verifies pause/resume and queued cancellation against the real API/PostgreSQL while the test harness drives the production runner. Full fault injection at every PG/object-store boundary, live-provider cancellation, and multi-process worker load tests remain outstanding.

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowDownToLine, ArrowRight, Box, CheckCircle2, ClipboardCheck, FolderKanban, Grid2X2, Image as ImageIcon, Layers3, LayoutDashboard, Menu, Plus, Search, Sparkles, Workflow, X } from 'lucide-react'
+import { ArrowDownToLine, ArrowRight, Box, CheckCircle2, ClipboardCheck, FolderKanban, Grid2X2, Image as ImageIcon, Layers3, LayoutDashboard, Menu, Plus, Search, Shield, Sparkles, Workflow, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
 import { Panel, PanelHeader } from '@/components/ui/panel'
@@ -10,11 +10,12 @@ const Community = lazy(() => import('@/community/Community'))
 const WorkflowServiceWorkspace = lazy(() => import('@/phase04/WorkflowServiceWorkspace').then(module => ({ default: module.WorkflowServiceWorkspace })))
 import { AgentWorkspace, FormalTaskContextPanel, FormalTaskList } from '@/agent/AgentWorkspace'
 const ExportWorkspace = lazy(() => import('@/export/ExportWorkspace'))
+const MembershipWorkspace = lazy(() => import('@/membership/MembershipWorkspace'))
 import { useFormalAgentTasks } from '@/agent/useFormalAgentTasks'
 import {useProjects,type ProjectView} from '@/app/providers/ProjectProvider'
 import {loadLegacyAssetData,saveLegacyAssetData,type LegacyAssetData} from '@/assets/legacy-ui-store'
 
-type Page = 'community' | 'dashboard' | 'projects' | 'context' | 'creative' | 'canvas' | 'assets' | 'detail' | 'workflow' | 'review' | 'export'
+type Page = 'community' | 'dashboard' | 'projects' | 'context' | 'creative' | 'canvas' | 'assets' | 'detail' | 'workflow' | 'review' | 'export' | 'members'
 type Status = '制作中' | '待审核' | '需修改' | '已通过'
 type Version = { number: number; status: Status; source: string; note?: string; checked?: boolean; image?: string }
 type Asset = { id: string; project: string; name: string; type: string; versions: Version[] }
@@ -41,7 +42,7 @@ const initialAssets: LegacyAssetData = {assets: [
 const navGroups: {label:string; items:{id:Page; label:string; icon:typeof Box}[]}[] = [
  {label:'',items:[{id:'dashboard',label:'首页',icon:LayoutDashboard}]},
  {label:'AGENTS',items:[{id:'creative',label:'Game Director',icon:Sparkles}]},
- {label:'TOOLS',items:[{id:'canvas',label:'画布',icon:Grid2X2},{id:'workflow',label:'Workflow',icon:Workflow},{id:'review',label:'审核',icon:ClipboardCheck}]},
+ {label:'TOOLS',items:[{id:'canvas',label:'画布',icon:Grid2X2},{id:'workflow',label:'Workflow',icon:Workflow},{id:'review',label:'审核',icon:ClipboardCheck},{id:'members',label:'成员管理',icon:Shield}]},
  {label:'ASSETS',items:[{id:'projects',label:'项目',icon:FolderKanban},{id:'assets',label:'资产库',icon:Box},{id:'export',label:'导出',icon:ArrowDownToLine}]},
  {label:'INSPIRE',items:[{id:'community',label:'创作者社区',icon:Layers3}]},
 ]
@@ -53,7 +54,7 @@ const homeTools: {label:string;icon:typeof Box;page:Page}[] = [
  {label:'导出',icon:ArrowDownToLine,page:'export'},
  {label:'创作者社区',icon:Layers3,page:'community'},
 ]
-const pageTitles: Record<Page,string> = {community:'创作者社区',dashboard:'Dashboard',projects:'Projects',context:'Project Context',creative:'Creative Workspace',canvas:'Canvas',assets:'Asset Library',detail:'资产详情',workflow:'Workflow Studio',review:'Asset Review',export:'Export Center'}
+const pageTitles: Record<Page,string> = {community:'创作者社区',dashboard:'Dashboard',projects:'Projects',context:'Project Context',creative:'Creative Workspace',canvas:'Canvas',assets:'Asset Library',detail:'资产详情',workflow:'Workflow Studio',review:'Asset Review',export:'Export Center',members:'成员管理'}
 const imageAssets: Record<string, string> = Object.fromEntries(['ashfall','mech','forest','guard','gate','spear','bronze','tower','nomad','pack','rock','mech-01','forest-01','mech-material','forest-material'].map(id => [id, `/assets/concept/${id}.png`]))
 const latest = (a:Asset) => a.versions[a.versions.length-1]
 const ver = (n:number) => `v${String(n).padStart(2,'0')}`
@@ -117,7 +118,7 @@ function App() {
  return <div className="app-shell">
   <aside className={`sidebar ${sidebar?'open':''}`}><div className="brand-row"><button className="brand" onClick={()=>go('dashboard')} aria-label="FORGE AI 首页"><img src="/assets/forge-mark.svg" alt=""/><img src="/assets/forge-wordmark.svg" alt="FORGE AI"/></button><button className="icon-btn mobile-only" onClick={()=>setSidebar(false)} aria-label="关闭导航"><X size={18}/></button></div>
    <nav className="nav-list home-nav" aria-label="主导航">{navGroups.map(group=><div className="nav-group" key={group.label||'home'}>{group.label&&<h2>{group.label}</h2>}{group.items.map(({id,label,icon:Icon})=><button key={id} className={`nav-item ${(renderPage===id||(renderPage==='context'&&hasProject&&id==='projects')||(renderPage==='detail'&&id==='assets'))?'active':''}`} onClick={()=>{if(id==='assets')setProjectFilter('全部');go(id)}}><Icon size={17}/><span>{label}</span></button>)}</div>)}</nav>
-   <div className="sidebar-bottom"><div className="user-avatar">F</div><div><strong>FORGE AI</strong><small>个人工作空间</small></div></div>
+   <div className="sidebar-bottom"><div className="user-avatar">F</div><div><strong>FORGE AI</strong><small>个人工作空间</small></div><button className="mode-switch" onClick={()=>{location.href='/?mode=server'}} aria-label="切换到 Server Mode">云端</button></div>
   </aside>{sidebar&&<button className="scrim" onClick={()=>setSidebar(false)} aria-label="关闭导航"/>}
   <main className="main-area"><button className="icon-btn mobile-only mobile-nav-trigger" onClick={()=>setSidebar(true)} aria-label="打开导航"><Menu size={20}/></button>
   <div className="page-content">
@@ -126,6 +127,7 @@ function App() {
   {projectState.status==='error'&&hasProject&&<div className="notice" role="alert">{projectState.error}</div>}
   {dataError&&!['projects','context','review'].includes(renderPage)&&<div className="notice" role="alert">{dataError}</div>}
   {renderPage==='community'&&<Suspense fallback={<div className="panel panel-body" role="status">正在载入创作者社区…</div>}><Community projects={data.projects} assets={data.assets}/></Suspense>}
+  {renderPage==='members'&&<Suspense fallback={<div className="panel panel-body" role="status">Loading members…</div>}><MembershipWorkspace/></Suspense>}
   {renderPage==='dashboard'&&<div className="home-dashboard">
    <section className="home-hero" aria-labelledby="home-title">
     <div className="home-hero-content">

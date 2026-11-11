@@ -1,0 +1,166 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import type { Pool, PoolClient } from 'pg'
+import { IdentityError } from '../identity/service.ts'
+
+type Role = 'owner' | 'admin' | 'editor' | 'viewer'
+type Actor = { userId: string; email: string }
+type InvitationRow = { id:string;project_id:string;invited_email_normalized:string;role:Role;status:string;invited_by:string;expires_at:Date;email_normalized:string|null }
+type OwnerRow = { id:string;user_id:string }
+type MemberRow = { id:string;user_id:string;role:Role;status:string }
+const normalizeEmail = (value: string) => value.trim().normalize('NFKC').toLocaleLowerCase('en-US')
+const hash = (value: string) => createHash('sha256').update(value).digest('hex')
+const pendingToken = () => randomBytes(32).toString('base64url')
+const fail = (code: ConstructorParameters<typeof IdentityError>[0], message: string, status: number): never => { throw new IdentityError(code, message, status) }
+const isPg = (e: unknown, code: string) => typeof e === 'object' && e !== null && 'code' in e && e.code === code
+
+export class MembershipService {
+  private readonly pool: Pool
+  private readonly invitationTtlSeconds: number
+  constructor(pool: Pool, invitationTtlSeconds = 7 * 86400) { this.pool=pool;this.invitationTtlSeconds=invitationTtlSeconds }
+
+  async createProject(actor: Actor, nameValue: unknown, idempotencyKey?: string) {
+    if (typeof nameValue !== 'string' || !nameValue.trim() || nameValue.trim().length > 120) fail('VALIDATION','Project name must be between 1 and 120 characters.',400)
+    const projectName=String(nameValue).trim()
+    const projectId=randomUUID(), contextId=randomUUID(), now=new Date().toISOString(), membershipId=randomUUID()
+    const project={id:projectId,name:projectName,currentContextId:contextId,currentGameSpecId:null,revision:1,createdAt:now,updatedAt:now}
+    const result={project,membership:{id:membershipId,projectId,userId:actor.userId,role:'owner',status:'active',createdAt:now,updatedAt:now}}
+    const inputHash=hash(JSON.stringify({userId:actor.userId,name:projectName})),service=`MembershipService:${actor.userId}`
+    const replay=await this.transaction(async c=>{
+      if(idempotencyKey){const previous=await c.query('SELECT payload_hash,result_snapshot FROM command_receipts WHERE project_id IS NULL AND service=$1 AND operation_name=$2 AND idempotency_key=$3',[service,'project.create',idempotencyKey]);if(previous.rowCount){if(previous.rows[0]!.payload_hash!==inputHash)fail('EMAIL_UNAVAILABLE','Idempotency key was reused with different project data.',409);return previous.rows[0]!.result_snapshot}}
+      await c.query('INSERT INTO projects(id,name,current_context_id,current_game_spec_id,revision,created_at,updated_at,payload) VALUES($1,$2,$3,NULL,1,$4,$4,$5)',[projectId,project.name,contextId,now,project])
+      await c.query('INSERT INTO project_contexts(id,project_id,revision,created_at,payload) VALUES($1,$2,1,$3,$4)',[contextId,projectId,now,{id:contextId,projectId,revision:1,description:'',visualStyle:'',constraints:[],createdAt:now}])
+      await c.query('INSERT INTO project_memberships(id,project_id,user_id,role,status) VALUES($1,$2,$3,\'owner\',\'active\')',[membershipId,projectId,actor.userId])
+      if(idempotencyKey)await c.query('INSERT INTO command_receipts(id,project_id,scope_kind,service,operation_name,idempotency_key,payload_hash,result_snapshot,committed_at,payload) VALUES($1,NULL,\'global\',$2,\'project.create\',$3,$4,$5,$6,$5)',[randomUUID(),service,idempotencyKey,inputHash,result,now])
+    })
+    return replay ?? result
+  }
+
+  async listProjects(actor: Actor) {
+    const r=await this.pool.query('SELECT p.id,p.name,p.current_context_id,p.current_game_spec_id,p.revision,p.created_at,p.updated_at,m.role FROM projects p JOIN project_memberships m ON m.project_id=p.id WHERE m.user_id=$1 AND m.status=\'active\' ORDER BY p.updated_at DESC',[actor.userId])
+    return r.rows.map(x=>({id:x.id,name:x.name,currentContextId:x.current_context_id,currentGameSpecId:x.current_game_spec_id,revision:x.revision,createdAt:new Date(x.created_at).toISOString(),updatedAt:new Date(x.updated_at).toISOString(),role:x.role}))
+  }
+
+  async deleteProject(actor: Actor, projectId: string) {
+    return this.transaction(async c=>{
+      const project=await c.query('SELECT id FROM projects WHERE id=$1 FOR UPDATE',[projectId]);if(!project.rowCount)fail('NOT_FOUND','Project not found.',404)
+      const owner=await c.query("SELECT id FROM project_memberships WHERE project_id=$1 AND user_id=$2 AND role='owner' AND status='active' FOR UPDATE",[projectId,actor.userId]);if(!owner.rowCount)fail('NOT_FOUND','Project not found.',404)
+      const history=await c.query('SELECT 1 FROM project_ownership_transfers WHERE project_id=$1 LIMIT 1',[projectId]);if(history.rowCount)fail('EMAIL_UNAVAILABLE','This project has ownership history and must be archived instead of hard-deleted.',409)
+      const cloudFiles=await c.query("SELECT 1 FROM material_metadata WHERE project_id=$1 AND storage_key IS NOT NULL AND payload->>'storageState' IS DISTINCT FROM 'deleted' LIMIT 1",[projectId]);if(cloudFiles.rowCount)fail('EMAIL_UNAVAILABLE','Delete unreferenced cloud files before deleting this project.',409)
+      const pendingUploads=await c.query("SELECT 1 FROM storage_upload_sessions WHERE project_id=$1 AND staging_cleaned_at IS NULL LIMIT 1",[projectId]);if(pendingUploads.rowCount)fail('EMAIL_UNAVAILABLE','Finish or clean up project uploads before deleting this project.',409)
+      await c.query('DELETE FROM projects WHERE id=$1',[projectId])
+      return {deleted:true,projectId}
+    })
+  }
+
+  async listMembers(actor: Actor, projectId: string) {
+    await this.requireMember(actor.userId,projectId)
+    const r=await this.pool.query(`SELECT m.id,m.project_id,m.user_id,m.role,m.status,m.created_at,m.updated_at,u.email,u.display_name
+      FROM project_memberships m JOIN identity_users u ON u.id=m.user_id WHERE m.project_id=$1 AND m.status='active' ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'editor' THEN 2 ELSE 3 END,u.display_name`,[projectId])
+    return r.rows.map(x=>({id:x.id,projectId:x.project_id,userId:x.user_id,email:x.email,displayName:x.display_name,role:x.role,status:x.status,createdAt:new Date(x.created_at).toISOString(),updatedAt:new Date(x.updated_at).toISOString()}))
+  }
+
+  async listInvitations(actor: Actor, projectId: string) {
+    await this.requireManager(actor.userId,projectId)
+    const r=await this.pool.query(`SELECT id,project_id,invited_email_normalized,role,status,invited_by,created_at,expires_at,responded_at FROM project_invitations WHERE project_id=$1 ORDER BY created_at DESC`,[projectId])
+    return r.rows.map(x=>({id:x.id,projectId:x.project_id,email:x.invited_email_normalized,role:x.role,status:x.status==='pending'&&new Date(x.expires_at)<=new Date()?'expired':x.status,invitedBy:x.invited_by,createdAt:new Date(x.created_at).toISOString(),expiresAt:new Date(x.expires_at).toISOString(),respondedAt:x.responded_at?new Date(x.responded_at).toISOString():null}))
+  }
+
+  async invite(actor: Actor, projectId: string, emailValue: unknown, roleValue: unknown, rotate=false) {
+    const actorRole=await this.requireManager(actor.userId,projectId)
+    if (typeof emailValue!=='string'||typeof roleValue!=='string'||!['admin','editor','viewer'].includes(roleValue)) fail('VALIDATION','Provide an email and an Admin, Editor, or Viewer role.',400)
+    const email=normalizeEmail(String(emailValue)), role=String(roleValue) as Exclude<Role,'owner'>
+    if(email.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail('VALIDATION','Enter a valid email address.',400)
+    if(actorRole==='admin'&&role==='admin') fail('NOT_FOUND','This member action is unavailable.',404)
+    const user=await this.pool.query<{id:string}>('SELECT id FROM identity_users WHERE email_normalized=$1 AND status=\'active\'',[email])
+    if(user.rowCount){const existing=await this.pool.query("SELECT 1 FROM project_memberships WHERE project_id=$1 AND user_id=$2 AND status='active'",[projectId,user.rows[0]!.id]);if(existing.rowCount)fail('EMAIL_UNAVAILABLE','This user already belongs to the project.',409)}
+    await this.pool.query("UPDATE project_invitations SET status='expired',responded_at=now() WHERE project_id=$1 AND invited_email_normalized=$2 AND status='pending' AND expires_at<=now()",[projectId,email])
+    const token=pendingToken(),id=randomUUID(),expiry=new Date(Date.now()+this.invitationTtlSeconds*1000)
+    try {
+      if(rotate){const r=await this.pool.query("UPDATE project_invitations SET token_hash=$3,expires_at=$4,created_at=now() WHERE project_id=$1 AND invited_email_normalized=$2 AND status='pending' RETURNING id",[projectId,email,hash(token),expiry]);if(!r.rowCount)fail('NOT_FOUND','Pending invitation not found.',404);return {id:r.rows[0]!.id,token,expiresAt:expiry.toISOString()}}
+      await this.pool.query("INSERT INTO project_invitations(id,project_id,invited_email_normalized,role,token_hash,status,invited_by,expires_at) VALUES($1,$2,$3,$4,$5,'pending',$6,$7)",[id,projectId,email,role,hash(token),actor.userId,expiry])
+      return {id,token,expiresAt:expiry.toISOString()}
+    } catch(error){if(isPg(error,'23505'))fail('EMAIL_UNAVAILABLE','A pending invitation already exists for this email.',409);throw error}
+  }
+
+  async respond(actor: Actor, tokenValue: unknown, accept: boolean) {
+    if(typeof tokenValue!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(tokenValue))fail('NOT_FOUND','Invitation not found.',404)
+    const outcome=await this.transaction(async c=>{
+      const r=await c.query<InvitationRow>(`SELECT i.*,u.email_normalized FROM project_invitations i LEFT JOIN identity_users u ON u.id=$2 WHERE i.token_hash=$1 FOR UPDATE OF i`,[hash(String(tokenValue)),actor.userId])
+      const invite=r.rows[0];if(!invite)fail('NOT_FOUND','Invitation not found.',404)
+      if(invite.status!=='pending')fail('EMAIL_UNAVAILABLE','Invitation is no longer pending.',409)
+      if(new Date(invite.expires_at)<=new Date()){await c.query("UPDATE project_invitations SET status='expired',responded_at=now() WHERE id=$1",[invite.id]);return {expired:true} as const}
+      if(invite.invited_email_normalized!==normalizeEmail(actor.email)||invite.email_normalized!==invite.invited_email_normalized)fail('CSRF','Sign in with the email address this invitation was sent to.',403)
+      if(!accept){await c.query("UPDATE project_invitations SET status='declined',accepted_by=$2,responded_at=now() WHERE id=$1",[invite.id,actor.userId]);return {declined:true} as const}
+      const existing=await c.query("SELECT 1 FROM project_memberships WHERE project_id=$1 AND user_id=$2 AND status='active'",[invite.project_id,actor.userId]);if(existing.rowCount)fail('EMAIL_UNAVAILABLE','This user already belongs to the project.',409)
+      const now=new Date().toISOString(),membershipId=randomUUID()
+      await c.query("INSERT INTO project_memberships(id,project_id,user_id,role,status) VALUES($1,$2,$3,$4,'active')",[membershipId,invite.project_id,actor.userId,invite.role])
+      await c.query("UPDATE project_invitations SET status='accepted',accepted_by=$2,responded_at=now() WHERE id=$1",[invite.id,actor.userId])
+      return {membership:{id:membershipId,projectId:invite.project_id,userId:actor.userId,role:invite.role,status:'active',createdAt:now,updatedAt:now}} as const
+    })
+    if('expired' in outcome)fail('EMAIL_UNAVAILABLE','Invitation has expired.',410)
+    return outcome
+  }
+
+  async revoke(actor: Actor, projectId: string, invitationId: string) {
+    await this.requireManager(actor.userId,projectId)
+    const r=await this.pool.query("UPDATE project_invitations SET status='revoked',responded_at=now() WHERE id=$1 AND project_id=$2 AND status='pending' RETURNING id",[invitationId,projectId]);if(!r.rowCount)fail('NOT_FOUND','Pending invitation not found.',404);return {revoked:true}
+  }
+
+  async resend(actor: Actor, projectId: string, invitationId: string) {
+    await this.requireManager(actor.userId,projectId)
+    const invitation=(await this.pool.query<{invited_email_normalized:string;role:Role}>("SELECT invited_email_normalized,role FROM project_invitations WHERE id=$1 AND project_id=$2 AND status='pending'",[invitationId,projectId])).rows[0]
+    if(!invitation)fail('NOT_FOUND','Pending invitation not found.',404)
+    const token=pendingToken(),expiresAt=new Date(Date.now()+this.invitationTtlSeconds*1000)
+    await this.pool.query("UPDATE project_invitations SET token_hash=$3,expires_at=$4,created_at=now() WHERE id=$1 AND project_id=$2",[invitationId,projectId,hash(token),expiresAt])
+    return {id:invitationId,token,expiresAt:expiresAt.toISOString()}
+  }
+
+  async changeRole(actor: Actor, projectId: string, membershipId: string, roleValue: unknown) {
+    const actorRole=await this.requireManager(actor.userId,projectId)
+    if(!['admin','editor','viewer'].includes(String(roleValue)))fail('VALIDATION','Role must be Admin, Editor, or Viewer.',400)
+    const target=(await this.pool.query<{user_id:string;role:Role;status:string}>('SELECT user_id,role,status FROM project_memberships WHERE id=$1 AND project_id=$2',[membershipId,projectId])).rows[0]
+    if(!target||target.status!=='active')fail('NOT_FOUND','Project member not found.',404)
+    if(target.role==='owner'||(actorRole==='admin'&&(target.role==='admin'||roleValue==='admin')))fail('NOT_FOUND','This member action is unavailable.',404)
+    const r=await this.pool.query("UPDATE project_memberships SET role=$3,updated_at=now() WHERE id=$1 AND project_id=$2 AND status='active' AND role<>'owner' RETURNING id,project_id,user_id,role,status,created_at,updated_at",[membershipId,projectId,roleValue]);if(!r.rowCount)fail('NOT_FOUND','Project member not found.',404);return r.rows[0]
+  }
+
+  async remove(actor: Actor, projectId: string, membershipId: string, leave=false) {
+    const actorRole=await this.requireManager(actor.userId,projectId)
+    const target=(await this.pool.query<{user_id:string;role:Role;status:string}>('SELECT user_id,role,status FROM project_memberships WHERE id=$1 AND project_id=$2',[membershipId,projectId])).rows[0]
+    if(!target||target.status!=='active')fail('NOT_FOUND','Project member not found.',404)
+    if(target.role==='owner')fail('EMAIL_UNAVAILABLE','Transfer ownership before leaving or removing the Owner.',409)
+    if(leave?target.user_id!==actor.userId:actorRole==='admin'&&target.role==='admin')fail('NOT_FOUND','This member action is unavailable.',404)
+    const changed=await this.pool.query("UPDATE project_memberships SET status=$3,updated_at=now() WHERE id=$1 AND project_id=$2 AND status='active' AND role<>'owner' RETURNING id",[membershipId,projectId,leave?'left':'removed']);if(!changed.rowCount)fail('NOT_FOUND','Project member not found.',404);return {removed:!leave,left:leave}
+  }
+
+  async leave(actor: Actor, projectId: string) {
+    const row=(await this.pool.query<{id:string;role:Role}>("SELECT id,role FROM project_memberships WHERE project_id=$1 AND user_id=$2 AND status='active'",[projectId,actor.userId])).rows[0]
+    if(!row)fail('NOT_FOUND','Project not found.',404)
+    if(row.role==='owner')fail('EMAIL_UNAVAILABLE','Transfer ownership before leaving the project.',409)
+    await this.pool.query("UPDATE project_memberships SET status='left',updated_at=now() WHERE id=$1 AND project_id=$2 AND user_id=$3 AND status='active' AND role<>'owner'",[row.id,projectId,actor.userId])
+    return {left:true}
+  }
+
+  async transfer(actor: Actor, projectId: string, targetMembershipId: string) {
+    return this.transaction(async c=>{
+      const project=await c.query('SELECT id FROM projects WHERE id=$1 FOR UPDATE',[projectId]);if(!project.rowCount)fail('NOT_FOUND','Project not found.',404)
+      const old=(await c.query<OwnerRow>("SELECT id,user_id FROM project_memberships WHERE project_id=$1 AND user_id=$2 AND role='owner' AND status='active' FOR UPDATE",[projectId,actor.userId])).rows[0];if(!old)fail('NOT_FOUND','This owner action is unavailable.',404)
+      const next=(await c.query<MemberRow>("SELECT id,user_id,role,status FROM project_memberships WHERE id=$1 AND project_id=$2 AND status='active' FOR UPDATE",[targetMembershipId,projectId])).rows[0]
+      if(!next||next.user_id===actor.userId)fail('VALIDATION','Choose another active project member.',400)
+      await c.query("UPDATE project_memberships SET role='admin',updated_at=now() WHERE id=$1",[old.id])
+      await c.query("UPDATE project_memberships SET role='owner',updated_at=now() WHERE id=$1",[next.id])
+      await c.query('INSERT INTO project_ownership_transfers(id,project_id,from_user_id,to_user_id) VALUES($1,$2,$3,$4)',[randomUUID(),projectId,actor.userId,next.user_id])
+      return {fromUserId:actor.userId,toUserId:next.user_id,transferredAt:new Date().toISOString()}
+    })
+  }
+
+  async history(actor: Actor, projectId: string) {
+    await this.requireMember(actor.userId,projectId)
+    const r=await this.pool.query(`SELECT t.id,t.from_user_id,t.to_user_id,t.occurred_at,f.email AS from_email,f.display_name AS from_name,u.email AS to_email,u.display_name AS to_name FROM project_ownership_transfers t JOIN identity_users f ON f.id=t.from_user_id JOIN identity_users u ON u.id=t.to_user_id WHERE t.project_id=$1 ORDER BY t.occurred_at DESC`,[projectId])
+    return r.rows.map(x=>({id:x.id,from:{userId:x.from_user_id,email:x.from_email,displayName:x.from_name},to:{userId:x.to_user_id,email:x.to_email,displayName:x.to_name},occurredAt:new Date(x.occurred_at).toISOString()}))
+  }
+
+  async requireMember(userId:string,projectId:string):Promise<Role>{const r=await this.pool.query<{role:Role}>('SELECT role FROM project_memberships WHERE project_id=$1 AND user_id=$2 AND status=\'active\'',[projectId,userId]);if(!r.rowCount)fail('NOT_FOUND','Project not found.',404);return r.rows[0]!.role}
+  private async requireManager(userId:string,projectId:string):Promise<'owner'|'admin'>{const role=await this.requireMember(userId,projectId);if(role!=='owner'&&role!=='admin')fail('NOT_FOUND','This member action is unavailable.',404);return role as 'owner'|'admin'}
+  private async transaction<T>(work:(client:PoolClient)=>Promise<T>):Promise<T>{const c=await this.pool.connect();try{await c.query('BEGIN');const value=await work(c);await c.query('COMMIT');return value}catch(e){await c.query('ROLLBACK');throw e}finally{c.release()}}
+}

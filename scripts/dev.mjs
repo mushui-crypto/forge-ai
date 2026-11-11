@@ -7,7 +7,7 @@ if (process.env.NODE_ENV !== 'production' && typeof process.loadEnvFile === 'fun
   try { process.loadEnvFile(path.join(root, '.env')) } catch (error) { if (error.code !== 'ENOENT') throw error }
 }
 const serverPort = process.env.FORGE_SERVER_PORT || '8787'
-const api = spawn(process.execPath, ['server/index.mjs'], { cwd: root, env: { ...process.env, PORT: serverPort }, stdio: 'inherit' })
+const api = spawn(process.execPath, ['--experimental-strip-types', 'server/src/index.ts'], { cwd: root, env: { ...process.env, PORT: serverPort }, stdio: 'inherit' })
 const vite = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '0.0.0.0'], { cwd: root, env: process.env, stdio: 'inherit' })
 const stop = () => { api.kill('SIGTERM'); vite.kill('SIGTERM') }
 process.on('SIGINT', stop); process.on('SIGTERM', stop)

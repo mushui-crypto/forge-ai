@@ -1,5 +1,18 @@
 # FORGE AI 架构审查与演进方案
 
+> **状态补充（2026-11-11）：** 下方 2026-11-07 的“当前实现”和“目标结构”保留为历史审查快照。P08.5-A/B/C1/C2/C3/C4/E/D 已由产品负责人阶段验收；实现仍在本地集成候选中，尚未提交、推送或合并。当前代码能力、集成验证与未决的生产运维事项以 [P08.5 最终集成审计](../audits/phase-08.5-final/EXECUTION-STATE.md) 和各阶段报告为准。
+
+## P08.5 当前架构状态（2026-11-11）
+
+- **Server Mode:** C1 Session / CSRF 身份、C2 Membership / Role、C3 授权策略与资源归属检查、C4 已开放业务 API、E S3 兼容对象存储及 D 服务端 Agent Runtime 均已在工作区实现。用户认证与成员角色经 PostgreSQL 验证；素材对象使用私有 RustFS/S3 兼容端点；Agent 只执行版本化 Server Tool Registry 中受限操作。
+- **领域接入范围:** Project、Canvas、Asset、Workflow、Task/Agent、Review 和 Export 已按当前已开放 API 接入 Server Repository；未开放的 API、未实现的对象/Agent 后台处理和正式生产存储配置不得视作已交付。
+- **Local/Server 隔离:** 两种模式共享 Domain Contract，但数据和授权事实分离。Local 保留 IndexedDB、Local Service Graph 和 Mock Runtime；Server 经会话、Membership 和项目作用域访问 PostgreSQL/RustFS。不自动迁移、复制、双写、合并或跨模式回读。
+- **数据库:** 新增迁移采用追加方式。当前隔离测试库已应用 001–016，所有迁移文件 SHA-256 与 PostgreSQL `schema_migrations` 记录一致；最终集成检查未连接生产数据库，未重置数据库。
+- **保留的运行边界:** D Worker 是 API 进程内的单进程轮询器；生产多实例编排、指标与容量管理需要后续部署决策。E 的对象清理采用持久化恢复记录和显式处理，不包含后台 Worker。真实生产对象存储供应商和凭据未配置。
+- **设计契约:** ADR-001 采用逐领域窄 Port、Local/Server Adapter 与明确 Composition Root；ADR-002 以版本化 Server Tool Registry 增量扩展工具，不修改冻结的 P08 工具合同。详情见 [Storage Abstraction](phase-08.5/STORAGE-ABSTRACTION.md)、[ADR-001](phase-08.5/ADR-001-FINAL.md) 与 [ADR-002](phase-08.5/ADR-002-SERVER-AGENT-TOOL-EXTENSIONS.md)。
+
+以上状态是当前实现摘要；下方 2026-11-07 的历史审查内容未被改写。
+
 > P05 的实际任务执行模型与旧数据兼容说明见 [Task / Run / Workflow 执行架构](p05-task-run-workflow.md)；P07 TokenBox Gateway 接入与验证见 [P07 报告](p07-tokenbox-integration.md)；P08 Agent Runtime 扩展提议见 [ADR 14（待批准）](14-p08-agent-orchestration-adr.md)。以下 2026-11-07 审查保留为历史基线，提案不代表当前实现。
 
 审查日期：2026-11-07。本文的目标模型为**待确认提案**，不是当前数据格式；不直接修改运行时结构或迁移用户数据。
