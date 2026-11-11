@@ -1,0 +1,25 @@
+# Unresolved Issues
+
+## Final assessment (2026-11-11)
+
+The user revoked all call/token limits and authorized unlimited TokenBox quota. Independent real-model acceptance now passed for structured planning, a dependency-aware next-step decision, and one image generation; the generated 1024×1024 PNG was verified in RustFS and linked to a PostgreSQL Material and AssetVersion. Independent Chrome opened the persisted AssetVersion through the real Server Mode UI. The user supplied separate image and LLM credentials plus the base URL; they remain only in ignored `.env.p085d-test` (mode 600), not in `.env` or Git. Six planner calls and two next-step calls were made, plus one image call; automated retries were disabled. One earlier request's billed cost ($0.016728) was verified in TokenBox's usage UI. Billing for the later accepted calls was not independently inspected, so actual costs for those requests remain unknown and are not inferred from catalog rates. See [Model Invocation report](./model-invocation-report.md) and [Browser test results](./browser-test-results.md).
+
+ADR-002 was approved on 2026-11-11 and the six additive Server tool contracts are implemented and PostgreSQL/RustFS tested. This item is resolved; the frozen P08 contract remains unchanged.
+
+1. Provider-side billing for accepted planner, next-step, and image requests remains unverified. PostgreSQL records returned request IDs and usage; the billing UI was unavailable in this turn. No catalog-derived cost estimate is reported as actual cost. This does not change the verified model/output/storage result.
+2. Live-provider cancellation and cancellation during an in-flight image request remain untested. Deterministic provider tests cover timeout, cancellation, ambiguity handling, and no retry; server-side pause/cancel behavior against a live provider can be assessed separately.
+3. Independent Chrome verified the generated-asset UI path. Local/Server isolation, Viewer denial, pause/resume, and cancellation are evidenced by the separate Mock-mode browser suite.
+4. Session revocation and Membership downgrade during worker writes are PostgreSQL-tested. Broader prompt-injection resistance remains a targeted rather than exhaustive assessment.
+5. The isolated live-acceptance projects and Invocation/Usage rows remain in `forge_ai_test` as audit evidence. The accepted RustFS object and pinned AssetVersion reference are retained together so the verified material does not become a dangling reference. C2 project deletion blocks projects with active cloud files, and storage deletion protects pinned references; no direct SQL deletion or database reset was used. These are test-only records, not production project data.
+6. Worker is an in-process loop in the API server. Production multi-instance deployment, operational concurrency limits, metrics, and graceful draining need later deployment review; no Worker infrastructure has been introduced.
+7. **Resolved:** the six additional Server tool IDs are approved and implemented through the additive versioned boundary in [ADR-002](../../architecture/phase-08.5/ADR-002-SERVER-AGENT-TOOL-EXTENSIONS.md); Local Mode and the frozen P08 tool contract remain unchanged.
+8. PostgreSQL tests reject two injected planner outputs (unregistered SQL tool and Canvas write with extra model-supplied project ID) and reject Project A Task/TaskRun/Asset/nested AssetVersion IDs under Project B plus cross-Asset nested version IDs. These checks are targeted and do not constitute an exhaustive prompt-injection assessment.
+
+## Resolved with current local evidence
+
+- Injected failure after structured provider response but before result commit; the request ID and usage persist as `outcome_unknown`, and repeating the plan request does not call the provider again.
+- Injected failure after image response but before model Invocation commit; the run becomes `outcome_unknown`, retains the request ID, rejects resume, and does not execute the tool or repeat the provider request.
+- Injected RustFS/PostgreSQL failures during object inspection, after metadata insertion, after AssetVersion material linking, and during orphan-marker cleanup. Rollback retains the external object, removes uncommitted metadata/references, and preserves a cleanup marker when cleanup fails after commit.
+- The earlier PostgreSQL suite failures came from shared-database test cross-talk: the queue concurrency fixture claimed an unrelated project's pending job while D worker tests ran concurrently. Queue claim/recovery and test runner calls now support test-scoped Project selection without changing the production default; two consecutive complete PostgreSQL runs pass 15/15.
+
+D is **READY FOR PRODUCT ACCEPTANCE**. Final engineering regression checks passed. Accepted-call billing is explicitly recorded as unavailable for this turn; provider pricing was not used to estimate it. Live TokenBox generation, RustFS persistence, PostgreSQL AssetVersion linking, and independent Chrome navigation are verified. The ADR decision is resolved. Unimplemented and untested capabilities remain identified above.

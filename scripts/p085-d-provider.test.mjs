@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+const env={TOKENBOX_BASE_URL:'http://tokenbox.test',TOKENBOX_LLM_API_KEY:'server-llm-test-key',TOKENBOX_LLM_MODEL_ID:'llm-test',TOKENBOX_IMAGE_API_KEY:'server-image-test-key',TOKENBOX_IMAGE_MODEL_ID:'image-test'}
+
+test('P08.5-D TokenBox adapter uses server credentials, validates structured envelopes, records real usage fields and has no fallback',async()=>{
+  const {TokenBoxAdapter,ModelProviderError}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
+  let captured
+  const adapter=new TokenBoxAdapter(env,async(url,init)=>{captured={url,init};return new Response(JSON.stringify({id:'provider-request-1',choices:[{message:{content:'{"goal":"test"}'}}],usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}),{status:200,headers:{'content-type':'application/json'}})})
+  const result=await adapter.structured({projectId:'p',taskId:'t',prompt:'make a plan',context:'untrusted text',schema:{type:'object'},maxOutputTokens:1000})
+  assert.equal(captured.url,'http://tokenbox.test/v1/chat/completions');assert.equal(captured.init.headers.authorization,'Bearer server-llm-test-key')
+  assert.equal(JSON.parse(captured.init.body).max_tokens,1000)
+  assert.equal(result.requestId,'provider-request-1');assert.equal(result.usage.totalTokens,16);assert.deepEqual(result.result,{goal:'test'})
+  let called=false
+  await assert.rejects(()=>new TokenBoxAdapter({},async()=>{called=true;throw new Error('should not call')}).structured({projectId:'p',taskId:'t',prompt:'x',context:'',schema:{}}),error=>error instanceof ModelProviderError&&error.kind==='not_configured')
+  assert.equal(called,false)
+  await assert.rejects(()=>new TokenBoxAdapter(env,async()=>new Response('upstream private text',{status:429})).structured({projectId:'p',taskId:'t',prompt:'x',context:'',schema:{}}),error=>error instanceof ModelProviderError&&error.kind==='rate_limited'&&!error.message.includes('private'))
+})
+
+test('P08.5-D structured streaming accumulates schema output, captures provider usage and rejects incomplete streams',async()=>{
+  const {TokenBoxAdapter,ModelProviderError}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
+  const encoder=new TextEncoder(),chunks=[
+    'data: {"id":"stream-request-1","choices":[{"delta":{"content":"{\\"goal\\":\\"safe"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":" plan\\",\\"steps\\":[]}"}}]}\n\n',
+    'data: {"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":5,"total_tokens":14}}\n\n',
+    'data: [DONE]\n\n',
+  ]
+  let init
+  const adapter=new TokenBoxAdapter(env,async(_url,request)=>{init=request;return new Response(new ReadableStream({start(controller){for(const chunk of chunks)controller.enqueue(encoder.encode(chunk));controller.close()}}),{status:200,headers:{'content-type':'text/event-stream','x-request-id':'stream-header-id'}})})
+  const result=await adapter.structuredStreaming({projectId:'p',taskId:'t',prompt:'plan',context:'',schema:{type:'object'},maxOutputTokens:1000})
+  assert.equal(JSON.parse(init.body).stream,true);assert.equal(JSON.parse(init.body).max_tokens,1000);assert.equal(JSON.parse(init.body).response_format.type,'json_schema');assert.deepEqual(result.result,{goal:'safe plan',steps:[]});assert.equal(result.requestId,'stream-header-id');assert.equal(result.usage.totalTokens,14)
+  const incomplete=new TokenBoxAdapter(env,async()=>new Response('data: {"choices":[{"delta":{"content":"{}"}}]}\n\n',{status:200}))
+  await assert.rejects(()=>incomplete.structuredStreaming({projectId:'p',taskId:'t',prompt:'plan',context:'',schema:{type:'object'}}),error=>error instanceof ModelProviderError&&error.kind==='unavailable'&&error.retryable)
+})
+
+test('P08.5-D malformed completed stream retains provider request ID and usage for failure auditing',async()=>{
+  const {TokenBoxAdapter,ModelProviderError}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
+  const stream=['data: {"id":"provider-bad-json-id","choices":[{"delta":{"content":"not-json"}}]}\n\n','data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":8,"total_tokens":128}}\n\n','data: [DONE]\n\n'].join('')
+  const adapter=new TokenBoxAdapter(env,async()=>new Response(stream,{status:200,headers:{'content-type':'text/event-stream'}}))
+  await assert.rejects(()=>adapter.structuredStreaming({projectId:'p',taskId:'t',prompt:'plan',context:'',schema:{type:'object'}}),error=>error instanceof ModelProviderError&&error.kind==='invalid_response'&&error.requestId==='provider-bad-json-id'&&error.modelId==='llm-test'&&error.usage?.totalTokens===128)
+})
+
+test('P08.5-D TokenBox request-byte cap rejects oversized UTF-8 payload before provider call',async()=>{
+  const {TokenBoxAdapter,ModelProviderError}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
+  let called=false
+  const adapter=new TokenBoxAdapter({...env,TOKENBOX_MAX_INPUT_BYTES:'2000',TOKENBOX_MAX_OUTPUT_TOKENS:'1000'},async()=>{called=true;throw Error('provider must not be called')})
+  await assert.rejects(()=>adapter.structured({projectId:'p',taskId:'t',prompt:'x'.repeat(3000),context:'',schema:{type:'object'}}),error=>error instanceof ModelProviderError&&error.kind==='rejected')
+  const {serverPlanSchema}=await import('../server/src/modules/agent-runtime/server-tool-contract.ts')
+  await assert.rejects(()=>adapter.structuredStreaming({projectId:'fa87d58e-8f55-428b-b55a-01ad23ae017b',taskId:'cbac6298-b117-4655-8d60-4379f15ffbd5',prompt:'x'.repeat(397),context:'x'.repeat(3000),schema:serverPlanSchema()}),error=>error instanceof ModelProviderError&&error.kind==='rejected')
+  assert.equal(called,false)
+})
+
+test('P08.5-D image adapter only accepts provider base64 bytes and keeps the request server-side',async()=>{
+  const {TokenBoxAdapter,ModelProviderError}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
+  let captured
+  const adapter=new TokenBoxAdapter(env,async(url,init)=>{captured={url,init};return new Response(JSON.stringify({data:[{b64_json:Buffer.from([0x89,0x50,0x4e,0x47]).toString('base64')}]}),{status:200})})
+  const image=await adapter.image({projectId:'p',taskId:'t',prompt:'concept art'})
+  assert.equal(captured.url,'http://tokenbox.test/v1/images/generations');assert.equal(captured.init.headers.authorization,'Bearer server-image-test-key');assert.deepEqual([...image.bytes],[0x89,0x50,0x4e,0x47])
+  await assert.rejects(()=>new TokenBoxAdapter(env,async()=>new Response(JSON.stringify({data:[{url:'https://public.invalid/image.png'}]}),{status:200})).image({projectId:'p',taskId:'t',prompt:'x'}),error=>error instanceof ModelProviderError&&error.kind==='invalid_response')
+})

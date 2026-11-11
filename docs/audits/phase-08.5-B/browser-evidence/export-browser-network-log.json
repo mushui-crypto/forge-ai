@@ -1,0 +1,1039 @@
+{
+  "chromeVersion": "Chrome/156.0.8078.80",
+  "responses": [
+    {
+      "url": "http://127.0.0.1:62811/",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/main.tsx",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/@react-refresh",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/@vite/client",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/providers/ServiceProvider.tsx",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/react.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/providers/RecoveryProvider.tsx",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/providers/ProjectProvider.tsx",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/providers/ProjectGate.tsx",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/design-system/tokens.css",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/home.css",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/chunk-O6UGEITD.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/react-dom_client.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/App.tsx",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/chunk-ILHRZGIS.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/bootstrap/runtime.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/result/result.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/chunk-3ETZLPG7.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/presentation/project.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/vite/dist/client/env.mjs",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/components/ui/select.tsx",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/components/ui/panel.tsx",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/components/ui/button.tsx",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/agent/useFormalAgentTasks.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/assets/legacy-ui-store.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/agent/AgentWorkspace.tsx",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/database/database.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/lib/utils.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/lucide-react.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/concurrency/lock-manager.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/components/ui/status-badge.tsx",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/ai/useAiTaskManager.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/agent/agent.css",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/clsx.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/class-variance-authority.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/components/ui/status.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/validation/scope-validator.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/ai/tokenbox-adapter.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/radix-ui.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/tailwind-merge.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/chunk-U7P2NEEE.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/chunk-7T2UUC7V.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/index.css",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/assets/forge-mark.svg",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/assets/forge-wordmark.svg",
+      "status": 200
+    },
+    {
+      "url": "https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&family=Oxanium:wght@400;500;600;700&display=swap",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/favicon.ico",
+      "status": 404
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/index.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/service-access/facades.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/export/export-service.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/project/project-service.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/asset/asset-service.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/task/task-service.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/canvas/canvas-service.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/review/review-service.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/recovery/operation-recovery-service.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/presentation/view-models.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/workflow/workflow-service.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/export/file-builder.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/agent/agent-service.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/shared.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/identity/persistent-id-generator.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/material/image-metadata.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/agent/tool-registry.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/canvas-repository.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/asset-repository.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/material/material-storage.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/project-repository.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/export-repository.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/operation-journal.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/review-repository.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/task-repository.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/workflow-repository.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/identity/id-types.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/material-reference-checks.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/agent-runtime-repository.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/identity/id-generator.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/shared.ts",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/@vite/client",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/main.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/react.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/react-dom_client.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/chunk-O6UGEITD.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/chunk-ILHRZGIS.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/chunk-3ETZLPG7.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/@react-refresh",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/providers/ServiceProvider.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/App.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/lucide-react.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/vite/dist/client/env.mjs",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/providers/ProjectProvider.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/providers/ProjectGate.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/providers/RecoveryProvider.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/index.css",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/design-system/tokens.css",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/home.css",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/bootstrap/runtime.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/components/ui/button.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/components/ui/select.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/class-variance-authority.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/radix-ui.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/chunk-U7P2NEEE.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/chunk-7T2UUC7V.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/components/ui/panel.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/agent/AgentWorkspace.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/agent/useFormalAgentTasks.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/assets/legacy-ui-store.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/result/result.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/presentation/project.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/concurrency/lock-manager.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/database/database.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/lib/utils.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/clsx.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/tailwind-merge.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/components/ui/status-badge.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/ai/useAiTaskManager.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/agent/agent.css",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/validation/scope-validator.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/components/ui/status.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/ai/tokenbox-adapter.ts",
+      "status": 304
+    },
+    {
+      "url": "https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&family=Oxanium:wght@400;500;600;700&display=swap",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/index.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/service-access/facades.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/export/export-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/project/project-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/canvas/canvas-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/asset/asset-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/agent/agent-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/task/task-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/workflow/workflow-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/review/review-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/recovery/operation-recovery-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/presentation/view-models.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/shared.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/export/file-builder.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/material/material-storage.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/material/image-metadata.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/agent/tool-registry.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/identity/persistent-id-generator.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/export-repository.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/asset-repository.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/canvas-repository.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/operation-journal.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/project-repository.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/review-repository.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/task-repository.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/workflow-repository.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/material-reference-checks.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/agent-runtime-repository.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/identity/id-generator.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/identity/id-types.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/shared.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/assets/forge-wordmark.svg",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/assets/forge-mark.svg",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/export/ExportWorkspace.tsx",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/export/export.css",
+      "status": 200
+    },
+    {
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.118.woff2",
+      "status": 200
+    },
+    {
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALRLoKI2w328g.woff2",
+      "status": 200
+    },
+    {
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.117.woff2",
+      "status": 200
+    },
+    {
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.114.woff2",
+      "status": 200
+    },
+    {
+      "url": "https://fonts.gstatic.com/s/oxanium/v21/RrQQboN_4yJ0JmiMe2LE0ZJCZ4c.woff2",
+      "status": 200
+    },
+    {
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.116.woff2",
+      "status": 200
+    },
+    {
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.115.woff2",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/@vite/client",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/main.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/react.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/react-dom_client.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/chunk-O6UGEITD.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/chunk-ILHRZGIS.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/chunk-3ETZLPG7.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/vite/dist/client/env.mjs",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/@react-refresh",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/App.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/lucide-react.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/providers/ServiceProvider.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/providers/ProjectProvider.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/index.css",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/home.css",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/providers/ProjectGate.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/providers/RecoveryProvider.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/design-system/tokens.css",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/components/ui/button.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/class-variance-authority.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/radix-ui.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/chunk-U7P2NEEE.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/chunk-7T2UUC7V.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/components/ui/panel.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/agent/AgentWorkspace.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/components/ui/select.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/agent/useFormalAgentTasks.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/assets/legacy-ui-store.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/bootstrap/runtime.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/result/result.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/presentation/project.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/lib/utils.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/clsx.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/node_modules/.vite/deps/tailwind-merge.js?v=dcc3591a",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/components/ui/status-badge.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/ai/useAiTaskManager.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/agent/agent.css",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/concurrency/lock-manager.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/database/database.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/components/ui/status.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/ai/tokenbox-adapter.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/validation/scope-validator.ts",
+      "status": 304
+    },
+    {
+      "url": "https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&family=Oxanium:wght@400;500;600;700&display=swap",
+      "status": 200
+    },
+    {
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.114.woff2",
+      "status": 200
+    },
+    {
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.115.woff2",
+      "status": 200
+    },
+    {
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.116.woff2",
+      "status": 200
+    },
+    {
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.117.woff2",
+      "status": 200
+    },
+    {
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALhLIiP-Q-87KaAaH7rzeAODp22mF0qmF4CSjmPC6A0Rg5g1igg1w.118.woff2",
+      "status": 200
+    },
+    {
+      "url": "https://fonts.gstatic.com/s/notosanssc/v41/k3kXo84MPvpLmixcA63oeALRLoKI2w328g.woff2",
+      "status": 200
+    },
+    {
+      "url": "https://fonts.gstatic.com/s/oxanium/v21/RrQQboN_4yJ0JmiMe2LE0ZJCZ4c.woff2",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/index.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/app/service-access/facades.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/export/export-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/project/project-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/canvas/canvas-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/asset/asset-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/task/task-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/agent/agent-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/workflow/workflow-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/review/review-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/recovery/operation-recovery-service.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/presentation/view-models.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/export/file-builder.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/shared.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/material/material-storage.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/material/image-metadata.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/identity/persistent-id-generator.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/services/agent/tool-registry.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/export-repository.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/asset-repository.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/canvas-repository.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/operation-journal.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/project-repository.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/review-repository.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/task-repository.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/workflow-repository.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/material-reference-checks.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/agent-runtime-repository.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/identity/id-generator.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/identity/id-types.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/infrastructure/repository/shared.ts",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/export/ExportWorkspace.tsx",
+      "status": 304
+    },
+    {
+      "url": "http://127.0.0.1:62811/assets/forge-mark.svg",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/assets/forge-wordmark.svg",
+      "status": 200
+    },
+    {
+      "url": "http://127.0.0.1:62811/src/export/export.css",
+      "status": 304
+    }
+  ],
+  "consoleExceptions": [],
+  "checks": {
+    "projectId": "project-16f876b1-40d5-4efd-8d4d-9f347a3beb43",
+    "sourceRows": 2,
+    "originalDownload": {
+      "name": "qa-one.txt",
+      "bytes": 27,
+      "contentsVerified": true,
+      "historyAfterRefresh": true
+    },
+    "zipDownload": {
+      "name": "export-9b12a6cb-78f6-4326-a10a-aeaeaebade6b.zip",
+      "entries": [
+        "materials/b377af06-57b9-4942-a5d0-4dc92f1514c9/qa-one.txt",
+        "materials/9eededec-1de2-4efc-ace7-9e18f184eba8/qa-two.txt",
+        "manifest.json"
+      ],
+      "manifestSources": 2,
+      "sourceSnapshotAfterRefresh": true
+    },
+    "consoleExceptions": 0
+  }
+}
