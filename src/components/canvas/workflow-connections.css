@@ -1,0 +1,24 @@
+.workflow-connections{position:absolute;left:0;top:0;overflow:visible;pointer-events:none;z-index:2}
+.workflow-edge{cursor:pointer;pointer-events:stroke;outline:none;--connection-color:#a4adb7}
+.workflow-edge.dependency{--connection-color:#F08A3C}.workflow-edge.data{--connection-color:#39C6D6}
+.connection-line{fill:none;stroke:var(--connection-color);stroke-width:2;vector-effect:non-scaling-stroke;pointer-events:none}
+.workflow-edge.reference .connection-line{stroke-dasharray:5 6;stroke-width:1.5}
+.workflow-edge.data .connection-line{stroke-width:3}
+.connection-hit{fill:none;stroke:transparent;stroke-width:18;vector-effect:non-scaling-stroke}
+.workflow-edge:hover .connection-line,.workflow-edge:focus-visible .connection-line,.workflow-edge.selected .connection-line{stroke:#fff;stroke-width:3}
+.workflow-edge text{font:12px Oxanium,'PingFang SC',sans-serif;fill:#8ce5ef;stroke:#0B0F14;stroke-width:5px;paint-order:stroke;pointer-events:none}
+.connection-arrow{fill:none;stroke:#a4adb7;stroke-width:1.5}.connection-arrow.data{stroke:#39C6D6}.connection-arrow.dependency{stroke:#F08A3C}
+.connection-draft{fill:none;stroke:#9476F6;stroke-width:2;stroke-dasharray:6 4;vector-effect:non-scaling-stroke}
+.connection-object-overlay{position:absolute;pointer-events:none;z-index:4;border-radius:6px}
+.connection-object-overlay.valid-target{outline:2px solid #39C6D6;outline-offset:4px}.connection-object-overlay.invalid-target{outline:2px solid #F08A3C;outline-offset:4px}
+.connection-anchor{position:absolute;right:-17px;top:calc(50% - 17px);width:34px;height:34px;padding:7px;border:0;background:transparent;pointer-events:auto;cursor:crosshair;touch-action:none;display:grid;place-items:center}
+.connection-anchor span{width:12px;height:12px;border-radius:50%;background:#141B22;border:2px solid #39C6D6}
+.connection-anchor:hover span,.connection-anchor:focus-visible span{background:#39C6D6}.connection-anchor:focus-visible{outline:2px solid #fff;border-radius:6px}.connection-anchor:disabled{opacity:.45;cursor:wait}
+.workflow-connection-panel{position:absolute;right:12px;top:72px;z-index:12;width:290px;max-width:calc(100% - 24px);max-height:calc(100% - 90px);overflow:auto;color:#e5eaf0;font:12px Oxanium,'PingFang SC',sans-serif;pointer-events:none}
+.workflow-connection-panel:empty{display:none}.workflow-connection-panel section{pointer-events:auto;padding:14px;background:#141B22;border:1px solid #46515f;border-radius:8px;margin-bottom:8px;display:flex;flex-direction:column;gap:10px}
+.workflow-connection-panel label{display:flex;flex-direction:column;gap:8px}.workflow-connection-panel p{margin:0;color:#b9c4d1;line-height:1.6;overflow-wrap:anywhere}.workflow-connection-panel .connection-validation,.workflow-connection-panel [role=alert]{color:#ffb987}.workflow-connection-panel .ui-button{min-height:34px;font-size:12px}.connection-panel-heading{display:flex;justify-content:space-between;align-items:center}.connection-history{display:flex;justify-content:flex-end;gap:5px;margin-bottom:6px;pointer-events:auto}.connection-history .ui-button{background:#141B22}
+.server-visual-canvas{position:relative;height:580px;min-height:360px;background:#0B0F14;border:1px solid #39434f;border-radius:8px;overflow:hidden;touch-action:none}
+.server-visual-canvas .canvas-stage-scroll{position:absolute;inset:0}.server-visual-canvas .canvas-world{width:1px;height:1px}.server-visual-canvas .canvas-object{position:absolute;white-space:pre-wrap;padding:16px;background:#141B22;color:#e5eaf0;border:1px solid #586473;border-radius:6px;cursor:move;overflow:hidden}.server-visual-canvas .canvas-object.selected{outline:2px solid #F08A3C}.server-visual-canvas .canvas-object img{width:100%;height:100%;object-fit:contain}.server-visual-toolbar{position:absolute;top:10px;left:10px;z-index:10;display:flex;gap:6px;align-items:center;background:#141B22;padding:5px;border-radius:6px}
+@media(max-width:600px){.workflow-connection-panel{top:56px;width:260px;max-height:calc(100% - 70px)}.server-visual-canvas{height:540px}.workflow-connection-panel .ui-button{min-height:40px}}
+
+@media(max-width:600px){.server-visual-toolbar{max-width:calc(100% - 20px);gap:4px}.server-visual-toolbar .ui-button{padding:4px 6px;min-width:30px;font-size:12px}.server-visual-toolbar span{font-size:12px}}
