@@ -102,10 +102,11 @@ function writeIdentityError(response: ServerResponse, error: unknown, requestId:
   send(response, 503, apiFailure('SERVICE_UNAVAILABLE', 'The authentication service is temporarily unavailable.', requestId, true), requestId)
 }
 
-export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'maxBodyBytes' | 'environment' | 'sessionTtlSeconds' | 'sessionIdleSeconds' | 'loginFailureLimit' | 'loginFailureWindowSeconds' | 'registrationEnabled'>, pool?: Pool) {
+export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'maxBodyBytes' | 'environment' | 'sessionTtlSeconds' | 'sessionIdleSeconds' | 'loginFailureLimit' | 'loginFailureWindowSeconds' | 'registrationEnabled'>, pool?: Pool, workflowOptions?: Parameters<typeof createBusinessApiHandler>[3], d2?: Parameters<typeof createBusinessApiHandler>[4]) {
+  if (workflowOptions && config.environment !== 'test') throw new Error('Workflow test injection requires environment=test.')
   const identity = pool ? new IdentityService(pool, config) : undefined
   const memberships = pool ? new MembershipService(pool) : undefined
-  const businessApi = createBusinessApiHandler(pool, identity, config)
+  const businessApi = createBusinessApiHandler(pool, identity, config, workflowOptions,d2)
   return async function handleApi(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const requestUrl = new URL(request.url || '/', 'http://localhost')
     if (requestUrl.pathname !== '/api/v1' && !requestUrl.pathname.startsWith('/api/v1/')) return false
@@ -127,7 +128,7 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
     if (request.method === 'OPTIONS') {
       response.writeHead(204, {
         'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-        'access-control-allow-headers': 'Content-Type, X-Request-Id, X-CSRF-Token',
+        'access-control-allow-headers': 'Content-Type, X-Request-Id, X-CSRF-Token, Idempotency-Key',
         'access-control-max-age': '600', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY',
       })
       response.end()
@@ -245,6 +246,10 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
         const result = await businessApi(request, requestUrl.pathname, body, requestId)
         if (result) {
           if (result.error) send(response, result.status, apiFailure(result.error.code, result.error.message, requestId, result.error.retryable), requestId)
+          else if(result.file){
+            response.writeHead(result.status,{'cache-control':'no-store','x-content-type-options':'nosniff','x-frame-options':'DENY','content-security-policy':"sandbox; default-src 'none'",'referrer-policy':'no-referrer','x-request-id':requestId,...result.file.headers})
+            response.end(result.file.bytes)
+          }
           else send(response, result.status, apiSuccess(result.data, requestId), requestId)
         }
       } catch (error) {

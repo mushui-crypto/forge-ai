@@ -2,7 +2,7 @@ import {useCallback,useEffect,useRef,useState} from 'react'
 import {useServiceAccess} from '@/app/providers/ServiceProvider'
 import type {AppAccess} from '@/app/bootstrap/runtime'
 import type {ProjectView} from '@/app/providers/ProjectProvider'
-import type {WorkflowDefinition,WorkflowExecution,WorkflowNodeRun,TaskRun,ReviewRecord} from '@/infrastructure/repository/domain'
+import type {WorkflowDefinition,WorkflowDefinitionV2,WorkflowExecution,WorkflowNodeRun,TaskRun,ReviewRecord} from '@/infrastructure/repository/domain'
 import type {Definition} from './model'
 import {fromDefinition} from './formal-workflow-model'
 
@@ -13,6 +13,7 @@ const sessionKey=(projectId:string)=>`forge.workflow.start:${projectId}`
 
 export function useFormalWorkflow(project:ProjectView){
  const runtime=useServiceAccess(),[access,setAccess]=useState<AppAccess|null>(null),[phase,setPhase]=useState<Phase>('loading'),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[recovery,setRecovery]=useState('')
+ const [versionedDefinitions,setVersionedDefinitions]=useState<WorkflowDefinitionV2[]>([])
  const [definitions,setDefinitions]=useState<WorkflowDefinition[]>([]),[executions,setExecutions]=useState<WorkflowExecution[]>([]),[taskRuns,setTaskRuns]=useState<TaskRun[]>([]),[reviews,setReviews]=useState<ReviewRecord[]>([]),inFlight=useRef(false),recoveryAttempts=useRef(new Set<string>())
 
  const refresh=useCallback(async()=>{
@@ -24,13 +25,13 @@ export function useFormalWorkflow(project:ProjectView){
    let cursor:string|undefined,recovered=0,failed=0
    do{const page=await connected.value.recovery.pending({scope:{kind:'project',projectId:project.id},cursor});if(!page.ok){failed++;setRecovery(`恢复队列无法读取：${page.error.message}`);break}for(const operation of page.value.items){if(recoveryAttempts.current.has(operation.id)){failed++;continue}recoveryAttempts.current.add(operation.id);const result=await connected.value.recovery.recover({scope:{kind:'project',projectId:project.id},operationId:operation.id,actorId,idempotencyKey:`workflow-page-recovery:${operation.id}`});if(result.ok)recovered++;else failed++}cursor=page.value.nextCursor??undefined}while(cursor)
    setRecovery(failed?`${failed} 项操作仍待恢复；可重试。`:recovered?`已恢复 ${recovered} 项项目操作。`:'')
-   const defs:WorkflowDefinition[]=[],flows:WorkflowExecution[]=[],reviewRows:ReviewRecord[]=[]
+   const versioned:WorkflowDefinitionV2[]=[],defs:WorkflowDefinition[]=[],flows:WorkflowExecution[]=[],reviewRows:ReviewRecord[]=[]
    let next:string|undefined
-   do{const page=await connected.value.workflow.listDefinitions({projectId:project.id,cursor:next});if(!page.ok)throw Error(page.error.message);defs.push(...page.value.items);next=page.value.nextCursor??undefined}while(next)
+   do{const page=await connected.value.workflow.listDefinitions({projectId:project.id,cursor:next});if(!page.ok)throw Error(page.error.message);versioned.push(...page.value.items.filter((item):item is WorkflowDefinitionV2=>'schemaVersion' in item&&item.schemaVersion===2));defs.push(...page.value.items.filter((item):item is WorkflowDefinition=>!('schemaVersion' in item&&item.schemaVersion===2)));next=page.value.nextCursor??undefined}while(next)
    next=undefined;do{const page=await connected.value.workflow.listExecutions({projectId:project.id,cursor:next});if(!page.ok)throw Error(page.error.message);flows.push(...page.value.items);next=page.value.nextCursor??undefined}while(next)
    next=undefined;do{const page=await connected.value.review.list({projectId:project.id,cursor:next});if(!page.ok)throw Error(page.error.message);reviewRows.push(...page.value.items);next=page.value.nextCursor??undefined}while(next)
    const runs:TaskRun[]=[];for(const flow of flows){const run=await connected.value.task.getRun({projectId:project.id,runId:flow.taskRunId});if(!run.ok)throw Error(`Workflow ${flow.id} 的 TaskRun 无法读取：${run.error.message}`);runs.push(run.value)}
-   defs.sort((a,b)=>b.createdAt.localeCompare(a.createdAt));flows.sort((a,b)=>b.createdAt.localeCompare(a.createdAt));setDefinitions(defs);setExecutions(flows);setTaskRuns(runs);setReviews(reviewRows);setPhase('ready')
+   defs.sort((a,b)=>b.createdAt.localeCompare(a.createdAt));flows.sort((a,b)=>b.createdAt.localeCompare(a.createdAt));setDefinitions(defs);setVersionedDefinitions(versioned);setExecutions(flows);setTaskRuns(runs);setReviews(reviewRows);setPhase('ready')
   }catch(cause){setPhase('error');setError(cause instanceof Error?cause.message:'无法读取正式 Workflow 数据。')}
  },[access,project.id,runtime])
  useEffect(()=>{void refresh()},[refresh])
@@ -51,7 +52,7 @@ export function useFormalWorkflow(project:ProjectView){
  const copyDefinition=useCallback(async(sourceProjectId:string,definitionId:string,revision:number)=>{
   if(!access||inFlight.current)return null
   inFlight.current=true;setBusy(true);setError('')
-  try{const source=await access.workflow.getDefinition({projectId:sourceProjectId,definitionId,revision});if(!source.ok){setError(source.error.message);return null}const copyKey=newKey('workflow-definition-copy'),created=await access.workflow.createDefinition({projectId:project.id,actorId,idempotencyKey:copyKey,name:`${source.value.name} 副本`,nodes:source.value.nodes,edges:source.value.edges});if(!created.ok){setError(created.error.message);return null}await refresh();setNotice('已复制到当前项目；副本使用独立 Definition 与节点 ID。');return created.value}
+  try{const source=await access.workflow.getDefinition({projectId:sourceProjectId,definitionId,revision});if(!source.ok){setError(source.error.message);return null}if('schemaVersion' in source.value&&source.value.schemaVersion===2){setError('此旧版编辑器不能复制 v2 Definition，原数据已保留。');return null}const copyKey=newKey('workflow-definition-copy'),created=await access.workflow.createDefinition({projectId:project.id,actorId,idempotencyKey:copyKey,name:`${source.value.name} 副本`,nodes:source.value.nodes,edges:(source.value as WorkflowDefinition).edges});if(!created.ok){setError(created.error.message);return null}await refresh();setNotice('已复制到当前项目；副本使用独立 Definition 与节点 ID。');return created.value}
   catch{setError('复制状态未确认，请重新读取后检查目标项目。');return null}finally{inFlight.current=false;setBusy(false)}
  },[access,project.id,refresh])
  const startExecution=useCallback(async(definition:WorkflowDefinition,intent:string)=>{
@@ -105,9 +106,9 @@ export function useFormalWorkflow(project:ProjectView){
  const loadCopyDefinitions=useCallback(async(sourceProjectId:string)=>{
   if(!access)return []
   const items:WorkflowDefinition[]=[];let cursor:string|undefined
-  do{const page=await access.workflow.listDefinitions({projectId:sourceProjectId,cursor});if(!page.ok){setError(page.error.message);return []}items.push(...page.value.items);cursor=page.value.nextCursor??undefined}while(cursor)
+  do{const page=await access.workflow.listDefinitions({projectId:sourceProjectId,cursor});if(!page.ok){setError(page.error.message);return []}items.push(...page.value.items.filter((item):item is WorkflowDefinition=>!('schemaVersion' in item&&item.schemaVersion===2)));cursor=page.value.nextCursor??undefined}while(cursor)
   return items
  },[access])
 
- return{phase,error,notice,busy,recovery,definitions,executions,taskRuns,reviews,refresh,createDefinition,saveDefinition,copyDefinition,startExecution,advanceNode,controlExecution,retryExecution,decideReview,loadCopyDefinitions,setNotice}
+ return{versionedDefinitions,phase,error,notice,busy,recovery,definitions,executions,taskRuns,reviews,refresh,createDefinition,saveDefinition,copyDefinition,startExecution,advanceNode,controlExecution,retryExecution,decideReview,loadCopyDefinitions,setNotice}
 }

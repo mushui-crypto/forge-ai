@@ -9,6 +9,6 @@ This phase registers only infrastructure routes. The following names reserve fut
 - Workflow
 - Review
 - Export
-- Model Gateway (existing TokenBox routes remain `/api/ai/*` until a separately reviewed versioned contract replaces them)
+- Model calls run through the authenticated Server Agent Runtime and its TokenBox adapter. The legacy `/api/ai/*` gateway is not mounted.
 
 Each future module should register route handlers in the API router and call an application Service. Route handlers must not access IndexedDB/PostgreSQL/object storage directly. Identity and Permission are middleware/policy seams, not implemented authentication in this phase.

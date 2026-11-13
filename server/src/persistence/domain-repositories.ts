@@ -1,6 +1,10 @@
 import type { QueryResultRow } from 'pg'
 import type { ApprovalAction, ExportRecord, ReviewOpenOperation, ReviewOperation, ReviewRecord, WorkflowDefinition, WorkflowExecution, WorkflowNodeRun, WorkflowStartOperation, WorkflowTransitionOperation } from '../../../src/infrastructure/repository/domain.ts'
 import type { DbExecutor, JsonRecord, PersistenceErrorCode } from './postgres.ts'
+import { validateWorkflowDraft as validateVersionedGraph, validateWorkflowGraph as validateExecutableGraph, guardWorkflowWriterVersion, readWorkflowDefinition } from '../../../src/infrastructure/repository/workflow-graph.ts'
+
+import type { NodeRegistry } from '../../../src/infrastructure/repository/workflow-node-registry.ts'
+import type { WorkflowDefinitionV2 } from '../../../src/infrastructure/repository/domain.ts'
 
 type Atomic = <T>(work: (executor: DbExecutor) => Promise<T>) => Promise<T>
 type Raise = (code: PersistenceErrorCode, message: string) => never
@@ -20,6 +24,7 @@ function assertScope(projectId: string, recordProjectId: unknown, id: unknown, r
 }
 
 function validateWorkflowGraph(definition: WorkflowDefinition, raise: Raise): void {
+  if ((definition as unknown as {schemaVersion?:number})?.schemaVersion===2) { const parsed=readWorkflowDefinition(definition); if(!parsed.ok || !validateExecutableGraph(definition).structurallyValid) raise('VALIDATION','Invalid versioned graph.'); return }
   if (!definition || typeof definition !== 'object' || !validId(definition.name) || !Array.isArray(definition.nodes) || !Array.isArray(definition.edges)) raise('VALIDATION', 'Workflow definition graph is invalid.')
   if (definition.nodes.some(node => !node || typeof node !== 'object') || definition.edges.some(edge => !edge || typeof edge !== 'object')) raise('VALIDATION', 'Workflow nodes and edges must be objects.')
   const nodeIds = definition.nodes.map(node => node.id)
@@ -166,7 +171,7 @@ async function getScoped(executor: DbExecutor, table: string, projectId: string,
 }
 
 export type WorkflowPostgresRepository = {
-  saveDefinition(projectId: string, definition: WorkflowDefinition, expectedRevision: number | null): Promise<QueryResultRow>
+  saveDefinition(projectId: string, definition: WorkflowDefinition | WorkflowDefinitionV2, expectedRevision: number | null, writer?: {schemaVersion:2;registry:NodeRegistry}): Promise<QueryResultRow>
   getDefinition(projectId: string, id: string, revision?: number): Promise<WorkflowDefinition | null>
   listDefinitions(projectId: string, cursor?: string): Promise<WorkflowDefinition[]>
   archiveDefinition(projectId: string, id: string, expectedArchiveRevision: number): Promise<QueryResultRow>
@@ -205,14 +210,23 @@ export type WorkflowReviewExportRepositories = {
 export function createWorkflowReviewExportRepositories(config: Config): WorkflowReviewExportRepositories {
   const { executor, atomic, raise } = config
   const workflows: WorkflowPostgresRepository = {
-    saveDefinition: (projectId, definition, expectedRevision) => atomic(async tx => {
+    saveDefinition: (projectId, definition, expectedRevision, writer) => atomic(async tx => {
       assertScope(projectId, definition.projectId, definition.id, raise)
       if (!Number.isInteger(definition.revision) || definition.revision < 1) raise('VALIDATION', 'Workflow definition revision is invalid.')
-      validateWorkflowGraph(definition, raise)
+      const incoming=readWorkflowDefinition(definition)
+      if(!incoming.ok||incoming.value.sourceSchemaVersion!==(writer?.schemaVersion??1))raise('UNSUPPORTED_SCHEMA','Workflow schema version is not writable through this repository.')
       const current = await tx.query('SELECT revision,payload,archived_at FROM workflow_definitions WHERE project_id=$1 AND id=$2 FOR UPDATE', [projectId, definition.id])
       const old = current.rows[0]
       if (old?.archived_at) raise('CONFLICT', 'Archived workflow definitions are read-only.')
-      if (old && definition.revision === old.revision && same(old.payload, record(definition))) return old
+      if(old){const persisted=readWorkflowDefinition(old.payload);if(!persisted.ok||persisted.value.sourceSchemaVersion>(writer?.schemaVersion??1))raise('UNSUPPORTED_SCHEMA','A versioned Workflow definition is read-only to this writer.')}
+      if(old&&definition.revision===old.revision&&same(old.payload,record(definition)))return old
+      const versionGuard=guardWorkflowWriterVersion(old?.payload??null,definition,writer?.schemaVersion??1,writer?.registry)
+      if(!versionGuard.ok){
+        if(versionGuard.error.code==='UNSUPPORTED_SCHEMA'||versionGuard.error.code==='READ_ONLY')raise('UNSUPPORTED_SCHEMA',versionGuard.error.message)
+        if(versionGuard.error.code==='REVISION_CONFLICT')raise('CONFLICT',versionGuard.error.message)
+        raise('VALIDATION',versionGuard.error.message)
+      }
+      if(writer){if(!validateVersionedGraph(definition,writer.registry).structurallyValid)raise('VALIDATION','Invalid versioned graph.')}else validateWorkflowGraph(definition as WorkflowDefinition, raise)
       const expectedNext = expectedRevision === null ? 1 : expectedRevision + 1
       if (definition.revision !== expectedNext || (old?.revision ?? null) !== expectedRevision) raise(old ? 'CONFLICT' : 'NOT_FOUND', 'Workflow definition revision conflict.')
       let head: QueryResultRow
@@ -285,6 +299,7 @@ export function createWorkflowReviewExportRepositories(config: Config): Workflow
         if (prior && (prior.nodeId !== node.nodeId || prior.executionId !== node.executionId || prior.attempts !== node.attempts || !same(prior.inputRefs, node.inputRefs))) raise('CONFLICT', 'Workflow node input history is immutable.')
         if (prior && prior.status !== node.status && !nodeTransitions[prior.status]?.includes(node.status)) raise('VALIDATION', 'Workflow node status transition is invalid.')
         if (!prior && node.status !== 'pending') raise('VALIDATION', 'New workflow node runs must start pending.')
+        if (prior && terminal.has(prior.status) && !same(prior,node)) raise('CONFLICT','Terminal node history is immutable.')
         if (prior) await tx.query('UPDATE workflow_node_runs SET status=$4,payload=$5,revision=revision+1 WHERE project_id=$1 AND execution_id=$2 AND id=$3', [projectId, execution.id, node.id, node.status, node])
         else await tx.query('INSERT INTO workflow_node_runs(id,project_id,execution_id,node_id,status,attempts,revision,payload) VALUES($1,$2,$3,$4,$5,$6,1,$7)', [node.id, projectId, execution.id, node.nodeId, node.status, node.attempts, node])
       }

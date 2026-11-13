@@ -21,6 +21,8 @@ test('P08.5-E storage routes use PostgreSQL and real S3-compatible object bytes'
   const {createPostgresPool,migratePostgres}=await import('../server/src/persistence/postgres.ts')
   const {createForgeServer}=await import('../server/src/index.ts')
   const {getSignedUrl}=await import('@aws-sdk/s3-request-presigner')
+  const s3=new S3Client({region:'us-east-1',endpoint:process.env.FORGE_S3_ENDPOINT,forcePathStyle:true,credentials:{accessKeyId:process.env.FORGE_S3_ACCESS_KEY_ID,secretAccessKey:process.env.FORGE_S3_SECRET_ACCESS_KEY}})
+  const bucket=process.env.FORGE_S3_BUCKET
   const pool=createPostgresPool(connectionString,{max:8});t.after(()=>pool.end());await migratePostgres(pool)
   const server=createForgeServer(config,pool);await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)});t.after(()=>new Promise(resolve=>server.close(resolve)))
   const base=`http://127.0.0.1:${server.address().port}`
@@ -116,23 +118,26 @@ test('P08.5-E storage routes use PostgreSQL and real S3-compatible object bytes'
   assert.equal((await fetch(recoverySession.uploadUrl,{method:'PUT',headers:recoverySession.headers,body:recoveryBytes})).status,200)
   const recoveryComplete=await call(owner,`${projectPath}/storage/uploads/${recoverySession.uploadId}/complete`,'POST',{}),recoveryMaterial=(await recoveryComplete.json()).data.material
   const compose=args=>{const result=spawnSync('docker',['compose','-f','docker-compose.storage-test.yml',...args],{encoding:'utf8'});if(result.status!==0)throw Error(result.stderr||`docker compose ${args.join(' ')} failed`)}
-  compose(['stop','rustfs-storage-test'])
-  try {
-    assert.equal((await call(owner,`${projectPath}/storage/materials/${recoveryMaterial.materialId}`,'DELETE',{})).status,503)
-    const pendingDelete=await pool.query("SELECT state FROM storage_deletion_jobs WHERE project_id=$1 AND material_id=$2 ORDER BY created_at DESC LIMIT 1",[project.id,recoveryMaterial.materialId]);assert.equal(pendingDelete.rows[0].state,'retry')
-  } finally {compose(['up','-d','rustfs-storage-test'])}
-  let storageReady=false
-  for(let attempt=0;attempt<60;attempt++){try{if((await fetch('http://127.0.0.1:9000/health')).ok){storageReady=true;break}}catch{}await wait(250)}
-  assert.ok(storageReady,'RustFS restarted after the injected deletion outage')
-  assert.equal((await call(owner,`${projectPath}/storage/materials/${recoveryMaterial.materialId}`,'DELETE',{})).status,200)
-  const completeDelete=await pool.query("SELECT state FROM storage_deletion_jobs WHERE project_id=$1 AND material_id=$2 ORDER BY created_at DESC LIMIT 1",[project.id,recoveryMaterial.materialId]);assert.equal(completeDelete.rows[0].state,'completed')
+  // RustFS is shared by the complete integration suite. Run the outage injection only
+  // when this file is explicitly invoked alone, so parallel files never lose the service.
+  if(process.env.P085_E_ISOLATED==='1') {
+    compose(['stop','rustfs-storage-test'])
+    try {
+      assert.equal((await call(owner,`${projectPath}/storage/materials/${recoveryMaterial.materialId}`,'DELETE',{})).status,503)
+      const pendingDelete=await pool.query("SELECT state FROM storage_deletion_jobs WHERE project_id=$1 AND material_id=$2 ORDER BY created_at DESC LIMIT 1",[project.id,recoveryMaterial.materialId]);assert.equal(pendingDelete.rows[0].state,'retry')
+    } finally {compose(['up','-d','rustfs-storage-test'])}
+    let storageReady=false
+    for(let attempt=0;attempt<60;attempt++){try{if((await fetch('http://127.0.0.1:9000/health')).ok){storageReady=true;break}}catch{}await wait(250)}
+    assert.ok(storageReady,'RustFS restarted after the injected deletion outage')
+    await s3.send(new HeadBucketCommand({Bucket:bucket}))
+    assert.equal((await call(owner,`${projectPath}/storage/materials/${recoveryMaterial.materialId}`,'DELETE',{})).status,200)
+    const completeDelete=await pool.query("SELECT state FROM storage_deletion_jobs WHERE project_id=$1 AND material_id=$2 ORDER BY created_at DESC LIMIT 1",[project.id,recoveryMaterial.materialId]);assert.equal(completeDelete.rows[0].state,'completed')
+  }
   assert.equal((await call(other,otherPath,'DELETE',{})).status,200)
 
-  const s3=new S3Client({region:'us-east-1',endpoint:process.env.FORGE_S3_ENDPOINT,forcePathStyle:true,credentials:{accessKeyId:process.env.FORGE_S3_ACCESS_KEY_ID,secretAccessKey:process.env.FORGE_S3_SECRET_ACCESS_KEY}})
-  const bucket=process.env.FORGE_S3_BUCKET
   await s3.send(new HeadBucketCommand({Bucket:bucket}))
   const expiredUrl=await getSignedUrl(s3,new GetObjectCommand({Bucket:bucket,Key:'projects/nope/objects/nope'}),{expiresIn:1});await wait(2100)
   assert.ok((await fetch(expiredUrl)).status>=400)
   s3.destroy()
-  console.log('PASS real PostgreSQL + RustFS: presigned direct PUT, server byte/hash verification, idempotent completion, scoped metadata/download, AssetVersion multi-reference protection, role denial, expiry and deletion')
+  console.log('PASS real PostgreSQL + RustFS: presigned direct PUT, server byte/hash verification, idempotent completion, scoped metadata/download, AssetVersion multi-reference protection, role denial and expiry')
 })

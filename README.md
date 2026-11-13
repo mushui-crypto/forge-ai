@@ -61,4 +61,4 @@ Demo 数据存于浏览器 localStorage，清理站点数据会删除本地修�
 
 复制 `.env.example` 为 `.env`，分别填写 `TOKENBOX_LLM_API_KEY` 与 `TOKENBOX_IMAGE_API_KEY`，并为两种用途配置 `TOKENBOX_LLM_MODEL_ID`、`TOKENBOX_IMAGE_MODEL_ID`。`TOKENBOX_BASE_URL` 指向 TokenBox API 根地址（支持带 `/v1`）；这些配置只由服务端读取，密钥不要使用 `VITE_` 前缀。开发时运行 `npm run dev`；生产预览先运行 `npm run build`，再运行 `npm start`，并通过 HTTPS 反向代理部署 Node 服务。
 
-服务端提供 `/api/ai/status`、`/api/ai/models?role=llm|image`、`/api/ai/chat`（SSE）、`/api/ai/structured`（JSON Schema）、`/api/ai/image` 和 `/api/ai/usage`。LLM 与 Image 使用各自独立的 Key 和 Model ID；用量按通道和模型记录在服务进程内存中。工具调用默认关闭，只有确认当前模型支持后才设置 `TOKENBOX_ENABLE_TOOLS=true`。
+真实模型调用由 Server Mode 的项目 Agent Runtime 执行，使用独立的 LLM 和 Image 配置。旧实验 Gateway 的 `/api/ai/*` 已退出 Server 和 Vite 代理装配。

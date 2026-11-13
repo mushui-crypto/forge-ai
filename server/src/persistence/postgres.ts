@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { Pool, type PoolClient, type QueryResultRow } from 'pg'
 import { createWorkflowReviewExportRepositories, type WorkflowReviewExportRepositories } from './domain-repositories.ts'
 
-export type PersistenceErrorCode = 'CONFLICT' | 'NOT_FOUND' | 'VALIDATION' | 'UNAVAILABLE' | 'INTERNAL'
+export type PersistenceErrorCode = 'CONFLICT' | 'NOT_FOUND' | 'VALIDATION' | 'UNAVAILABLE' | 'UNSUPPORTED_SCHEMA' | 'INTERNAL'
 export type PersistenceErrorStage = 'connection' | 'query' | 'transaction' | 'migration' | 'concurrency'
 export class PersistenceError extends Error {
   readonly code: PersistenceErrorCode
@@ -22,13 +22,24 @@ function mapPgError(error: unknown, stage: PersistenceErrorStage = 'query'): Per
   const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : ''
   if (code === '23505' || code === '40001' || code === '40P01') return new PersistenceError('CONFLICT', 'The record changed concurrently or violates a uniqueness rule.', code !== '23505', error, 'concurrency')
   if (code === '23503' || code === '23514' || code === '22P02') return new PersistenceError('VALIDATION', 'The record violates a data constraint.', false, error, stage)
-  if (code.startsWith('08') || code === '57P01' || code === '57014' || code === 'ETIMEDOUT' || code === 'ECONNREFUSED' || code === 'ECONNRESET' || code === 'EPIPE') return new PersistenceError('UNAVAILABLE', 'The database is temporarily unavailable.', true, error, stage)
+  const disconnected = error instanceof Error && /^(Connection terminated(?: unexpectedly| due to connection timeout)?|Client has encountered a connection error and is not queryable)$/.test(error.message)
+  if (disconnected || code.startsWith('08') || code === '57P01' || code === '57014' || code === 'ETIMEDOUT' || code === 'ECONNREFUSED' || code === 'ECONNRESET' || code === 'EPIPE') return new PersistenceError('UNAVAILABLE', 'The database is temporarily unavailable.', true, error, stage)
   return new PersistenceError('INTERNAL', 'The database operation failed.', false, error, stage)
 }
 
 export function createPostgresPool(connectionString: string, options: { max?: number; connectionTimeoutMillis?: number; idleTimeoutMillis?: number } = {}): Pool {
   if (!connectionString || !/^postgres(?:ql)?:\/\//i.test(connectionString)) throw new PersistenceError('VALIDATION', 'DATABASE_URL must be a PostgreSQL connection URL.')
-  return new Pool({ connectionString, max: options.max ?? 8, connectionTimeoutMillis: options.connectionTimeoutMillis ?? 5_000, idleTimeoutMillis: options.idleTimeoutMillis ?? 30_000, application_name: 'forge-ai-p085b' })
+  const pool = new Pool({ connectionString, max: options.max ?? 8, connectionTimeoutMillis: options.connectionTimeoutMillis ?? 5_000, idleTimeoutMillis: options.idleTimeoutMillis ?? 30_000, application_name: 'forge-ai-p085b' })
+  // pg removes broken idle clients; consuming this event keeps an outage from
+  // becoming an uncaught exception. Log only a safe classification, never SQL/URLs.
+  const reportConnectionError = (error: Error) => {
+    const mapped = mapPgError(error, 'connection')
+    console.error(JSON.stringify({ event: 'postgres.pool.error', code: mapped.code, stage: mapped.stage, retryable: mapped.retryable }))
+  }
+  pool.on('error', reportConnectionError)
+  // Checked-out clients also emit errors between queries during an outage.
+  pool.on('connect', client => { client.on('error', reportConnectionError) })
+  return pool
 }
 
 export async function withTransaction<T>(pool: Pool, work: (context: TransactionContext) => Promise<T>): Promise<T> {
@@ -70,7 +81,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
         await client.query('INSERT INTO schema_migrations(version, checksum) VALUES ($1, $2)', [name, checksum])
         await client.query('COMMIT')
       } catch (error) {
-        await client.query('ROLLBACK')
+        try { await client.query('ROLLBACK') } catch { /* preserve the initiating migration error */ }
         throw error
       }
     }

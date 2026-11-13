@@ -19,6 +19,36 @@ export class TokenBoxAdapter {
   private outputTokenLimit(value?:number):number|undefined{const configured=value??Number(this.env.TOKENBOX_MAX_OUTPUT_TOKENS);return Number.isInteger(configured)&&configured>0?configured:undefined}
   private serializeRequest(payload:Record<string,unknown>):string{const body=JSON.stringify(payload),limit=Number(this.env.TOKENBOX_MAX_INPUT_BYTES);if(Number.isInteger(limit)&&limit>0&&Buffer.byteLength(body,'utf8')>limit)throw new ModelProviderError('rejected');return body}
 
+  async generateText(input:{prompt:string;model:string;maxOutputTokens:number;signal:AbortSignal}){
+    const config=getTokenBoxConfig(this.env)
+    if(!config.llm.configured||config.llm.modelId!==input.model||!config.baseUrl.startsWith('https://'))throw new ModelProviderError('not_configured')
+    const body=this.serializeRequest({model:input.model,messages:[{role:'user',content:input.prompt}],stream:false,max_tokens:input.maxOutputTokens})
+    const response=await this.fetchImpl(`${config.baseUrl}/v1/chat/completions`,{
+      method:'POST',redirect:'error',signal:input.signal,body,
+      headers:{authorization:`Bearer ${config.llm.key}`,'content-type':'application/json',accept:'application/json'},
+    })
+    if(!response.ok){await response.body?.cancel();throw new ModelProviderError(response.status===429?'rate_limited':'rejected')}
+    const reader=response.body?.getReader()
+    if(!reader)throw new ModelProviderError('invalid_response')
+    const chunks:Uint8Array[]=[]
+    let size=0
+    try{
+      for(;;){
+        const {done,value}=await reader.read()
+        if(done)break
+        size+=value.byteLength
+        if(size>1024*1024){await reader.cancel();throw new ModelProviderError('invalid_response')}
+        chunks.push(value)
+      }
+    }finally{reader.releaseLock()}
+    const data=JSON.parse(Buffer.concat(chunks).toString('utf8')) as {id?:unknown;model?:unknown;choices?:{message?:{content?:unknown};finish_reason?:unknown}[];usage?:unknown}
+    const choice=data.choices?.[0],text=choice?.message?.content
+    if(typeof text!=='string'||choice?.finish_reason!=='stop')throw new ModelProviderError('invalid_response')
+    return {text,model:typeof data.model==='string'?data.model:null,
+      requestId:response.headers.get('x-request-id')||response.headers.get('request-id')||(typeof data.id==='string'?data.id:null),
+      usage:usageFromResponse(data.usage)}
+  }
+
   async structured(input:{projectId:string;taskId:string;prompt:string;context:string;schema:Record<string,unknown>;maxOutputTokens?:number;signal?:AbortSignal}):Promise<StructuredResult>{
     const config=getTokenBoxConfig(this.env)
     if(!config.llm.configured)throw new ModelProviderError('not_configured')

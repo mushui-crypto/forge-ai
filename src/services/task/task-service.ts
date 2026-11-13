@@ -43,7 +43,9 @@ export function createTaskService(deps:ServiceDependencies){
  const get=(q:{projectId:string;taskId:string})=>runProject(deps,q.projectId,async runtime=>unwrap(await runtime.repos.task.get(q)))
  const list=(q:{projectId:string;cursor?:string}):AsyncResult<Page<Task>>=>runProject(deps,q.projectId,async runtime=>unwrap(await runtime.repos.task.list(q)))
  const updatePlan=(c:{projectId:string;actorId:string;idempotencyKey:string;expectedRevision:number;taskId:string;steps:AgentPlan['steps'];workflowSelection:{definitionId:string;revision:number}|null}):AsyncResult<AgentPlan>=>runProject(deps,c.projectId,async runtime=>{
-  const selection:WorkflowDefinition|null=c.workflowSelection?unwrap(await runtime.repos.workflow.getDefinition({projectId:c.projectId,id:c.workflowSelection.definitionId,revision:c.workflowSelection.revision})):null
+  const selected=c.workflowSelection?unwrap(await runtime.repos.workflow.getDefinition({projectId:c.projectId,id:c.workflowSelection.definitionId,revision:c.workflowSelection.revision})):null
+  if(selected && 'schemaVersion' in selected && selected.schemaVersion===2)throw serviceError('UNSUPPORTED_SCHEMA','Local legacy plans cannot execute Definition v2.')
+  const selection=selected as WorkflowDefinition|null
   const semantic={taskId:c.taskId,expectedRevision:c.expectedRevision,steps:c.steps,workflowSelection:selection},args={scope:projectScope(c.projectId),targetProjectId:c.projectId,service:'TaskService',operationName:'updatePlan',actorId:c.actorId,idempotencyKey:c.idempotencyKey,semanticInput:semantic},prior=await findExistingRoot(runtime,args);if(prior){const done=replay<AgentPlan>(prior.operation);if(done)return done}
   if(prior){const replayed=await replayTaskReceipt<AgentPlan>(runtime,prior.operation);if(replayed)return replayed}
   const current=unwrap(await runtime.repos.task.get({projectId:c.projectId,taskId:c.taskId}));if(current.plan.revision!==c.expectedRevision)throw serviceError('REVISION_CONFLICT','任务计划已变化。')

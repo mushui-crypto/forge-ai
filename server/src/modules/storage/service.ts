@@ -9,7 +9,7 @@ export class StorageError extends Error {
   readonly retryable:boolean
   constructor(status:number, code:string, message:string, retryable=false) { super(message); this.status=status;this.code=code;this.retryable=retryable;this.name='StorageError' }
 }
-export type ServerMaterial = { projectId:string; materialId:string; uri:string; originalFileName:string; mediaType:string; sizeBytes:number; sha256:string; actual:{width:number|null;height:number|null;format:string|null;sizeBytes:number}; mock:false; state:'pinned'; storageState:'verified'|'referenced'|'deletion_pending'|'deleted'; createdAt:string }
+export type ServerMaterial = { projectId:string; materialId:string; uri:string; originalFileName:string; mediaType:string; sizeBytes:number; sha256:string; actual:{width:number|null;height:number|null;format:string|null;sizeBytes:number}; mock:boolean; state:'pinned'; storageState:'verified'|'referenced'|'deletion_pending'|'deleted'; createdAt:string }
 export type UploadInput = { fileName:unknown; mediaType:unknown; sizeBytes:unknown }
 const allowed:Record<string,{mime:string;extensions:string[]}>={
   'image/png':{mime:'image/png',extensions:['png']},'image/jpeg':{mime:'image/jpeg',extensions:['jpg','jpeg']},'image/webp':{mime:'image/webp',extensions:['webp']},'image/svg+xml':{mime:'image/svg+xml',extensions:['svg']},
@@ -163,6 +163,7 @@ export class StorageService {
     const version=await client.query('SELECT id FROM asset_versions WHERE project_id=$1 AND asset_id=$2 AND id=$3 FOR SHARE',[projectId,assetId,versionId]);if(!version.rowCount)throw new StorageError(404,'NOT_FOUND','AssetVersion not found in this project.')
     const found=await client.query<{payload:ServerMaterial}>('SELECT payload FROM material_metadata WHERE project_id=$1 AND material_id=$2 FOR UPDATE',[projectId,materialId]),payload=found.rows[0]?.payload
     if(!payload||!['verified','referenced'].includes(payload.storageState))throw new StorageError(404,'NOT_FOUND','Material is not available in this project.')
+    if(payload.mock)throw new StorageError(409,'CAPABILITY_UNAVAILABLE','Simulation Workflow outputs require the C02-04 promotion service.')
     const existing=await client.query<{id:string;created_at:string}>('SELECT id,created_at FROM asset_version_materials WHERE project_id=$1 AND version_id=$2 AND material_id=$3',[projectId,versionId,materialId]);if(existing.rowCount)return {id:existing.rows[0]!.id,versionId,material:payload,createdAt:existing.rows[0]!.created_at}
     const createdAt=new Date().toISOString(),id=randomUUID()
     await client.query('INSERT INTO asset_version_materials(id,project_id,version_id,material_id,snapshot,created_at) VALUES($1,$2,$3,$4,$5,$6)',[id,projectId,versionId,materialId,payload,createdAt])

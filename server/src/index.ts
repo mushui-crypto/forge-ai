@@ -5,11 +5,15 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createForgeApi } from './app.ts'
 import { loadServerConfig } from './config/env.ts'
-import { createTokenBoxHandler } from '../tokenbox-gateway.mjs'
 import { apiFailure } from './shared/api-response.ts'
 import { createPostgresPool } from './persistence/postgres.ts'
 import { IdentityService } from './modules/identity/service.ts'
+import { startWorkerLoop } from './modules/worker/poll-loop.ts'
+import { WorkflowScheduler } from './modules/workflow-runtime/scheduler.ts'
 import { ServerAgentRunner } from './modules/agent-runtime/runner.ts'
+import { TokenBoxAdapter } from './modules/agent-runtime/tokenbox-adapter.ts'
+import { getTokenBoxConfig } from '../tokenbox-gateway.mjs'
+import { createD2TextRuntime, type WorkflowTextProvider } from './modules/workflow-runtime/d2-text.ts'
 import type { Pool } from 'pg'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -54,12 +58,32 @@ function staticHandler(publicDir: string) {
   }
 }
 
-export function createForgeServer(config = loadServerConfig(), injectedPool?: Pool) {
+const soulProjectId='be2b6ab1-625f-4839-98a5-c84e44f294bc'
+const textModel='gpt-6.1-sol'
+const textMaxPromptBytes=512
+
+export function createForgeServer(config = loadServerConfig(), injectedPool?: Pool, testText?: {provider:WorkflowTextProvider;projectId:string;dispatchLimit?:number;timeoutMs?:number}) {
+  if(testText&&(config.environment!=='test'||!injectedPool))throw new Error('Stub Text requires test environment and injected pool.')
+  const textEnabled=process.env.FORGE_WORKFLOW_TEXT_ENABLED==='true'
+  const workerEnabled=process.env.FORGE_AGENT_RUNTIME_ENABLED!=='false'
+  const liveText=textEnabled&&!testText&&config.environment!=='test'&&!injectedPool&&Boolean(config.databaseUrl)&&workerEnabled
+  if(liveText){
+    const provider=getTokenBoxConfig()
+    if(!provider.llm.configured||provider.llm.modelId!==textModel||!provider.baseUrl.startsWith('https://'))throw new Error('Workflow Text model configuration is invalid.')
+  }
+  const projectId=testText?.projectId??soulProjectId
+  const configuredLimit=process.env.FORGE_WORKFLOW_TEXT_PROJECT_DISPATCH_LIMIT
+  const dispatchLimit=testText?.dispatchLimit??(configuredLimit===undefined||configuredLimit===''?null:Number(configuredLimit))
+  const d2=textEnabled&&(liveText||testText)?createD2TextRuntime(testText?.provider??new TokenBoxAdapter(),{
+    projectId,model:textModel,dispatchLimit,
+    maxPromptBytes:textMaxPromptBytes,maxOutputTokens:256,timeoutMs:testText?.timeoutMs??90000,
+  },testText?'stub':'tokenbox'):undefined
   const ownsPool = !injectedPool
   const pool: Pool | undefined = injectedPool || (config.databaseUrl ? createPostgresPool(config.databaseUrl) : undefined)
-  const api = createForgeApi(config, pool)
-  const runtimeEnabled = ownsPool && Boolean(pool) && process.env.FORGE_AGENT_RUNTIME_ENABLED !== 'false'
+  const api = createForgeApi(config,pool,undefined,d2?{registry:d2.registry,projectId,model:textModel,maxPromptBytes:textMaxPromptBytes,simulation:Boolean(testText)}:undefined)
+  const runtimeEnabled = ownsPool && Boolean(pool) && workerEnabled
   const runner = runtimeEnabled && pool ? new ServerAgentRunner(pool, new IdentityService(pool, config)) : undefined
+  const workflowRunner = (runtimeEnabled||Boolean(d2&&testText)) && pool ? new WorkflowScheduler(pool,{executors:d2?.executors,concurrency:Number(process.env.FORGE_WORKFLOW_CONCURRENCY??4)}) : undefined
   let workerTimer: ReturnType<typeof setTimeout> | undefined
   const pump = () => {
     if (!runner || runner.isStopped) return
@@ -67,16 +91,14 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
       if(!runner.isStopped){workerTimer=setTimeout(pump, 500);workerTimer.unref()}
     })
   }
-  const usageLog: unknown[] = []
-  const handleTokenBox = createTokenBoxHandler({ usageLog })
+  const workflowLoop = workflowRunner ? startWorkerLoop(workflowRunner, { onError: error => console.error(JSON.stringify({ event: 'workflow.worker.error', errorType: error instanceof Error ? error.name : 'UnknownError' })) }) : undefined
   const publicDir = path.join(root, 'dist')
   const serveStatic = staticHandler(publicDir)
   const server: Server = createServer(async (request, response) => {
     const pathname = new URL(request.url || '/', 'http://localhost').pathname
     try {
       if (await api.handle(request, response)) return
-      if (pathname.startsWith('/api/ai/')) { await handleTokenBox(request, response, pathname); return }
-      if (config.apiOnly) {
+      if (config.apiOnly || pathname === '/api/ai' || pathname.startsWith('/api/ai/')) {
         const requestId = crypto.randomUUID()
         writeJsonError(response, 404, 'NOT_FOUND', 'Route not found.', requestId)
         return
@@ -93,10 +115,10 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
   server.keepAliveTimeout = 5_000
   server.maxHeadersCount = 100
   if (runner) { workerTimer=setTimeout(pump, 500);workerTimer.unref() }
-  if (ownsPool) server.on('close', () => {
+  if (ownsPool||workflowLoop) server.on('close', () => {
     if(workerTimer)clearTimeout(workerTimer)
     runner?.stop()
-    void (runner?.waitForIdle()??Promise.resolve()).then(()=>pool?.end()).catch(error=>console.error(JSON.stringify({event:'server.shutdown.worker-error',errorType:error instanceof Error?error.name:'UnknownError'})))
+    void Promise.all([runner?.waitForIdle(),workflowLoop?.stop()]).then(()=>ownsPool?pool?.end():undefined).catch(error=>console.error(JSON.stringify({event:'server.shutdown.worker-error',errorType:error instanceof Error?error.name:'UnknownError'})))
   })
   return server
 }

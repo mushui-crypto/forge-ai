@@ -1,8 +1,6 @@
 import {useEffect,useMemo,useState} from 'react'
 import {Button} from '@/components/ui/button'
-import {Select} from '@/components/ui/select'
 import {StatusBadge} from '@/components/ui/status-badge'
-import {useAiTaskManager} from '@/ai/useAiTaskManager'
 import type {AgentPlan,ExecutionContextSnapshot,Task,TaskRun} from '@/infrastructure/repository/domain'
 import type {AgentInvocation} from '@/infrastructure/repository/agent-runtime-repository'
 import {useFormalAgentTasks} from './useFormalAgentTasks'
@@ -43,22 +41,18 @@ const objectName=(snapshot:ExecutionContextSnapshot['canvasSource'])=>{
 const invocationStatus:Record<AgentInvocation['status'],string>={pending:'进行中',succeeded:'成功',failed:'失败',outcome_unknown:'结果待核实'}
 const summarize=(value:unknown)=>{if(value===undefined)return'';try{return JSON.stringify(value).slice(0,700)}catch{return'无法显示调用数据'}}
 export function AgentWorkspace({project,records,selectedId,busy,error,recovery,onSelect,onCreate,onExecute,onCancel,onControl,onRefresh,onWorkflow,onCanvas,compact=false,initialPrompt}:Props){
- const [prompt,setPrompt]=useState(initialPrompt??''),[submitting,setSubmitting]=useState(false),[runtimeMode,setRuntimeMode]=useState<'mock'|'tokenbox'>('mock')
+ const [prompt,setPrompt]=useState(initialPrompt??''),[submitting,setSubmitting]=useState(false)
  const taskRecord=records.find(item=>item.task.id===selectedId)||records[0]
  const task=taskRecord?.task,plan=taskRecord?.plan,run=taskRecord?.runs.at(-1),status=taskRecord?statusOf(taskRecord):undefined
  const uncertainInvocation=!!run&&taskRecord?.invocations?.some(item=>item.taskRunId===run.id&&(item.status==='pending'||item.status==='outcome_unknown'))
- const activeMode=taskRecord?.runtimeMode??runtimeMode
- const isCanvasTask=task?.source.kind==='canvas';const ai=useAiTaskManager(project,task?.id)
+ const activeMode=taskRecord?.runtimeMode??'mock'
+ const isCanvasTask=task?.source.kind==='canvas'
  const selectableAssets=useMemo(()=>task?.creationContextSnapshot.assets.map(item=>item.version.id)||[],[task?.id])
- const create=async(mode:typeof runtimeMode=runtimeMode)=>{if(!prompt.trim()||submitting||busy)return;setSubmitting(true);const id=await onCreate(prompt,mode);setSubmitting(false);if(id){onSelect(id);setPrompt('')}}
- const runModel=async(structured:boolean)=>{if(!prompt.trim()||!ai.availability?.providers.llm.configured||ai.busy)return;const id=await onCreate(prompt,'tokenbox');if(!id)return;onSelect(id);if(structured)void ai.generateStructured(prompt,id);else void ai.stream(prompt,id)}
+ const create=async()=>{if(!prompt.trim()||submitting||busy)return;setSubmitting(true);const id=await onCreate(prompt,'mock');setSubmitting(false);if(id){onSelect(id);setPrompt('')}}
  return <div className="agent-workspace">
   <section className="panel agent-conversation"><div className="panel-head"><h2>Game Director</h2><span className="badge">{activeMode==='mock'?'Mock Runtime':'TokenBox LLM'}</span></div><div className="panel-body form-stack">
    <label htmlFor="agent-intent">创作需求</label><textarea id="agent-intent" rows={4} value={prompt} onChange={event=>setPrompt(event.target.value)} placeholder="描述你想创作或修改的游戏…"/>
-   <label>运行模式</label><Select label="运行模式" value={runtimeMode} onValueChange={value=>setRuntimeMode(value as typeof runtimeMode)} disabled={submitting||busy} options={[{value:'mock',label:'Mock（本地，不调用模型）'},{value:'tokenbox',label:'TokenBox（真实模型规划）'}]}/>
-   <Button className="ui-button primary" disabled={!prompt.trim()||submitting||busy} onClick={()=>void create()}>{submitting?'提交中…':runtimeMode==='mock'?'生成 Mock 计划':'生成 TokenBox 计划'}</Button>
-   <details><summary>实验性模型工具</summary><p className="muted">模型工具与本阶段 Mock TaskRun 生命周期分开运行。</p><div className="button-row"><Button className="ui-button" disabled={!prompt.trim()||!ai.availability?.providers.llm.configured||ai.busy||submitting||busy} onClick={()=>void runModel(false)}>{ai.busy?'模型生成中…':'TokenBox LLM 流式生成'}</Button><Button className="ui-button" disabled={!prompt.trim()||!ai.availability?.providers.llm.configured||ai.busy||submitting||busy} onClick={()=>void runModel(true)}>TokenBox LLM 结构化摘要</Button></div></details>
-   {ai.task.text&&<pre className="ai-result" aria-live="polite">{ai.task.text}</pre>}{ai.task.error&&<p className="ai-error" role="alert">{ai.task.error}</p>}
+   <Button className="ui-button primary" disabled={!prompt.trim()||submitting||busy} onClick={()=>void create()}>{submitting?'提交中…':'生成 Mock 计划'}</Button>
    <p className="muted">项目上下文：{project.name} · {project.style||'未设置风格'}</p>
    <h3>任务历史</h3>{error&&<div className="notice" role="alert"><p>{error}</p><Button className="ui-button" onClick={()=>void onRefresh()}>重新读取任务</Button></div>}
    {recovery&&<p className="notice" role="status">{recovery}</p>}

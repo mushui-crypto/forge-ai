@@ -1,9 +1,10 @@
 import {contractError,fail,ok,type AsyncResult} from '../result/result.ts'
 import type {Page,WriteBatch} from './contract.ts'
-import type {TaskRun,WorkflowDefinition,WorkflowExecution,WorkflowStartOperation,WorkflowTransitionOperation} from './domain.ts'
+import type {TaskRun,WorkflowDefinition,PersistedWorkflowDefinition,WorkflowExecution,WorkflowStartOperation,WorkflowTransitionOperation} from './domain.ts'
+import { guardWorkflowWriterVersion, validateWorkflowDraft as validateVersionedGraph } from './workflow-graph.ts'
 import {allStores,boundary,createRow,err,isDate,isJson,isString,lookupReceipt,lookupRevision,projectScope,replay,requireAllocated,requireJournal,requireProject,same,type AggregateRow,type RepositoryConfig} from './shared.ts'
 
-type DefinitionData={revisions:WorkflowDefinition[]}
+type DefinitionData={revisions:PersistedWorkflowDefinition[]}
 type TaskData={runs:TaskRun[]}
 type WorkflowRow=WorkflowExecution|null
 type WorkflowOperation=WorkflowStartOperation|WorkflowTransitionOperation
@@ -13,7 +14,7 @@ const transitionStates:Record<WorkflowTransitionOperation['state'],string[]>={pr
 const flowTransitions:Record<string,string[]>={pending:['running','cancelled'],running:['paused','awaiting_review','succeeded','failed','cancelled'],paused:['running','cancelled'],awaiting_review:['running','needs_revision','cancelled','failed'],needs_revision:['running','cancelled'],succeeded:[],failed:[],cancelled:[]}
 const nodeTransitions:Record<string,string[]>={pending:['running','cancelled'],running:['awaiting_review','succeeded','failed','cancelled'],awaiting_review:['succeeded','failed','cancelled'],succeeded:[],failed:[],cancelled:[]}
 const terminal=new Set(['succeeded','failed','cancelled'])
-const isDefinition=(value:unknown):value is WorkflowDefinition=>!!value&&typeof value==='object'&&'nodes'in value&&'edges'in value&&'revision'in value
+const isDefinition=(value:unknown):value is PersistedWorkflowDefinition=>!!value&&typeof value==='object'&&'nodes'in value&&'edges'in value&&'revision'in value
 const isExecution=(value:unknown):value is WorkflowExecution=>!!value&&typeof value==='object'&&'workflowDefinitionId'in value&&'nodeRuns'in value&&'status'in value
 const isStartOperation=(value:unknown):value is WorkflowStartOperation=>!!value&&typeof value==='object'&&'definitionSnapshot'in value&&'executionId'in value&&'definitionRevision'in value
 const isTransitionOperation=(value:unknown):value is WorkflowTransitionOperation=>!!value&&typeof value==='object'&&'from'in value&&'to'in value&&'payload'in value&&'executionId'in value
@@ -36,12 +37,12 @@ export function createWorkflowRepository(config:RepositoryConfig){
   getCommandReceipt:(q:{projectId:string;aggregateId:string;operationId:string})=>boundary(async()=>{for(const store of ['workflow_definitions','workflow_executions'] as const){const r=await lookupReceipt(config,store,q);if(!r.ok)return r;if(r.value)return r}return ok(null)}),
   getDefinitionRevision:(q:{projectId:string;aggregateId:string})=>lookupRevision<DefinitionData>(config,'workflow_definitions',q),
   getExecutionRevision:(q:{projectId:string;aggregateId:string})=>lookupRevision<StoredWorkflowRow>(config,'workflow_executions',q),
-  async listDefinitions(q:{projectId:string;cursor?:string}):AsyncResult<Page<WorkflowDefinition>>{const r=await db.transaction(['workflow_definitions'],'readonly',tx=>tx.getAllFromIndex<AggregateRow<DefinitionData>>('workflow_definitions','projectId',q.projectId));if(!r.ok)return r;const items=r.value.map(row=>row.data.revisions.at(-1)).filter((value):value is WorkflowDefinition=>!!value).sort((a,b)=>a.id.localeCompare(b.id)).filter(value=>!q.cursor||value.id>q.cursor);return ok({items:items.slice(0,50),nextCursor:items.length>50?items[49].id:null})},
+  async listDefinitions(q:{projectId:string;cursor?:string}):AsyncResult<Page<PersistedWorkflowDefinition>>{const r=await db.transaction(['workflow_definitions'],'readonly',tx=>tx.getAllFromIndex<AggregateRow<DefinitionData>>('workflow_definitions','projectId',q.projectId));if(!r.ok)return r;const items=r.value.map(row=>row.data.revisions.at(-1)).filter((value):value is PersistedWorkflowDefinition=>!!value).sort((a,b)=>a.id.localeCompare(b.id)).filter(value=>!q.cursor||value.id>q.cursor);return ok({items:items.slice(0,50),nextCursor:items.length>50?items[49].id:null})},
   async listExecutions(q:{projectId:string;cursor?:string}):AsyncResult<Page<WorkflowExecution>>{const r=await db.transaction(['workflow_executions'],'readonly',tx=>tx.getAllFromIndex<StoredWorkflowRow>('workflow_executions','projectId',q.projectId));if(!r.ok)return r;const pending=r.value.find(row=>!row.data);if(pending)return fail(contractError('RECOVERY_REQUIRED','存在尚未完成的 Workflow 启动操作，请检查待恢复日志。',false));const items=r.value.map(row=>row.data!).sort((a,b)=>a.id.localeCompare(b.id)).filter(value=>!q.cursor||value.id>q.cursor);return ok({items:items.slice(0,50),nextCursor:items.length>50?items[49].id:null})},
-  async getDefinition(q:{projectId:string;id:string;revision:number}):AsyncResult<WorkflowDefinition>{const r=await db.transaction(['workflow_definitions'],'readonly',tx=>tx.get<AggregateRow<DefinitionData>>('workflow_definitions',q.id));if(!r.ok)return r;if(!r.value)return fail(contractError('NOT_FOUND','Workflow 定义不存在。',false));if(r.value.projectId!==q.projectId)return fail(contractError('PROJECT_MISMATCH','Workflow 定义属于其他项目。',false));const definition=r.value.data.revisions.find(value=>value.revision===q.revision);return definition?ok(definition):fail(contractError('NOT_FOUND','Workflow 版本不存在。',false))},
+  async getDefinition(q:{projectId:string;id:string;revision:number}):AsyncResult<PersistedWorkflowDefinition>{const r=await db.transaction(['workflow_definitions'],'readonly',tx=>tx.get<AggregateRow<DefinitionData>>('workflow_definitions',q.id));if(!r.ok)return r;if(!r.value)return fail(contractError('NOT_FOUND','Workflow 定义不存在。',false));if(r.value.projectId!==q.projectId)return fail(contractError('PROJECT_MISMATCH','Workflow 定义属于其他项目。',false));const definition=r.value.data.revisions.find(value=>value.revision===q.revision);return definition?ok(definition):fail(contractError('NOT_FOUND','Workflow 版本不存在。',false))},
   async getExecution(q:{projectId:string;id:string}):AsyncResult<WorkflowExecution>{const r=await db.transaction(['workflow_executions'],'readonly',tx=>tx.get<StoredWorkflowRow>('workflow_executions',q.id));if(!r.ok)return r;if(!r.value)return fail(contractError('NOT_FOUND','Workflow 执行不存在。',false));if(r.value.projectId!==q.projectId)return fail(contractError('PROJECT_MISMATCH','Workflow 执行属于其他项目。',false));if(!r.value.data)return fail(contractError('RECOVERY_REQUIRED','Workflow 启动操作已记录但 Execution 尚未提交。',false,{recoveryId:r.value.operations?.find(isStartOperation)?.id}));return ok(r.value.data)},
   async getOperation(q:{projectId:string;operationId:string}):AsyncResult<WorkflowOperation>{const r=await db.transaction(['workflow_executions'],'readonly',tx=>tx.getAllFromIndex<StoredWorkflowRow>('workflow_executions','projectId',q.projectId));if(!r.ok)return r;for(const row of r.value){if(row.projectId!==q.projectId)return fail(contractError('PROJECT_MISMATCH','Workflow 操作属于其他项目。',false));const operation=row.operations?.find(value=>value.id===q.operationId);if(operation)return ok(operation)}return fail(contractError('NOT_FOUND','Workflow 操作不存在。',false))},
-  commit(b:WriteBatch<WorkflowDefinition|WorkflowExecution|WorkflowStartOperation|WorkflowTransitionOperation>):AsyncResult<number>{return boundary(async()=>{
+  commit(b:WriteBatch<PersistedWorkflowDefinition|WorkflowExecution|WorkflowStartOperation|WorkflowTransitionOperation>):AsyncResult<number>{return boundary(async()=>{
    if(!isString(b.projectId)||!isString(b.aggregateId)||!Array.isArray(b.records)||b.records.length<1||b.records.length>2||b.deleteIds?.length)err('VALIDATION_ERROR','Workflow 批次必须包含一至两条定义、执行或操作记录。')
    const held=config.guard.check(context,projectScope(b.projectId));if(!held.ok)return held
    const definitions=b.records.filter(isDefinition),executions=b.records.filter(isExecution),starts=b.records.filter(isStartOperation),transitions=b.records.filter(isTransitionOperation)
@@ -51,9 +52,13 @@ export function createWorkflowRepository(config:RepositoryConfig){
       await requireProject(tx,b.projectId)
       const definition=definitions[0],old=await tx.get<AggregateRow<DefinitionData>>('workflow_definitions',b.aggregateId),again=replay(old,b);if(again!==null)return again
       await requireJournal(tx,b.receipt,b.projectId,'workflow_definitions',b.aggregateId)
-      if(definition.id!==b.aggregateId||definition.projectId!==b.projectId||!isString(definition.name)||!isDate(definition.createdAt)||!Number.isInteger(definition.revision)||definition.revision!==(old?.data.revisions.length??0)+1)err('VALIDATION_ERROR','Workflow 定义版本无效。')
-      validateGraph(definition)
       const previous=old?.data.revisions.at(-1)
+      const versionGuard=guardWorkflowWriterVersion(previous??null,definition,2);if(!versionGuard.ok)err(versionGuard.error.code,versionGuard.error.message)
+      if(definition.id!==b.aggregateId||definition.projectId!==b.projectId||!isString(definition.name)||!isDate(definition.createdAt)||!Number.isInteger(definition.revision)||definition.revision!==(old?.data.revisions.length??0)+1)err('VALIDATION_ERROR','Workflow 定义版本无效。')
+      if ('schemaVersion' in definition && definition.schemaVersion === 2) {
+        const report = validateVersionedGraph(definition)
+        if (!report.structurallyValid || report.issues.some(issue => ['UNKNOWN_NODE_TYPE','REGISTRY_VERSION_MISMATCH','NODE_SCHEMA_MISMATCH'].includes(issue.errorCode))) err('VALIDATION_ERROR','Invalid versioned graph or registry manifest.')
+      } else validateGraph(definition as WorkflowDefinition)
       if(!old)await requireAllocated(tx,'workflow_definition',definition.id,projectScope(b.projectId))
       for(const node of definition.nodes)if(!previous?.nodes.some(value=>value.id===node.id))await requireAllocated(tx,'workflow_node',node.id,projectScope(b.projectId))
       for(const edge of definition.edges)if(!previous?.edges.some(value=>value.id===edge.id))await requireAllocated(tx,'workflow_edge',edge.id,projectScope(b.projectId))
