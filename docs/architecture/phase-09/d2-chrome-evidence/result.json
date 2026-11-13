@@ -1,0 +1,10 @@
+{
+  "result": "Pass",
+  "byteLength": 69,
+  "sha256": "97c29afc00dd87b26256e3cccca4b7a442c42afd9f1c67caa48dab245e0cb304",
+  "usage": {
+    "inputTokens": 27,
+    "totalTokens": 106,
+    "outputTokens": 79
+  }
+}

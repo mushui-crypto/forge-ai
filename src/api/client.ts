@@ -35,9 +35,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
   const pendingWriteKeys = new Map<string, string>()
   const inFlightWrites = new Map<string, Promise<unknown>>()
 
-  async function request<T>(method: string, path: `/api/v1/${string}`, body?: unknown, signal?: AbortSignal, requestKey?: string): Promise<T> {
+  async function request<T>(method: string, path: `/api/v1/${string}`, body?: unknown, signal?: AbortSignal, requestKey?: string, requestTimeoutMs = timeoutMs): Promise<T> {
       if (!path.startsWith('/api/v1/')) throw new TypeError('API paths must use the /api/v1 prefix.')
-      const timeout = AbortSignal.timeout(timeoutMs)
+      const timeout = AbortSignal.timeout(requestTimeoutMs)
       const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
       let response: Response
       try {
@@ -87,14 +87,14 @@ export function createApiClient(options: ApiClientOptions = {}) {
       }
       return envelope.data as T
   }
-  async function write<T>(method:string,path:`/api/v1/${string}`,body?:unknown):Promise<T>{
-    const fingerprint=`${method}\n${path}\n${JSON.stringify(body??null)}`
+  async function write<T>(method:string,path:`/api/v1/${string}`,body?:unknown,stableKey?:string, requestTimeoutMs?:number):Promise<T>{
+    const fingerprint=`${stableKey??''}\n${method}\n${path}\n${JSON.stringify(body??null)}`
     const active=inFlightWrites.get(fingerprint)
     if(active)return active as Promise<T>
-    const requestKey=pendingWriteKeys.get(fingerprint)??(globalThis.crypto?.randomUUID?.()??`forge-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+    const requestKey=stableKey??pendingWriteKeys.get(fingerprint)??(globalThis.crypto?.randomUUID?.()??`forge-${Date.now()}-${Math.random().toString(36).slice(2)}`)
     pendingWriteKeys.set(fingerprint,requestKey)
     const attempt=(async()=>{
-      try { const result=await request<T>(method,path,body,undefined,requestKey);pendingWriteKeys.delete(fingerprint);return result }
+      try { const result=await request<T>(method,path,body,undefined,requestKey,requestTimeoutMs);pendingWriteKeys.delete(fingerprint);return result }
       catch(error){if(!(error instanceof ApiClientError&&(error.retryable||error.code==='INVALID_RESPONSE')))pendingWriteKeys.delete(fingerprint);throw error}
       finally{inFlightWrites.delete(fingerprint)}
     })()
@@ -102,9 +102,19 @@ export function createApiClient(options: ApiClientOptions = {}) {
     return attempt
   }
   return {
-    get<T>(path: `/api/v1/${string}`, signal?: AbortSignal): Promise<T> { return request<T>('GET', path, undefined, signal) },
-    post<T>(path: `/api/v1/${string}`, body?: unknown): Promise<T> { return write<T>('POST', path, body) },
-    patch<T>(path: `/api/v1/${string}`, body: unknown): Promise<T> { return write<T>('PATCH', path, body) },
+    async download(path: `/api/v1/${string}`, signal?: AbortSignal): Promise<{blob: Blob; fileName: string; simulation: boolean}> {
+      const response = await fetcher(`${baseUrl}${path}`, {credentials:'same-origin', signal:signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs)})
+      if(!response.ok){
+        const envelope = await response.json().catch(()=>null) as ApiEnvelope<unknown>|null
+        throw new ApiClientError({code:envelope?.error?.code??'DOWNLOAD_FAILED',message:envelope?.error?.message??'文件下载失败，请重试。',status:response.status,retryable:envelope?.error?.retryable})
+      }
+      if(!response.headers.get('content-type')?.startsWith('text/plain'))throw new ApiClientError({code:'INVALID_RESPONSE',message:'文件响应格式错误。',status:response.status})
+      const encoded=response.headers.get('content-disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+      return {blob:await response.blob(),fileName:encoded?decodeURIComponent(encoded):'text.txt',simulation:response.headers.get('x-forge-simulation')==='true'}
+    },
+    get<T>(path: `/api/v1/${string}`, signal?: AbortSignal, options?: {timeoutMs:number}): Promise<T> { return request<T>('GET', path, undefined, signal, undefined, options?.timeoutMs) },
+    post<T>(path: `/api/v1/${string}`, body?: unknown, key?: string, options?: {timeoutMs:number}): Promise<T> { return write<T>('POST', path, body, key, options?.timeoutMs) },
+    patch<T>(path: `/api/v1/${string}`, body: unknown, key?: string): Promise<T> { return write<T>('PATCH', path, body, key) },
     delete<T>(path: `/api/v1/${string}`, body?: unknown): Promise<T> { return write<T>('DELETE', path, body) },
   }
 }

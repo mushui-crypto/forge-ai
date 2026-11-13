@@ -40,7 +40,7 @@ export class ServerAgentRunner {
     await this.queue.recoverExpired(projectId)
     if(this.stopped)return false
     const job=await this.queue.claim(this.workerId,projectId);if(!job)return false
-    const controller=new AbortController(),heartbeat=setInterval(()=>{void this.queue.heartbeat(job.id,this.workerId).then(async ok=>{if(!ok||await this.queue.controlRequested(job.id,this.workerId))controller.abort()}).catch(()=>controller.abort())},1000);heartbeat.unref()
+    const controller=new AbortController(),heartbeat=setInterval(()=>{void this.queue.heartbeat(job.id,this.workerId,job.fencing_token).then(async ok=>{if(!ok||await this.queue.controlRequested(job.id,this.workerId))controller.abort()}).catch(()=>controller.abort())},1000);heartbeat.unref()
     try{await this.execute(job,controller.signal);await this.queue.finishExecution(job,this.workerId,'completed');return true}
     catch(error){
       if(controller.signal.aborted){const control=await this.queue.controlRequested(job.id,this.workerId);if(control){const unresolvedModel=await this.pool.query("SELECT 1 FROM agent_invocations WHERE project_id=$1 AND task_run_id=$2 AND kind='model' AND status IN ('pending','outcome_unknown') LIMIT 1",[job.project_id,job.task_run_id]);if(unresolvedModel.rowCount)await this.queue.markOutcomeUnknown(job,this.workerId,'Control arrived while a model request was in flight.');else await this.queue.finishRequestedControl(job,this.workerId)}else await this.queue.markOutcomeUnknown(job,this.workerId,'Worker lost its lease or execution was cancelled.');return true}
@@ -152,6 +152,6 @@ export class ServerAgentRunner {
   private async assertCurrent(client:import('pg').PoolClient,job:AgentJob):Promise<void>{
     const session=await client.query('SELECT 1 FROM identity_sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND idle_expires_at>now() AND expires_at>now() FOR SHARE',[job.session_id,job.actor_id]);if(!session.rowCount)throw new Error('SESSION_REVOKED')
     const auth=new AuthorizationService();await auth.authorizeProject(client,job.actor_id,job.project_id,'agent.execute',true)
-    const lease=await client.query("SELECT 1 FROM server_agent_jobs WHERE id=$1 AND state='running' AND lease_owner=$2 AND lease_expires_at>now() FOR KEY SHARE",[job.id,job.lease_owner]);if(!lease.rowCount)throw new Error('LEASE_LOST')
+    const lease=await client.query("SELECT 1 FROM server_agent_jobs WHERE id=$1 AND state='running' AND lease_owner=$2 AND fencing_token=$3 AND lease_expires_at>now() FOR KEY SHARE",[job.id,job.lease_owner,job.fencing_token]);if(!lease.rowCount)throw new Error('LEASE_LOST')
   }
 }

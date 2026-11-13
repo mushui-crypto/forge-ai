@@ -20,3 +20,22 @@ test('C1 login and registration do not require a pre-existing CSRF cookie',async
   const client=createApiClient({fetcher:async(_url,init)=>{requestHeaders=init.headers;return new Response(JSON.stringify({data:{user:{id:'user-1'}},error:null,meta:{requestId:'auth'}}),{status:201,headers:{'content-type':'application/json'}})}})
   try{await client.post('/api/v1/auth/register',{email:'test@example.com',password:'safe'});assert.equal(requestHeaders['x-csrf-token'],undefined)}finally{if(previous===undefined)delete globalThis.document;else globalThis.document=previous}
 })
+
+test('a PNG/JPEG write can override its deadline without changing the default',async()=>{
+  const deadlines=[],original=AbortSignal.timeout
+  const previous=Object.getOwnPropertyDescriptor(globalThis,'document')
+  Object.defineProperty(globalThis,'document',{configurable:true,value:{cookie:'forge_csrf=test'}})
+  AbortSignal.timeout=ms=>{deadlines.push(ms);return original(ms)}
+  try{
+    const client=createApiClient({fetcher:async()=>Response.json({data:{},error:null,meta:{requestId:'timeout-scope'}})})
+    const path='/api/v1/projects/p/workflows/executions/e/outputs/o/promote'
+    await client.post(path,{outputId:'o',name:'PNG'},undefined,{timeoutMs:60_000})
+    await client.post(path,{outputId:'text',name:'Text'})
+    await client.get('/api/v1/health')
+    assert.deepEqual(deadlines,[60_000,15_000,15_000])
+  }finally{
+    AbortSignal.timeout=original
+    if(previous)Object.defineProperty(globalThis,'document',previous)
+    else delete globalThis.document
+  }
+})

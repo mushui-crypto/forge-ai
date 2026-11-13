@@ -7,10 +7,12 @@ import { createPostgresPool, migratePostgres } from '../server/src/persistence/p
 try { process.loadEnvFile(new URL('../.env.postgres', import.meta.url)) } catch { /* caller may inject an isolated database */ }
 const connectionString = process.env.DATABASE_URL_TEST
 const ORIGIN = 'http://127.0.0.1:4173'
+const CLIENT_IP = '127.0.0.2' // isolate this file's IP lockout from parallel integration tests
 const config = (overrides = {}) => ({ host: '127.0.0.1', port: 0, environment: 'test', corsOrigins: new Set([ORIGIN]), maxBodyBytes: 64 * 1024, apiOnly: true, sessionTtlSeconds: 60 * 60, sessionIdleSeconds: 60 * 30, loginFailureLimit: 5, loginFailureWindowSeconds: 60, registrationEnabled: true, ...overrides })
 
 async function withApi(pool, options, callback) {
   const server = createForgeServer(config(options), pool)
+  server.on('connection', socket => { Object.defineProperty(socket, 'remoteAddress', { configurable: true, value: CLIENT_IP }) })
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
   const base = `http://127.0.0.1:${server.address().port}`
   try { await callback(base) } finally { await new Promise(resolve => server.close(resolve)) }
@@ -28,7 +30,7 @@ test('P08.5-C1 Identity & Session PostgreSQL/API integration', { skip: !connecti
   const pool = createPostgresPool(connectionString, { max: 8 })
   t.after(() => pool.end())
   await migratePostgres(pool)
-  const localIpKeys = ['::ffff:127.0.0.1', '127.0.0.1'].map(value => createHash('sha256').update(`ip:${value}`).digest('hex'))
+  const localIpKeys = [`::ffff:${CLIENT_IP}`, CLIENT_IP].map(value => createHash('sha256').update(`ip:${value}`).digest('hex'))
   await pool.query('DELETE FROM identity_login_limits WHERE key_hash=ANY($1::char(64)[])', [localIpKeys])
   const suffix = randomUUID()
   const emailA = `c1-a-${suffix}@forge.example`

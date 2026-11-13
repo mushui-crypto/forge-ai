@@ -5,6 +5,7 @@ import { materialUri, type MaterialRef } from '../../infrastructure/material/mat
 import type { ServiceDependencies, ServiceRuntime } from '../shared.ts'
 import { inspectImageMetadata } from '../../infrastructure/material/image-metadata.ts'
 import { allocateId, buildRoot, commitStep, completeRoot, findExistingRoot, hashPayload, injectFault, nowIso, operationPayload, prepareRoot, projectScope, runProject, serviceError, stableJson, unwrap } from '../shared.ts'
+import { workflowBindingConflict, previewWorkflowBindingUpgrade, findWorkflowNode, readWorkflowBinding, withWorkflowBinding, type WorkflowBinding, type WorkflowBindingProjection } from '../../infrastructure/repository/workflow-binding.ts'
 
 export type CanvasChange = { upsert: CanvasObject[]; removeObjectIds: string[] }
 type CanvasData = { document: CanvasDocument; objects: CanvasObject[] }
@@ -42,7 +43,7 @@ async function applyPersisted(runtime: ServiceRuntime, operation: ProjectCommand
   return completeRoot(runtime, operation, receiptSnapshot)
 }
 
-async function applyChange(runtime: ServiceRuntime, c: { projectId: string; documentId: string; expectedRevision: number; change: CanvasChange; actorId: string; idempotencyKey: string }, identity?:{operationName:'attachAsset';semanticInput:unknown}): Promise<CanvasData> {
+async function applyChange(runtime: ServiceRuntime, c: { projectId: string; documentId: string; expectedRevision: number; change: CanvasChange; actorId: string; idempotencyKey: string }, identity?:{operationName:'attachAsset'|'bindingRevisionUpgrade';semanticInput:unknown}): Promise<CanvasData> {
   const semanticInput = identity?.semanticInput??{ documentId: c.documentId, expectedRevision: c.expectedRevision, change: c.change }
   const rootArgs = { scope: projectScope(c.projectId), targetProjectId: c.projectId, service: 'CanvasService', operationName: identity?.operationName??'apply', actorId: c.actorId, idempotencyKey: c.idempotencyKey, semanticInput }
   const old = await findExistingRoot(runtime, rootArgs)
@@ -159,6 +160,11 @@ export function createCanvasService(deps: ServiceDependencies): {
   recoverMaterialImport(q:{projectId:string;operationId:string}):AsyncResult<CanvasMaterialImportResult>
   deleteObject(c: { projectId: string; documentId: string; objectId: string; expectedRevision: number; actorId: string; idempotencyKey: string }): AsyncResult<CanvasData>
   attachAsset(c: { projectId: string; documentId: string; objectId: string; assetId: string; versionId: string; expectedRevision: number; actorId: string; idempotencyKey: string }): AsyncResult<CanvasData>
+  bindWorkflowNode(c: { projectId: string; documentId: string; objectId: string; binding: WorkflowBinding; expectedRevision: number; actorId: string; idempotencyKey: string }): AsyncResult<CanvasData>
+  unbindWorkflowNode(c: { projectId: string; documentId: string; objectId: string; expectedRevision: number; actorId: string; idempotencyKey: string }): AsyncResult<CanvasData>
+  listWorkflowBindings(q: { projectId: string; documentId: string }): AsyncResult<WorkflowBindingProjection[]>
+  previewBindingRevisionUpgrade(q:{projectId:string;documentId:string;definitionId:string;sourceRevision:number;targetRevision:number;expectedCanvasRevision:number}):AsyncResult<unknown>
+  commitBindingRevisionUpgrade(c:{projectId:string;documentId:string;definitionId:string;sourceRevision:number;targetRevision:number;expectedCanvasRevision:number;actorId:string;idempotencyKey:string}):AsyncResult<CanvasData>
   prepareAgentOutput(c:{projectId:string;documentId:string;objectId:string;taskId:string;runId:string;assetOperationName:'create'|'append_version';assetIdempotencyKey:string;createResult:boolean;actorId:string;idempotencyKey:string}):AsyncResult<{operationId:string}>
   recoverAgentOutput(q:{projectId:string;operationId:string}):AsyncResult<CanvasData>
   retainAgentAsset(c:{projectId:string;operationId:string;actorId:string;idempotencyKey:string}):AsyncResult<CanvasData>
@@ -205,6 +211,69 @@ export function createCanvasService(deps: ServiceDependencies): {
       return runProject(deps, c.projectId, runtime => applyChange(runtime, c))
     },
     saveDocument(c: { projectId: string; documentId: string; expectedRevision: number; change: CanvasChange; actorId: string; idempotencyKey: string }) { return this.apply(c) },
+    bindWorkflowNode(c) {
+      if (!text(c.projectId) || !text(c.documentId) || !text(c.objectId) || !text(c.actorId) || !text(c.idempotencyKey) || !Number.isInteger(c.expectedRevision) || c.binding?.bindingVersion !== 1 || !text(c.binding.workflowDefinitionId) || !text(c.binding.nodeId) || !Number.isSafeInteger(c.binding.definitionRevision)) return Promise.resolve(fail(contractError('VALIDATION_ERROR', 'Workflow 绑定参数无效。', false)))
+      return runProject(deps, c.projectId, async runtime => {
+        const current = unwrap(await runtime.repos.canvas!.get({ projectId: c.projectId, id: c.documentId })), object = current.objects.find(item => item.id === c.objectId)
+        if (!object) throw serviceError('NOT_FOUND', '画布对象不存在。')
+        if (current.document.revision !== c.expectedRevision) throw serviceError('REVISION_CONFLICT', '画布文档已变化，请刷新后重试。')
+        const definition = unwrap(await runtime.repos.workflow.getDefinition({ projectId: c.projectId, id: c.binding.workflowDefinitionId, revision: c.binding.definitionRevision }))
+        if (!findWorkflowNode(definition, c.binding.nodeId)) throw serviceError('VALIDATION_ERROR', 'Workflow 节点不存在于固定 Definition revision。')
+        const conflict = workflowBindingConflict(current.objects, object.id, c.binding)
+        if (conflict) throw serviceError('IDEMPOTENCY_CONFLICT', conflict)
+        return applyChange(runtime, { projectId: c.projectId, documentId: c.documentId, expectedRevision: c.expectedRevision, actorId: c.actorId, idempotencyKey: c.idempotencyKey, change: { upsert: [withWorkflowBinding(object, c.binding)], removeObjectIds: [] } })
+      })
+    },
+    unbindWorkflowNode(c) {
+      if (!text(c.projectId) || !text(c.documentId) || !text(c.objectId) || !text(c.actorId) || !text(c.idempotencyKey) || !Number.isInteger(c.expectedRevision)) return Promise.resolve(fail(contractError('VALIDATION_ERROR', 'Workflow 解绑参数无效。', false)))
+      return runProject(deps, c.projectId, async runtime => {
+        const current = unwrap(await runtime.repos.canvas!.get({ projectId: c.projectId, id: c.documentId })), object = current.objects.find(item => item.id === c.objectId)
+        if (!object) throw serviceError('NOT_FOUND', '画布对象不存在。')
+        if (current.document.revision !== c.expectedRevision) throw serviceError('REVISION_CONFLICT', '画布文档已变化，请刷新后重试。')
+        return applyChange(runtime, { projectId: c.projectId, documentId: c.documentId, expectedRevision: c.expectedRevision, actorId: c.actorId, idempotencyKey: c.idempotencyKey, change: { upsert: [withWorkflowBinding(object, null)], removeObjectIds: [] } })
+      })
+    },
+    previewBindingRevisionUpgrade(q:{projectId:string;documentId:string;definitionId:string;sourceRevision:number;targetRevision:number;expectedCanvasRevision:number}) {
+      return runProject(deps,q.projectId,async runtime=>{
+        const current=unwrap(await runtime.repos.canvas!.get({projectId:q.projectId,id:q.documentId}));
+        if(current.document.revision!==q.expectedCanvasRevision)throw serviceError('REVISION_CONFLICT','Canvas 已变化，请重新预览。')
+        const source=unwrap(await runtime.repos.workflow.getDefinition({projectId:q.projectId,id:q.definitionId,revision:q.sourceRevision}));
+        const target=unwrap(await runtime.repos.workflow.getDefinition({projectId:q.projectId,id:q.definitionId,revision:q.targetRevision}));
+        if(source.projectId!==q.projectId||target.projectId!==q.projectId)throw serviceError('PROJECT_MISMATCH','Workflow Definition 项目不匹配。')
+        const result=previewWorkflowBindingUpgrade(current.objects,q.definitionId,q.sourceRevision,q.targetRevision,target.nodes.map(node=>({id:node.id,type:node.type})));
+        return {...result,canvasRevision:current.document.revision,sourceDefinitionId:source.id,targetDefinitionId:target.id}
+      })
+    },
+    commitBindingRevisionUpgrade(c:{projectId:string;documentId:string;definitionId:string;sourceRevision:number;targetRevision:number;expectedCanvasRevision:number;actorId:string;idempotencyKey:string}) {
+      return runProject(deps,c.projectId,async runtime=>{
+        const semanticInput={documentId:c.documentId,definitionId:c.definitionId,sourceRevision:c.sourceRevision,targetRevision:c.targetRevision,expectedCanvasRevision:c.expectedCanvasRevision}
+        const prior=await findExistingRoot(runtime,{scope:projectScope(c.projectId),service:'CanvasService',operationName:'bindingRevisionUpgrade',actorId:c.actorId,idempotencyKey:c.idempotencyKey,semanticInput})
+        if(prior)return applyPersisted(runtime,prior.operation)
+        const current=unwrap(await runtime.repos.canvas!.get({projectId:c.projectId,id:c.documentId}));
+        if(current.document.revision!==c.expectedCanvasRevision)throw serviceError('REVISION_CONFLICT','Canvas 已变化，请重新预览。')
+        const source=unwrap(await runtime.repos.workflow.getDefinition({projectId:c.projectId,id:c.definitionId,revision:c.sourceRevision}));
+        const target=unwrap(await runtime.repos.workflow.getDefinition({projectId:c.projectId,id:c.definitionId,revision:c.targetRevision}));
+        const preview=previewWorkflowBindingUpgrade(current.objects,c.definitionId,c.sourceRevision,c.targetRevision,target.nodes.map(node=>({id:node.id,type:node.type})));
+        if(!preview.allowed||source.id!==target.id||source.projectId!==c.projectId||target.projectId!==c.projectId)throw serviceError('VALIDATION_ERROR','Binding 整组升级校验失败。')
+        const ids=new Set(preview.upgradable),upsert=current.objects.filter(object=>ids.has(object.id)).map(object=>withWorkflowBinding(object,{...readWorkflowBinding(object)!,definitionRevision:c.targetRevision}));
+        return applyChange(runtime,{projectId:c.projectId,documentId:c.documentId,expectedRevision:c.expectedCanvasRevision,actorId:c.actorId,idempotencyKey:c.idempotencyKey,change:{upsert,removeObjectIds:[]}}, {operationName:'bindingRevisionUpgrade',semanticInput})
+      })
+    },
+    listWorkflowBindings(q) {
+      if (!text(q.projectId) || !text(q.documentId)) return Promise.resolve(fail(contractError('VALIDATION_ERROR', 'Workflow 绑定查询参数无效。', false)))
+      return runProject(deps, q.projectId, async runtime => {
+        const current = unwrap(await runtime.repos.canvas!.get({ projectId: q.projectId, id: q.documentId })), result: WorkflowBindingProjection[] = []
+        for (const object of current.objects) {
+          const binding = readWorkflowBinding(object); if (!binding) continue
+          const definition = await runtime.repos.workflow.getDefinition({ projectId: q.projectId, id: binding.workflowDefinitionId, revision: binding.definitionRevision })
+          if (!definition.ok) { result.push({ objectId: object.id, ...binding, status: 'unavailable' }); continue }
+          const node = findWorkflowNode(definition.value, binding.nodeId)
+          const head = await runtime.repos.workflow.getDefinitionRevision({ projectId: q.projectId, aggregateId: binding.workflowDefinitionId })
+          result.push({ objectId: object.id, ...binding, status: node ? 'valid' : 'node_removed', ...(head.ok && head.value !== null ? { updateAvailable: head.value > binding.definitionRevision, latestDefinitionRevision: head.value } : {}), definitionName: definition.value.name, ...(node ? { nodeType: node.type } : {}) })
+        }
+        return result
+      })
+    },
     importMaterial(c:{projectId:string;documentId:string;expectedRevision:number;mode:'create'|'replace';objectId:string|null;object:CanvasMaterialObjectDraft;bytes:Blob;fileName:string|null;mediaType:string|null;mock:boolean;actorId:string;idempotencyKey:string}):AsyncResult<CanvasMaterialImportResult>{
       if(!text(c.projectId)||!text(c.documentId)||!text(c.actorId)||!text(c.idempotencyKey)||!(c.bytes instanceof Blob)||!c.bytes.size||!(c.fileName===null||text(c.fileName))||!(c.mediaType===null||text(c.mediaType))||typeof c.mock!=='boolean'||!Number.isInteger(c.expectedRevision)||!['create','replace'].includes(c.mode)||c.mode==='create'&&c.objectId!==null||c.mode==='replace'&&!text(c.objectId))return Promise.resolve(fail(contractError('VALIDATION_ERROR','图片导入参数无效。',false)))
       return runProject(deps,c.projectId,async runtime=>{

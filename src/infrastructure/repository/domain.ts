@@ -39,3 +39,15 @@ export type ExportSourceSnapshot=DeepReadonly<{asset:Asset;version:AssetVersion;
 export type ExportFileMetadata=DeepReadonly<{id:string;projectId:string;fileName:string;mediaType:string;sizeBytes:number;sha256:string;createdAt:string}>
 export type ExportFailure=Readonly<{code:import('../result/result.ts').ContractErrorCode;message:string;retryable:boolean;operationId:string}>
 export type ExportRecord={readonly id:string;readonly projectId:string;revision:number;readonly actorId:string;readonly idempotencyKey:string;readonly payloadHash:string;readonly format:ExportFormat;readonly sourceSnapshot:readonly ExportSourceSnapshot[];status:ExportStatus;file:ExportFileMetadata|null;failure:ExportFailure|null;readonly createdAt:string;updatedAt:string}
+
+// P09: additive contracts. Existing writers and historical snapshots remain v1.
+export type WorkflowDefinitionV1 = WorkflowDefinition
+export type WorkflowDataType = 'text@1' | 'json@1' | 'material.image@1' | 'material.video@1' | 'material.audio@1' | 'material.model3d@1' | 'asset-version@1' | 'boolean@1' | 'any@1'
+export type WorkflowPort = { id:string; name:string; direction:'input'|'output'; dataType:WorkflowDataType; required:boolean; multiple?:boolean }
+export type WorkflowEdgeV2 = { id:string; from:{nodeId:string;portId:string|null}; to:{nodeId:string;portId:string|null}; relationType:'data'|'dependency'|'reference' }
+export type WorkflowDefinitionV2 = DeepReadonly<{
+  id:string; projectId:string; revision:number; schemaVersion:2; name:string; createdAt:string
+  nodes:{id:string;type:string;parameters:Json;nodeSchemaVersion:number;registryVersion:string;inputs:WorkflowPort[];outputs:WorkflowPort[]}[]
+  edges:WorkflowEdgeV2[]
+}>
+export type PersistedWorkflowDefinition = WorkflowDefinitionV1 | WorkflowDefinitionV2

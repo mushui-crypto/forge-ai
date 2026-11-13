@@ -1,0 +1,177 @@
+import { randomUUID } from 'node:crypto'
+import type { Pool } from 'pg'
+import { createNodeRegistry, workflowNodeRegistry } from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
+import { readWorkflowDefinition, resolveWorkflowDependencies, validateWorkflowGraph } from '../../../../src/infrastructure/repository/workflow-graph.ts'
+import { WorkflowPersistence, type WorkflowJob } from './persistence.ts'
+import { WorkflowStateRepository, WorkflowLeaseLost } from './state.ts'
+import { NodeExecutorRegistry, NodeExecutionError, validatePortValues, type PortValues, type WorkflowModelResult } from './executor.ts'
+import {createStorageProviderFromEnvironment,type ObjectStorageProvider} from '../storage/provider.ts'
+import {stageMedia,mediaSha,mediaPolicy,type MediaEntry} from './output-staging.ts'
+import {decodeOutputImage} from './media.ts'
+import {assertMediaIsolation} from './media-isolation.ts'
+import {MediaAdmission} from './media-admission.ts'
+const mediaDispatchAdmission=new MediaAdmission()
+
+export class WorkflowScheduler {
+  readonly queue:WorkflowPersistence
+  readonly state:WorkflowStateRepository
+  private readonly workerId:string
+  private readonly executors:NodeExecutorRegistry
+  private readonly concurrency:number
+  private readonly heartbeatMs:number
+  private readonly pool:Pool
+  private readonly outputStorage:ObjectStorageProvider|undefined
+  private stopped=false
+  private readonly active=new Set<Promise<boolean>>()
+  private readonly controllers=new Set<AbortController>()
+  constructor(pool:Pool,options:{workerId?:string;executors?:NodeExecutorRegistry;concurrency?:number;leaseSeconds?:number;heartbeatMs?:number;outputStorage?:ObjectStorageProvider}={}) {
+    this.pool=pool;this.outputStorage=options.outputStorage??createStorageProviderFromEnvironment()??undefined
+    this.workerId=options.workerId??`workflow-${process.pid}-${randomUUID()}`
+    this.concurrency=options.concurrency??4
+    const lease=options.leaseSeconds??30
+    this.heartbeatMs=options.heartbeatMs??Math.min(1000,lease*250)
+    if(!Number.isInteger(this.concurrency)||this.concurrency<1||this.concurrency>64||lease<1||this.heartbeatMs<10||this.heartbeatMs>=lease*1000)throw new Error('Invalid Workflow worker configuration')
+    this.queue=new WorkflowPersistence(pool,lease);this.state=new WorkflowStateRepository(pool)
+    this.executors=options.executors??new NodeExecutorRegistry(workflowNodeRegistry)
+  }
+  get isStopped(){return this.stopped}
+  stop(){this.stopped=true;for(const controller of this.controllers)controller.abort()}
+  async waitForIdle(){await Promise.allSettled([...this.active])}
+  runOnce(projectId?:string):Promise<boolean>{
+    if(this.stopped)return Promise.resolve(false)
+    const task=this.consume(projectId);this.active.add(task)
+    return task.finally(()=>this.active.delete(task))
+  }
+  private async consume(projectId?:string):Promise<boolean>{
+    await this.queue.recoverExpired(projectId)
+    if(this.stopped)return false
+    const job=await this.queue.claim(this.workerId,projectId)
+    if(!job)return false
+    const controller=new AbortController();this.controllers.add(controller)
+    let heartbeatBusy=false,leaseLost=false
+    const timer=setInterval(()=>{
+      if(heartbeatBusy)return
+      heartbeatBusy=true
+      void this.queue.renew(job,this.workerId).then(async valid=>{
+        if(!valid){leaseLost=true;controller.abort();return}
+        await this.state.renewOutputRecovery(job,this.workerId)
+        if(await this.state.control(job,this.workerId))controller.abort()
+      }).catch(()=>{leaseLost=true;controller.abort()}).finally(()=>{heartbeatBusy=false})
+    },this.heartbeatMs)
+    timer.unref()
+    try {
+      const staged=await this.pool.query<{node_run_id:string;staging_payload:{outputs:PortValues;media:MediaEntry[]}}>("SELECT o.node_run_id,o.staging_payload FROM workflow_output_operations o JOIN workflow_node_attempts a ON a.project_id=o.project_id AND a.node_run_id=o.node_run_id AND a.attempt=o.attempt WHERE o.project_id=$1 AND o.execution_id=$2 AND o.state IN ('frozen','staged') AND a.state='running'",[job.project_id,job.execution_id])
+      for(const row of staged.rows){
+        const claim=await this.state.claimOutputRecovery(job,this.workerId,row.node_run_id)
+        if(claim.cancelled){await this.state.commit(job,this.workerId,row.node_run_id,null,'cancelled',true);continue}
+        for(const m of claim.staging_payload.media){
+          if(!this.outputStorage?.readObject)throw new NodeExecutionError('executor_unavailable')
+          const bytes=await this.outputStorage.readObject(m.key,50*1024*1024)
+          if(mediaSha(bytes)!==m.sha256||bytes.byteLength!==m.byteLength)throw new NodeExecutionError('output_validation')
+          const decoded=await decodeOutputImage(bytes,controller.signal)
+          if(decoded.mediaType!==m.mediaType)throw new NodeExecutionError('output_validation')
+          Object.assign(m,decoded)
+        }
+        await this.state.verifyRecoveredOutput(job,this.workerId,row.node_run_id,claim.recovery_epoch,claim.staging_payload)
+        await this.state.commit(job,this.workerId,row.node_run_id,claim.staging_payload.outputs,null,true)
+      }
+      await this.schedule(job,controller)
+    } catch(error) {
+      if(error instanceof WorkflowLeaseLost || leaseLost)return true
+      // A DB error after dispatch must never be converted into a retryable node failure.
+      const status=error instanceof NodeExecutionError ? error.classification==='outcome_unknown'?'paused':error.classification==='cancelled'?'cancelled':'failed':error instanceof Error&&error.name==='PersistenceError'?'failed':'paused'
+      await this.state.finalize(job,this.workerId,status)
+    } finally {clearInterval(timer);this.controllers.delete(controller)}
+    return true
+  }
+  private async schedule(job:WorkflowJob,controller:AbortController):Promise<void>{
+    const fixed=await this.queue.getSnapshot(job.project_id,job.execution_id),plan=fixed?.snapshot.executionPlan
+    if(!fixed||!plan||!plan.selectedNodeIds.length)throw new NodeExecutionError('graph_contract')
+    const registry=createNodeRegistry([...new Map(plan.bindings.map(b=>[JSON.stringify([b.type,b.nodeSchemaVersion,b.registryVersion]),b.manifest])).values()])
+    if(!registry.ok)throw new NodeExecutionError('graph_contract')
+    const parsed=readWorkflowDefinition(fixed.snapshot.normalizedGraph,registry.value)
+    if(!parsed.ok)throw new NodeExecutionError('graph_contract')
+    const graph=parsed.value.definition
+    // Validate the full graph with its persisted manifests. No live Definition reads.
+    const report=validateWorkflowGraph(graph,registry.value),deps=resolveWorkflowDependencies(graph,registry.value)
+    if(!report.structurallyValid||!deps.ok)throw new NodeExecutionError('graph_contract')
+    const selected=new Set(plan.selectedNodeIds)
+    if(selected.size!==plan.selectedNodeIds.length||plan.bindings.length!==selected.size)throw new NodeExecutionError('graph_contract')
+    for(const b of plan.bindings){const n=graph.nodes.find(n=>n.id===b.nodeId);if(!n||!selected.has(n.id)||n.type!==b.type||n.nodeSchemaVersion!==b.nodeSchemaVersion||n.registryVersion!==b.registryVersion||n.type==='control.condition@1'||b.manifest.executorId!==b.executorId||b.manifest.adapterVersion!==b.executorVersion)throw new NodeExecutionError('graph_contract');this.executors.resolve(b)}
+    const initial=await this.state.read(job)
+    if(initial.execution.nodeRuns.length!==selected.size||initial.execution.nodeRuns.some(n=>!selected.has(n.nodeId)))throw new NodeExecutionError('graph_contract')
+    const active=new Map<string,Promise<void>>()
+    let failure:unknown=null
+    const start=async(nodeId:string):Promise<void>=>{
+      const latest=await this.state.read(job),node=graph.nodes.find(n=>n.id===nodeId)!,run=latest.execution.nodeRuns.find(n=>n.nodeId===nodeId)!,binding=plan.bindings.find(b=>b.nodeId===nodeId)!,executor=this.executors.resolve(binding)
+      const hasMedia=executor.outputSchema.some(p=>p.dataType==='material.image@1')
+      if(hasMedia){if(!mediaPolicy()||!this.outputStorage?.readObject)throw new NodeExecutionError('executor_unavailable');await assertMediaIsolation()}
+      const inputs:PortValues={}
+      for(const b of fixed.snapshot.inputBindings.filter(b=>b.nodeId===nodeId))inputs[b.portId]=b.versionId
+      for(const edge of graph.edges.filter(e=>e.relationType==='data'&&e.to.nodeId===nodeId)) {
+        if(!selected.has(edge.from.nodeId)){if(!(edge.to.portId! in inputs))throw new NodeExecutionError('input_validation');continue}
+        const source=latest.execution.nodeRuns.find(n=>n.nodeId===edge.from.nodeId),output=latest.attempts.find(a=>a.node_run_id===source?.id&&a.attempt===source?.attempts&&a.state==='succeeded')?.outputs
+        if(!output||!(edge.from.portId! in output))throw new NodeExecutionError('input_validation')
+        const port=node.inputs.find(p=>p.id===edge.to.portId)!
+        if(port.multiple){const values=inputs[port.id]??[];if(!Array.isArray(values))throw new NodeExecutionError('input_validation');const sourcePort=graph.nodes.find(n=>n.id===edge.from.nodeId)?.outputs.find(p=>p.id===edge.from.portId);const value=output[edge.from.portId!]!;if(sourcePort?.multiple){if(!Array.isArray(value))throw new NodeExecutionError('input_validation');values.push(...value)}else values.push(value);inputs[port.id]=values}else inputs[port.id]=output[edge.from.portId!]
+      }
+      for(const port of node.inputs.filter(p=>p.dataType==='material.image@1')){
+        const value=inputs[port.id];if(value===undefined)continue
+        for(const raw of port.multiple?value as import('../../../../src/infrastructure/repository/contract.ts').Json[]:[value]){
+          if(!raw||typeof raw!=='object'||Array.isArray(raw)||typeof raw.materialId!=='string'||!this.outputStorage?.readObject)throw new NodeExecutionError('input_validation')
+          const found=(await this.pool.query<{storage_key:string;sha256:string;byte_length:string;storage_state:string}>(`SELECT m.storage_key,s.sha256,s.byte_length,m.payload->>'storageState' storage_state FROM workflow_output_slots s JOIN material_metadata m ON m.project_id=s.project_id AND m.material_id=s.material_id JOIN workflow_node_attempts a ON a.project_id=s.project_id AND a.node_run_id=s.node_run_id AND a.attempt=s.attempt AND a.state='succeeded' WHERE s.project_id=$1 AND s.execution_id=$2 AND s.material_id=$3`,[job.project_id,job.execution_id,raw.materialId])).rows[0]
+          if(!found||!['verified','referenced'].includes(found.storage_state))throw new NodeExecutionError('input_validation')
+          const bytes=await this.outputStorage.readObject(found.storage_key,50*1024*1024)
+          if(mediaSha(bytes)!==found.sha256||bytes.byteLength!==Number(found.byte_length))throw new NodeExecutionError('input_validation')
+          await decodeOutputImage(bytes)
+        }
+      }
+      if(controller.signal.aborted||await this.state.control(job,this.workerId))throw new NodeExecutionError('cancelled')
+      const release=hasMedia?await mediaDispatchAdmission.acquire(controller.signal):()=>{}
+      try{
+      if(controller.signal.aborted)throw new NodeExecutionError('cancelled')
+      const attempt=await this.state.begin(job,this.workerId,run.id,binding,inputs)
+      const operationId=await this.state.outputOperationId(job,run.id,attempt)
+      let outputs:PortValues|null=null,error:NodeExecutionError|null=null,modelResult:WorkflowModelResult|undefined
+      try {
+        validatePortValues(executor.inputSchema,inputs,'input_validation')
+        const result=await executor.execute({projectId:job.project_id,executionId:job.execution_id,nodeRunId:run.id,attempt,operationId,fencingToken:String(job.fencing_token),parameters:node.parameters,inputs,signal:controller.signal,
+          reserveModelDispatch:(limit,provider)=>this.state.reserveModelDispatch(job,this.workerId,run.id,operationId,limit,provider),
+          recordModelResult:result=>{modelResult=result}})
+        outputs=result.media?.length?await stageMedia(this.pool,this.outputStorage,job,this.workerId,run.id,result.outputs,result.media,controller.signal):result.outputs
+        validatePortValues(executor.outputSchema,outputs,'output_validation')
+        if(!result.media?.length)await this.state.stageInline(job,this.workerId,run.id,outputs,modelResult)
+      }catch(e){
+        // A staging COMMIT acknowledgement can be lost although the complete result is durable.
+        // Reconcile that local write before recording an immutable unknown Attempt.
+        const known=(await this.pool.query<{state:string;staging_payload:{outputs:PortValues}}>("SELECT state,staging_payload FROM workflow_output_operations WHERE project_id=$1 AND execution_id=$2 AND node_run_id=$3 AND original_attempt_token=$4 AND state IN ('frozen','staged') AND staging_payload IS NOT NULL",[job.project_id,job.execution_id,run.id,job.fencing_token])).rows[0]
+        if(known?.state==='frozen')throw e
+        if(known){outputs=known.staging_payload.outputs;validatePortValues(executor.outputSchema,outputs,'output_validation')}
+        else error=e instanceof NodeExecutionError?e:new NodeExecutionError('outcome_unknown')
+      }
+      await this.state.commit(job,this.workerId,run.id,outputs,error?.classification??null,false,modelResult)
+      if(error)throw error
+      if(await this.state.control(job,this.workerId))throw new NodeExecutionError('cancelled')
+      }finally{release()}
+    }
+    try {
+      while(true){
+        if(controller.signal.aborted||await this.state.control(job,this.workerId))throw new NodeExecutionError('cancelled')
+        if(failure)throw failure
+        const {execution,attempts}=await this.state.read(job)
+        if(attempts.some(a=>a.state==='outcome_unknown'))throw new NodeExecutionError('outcome_unknown')
+        if(execution.nodeRuns.some(n=>n.status==='failed'))throw new NodeExecutionError('definitive')
+        if(execution.nodeRuns.every(n=>n.status==='succeeded'))break
+        const ready=deps.value.order.filter(id=>selected.has(id)&&!active.has(id)&&execution.nodeRuns.some(n=>n.nodeId===id&&n.status==='pending')&&deps.value.upstream[id].filter(id=>selected.has(id)).every(id=>execution.nodeRuns.some(n=>n.nodeId===id&&n.status==='succeeded')))
+        for(const id of ready.slice(0,this.concurrency-active.size)) {
+          if(failure||controller.signal.aborted)break
+          const task=start(id).catch(error=>{failure??=error;controller.abort()}).finally(()=>active.delete(id))
+          active.set(id,task)
+        }
+        if(!active.size)throw new NodeExecutionError('graph_contract')
+        await Promise.race(active.values())
+      }
+    } catch(error){controller.abort();await Promise.allSettled(active.values());throw failure??error}
+    await this.state.finalize(job,this.workerId,'succeeded')
+  }
+}

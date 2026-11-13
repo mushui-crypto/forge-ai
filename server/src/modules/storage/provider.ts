@@ -8,6 +8,7 @@ export interface ObjectStorageProvider {
   createUploadUrl(key: string, mediaType: string, expiresSeconds: number): Promise<string>
   createDownloadUrl(key: string, mediaType: string, fileName: string, inline: boolean, expiresSeconds: number): Promise<string>
   inspect(key: string, maxBytes: number): Promise<ObjectInspection>
+  readObject?(key: string, maxBytes: number): Promise<Uint8Array>
   putObject(key: string, bytes: Uint8Array, mediaType: string): Promise<void>
   promote(sourceKey: string, targetKey: string): Promise<void>
   delete(key: string): Promise<void>
@@ -29,7 +30,11 @@ export class S3StorageAdapter implements ObjectStorageProvider {
       catch { await this.client.send(new CreateBucketCommand({ Bucket: this.config.bucket })) }
       await this.client.send(new PutPublicAccessBlockCommand({ Bucket: this.config.bucket, PublicAccessBlockConfiguration: { BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: true, RestrictPublicBuckets: true } }))
       await this.client.send(new PutBucketCorsCommand({ Bucket: this.config.bucket, CORSConfiguration: { CORSRules: [{ AllowedOrigins: this.config.allowedOrigins, AllowedMethods: ['PUT','GET','HEAD'], AllowedHeaders: ['content-type','if-none-match','x-amz-*'], ExposeHeaders: ['etag'], MaxAgeSeconds: 300 }] } }))
-    })()
+    })().catch(error => {
+      // A transient readiness failure must not poison this adapter forever.
+      this.bucketReady = undefined
+      throw error
+    })
     await this.bucketReady
   }
   async createUploadUrl(key: string, mediaType: string, expiresSeconds: number): Promise<string> {
@@ -54,7 +59,17 @@ export class S3StorageAdapter implements ObjectStorageProvider {
     }
     return { sizeBytes, sha256: digest.digest('hex'), header: Uint8Array.from(header) }
   }
-  async putObject(key:string,bytes:Uint8Array,mediaType:string):Promise<void>{await this.ensureBucket();await this.client.send(new PutObjectCommand({Bucket:this.config.bucket,Key:key,Body:bytes,ContentType:mediaType,IfNoneMatch:'*',Metadata:{sha256:createHash('sha256').update(bytes).digest('hex')}}))}
+  async readObject(key:string,maxBytes:number):Promise<Uint8Array>{
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000)
+    try {
+      const response=await this.client.send(new GetObjectCommand({Bucket:this.config.bucket,Key:key}),{abortSignal:controller.signal})
+      if(!response.Body)throw new Error('Object body is missing.')
+      const chunks:Buffer[]=[];let size=0
+      for await(const raw of response.Body as AsyncIterable<Uint8Array>){size+=raw.byteLength;if(size>maxBytes){controller.abort();throw new Error('Object exceeds configured limit.')}chunks.push(Buffer.from(raw))}
+      return Buffer.concat(chunks,size)
+    }finally{clearTimeout(timer)}
+  }
+  async putObject(key:string,bytes:Uint8Array,mediaType:string):Promise<void>{await this.ensureBucket();await this.client.send(new PutObjectCommand({Bucket:this.config.bucket,Key:key,Body:bytes,ContentType:mediaType,IfNoneMatch:'*',Metadata:{sha256:createHash('sha256').update(bytes).digest('hex')}}),{abortSignal:AbortSignal.timeout(10000)})}
   async promote(sourceKey: string, targetKey: string): Promise<void> {
     const encoded = sourceKey.split('/').map(encodeURIComponent).join('/')
     await this.client.send(new CopyObjectCommand({ Bucket: this.config.bucket, Key: targetKey, CopySource: `${this.config.bucket}/${encoded}`, MetadataDirective: 'COPY' }))

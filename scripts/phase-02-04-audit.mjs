@@ -19,7 +19,7 @@ let api, vite, browser, ws
 const checks = [], consoleErrors = [], networkFailures = [], httpErrors = []
 try {
   api = spawn(process.execPath, ['server/index.mjs'], { env: { ...process.env, PORT: String(apiPort), HOST: '127.0.0.1' }, stdio: 'ignore' })
-  await waitFor(async () => (await fetch(`http://127.0.0.1:${apiPort}/api/ai/status`)).ok, 'local API')
+  await waitFor(async () => (await fetch(`http://127.0.0.1:${apiPort}/api/v1/health`)).ok, 'local API')
   vite = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'], { env: { ...process.env, FORGE_SERVER_PORT: String(apiPort) }, stdio: 'ignore' })
   await waitFor(async () => (await fetch(`http://127.0.0.1:${webPort}/`)).ok, 'Vite')
   const args = ['--headless=new', '--disable-gpu', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`, `http://127.0.0.1:${webPort}/`]

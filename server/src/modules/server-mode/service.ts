@@ -1,11 +1,18 @@
+import { previewWorkflowBindingUpgrade } from '../../../../src/infrastructure/repository/workflow-binding.ts'
+import { validateWorkflowDraft } from '../../../../src/infrastructure/repository/workflow-graph.ts'
+import { workflowNodeRegistry, type NodeRegistry } from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
+import type { PersistedWorkflowDefinition } from '../../../../src/infrastructure/repository/domain.ts'
 import { randomUUID, createHash } from 'node:crypto'
-import type { Project, ProjectContext, CanvasDocument, CanvasObject, Asset, AssetSpecification, AssetVersion, WorkflowDefinition, WorkflowExecution, ReviewRecord, ApprovalAction, ExportRecord } from '../../../../src/infrastructure/repository/domain.ts'
+import type { Project, ProjectContext, CanvasDocument, CanvasObject, Asset, AssetSpecification, AssetVersion, WorkflowExecution, ReviewRecord, ApprovalAction, ExportRecord } from '../../../../src/infrastructure/repository/domain.ts'
 import type { PostgresRepositorySet } from '../../persistence/postgres.ts'
+import { PersistenceError } from '../../persistence/postgres.ts'
 import { IdentityError } from '../identity/service.ts'
+import { workflowBindingConflict, findWorkflowNode, readWorkflowBinding, withWorkflowBinding, type WorkflowBinding } from '../../../../src/infrastructure/repository/workflow-binding.ts'
+import type { ProjectRole } from '../authorization/policy.ts'
 
 export type ServerActor = { userId: string; email: string }
 export type ProjectScope = { projectId: string; role: 'owner'|'admin'|'editor'|'viewer' }
-export type ServerModeStoragePort = Pick<PostgresRepositorySet,'projects'|'contexts'|'gameSpecifications'|'canvases'|'assets'|'assetSpecifications'|'tasks'|'agentPlans'|'agentPlanDetails'|'agentRunDetails'|'invocations'|'materials'|'workflows'|'reviews'|'exports'>
+export type ServerModeStoragePort = Pick<PostgresRepositorySet,'projects'|'contexts'|'gameSpecifications'|'canvases'|'assets'|'assetSpecifications'|'tasks'|'agentPlans'|'agentPlanDetails'|'agentRunDetails'|'invocations'|'materials'|'workflows'|'reviews'|'exports'|'journal'>
 const id = () => randomUUID()
 const now = () => new Date().toISOString()
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -16,7 +23,11 @@ const payload = <T>(row: {payload?: unknown} | null | undefined): T | null => ro
 /** Application services depend on the PG Repository Port; route identity/authorization stays in the API layer. */
 export class ServerModeService {
   private readonly repository: ServerModeStoragePort
-  constructor(repository: ServerModeStoragePort) { this.repository = repository }
+  private readonly workflowRegistry: NodeRegistry
+  constructor(repository: ServerModeStoragePort, workflowRegistry: NodeRegistry = workflowNodeRegistry) {
+    this.repository = repository
+    this.workflowRegistry = workflowRegistry
+  }
   private repos(): ServerModeStoragePort { return this.repository }
 
   async project(projectId: string) {
@@ -65,6 +76,55 @@ export class ServerModeService {
     const saved = await this.repos().canvases.apply(projectId, next as unknown as Record<string, unknown>, [...objects.values()] as unknown as Record<string, unknown>[], [...removed], expectedRevision)
     return { document: saved.payload as CanvasDocument, objects: [...objects.values()] }
   }
+  async previewCanvasBindingRevisionUpgrade(projectId:string,canvasId:string,input:{definitionId:string;sourceRevision:number;targetRevision:number;expectedCanvasRevision:number}) {
+    const current=await this.canvas(projectId,canvasId);if(current.document.revision!==input.expectedCanvasRevision)throw new IdentityError('EMAIL_UNAVAILABLE','Canvas revision conflict; preview again.',409)
+    const source=await this.repos().workflows.getDefinition(projectId,input.definitionId,input.sourceRevision),target=await this.repos().workflows.getDefinition(projectId,input.definitionId,input.targetRevision)
+    if(!source||!target)return notFound()
+    const result=previewWorkflowBindingUpgrade(current.objects,input.definitionId,input.sourceRevision,input.targetRevision,target.nodes)
+    return {...result,canvasRevision:current.document.revision}
+  }
+  async commitCanvasBindingRevisionUpgrade(projectId:string,canvasId:string,input:{definitionId:string;sourceRevision:number;targetRevision:number;expectedCanvasRevision:number;actorId:string;idempotencyKey:string}) {
+    const operationName='canvas.bindingRevisionUpgrade',semanticInput={canvasId,definitionId:input.definitionId,sourceRevision:input.sourceRevision,targetRevision:input.targetRevision,expectedCanvasRevision:input.expectedCanvasRevision},payloadHash=digest({projectId,service:'ServerModeApi',operationName,actorId:input.actorId,input:semanticInput})
+    const prior=await this.repos().journal.findReceipt(projectId,'ServerModeApi',operationName,input.idempotencyKey)
+    if(prior){if(prior.payload_hash!==payloadHash)throw new PersistenceError('CONFLICT','Idempotency key was reused with different binding upgrade input.');return prior.result_snapshot}
+    const current=await this.canvas(projectId,canvasId);if(current.document.revision!==input.expectedCanvasRevision)throw new IdentityError('EMAIL_UNAVAILABLE','Canvas revision conflict; preview again.',409)
+    const source=await this.repos().workflows.getDefinition(projectId,input.definitionId,input.sourceRevision),target=await this.repos().workflows.getDefinition(projectId,input.definitionId,input.targetRevision);if(!source||!target)return notFound()
+    const check=previewWorkflowBindingUpgrade(current.objects,input.definitionId,input.sourceRevision,input.targetRevision,target.nodes);if(!check.allowed)throw new IdentityError('VALIDATION','Binding upgrade is blocked.',422)
+    const ids=new Set(check.upgradable),upsert=current.objects.filter(o=>ids.has(o.id)).map(o=>withWorkflowBinding(o,{...readWorkflowBinding(o)!,definitionRevision:input.targetRevision}))
+    const result=await this.applyCanvas(projectId,canvasId,input.expectedCanvasRevision,{upsert,deleteIds:[]})
+    await this.repos().journal.recordReceipt(projectId,{id:id(),service:'ServerModeApi',operationName,actorId:input.actorId,idempotencyKey:input.idempotencyKey,payloadHash,resultSnapshot:result,committedAt:now()})
+    return result
+  }
+  async listCanvasWorkflowBindings(projectId: string, canvasId: string, role: ProjectRole) {
+    const current = await this.canvas(projectId, canvasId)
+    const bindings = [] as Record<string, unknown>[]
+    for (const object of current.objects) {
+      const binding = readWorkflowBinding(object); if (!binding) continue
+      const definition = await this.repos().workflows.getDefinition(projectId, binding.workflowDefinitionId, binding.definitionRevision)
+      if (!definition) { bindings.push({ objectId: object.id, ...binding, status: 'unavailable' }); continue }
+      const node = findWorkflowNode(definition, binding.nodeId)
+      const head = await this.repos().workflows.getDefinition(projectId, binding.workflowDefinitionId)
+      bindings.push({ objectId: object.id, ...binding, status: node ? 'valid' : 'node_removed', updateAvailable: !!head && head.revision > binding.definitionRevision, ...(head ? { latestDefinitionRevision: head.revision } : {}), ...(role === 'owner' || role === 'editor' ? { definitionName: definition.name, nodeType: node?.type } : {}) })
+    }
+    return { bindings }
+  }
+  async bindCanvasWorkflowNode(projectId: string, canvasId: string, expectedRevision: number, objectId: string, binding: WorkflowBinding) {
+    if (binding.bindingVersion !== 1 || !binding.workflowDefinitionId || !binding.nodeId || !Number.isSafeInteger(binding.definitionRevision) || binding.definitionRevision < 1) return invalid('Workflow binding is invalid.')
+    const current = await this.canvas(projectId, canvasId), object = current.objects.find(item => item.id === objectId)
+    if (!object) return notFound()
+    if (current.document.revision !== expectedRevision) throw new IdentityError('EMAIL_UNAVAILABLE', 'Canvas revision conflict.', 409)
+    const definition = await this.repos().workflows.getDefinition(projectId, binding.workflowDefinitionId, binding.definitionRevision)
+    if (!definition || !findWorkflowNode(definition, binding.nodeId)) return invalid('Workflow node is not available in the pinned Definition revision.')
+    const conflict = workflowBindingConflict(current.objects, objectId, binding)
+    if (conflict) throw new IdentityError('EMAIL_UNAVAILABLE', conflict, 409)
+    return this.applyCanvas(projectId, canvasId, expectedRevision, { upsert: [withWorkflowBinding(object, binding)], deleteIds: [] })
+  }
+  async unbindCanvasWorkflowNode(projectId: string, canvasId: string, expectedRevision: number, objectId: string) {
+    const current = await this.canvas(projectId, canvasId), object = current.objects.find(item => item.id === objectId)
+    if (!object) return notFound()
+    if (current.document.revision !== expectedRevision) throw new IdentityError('EMAIL_UNAVAILABLE', 'Canvas revision conflict.', 409)
+    return this.applyCanvas(projectId, canvasId, expectedRevision, { upsert: [withWorkflowBinding(object, null)], deleteIds: [] })
+  }
 
   async listAssets(projectId: string, includeDeleted = false): Promise<Asset[]> {
     const rows = await this.repos().assets.list(projectId), assets = rows.map(row => row.payload as Asset)
@@ -94,7 +154,7 @@ export class ServerModeService {
     return updated
   }
 
-  async createAsset(projectId:string,input:{name:string;type:string;description?:string;tags?:string[];material:{id:string;uri:string;mediaType:string;mock:false};actual:{width:number|null;height:number|null;format:string|null;sizeBytes:number};source:Record<string,unknown>;specification:{usage:string;visualStyle:string;target:{width:number|null;height:number|null;format:string|null;engine:string|null};constraints:string[];referenceAssetIds:string[]};changeNote:string}){
+  async createAsset(projectId:string,input:{name:string;type:string;description?:string;tags?:string[];material:{id:string;uri:string;mediaType:string;mock:boolean};actual:{width:number|null;height:number|null;format:string|null;sizeBytes:number};source:Record<string,unknown>;specification:{usage:string;visualStyle:string;target:{width:number|null;height:number|null;format:string|null;engine:string|null};constraints:string[];referenceAssetIds:string[]};changeNote:string}){
     const spec=input.specification,target=spec?.target
     if(!input.name.trim()||input.name.length>160||!input.type.trim()||input.type.length>80||input.description!==undefined&&input.description.length>4000||input.tags?.some(tag=>typeof tag!=='string'||tag.length>80)||!input.material.id||!input.material.uri||!input.material.mediaType||!Number.isSafeInteger(input.actual.sizeBytes)||input.actual.sizeBytes<1||!spec||typeof spec.usage!=='string'||!spec.usage.trim()||spec.usage.length>200||typeof spec.visualStyle!=='string'||spec.visualStyle.length>200||!target||![target.width,target.height].every(value=>value===null||Number.isFinite(value)&&value>0)||![target.format,target.engine].every(value=>value===null||typeof value==='string')||!Array.isArray(spec.constraints)||spec.constraints.some(item=>typeof item!=='string'||item.length>200)||!Array.isArray(spec.referenceAssetIds)||spec.referenceAssetIds.some(id=>typeof id!=='string'||!id)||!input.changeNote||input.changeNote.length>500)return invalid('Asset creation input is invalid.')
     const at=now(),assetId=id(),specificationId=id(),versionId=id()
@@ -108,8 +168,8 @@ export class ServerModeService {
     return{asset,specification,version}
   }
 
-  async appendAssetVersion(projectId:string,assetId:string,expectedRevision:number,input:{material:{id:string;uri:string;mediaType:string;mock:false};actual:{width:number|null;height:number|null;format:string|null;sizeBytes:number};source:AssetVersion['source'];changeNote:string}){
-    if(!Number.isInteger(expectedRevision)||!input.material.id||!input.material.uri||!input.material.mediaType||input.material.mock!==false||!Number.isSafeInteger(input.actual.sizeBytes)||input.actual.sizeBytes<1||!input.changeNote.trim()||input.changeNote.length>500)return invalid('AssetVersion input is invalid.')
+  async appendAssetVersion(projectId:string,assetId:string,expectedRevision:number,input:{material:{id:string;uri:string;mediaType:string;mock:boolean};actual:{width:number|null;height:number|null;format:string|null;sizeBytes:number};source:AssetVersion['source'];changeNote:string}){
+    if(!Number.isInteger(expectedRevision)||!input.material.id||!input.material.uri||!input.material.mediaType||!Number.isSafeInteger(input.actual.sizeBytes)||input.actual.sizeBytes<1||!input.changeNote.trim()||input.changeNote.length>500)return invalid('AssetVersion input is invalid.')
     const repos=this.repos(),current=await this.asset(projectId,assetId),asset=current.asset
     if(asset.deletedAt)throw new IdentityError('EMAIL_UNAVAILABLE','Restore this Asset before adding a version.',409)
     if(asset.revision!==expectedRevision)throw new IdentityError('EMAIL_UNAVAILABLE','Asset revision conflict.',409)
@@ -162,16 +222,24 @@ export class ServerModeService {
     return{task,plan}
   }
 
+  async workflowDefinition(projectId: string, definitionId: string, revision?: number) { return await this.repos().workflows.getDefinition(projectId, definitionId, revision) ?? notFound() }
   async listWorkflowDefinitions(projectId: string) { return this.repos().workflows.listDefinitions(projectId) }
   async saveWorkflowDefinition(projectId: string, input: Record<string, unknown>) {
+    if ('kind' in input) throw new PersistenceError('VALIDATION', 'Response projections cannot be saved as definitions.')
+    if (input.schemaVersion !== undefined && input.schemaVersion !== 1 && input.schemaVersion !== 2) throw new PersistenceError('UNSUPPORTED_SCHEMA', 'Workflow schema version is not writable through this API.')
     const definitionId = typeof input.id === 'string' ? input.id : id()
     const prior = typeof input.id === 'string' ? await this.repos().workflows.getDefinition(projectId, definitionId) : null
     const expectedRevision = prior ? Number(input.expectedRevision) : null
     if (prior && (!Number.isInteger(expectedRevision) || expectedRevision !== prior.revision)) throw new IdentityError('EMAIL_UNAVAILABLE', 'Workflow definition revision conflict.', 409)
     if (!prior && input.expectedRevision !== undefined && input.expectedRevision !== null) throw new IdentityError('EMAIL_UNAVAILABLE', 'Workflow definition revision conflict.', 409)
-    const definition = { id: definitionId, projectId, revision: prior ? prior.revision + 1 : 1, name: input.name, nodes: input.nodes, edges: input.edges, createdAt: prior?.createdAt ?? (typeof input.createdAt === 'string' ? input.createdAt : now()) } as WorkflowDefinition
-    const result = await this.repos().workflows.saveDefinition(projectId, definition, expectedRevision)
-    return result.payload as WorkflowDefinition
+    const schemaVersion = input.schemaVersion ?? (prior as {schemaVersion?:number}|null)?.schemaVersion ?? 1
+    const definition = { ...(schemaVersion === 2 ? {schemaVersion:2} : {}), id: definitionId, projectId, revision: prior ? prior.revision + 1 : 1, name: input.name, nodes: Object.hasOwn(input,'nodes') ? input.nodes : prior?.nodes, edges: Object.hasOwn(input,'edges') ? input.edges : prior?.edges, createdAt: prior?.createdAt ?? (typeof input.createdAt === 'string' ? input.createdAt : now()) } as PersistedWorkflowDefinition
+    if (schemaVersion === 2) {
+      const validation = validateWorkflowDraft(definition, this.workflowRegistry)
+      if (!validation.structurallyValid || validation.issues.some(issue => ['UNKNOWN_NODE_TYPE','REGISTRY_VERSION_MISMATCH','NODE_SCHEMA_MISMATCH'].includes(issue.errorCode))) throw new PersistenceError('VALIDATION', 'Invalid versioned Workflow graph or registry manifest.')
+    }
+    const result = await this.repos().workflows.saveDefinition(projectId, definition, expectedRevision, schemaVersion === 2 ? {schemaVersion:2,registry:this.workflowRegistry} : undefined)
+    return result.payload as PersistedWorkflowDefinition
   }
   async workflowExecutions(projectId: string) { return this.repos().workflows.listExecutions(projectId) }
   async workflowExecution(projectId: string, executionId: string) {

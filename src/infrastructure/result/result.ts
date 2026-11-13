@@ -5,7 +5,7 @@ export type ContractErrorCode =
   | 'UNSUPPORTED_SCHEMA' | 'CORRUPT_DATA' | 'MIGRATION_CONFLICT'
   | 'STORAGE_UNAVAILABLE' | 'MATERIAL_MISSING' | 'MATERIAL_REFERENCED'
   | 'ID_ALLOCATION_FAILED' | 'ID_COLLISION' | 'LOCK_UNAVAILABLE' | 'LOCK_TIMEOUT' | 'LOCK_LOST'
-  | 'READ_ONLY' | 'RECOVERY_REQUIRED'
+  | 'READ_ONLY' | 'RECOVERY_REQUIRED' | 'AI_GENERATION_FAILED' | 'INVALID_MODEL_OUTPUT'
 
 export type ContractError = { code: ContractErrorCode; message: string; retryable: boolean; entityId?: string; recoveryId?: string }
 export type Result<T> = { ok: true; value: T } | { ok: false; error: ContractError }
