@@ -1,6 +1,9 @@
 # P09｜Canvas × Workflow 架构与契约
 
-> **D3 Normal Server Integration / Stub Verified**。项目级 Text 模板接口已通过隔离 PostgreSQL 定向验收。D4 等待交互方案确认，正常 Server 的真实 Provider 验证单列。D2 Development Accepted / Closed。 [D3 接线与接口报告](d3-normal-server-integration.md)
+## 2026-11-14｜现行可靠性口径
+
+Phase 09 采用 **L1 Personal**。P0-02A **Passed**，当前必验已完成；P0-02B **Deferred**，生产图片 Promotion 发布 **Blocked**。D3 正常 Server 真实 Provider 已通过。以下 2026-11-13 状态供追溯。 [可靠性验收](p0-02-l1-personal-acceptance.md) · [D3](d3-normal-server-integration.md)
+
 
 > C03 Development Acceptance **Accepted / Closed**，同 Run Chrome 5/5。预置可执行 v2 Definition，正式 UI 从 Canvas 绑定开始。E1-B / Review 继续 Deferred，生产发布 Blocked。 [C03 最终验收](c03-final-development-review.md)。下方复审与原记录保留为历史。
 
