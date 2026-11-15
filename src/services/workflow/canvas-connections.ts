@@ -1,3 +1,4 @@
+import type { NodeRegistry } from '../../infrastructure/repository/workflow-node-registry.ts'
 import type { CanvasDocument, CanvasObject, WorkflowDefinitionV2 } from '../../infrastructure/repository/domain.ts'
 import { readWorkflowBinding } from '../../infrastructure/repository/workflow-binding.ts'
 import { validateWorkflowDraft } from '../../infrastructure/repository/workflow-graph.ts'
@@ -12,6 +13,7 @@ export interface ConnectionPort {
   projectId: string
   canvasId: string
   canEdit: boolean
+  registry?(): Promise<NodeRegistry>
   canvas(): Promise<ConnectionCanvas>
   latest?(id: string): Promise<number>
   definition(id: string, revision: number): Promise<WorkflowDefinitionV2 | null>
@@ -31,7 +33,7 @@ export function bindingRevision(canvas: ConnectionCanvas, definitionId: string) 
   if (!bindings.length || new Set(bindings.map(b => b.definitionRevision)).size !== 1) throw connectionError('绑定已变化或版本不一致，请重新加载画布。')
   return bindings[0].definitionRevision
 }
-export function applyConnectionChange(definition: WorkflowDefinitionV2, change: ConnectionChange): WorkflowDefinitionV2 {
+export function applyConnectionChange(definition: WorkflowDefinitionV2, change: ConnectionChange, registry?:NodeRegistry): WorkflowDefinitionV2 {
   if (definition.id !== change.definitionId || definition.schemaVersion !== 2) throw connectionError('仅支持当前 Definition v2 的正式连接。')
   const id = change.before?.id ?? change.after?.id
   const current = definition.edges.find(edge => edge.id === id) ?? null
@@ -47,7 +49,7 @@ export function applyConnectionChange(definition: WorkflowDefinitionV2, change: 
     edges.splice(index < 0 ? edges.length : index, 0, change.after)
   }
   const next = { ...definition, edges }
-  const report = validateWorkflowDraft(next)
+  const report = validateWorkflowDraft(next,registry)
   if (!report.structurallyValid || report.readOnly) {
     const issue = report.issues.find(issue=>issue.severity==='error'&&issue.errorCode!=='REQUIRED_INPUT') ?? report.issues.find(issue=>issue.errorCode!=='NODE_NOT_EXECUTABLE')
     const messages: Record<string,string> = { DEPENDENCY_INVALID: '连接会形成执行循环，请调整方向或使用 Reference。', PORT_TYPE_MISMATCH: '输出与输入端口类型不兼容。', INPUT_CARDINALITY: '目标输入端口已有数据连接。', REQUIRED_INPUT: '该操作会使必填输入缺失，请保留 Data 连接。', MISSING_NODE: '目标节点已不存在。', MISSING_SOURCE_PORT: '请选择有效的输出端口。', MISSING_TARGET_PORT: '请选择有效的输入端口。' }
@@ -71,20 +73,21 @@ export function createConnectionCoordinator(port: ConnectionPort, journal: Conne
     if (operation && operation.scope !== port.scope) throw connectionError('恢复记录不属于当前作用域。')
     if (operation && change && !equal(change, operation.change)) throw connectionError('请先恢复或重新加载未完成的连接操作。')
     const canvas = await port.canvas(); check()
+    const registry=await port.registry?.(); check()
     if (!operation) {
       if (!change) throw connectionError('没有待恢复的连接。')
       validateConnectionObjects(canvas, change)
       operation = { version: 1, scope: port.scope, id: crypto.randomUUID(), change, sourceRevision: bindingRevision(canvas, change.definitionId), expectedCanvasRevision: canvas.document.revision }
       const definition = await port.definition(change.definitionId, operation.sourceRevision); check()
       if (!definition || definition.projectId !== port.projectId) throw connectionError('Definition 不可读或不属于当前项目。')
-      applyConnectionChange(definition, change)
+      applyConnectionChange(definition, change, registry)
       journal.write(operation)
     }
     const op = operation
     if (!op.targetRevision) {
       const definition = await port.definition(op.change.definitionId, op.sourceRevision); check()
       if (!definition || definition.projectId !== port.projectId) throw connectionError('固定 Definition 不可读，请重新加载。')
-      const next = applyConnectionChange(definition, op.change)
+      const next = applyConnectionChange(definition, op.change, registry)
       const saved = await port.save(next, op.sourceRevision, `${op.id}:definition`)
       // Record a successful write even when the initiating view has unmounted.
       const index = next.edges.findIndex(edge => edge.id === op.change.after?.id)

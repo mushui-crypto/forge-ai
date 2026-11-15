@@ -25,6 +25,20 @@ test('C02-01 v2 controlled HTTP writes',async t=>{
  const api=createApiHandler(config,pool,{registry:registry.value,maxStarts:100}),server=createServer((req,res)=>void api(req,res));await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)))
  const base=`http://127.0.0.1:${server.address().port}`,root=`/api/v1/projects/${projectId}`
  const call=async(role,path,method='GET',body,idempotencyKey=randomUUID())=>{const actor=actors[role];const response=await fetch(base+path,{method,headers:{origin,'content-type':'application/json',...(actor?{cookie:`forge_session=${encodeURIComponent(actor.token)}; forge_csrf=${encodeURIComponent(actor.csrfToken)}`} : {}),...(method==='GET'?{}:{'x-csrf-token':actor?.csrfToken??'','idempotency-key':idempotencyKey})},...(body===undefined?{}:{body:JSON.stringify(body)})});return {status:response.status,body:await response.json(),cache:response.headers.get('cache-control')}}
+ const emptyCanvas=async()=>{
+  // The create endpoint reuses the project's canvas, so reset its fixtures between scenarios.
+  const created=await call('owner',root+'/canvases','POST',{})
+  assert.equal(created.status,201,JSON.stringify(created.body))
+  const path=root+'/canvases/'+created.body.data.id
+  const current=await call('owner',path)
+  assert.equal(current.status,200,JSON.stringify(current.body))
+  const {document,objects}=current.body.data
+  if(!objects.length)return document
+  const reset=await call('owner',path,'PATCH',{expectedRevision:document.revision,upsert:[],deleteIds:objects.map(object=>object.id)})
+  assert.equal(reset.status,200,JSON.stringify(reset.body))
+  assert.deepEqual(reset.body.data.objects,[])
+  return reset.body.data.document
+ }
  const node=(id,type,parameters)=>{const m=workflowNodeRegistry.manifests.find(m=>m.typeId===type);return {id,type,parameters,nodeSchemaVersion:m.nodeSchemaVersion,registryVersion:m.registryVersion,inputs:m.inputs,outputs:m.outputs}}
  const nodes=[node('a','asset.text@1',{text:'source'}),node('b','ai.text.generate@1',{model:'mock-only'})]
  const edges=[{id:'data',from:{nodeId:'a',portId:'text'},to:{nodeId:'b',portId:'prompt'},relationType:'data'},{id:'reference',from:{nodeId:'b',portId:null},to:{nodeId:'a',portId:null},relationType:'reference'},{id:'dependency',from:{nodeId:'a',portId:null},to:{nodeId:'b',portId:null},relationType:'dependency'}]
@@ -42,7 +56,13 @@ test('C02-01 v2 controlled HTTP writes',async t=>{
   const legacyDefinition=(definitionId,name,nodeId=randomUUID())=>({id:definitionId,projectId,revision:1,name,createdAt:at,nodes:[{id:nodeId,type:'generate',parameters:{mock:true}}],edges:[]}),secondId=randomUUID(),secondDefinition=legacyDefinition(secondId,'other definition');await repos.workflows.saveDefinition(projectId,secondDefinition,null)
   const missingId=randomUUID(),missingDef=legacyDefinition(missingId,'missing target node');await repos.workflows.saveDefinition(projectId,missingDef,null)
   const missingDef2={...missingDef,revision:2,nodes:[{...missingDef.nodes[0],id:randomUUID()}]};await repos.workflows.saveDefinition(projectId,missingDef2,1)
-  const makeCanvas=async(bindings)=>{const createdCanvas=await call('owner',root+'/canvases','POST',{});assert.equal(createdCanvas.status,201);const doc=createdCanvas.body.data,objects=bindings.map((binding,i)=>makeObject(doc.id,binding,i)),next={...doc,revision:doc.revision+1,objectIds:objects.map(o=>o.id),updatedAt:new Date().toISOString()};await repos.canvases.apply(projectId,next,objects,[],doc.revision);return{doc:next,objects}}
+  const makeCanvas=async(bindings)=>{
+   const doc=await emptyCanvas()
+   const objects=bindings.map((binding,i)=>makeObject(doc.id,binding,i))
+   const next={...doc,revision:doc.revision+1,objectIds:objects.map(o=>o.id),updatedAt:new Date().toISOString()}
+   await repos.canvases.apply(projectId,next,objects,[],doc.revision)
+   return{doc:next,objects}
+  }
   const b=(definitionId,revision,nodeId)=>({workflowDefinitionId:definitionId,definitionRevision:revision,nodeId,bindingVersion:1}),mainBindings=created.body.data.nodes
   const single=await makeCanvas([b(id,1,mainBindings[0].id),b(secondId,1,secondDefinition.nodes[0].id)]),singlePath=root+`/canvases/${single.doc.id}`,singlePreviewPath=singlePath+'/workflow-binding-upgrades/preview',singleCommitPath=singlePath+'/workflow-binding-upgrades',request={definitionId:id,sourceRevision:1,targetRevision:2,expectedCanvasRevision:single.doc.revision}
   for(const role of ['owner','editor']){const preview=await call(role,singlePreviewPath,'POST',request);assert.equal(preview.status,200,JSON.stringify(preview.body));assert.equal(preview.body.data.allowed,true);assert.equal(preview.body.data.bindingCount,1)}
@@ -60,7 +80,8 @@ test('C02-01 v2 controlled HTTP writes',async t=>{
   const refreshed=await call('editor',multiPath+'/workflow-binding-upgrades/preview','POST',{...multiPreview,expectedCanvasRevision:multi.doc.revision+1});assert.equal(refreshed.status,200);assert.equal(refreshed.body.data.allowed,true)
   const triggerSuffix=randomUUID().replaceAll('-',''),functionName=`g02_fail_receipt_${triggerSuffix}`,triggerName=`g02_fail_receipt_trigger_${triggerSuffix}`
   await pool.query(`CREATE FUNCTION ${functionName}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.service='ServerModeApi' AND NEW.operation_name='canvas.bindingRevisionUpgrade' THEN RAISE EXCEPTION 'G02 injected receipt failure'; END IF; RETURN NEW; END $$`)
-  await pool.query(`CREATE TRIGGER ${triggerName} BEFORE INSERT ON command_receipts FOR EACH ROW EXECUTE FUNCTION ${functionName}()`)
+  await pool.query(`CREATE TRIGGER ${triggerName} BEFORE INSERT ON command_receipts FOR EACH ROW
+    WHEN (NEW.project_id = '${projectId}') EXECUTE FUNCTION ${functionName}()`)
   const rollbackKey='g02-rollback-retry-key',fresh={...multiPreview,expectedCanvasRevision:multi.doc.revision+1},multiCommitPath=multiPath+'/workflow-binding-upgrades'
   let injected;try{injected=await call('owner',multiCommitPath,'POST',fresh,rollbackKey)}finally{await pool.query(`DROP TRIGGER IF EXISTS ${triggerName} ON command_receipts`);await pool.query(`DROP FUNCTION IF EXISTS ${functionName}()`)}assert.equal(injected.status,503,JSON.stringify(injected.body))
   const afterRollback=await call('owner',multiPath);assert.equal(afterRollback.body.data.document.revision,fresh.expectedCanvasRevision);assert.deepEqual(afterRollback.body.data.objects.map(o=>o.content.workflowBinding.definitionRevision),[1,1])
@@ -74,7 +95,7 @@ test('C02-01 v2 controlled HTTP writes',async t=>{
   for(const role of ['admin','viewer'])assert.equal((await call(role,singleCommitPath,'POST',request)).status,404)
   const editorCanvas=await makeCanvas([b(id,1,mainBindings[1].id)]),editorPath=root+`/canvases/${editorCanvas.doc.id}`,editorRequest={...request,expectedCanvasRevision:editorCanvas.doc.revision};assert.equal((await call('editor',editorPath+'/workflow-binding-upgrades/preview','POST',editorRequest)).status,200);assert.equal((await call('editor',editorPath+'/workflow-binding-upgrades','POST',editorRequest)).status,200)
  })
- const canvasCreated=await call('owner',root+'/canvases','POST',{});assert.equal(canvasCreated.status,201,JSON.stringify(canvasCreated.body));const canvasId=canvasCreated.body.data.id,upgrade={definitionId:id,sourceRevision:1,targetRevision:2,expectedCanvasRevision:canvasCreated.body.data.revision},previewPath=root+`/canvases/${canvasId}/workflow-binding-upgrades/preview`,commitPath=root+`/canvases/${canvasId}/workflow-binding-upgrades`
+ const empty=await emptyCanvas(),canvasId=empty.id,upgrade={definitionId:id,sourceRevision:1,targetRevision:2,expectedCanvasRevision:empty.revision},previewPath=root+`/canvases/${canvasId}/workflow-binding-upgrades/preview`,commitPath=root+`/canvases/${canvasId}/workflow-binding-upgrades`
  await t.test('G02 preview is read-only and commit requires canvas.write',async()=>{
   for(const role of ['owner','editor','admin','viewer']){const result=await call(role,previewPath,'POST',upgrade);assert.equal(result.status,200,`${role}: ${JSON.stringify(result.body)}`);assert.equal(result.body.data.allowed,false);assert.equal(result.body.data.edges,undefined)}
   const foreign=await call('owner',commitPath,'POST',{...upgrade,definitionId:randomUUID()});assert.equal(foreign.status,404)
@@ -95,10 +116,12 @@ test('C02-01 v2 controlled HTTP writes',async t=>{
 
  await t.test('C02-02 HTTP connection coordinator: durable Definition replay, G02 recovery, roles and stable history',async()=>{
   const created=await call('owner',root+'/workflows/definitions','POST',{schemaVersion:2,name:'C02 connections',nodes,edges:[]});assert.equal(created.status,201,JSON.stringify(created.body))
-  const d=created.body.data,canvas=(await call('owner',root+'/canvases','POST',{})).body.data
+  const d=created.body.data,canvas=await emptyCanvas()
+  const boundObjectIds=[]
   let canvasRevision=canvas.revision
   for(const [i,node] of d.nodes.entries()){
    const object={id:randomUUID(),projectId,documentId:canvas.id,kind:'text',position:{x:i*260,y:0},size:{width:180,height:100},content:{text:'visual'},references:[],source:{kind:'manual'},revision:1}
+   boundObjectIds.push(object.id)
    assert.equal((await call('owner',root+'/canvases/'+canvas.id,'PATCH',{expectedRevision:canvasRevision++,upsert:[object],deleteIds:[]})).status,200)
    assert.equal((await call('owner',root+'/canvases/'+canvas.id+'/workflow-bindings/'+object.id,'POST',{expectedRevision:canvasRevision++,workflowDefinitionId:d.id,definitionRevision:1,nodeId:node.id})).status,200)
   }
@@ -113,7 +136,9 @@ test('C02-01 v2 controlled HTTP writes',async t=>{
   assert.equal((await request(definitionPath)).revision,2);assert.equal(pending.targetRevision,2)
   assert.equal((await request(canvasPath)).objects[0].content.workflowBinding.definitionRevision,1)
   const committed=await createConnectionCoordinator(port,journal).retry();assert.equal(committed.after.id,change.after.id);assert.equal(savedCalls,2)
-  assert.ok((await request(canvasPath)).objects.every(o=>o.content.workflowBinding.definitionRevision===2))
+  const upgraded=(await request(canvasPath)).objects
+  assert.deepEqual(upgraded.map(object=>object.id).sort(),boundObjectIds.sort())
+  assert.ok(upgraded.every(object=>object.content.workflowBinding.workflowDefinitionId===d.id&&object.content.workflowBinding.definitionRevision===2))
   const c=createConnectionCoordinator(port,journal)
   await c.run({definitionId:d.id,before:committed.after,after:{...committed.after,relationType:'dependency'}})
   const updated=(await request(definitionPath)).edges[0];assert.equal(updated.id,change.after.id)

@@ -102,13 +102,13 @@ export function createApiClient(options: ApiClientOptions = {}) {
     return attempt
   }
   return {
-    async download(path: `/api/v1/${string}`, signal?: AbortSignal): Promise<{blob: Blob; fileName: string; simulation: boolean}> {
+    async download(path: `/api/v1/${string}`, signal?: AbortSignal, mediaType = 'text/plain'): Promise<{blob: Blob; fileName: string; simulation: boolean}> {
       const response = await fetcher(`${baseUrl}${path}`, {credentials:'same-origin', signal:signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs)})
       if(!response.ok){
         const envelope = await response.json().catch(()=>null) as ApiEnvelope<unknown>|null
         throw new ApiClientError({code:envelope?.error?.code??'DOWNLOAD_FAILED',message:envelope?.error?.message??'文件下载失败，请重试。',status:response.status,retryable:envelope?.error?.retryable})
       }
-      if(!response.headers.get('content-type')?.startsWith('text/plain'))throw new ApiClientError({code:'INVALID_RESPONSE',message:'文件响应格式错误。',status:response.status})
+      if(response.headers.get('content-type')?.split(';')[0] !== mediaType)throw new ApiClientError({code:'INVALID_RESPONSE',message:'文件响应格式错误。',status:response.status})
       const encoded=response.headers.get('content-disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
       return {blob:await response.blob(),fileName:encoded?decodeURIComponent(encoded):'text.txt',simulation:response.headers.get('x-forge-simulation')==='true'}
     },

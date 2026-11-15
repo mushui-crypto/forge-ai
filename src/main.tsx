@@ -2,7 +2,9 @@ import React from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import './design-system/tokens.css'
+import './components/ui/button.css'
 import './home.css'
+import './design-system/workspace-glass.css'
 
 const LocalWorkspace = React.lazy(() => import('./app/LocalWorkspace'))
 const ServerModeWorkspace = React.lazy(() => import('./server-mode/ServerModeWorkspace'))

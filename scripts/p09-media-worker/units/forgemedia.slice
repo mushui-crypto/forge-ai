@@ -1,0 +1,8 @@
+[Unit]
+Description=FORGE qualification only - no media business integration
+[Slice]
+MemoryAccounting=yes
+TasksAccounting=yes
+MemoryMax=512M
+MemorySwapMax=0
+TasksMax=96

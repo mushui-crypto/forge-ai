@@ -1,9 +1,28 @@
+import { canvasHierarchy } from '../infrastructure/repository/canvas-hierarchy.ts'
 import type {CanvasObject as DomainCanvasObject} from '../infrastructure/repository/domain.ts'
 import type {Json} from '../infrastructure/repository/contract.ts'
 import type {MaterialRef} from '../infrastructure/material/material-storage.ts'
 
 /** The view model keeps the existing canvas vocabulary while persistence stays on the frozen domain contract. */
-export type CanvasObjectView={id:string;name:string;caption:string;group:'reference'|'concept'|'note'|'text';x:number;y:number;width:number;height:number;image?:string;legacyImage?:string;text?:string;shape?:'rectangle'|'ellipse'|'pen';shapeFill?:string;shapeFillOpacity?:number;shapeStroke?:string;shapeStrokeWidth?:number;cornerRadius?:number;pathPoints?:{x:number;y:number}[];textMode?:'canvas';opacity:number;result?:boolean;source?:string;domainSource?:DomainCanvasObject['source'];domainKind?:DomainCanvasObject['kind'];domainContent?:Json;material?:MaterialRef;materialStatus?:'loading'|'ready'|'missing'|'invalid';references?:DomainCanvasObject['references']}
+export const canvasTextPurposes = [
+ { value: 'none', label: '普通便签' },
+ { value: 'story', label: '剧情描述' },
+ { value: 'character', label: '角色描述' },
+] as const
+export type CanvasTextPurpose = typeof canvasTextPurposes[number]['value']
+const isTextBackground = (value: unknown): value is string => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)
+
+export type ImageFillMode = 'fill'|'fit'|'crop'|'tile'
+export type ImageCrop = {x:number;y:number;width:number;height:number;aspect:number}
+const imageFillModes:readonly ImageFillMode[]=['fill','fit','crop','tile']
+function readImageCrop(value:unknown):ImageCrop|undefined{
+ const {x,y,width,height,aspect}=record(value)
+ if(typeof x!=='number'||typeof y!=='number'||typeof width!=='number'||typeof height!=='number'||typeof aspect!=='number')return
+ if(![x,y,width,height,aspect].every(Number.isFinite)||x<-.000001||y<-.000001||width<=0||height<=0||aspect<=0||x+width>1.000001||y+height>1.000001)return
+ return {x,y,width,height,aspect}
+}
+
+export type CanvasObjectView={id:string;revision?:number;name:string;caption:string;group:'reference'|'concept'|'note'|'text';x:number;y:number;width:number;height:number;image?:string;legacyImage?:string;imageFillMode?:ImageFillMode;imageCrop?:ImageCrop;imageRatioLocked?:boolean;imageTileX?:number;imageTileY?:number;text?:string;gameHtml?:string;shape?:'rectangle'|'ellipse'|'pen';fillHidden?:boolean;fillRemoved?:boolean;strokeHidden?:boolean;strokeRemoved?:boolean;strokeOpacity?:number;strokePosition?:'inside'|'center'|'outside';shapeFill?:string;shapeFillOpacity?:number;shapeStroke?:string;shapeStrokeWidth?:number;cornerRadius?:number;pathPoints?:{x:number;y:number}[];textMode?:'canvas';textSizing?:'auto-height'|'fixed';textBackground?:string|null;textFillColor?:string;textFillOpacity?:number;textFillHidden?:boolean;textFillRemoved?:boolean;textPurpose?:CanvasTextPurpose;opacity:number;parentId?:string|null;container?:'group'|'frame';rotation?:number;flippedX?:boolean;flippedY?:boolean;hidden?:boolean;locked?:boolean;result?:boolean;source?:string;domainSource?:DomainCanvasObject['source'];domainKind?:DomainCanvasObject['kind'];domainContent?:Json;material?:MaterialRef;materialStatus?:'loading'|'ready'|'missing'|'invalid';references?:DomainCanvasObject['references']}
 const groups={reference:'reference',concept:'result',note:'text',text:'text'} as const
 function record(value:unknown):Record<string,unknown>{if(value&&typeof value==='object'&&!Array.isArray(value))return value as Record<string,unknown>;return {}}
 export function canvasObjectView(object:DomainCanvasObject,image?:string,materialStatus?:CanvasObjectView['materialStatus']):CanvasObjectView{
@@ -11,14 +30,30 @@ export function canvasObjectView(object:DomainCanvasObject,image?:string,materia
  const material=content.material&&typeof content.material==='object'&&!Array.isArray(content.material)?content.material as MaterialRef:undefined
  const legacyImage=typeof content.image==='string'&&!/^(blob:|data:)/.test(content.image)?content.image:undefined
  const pathPoints=Array.isArray(content.pathPoints)?content.pathPoints.filter((point):point is {x:number;y:number}=>!!point&&typeof point==='object'&&typeof (point as {x?:unknown}).x==='number'&&typeof (point as {y?:unknown}).y==='number'):undefined
- return {id:object.id,name:typeof content.name==='string'?content.name:group==='note'?'便笺':'画布对象',caption:typeof content.caption==='string'?content.caption:'',group,x:object.position.x,y:object.position.y,width:object.size.width,height:object.size.height,image:material?image:undefined,legacyImage,text:typeof content.text==='string'?content.text:undefined,shape:content.shape==='rectangle'||content.shape==='ellipse'||content.shape==='pen'?content.shape:undefined,shapeFill:typeof content.shapeFill==='string'?content.shapeFill:undefined,shapeFillOpacity:typeof content.shapeFillOpacity==='number'?content.shapeFillOpacity:undefined,shapeStroke:typeof content.shapeStroke==='string'?content.shapeStroke:undefined,shapeStrokeWidth:typeof content.shapeStrokeWidth==='number'?content.shapeStrokeWidth:undefined,cornerRadius:typeof content.cornerRadius==='number'?content.cornerRadius:undefined,pathPoints,textMode:content.textMode==='canvas'?'canvas':undefined,opacity:typeof content.opacity==='number'?content.opacity:100,result:content.result===true,source:typeof content.source==='string'?content.source:undefined,domainSource:object.source,domainKind:object.kind,domainContent:object.content,material,materialStatus:material?materialStatus??'loading':undefined,references:object.references}
+ return {...canvasHierarchy(object),id:object.id,revision:object.revision,name:typeof content.name==='string'?content.name:group==='note'?'便笺':'画布对象',caption:typeof content.caption==='string'?content.caption:'',group,x:object.position.x,y:object.position.y,width:object.size.width,height:object.size.height,image:material?image:undefined,legacyImage,imageFillMode:imageFillModes.find(mode=>mode===content.imageFillMode),imageCrop:readImageCrop(content.imageCrop),
+   imageRatioLocked:typeof content.imageRatioLocked==='boolean'?content.imageRatioLocked:undefined,
+   imageTileX:typeof content.imageTileX==='number'&&Number.isFinite(content.imageTileX)?content.imageTileX:undefined,
+   imageTileY:typeof content.imageTileY==='number'&&Number.isFinite(content.imageTileY)?content.imageTileY:undefined,text:typeof content.text==='string'?content.text:undefined,gameHtml:typeof content.gameHtml==='string'?content.gameHtml:undefined,shape:content.shape==='rectangle'||content.shape==='ellipse'||content.shape==='pen'?content.shape:undefined,fillHidden:typeof content.fillHidden==='boolean'?content.fillHidden:undefined,fillRemoved:typeof content.fillRemoved==='boolean'?content.fillRemoved:undefined,strokeHidden:typeof content.strokeHidden==='boolean'?content.strokeHidden:undefined,strokeRemoved:typeof content.strokeRemoved==='boolean'?content.strokeRemoved:undefined,strokeOpacity:typeof content.strokeOpacity==='number'?content.strokeOpacity:undefined,strokePosition:content.strokePosition==='inside'||content.strokePosition==='center'||content.strokePosition==='outside'?content.strokePosition:undefined,shapeFill:typeof content.shapeFill==='string'?content.shapeFill:undefined,shapeFillOpacity:typeof content.shapeFillOpacity==='number'?content.shapeFillOpacity:undefined,shapeStroke:typeof content.shapeStroke==='string'?content.shapeStroke:undefined,shapeStrokeWidth:typeof content.shapeStrokeWidth==='number'?content.shapeStrokeWidth:undefined,cornerRadius:typeof content.cornerRadius==='number'?content.cornerRadius:undefined,pathPoints,textMode:content.textMode==='canvas'?'canvas':undefined,textBackground:content.textBackground===null||isTextBackground(content.textBackground)?content.textBackground:undefined,
+   flippedX:content.flippedX===true||undefined,flippedY:content.flippedY===true||undefined,
+   textSizing:content.textSizing==='auto-height'||content.textSizing==='fixed'?content.textSizing:undefined,
+   textFillColor:isTextBackground(content.textFillColor)?content.textFillColor:undefined,
+   textFillOpacity:typeof content.textFillOpacity==='number'&&Number.isFinite(content.textFillOpacity)?Math.min(100,Math.max(0,content.textFillOpacity)):undefined,
+   textFillHidden:content.textFillHidden===true||undefined,textFillRemoved:content.textFillRemoved===true||undefined,textPurpose:canvasTextPurposes.find(purpose=>purpose.value===content.textPurpose)?.value,opacity:typeof content.opacity==='number'?content.opacity:100,rotation:typeof content.rotation==='number'&&Number.isFinite(content.rotation)?content.rotation:undefined,hidden:content.hidden===true||undefined,locked:content.locked===true||undefined,result:content.result===true,source:typeof content.source==='string'?content.source:undefined,domainSource:object.source,domainKind:object.kind,domainContent:object.content,material,materialStatus:material?materialStatus??'loading':undefined,references:object.references}
 }
 export function canvasObjectInput(view:CanvasObjectView):Omit<DomainCanvasObject,'id'|'projectId'|'documentId'|'revision'>{
  const base=view.domainContent&&typeof view.domainContent==='object'&&!Array.isArray(view.domainContent)?view.domainContent:{}
  const content:Record<string,Json>={...base,name:view.name,caption:view.caption,opacity:view.opacity,result:view.result===true}
  delete content.image
  if(view.text!==undefined)content.text=view.text
+ if(view.gameHtml!==undefined)content.gameHtml=view.gameHtml
  if(view.shape)content.shape=view.shape
+ for(const key of ['fillHidden','fillRemoved','strokeHidden','strokeRemoved','strokeOpacity','strokePosition'] as const){
+  if(view[key]!==undefined)content[key]=view[key]
+ }
+ for(const key of ['imageFillMode','imageCrop','imageRatioLocked','imageTileX','imageTileY'] as const){
+  if(view[key]===undefined)delete content[key]
+  else content[key]=view[key]
+ }
  if(view.shapeFill)content.shapeFill=view.shapeFill
  if(view.shapeFillOpacity!==undefined)content.shapeFillOpacity=view.shapeFillOpacity
  if(view.shapeStroke)content.shapeStroke=view.shapeStroke
@@ -26,7 +61,24 @@ export function canvasObjectInput(view:CanvasObjectView):Omit<DomainCanvasObject
  if(view.cornerRadius!==undefined)content.cornerRadius=view.cornerRadius
  if(view.pathPoints)content.pathPoints=view.pathPoints.map(point=>({x:point.x,y:point.y}))
  if(view.textMode)content.textMode=view.textMode
+ for(const key of ['textSizing','textFillColor','textFillOpacity','textFillHidden','textFillRemoved'] as const){
+  if(view[key]===undefined)delete content[key]
+  else content[key]=view[key]
+ }
+ if(view.textBackground===null||isTextBackground(view.textBackground))content.textBackground=view.textBackground
+ else delete content.textBackground
+ if(view.textPurpose)content.textPurpose=view.textPurpose
  if(view.source!==undefined)content.source=view.source
+ if(view.parentId)content.parentId=view.parentId
+ else delete content.parentId
+ if(view.container)content.container=view.container
+ if(view.rotation!==undefined)content.rotation=view.rotation
+ for(const key of ['flippedX','flippedY'] as const){
+  if(view[key])content[key]=true
+  else delete content[key]
+ }
+ if(view.hidden!==undefined)content.hidden=view.hidden
+ if(view.locked!==undefined)content.locked=view.locked
  if(view.material)content.material=view.material
  const kind=view.domainKind??groups[view.group]
  const outputContent=view.domainContent!==undefined&&(view.domainContent===null||typeof view.domainContent!=='object'||Array.isArray(view.domainContent))?view.domainContent:content

@@ -108,11 +108,11 @@
 
 .home-mode-switch {
   display: inline-flex;
-  gap: 3px;
-  margin: 24px 0 30px;
-  padding: 4px;
+  gap: var(--space-2);
+  margin: var(--space-6) 0;
+  padding: var(--space-2);
   border: 1px solid #2d3035;
-  border-radius: 999px;
+  border-radius: var(--radius-xl);
   background: #191b1f;
 }
 
@@ -123,9 +123,9 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 0 17px;
+  padding: 0 var(--space-4);
   border: 1px solid transparent;
-  border-radius: 999px;
+  border-radius: var(--space-2);
   background: transparent;
   color: #a7abb3;
   font-size: 13px;
@@ -150,11 +150,11 @@
 
 .home-composer {
   width: 100%;
-  min-height: 174px;
+  min-height: 176px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 19px 20px 14px;
+  padding: var(--space-4);
   overflow: hidden;
   border: 1px solid #373a40;
   border-radius: 18px;
@@ -170,7 +170,7 @@
 
 .home-composer textarea {
   width: 100%;
-  min-height: 91px;
+  min-height: 96px;
   resize: vertical;
   border: 0;
   outline: 0;
@@ -184,6 +184,7 @@
   min-height: 100%;
   display: flex;
   flex: 1;
+  gap: var(--space-4);
   flex-direction: column;
   justify-content: space-between;
 }
@@ -194,16 +195,15 @@
 
 .home-composer-footer {
   display: flex;
-  min-height: 42px;
+  min-height: var(--space-10);
   align-items: center;
-  justify-content: space-between;
-  gap: 14px;
+  gap: var(--space-2);
 }
 
 .home-composer-footer > span {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: var(--space-2);
   color: #c9cbd0;
   font-size: 12px;
   font-weight: 600;
@@ -217,7 +217,7 @@
   width: 42px;
   min-width: 42px;
   height: 42px;
-  min-height: 42px;
+  min-height: var(--space-10);
   padding: 0;
   border-radius: 50%;
 }
@@ -298,19 +298,19 @@
   font-size: 15px;
 }
 
-.home-section-heading > button {
+.home-section-heading button {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   padding: 6px 0 6px 8px;
   border: 0;
   background: transparent;
-  color: #9da1aa;
-  font-size: 12px;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
   white-space: nowrap;
 }
 
-.home-section-heading > button:hover {
+.home-section-heading button:hover {
   color: #ffad7f;
 }
 
@@ -445,23 +445,18 @@
     font-size: 29px;
   }
 
-  .home-mode-switch {
-    margin: 19px 0 23px;
-  }
-
   .home-mode-switch button {
     min-width: 105px;
-    min-height: 38px;
+    min-height: var(--space-10);
   }
 
   .home-composer {
-    min-height: 157px;
-    padding: 14px 14px 12px;
-    border-radius: 14px;
+    min-height: 160px;
+    border-radius: var(--radius-xl);
   }
 
   .home-composer textarea {
-    min-height: 82px;
+    min-height: 80px;
     font-size: 14px;
   }
 

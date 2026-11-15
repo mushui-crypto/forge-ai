@@ -1,0 +1,55 @@
+import { useEffect, useRef, useState } from 'react'
+import { Check, ImagePlus, Layers3, Search, Trash2, X } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { resolveCanvasResource, type CanvasResource } from '@/app/service-access/canvas-resources'
+
+function ResourceThumbnail({item,projectId}:{item:CanvasResource;projectId?:string}){
+ const container=useRef<HTMLSpanElement>(null)
+ const [image,setImage]=useState(item.image)
+ useEffect(()=>{
+  if(!projectId||!container.current)return
+  const controller=new AbortController()
+  const observer=new IntersectionObserver(entries=>{
+   if(!entries.some(entry=>entry.isIntersecting))return
+   observer.disconnect()
+   void resolveCanvasResource(projectId,item,controller.signal).then(result=>{
+    if(!controller.signal.aborted)setImage(result.image)
+   }).catch(()=>{})
+  })
+  observer.observe(container.current)
+  return ()=>{observer.disconnect();controller.abort()}
+ },[projectId,item])
+ return <span ref={container} className="canvas-resource-preview">{item.image||image?<img src={item.image||image} alt="" draggable={false}/>:<Layers3 size={24}/>}</span>
+}
+
+export function CanvasResourceLibrary({projectId,items,selected,query,onQuery,onToggle,onAdd,onClose,onDragStart,onDragEnd,loading,error,disabled,onDelete}:{
+ projectId?:string;items:CanvasResource[];selected:string[];query:string;onQuery:(value:string)=>void;onToggle:(id:string)=>void;onAdd:()=>void;onClose:()=>void
+ onDragStart:(event:React.DragEvent,id:string)=>void;onDragEnd:()=>void;loading:boolean;error:string;disabled:boolean;onDelete?:(id:string)=>void
+}){
+ const visible=items.filter(item=>item.assetName.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+ return <aside id="canvas-resources" className="canvas-layers canvas-resources" aria-label="画布资源库">
+  <header className="canvas-layers-head"><ImagePlus size={16}/><strong>项目资源</strong><button className="canvas-icon canvas-panel-close" onClick={onClose} aria-label="关闭资源库"><X size={15}/></button></header>
+  <label className="canvas-resource-search"><Search size={14}/><input aria-label="搜索项目资源" placeholder="搜索资源" value={query} onChange={event=>onQuery(event.target.value)}/></label>
+  <div className="canvas-layers-list canvas-resource-list">
+   {loading&&<p className="canvas-layers-empty" role="status">正在读取资源…</p>}
+   {error&&<p className="canvas-layers-empty" role="alert">{error}</p>}
+   {!loading&&!error&&!visible.length&&<p className="canvas-layers-empty">{query.trim()?'没有匹配的资源':'暂无可用资源'}</p>}
+   {visible.map(item=>{
+    const checked=selected.includes(item.assetId)
+    return <div className={`canvas-resource-card${checked?' is-selected':''}`} key={item.assetId} data-canvas-resource-id={item.assetId}><button type="button" className={`canvas-resource-item${checked?' active':''}`} aria-pressed={checked}
+     title={item.assetName} aria-disabled={disabled} draggable={!disabled}
+     onClick={()=>{if(!disabled)onToggle(item.assetId)}} onDragStart={event=>onDragStart(event,item.assetId)} onDragEnd={onDragEnd}>
+     <ResourceThumbnail key={item.versionId} item={item} projectId={projectId}/>
+     <span className="canvas-resource-name">{item.assetName}</span>
+     {checked&&<Check className="canvas-resource-check" size={15} aria-hidden="true"/>}
+    </button>
+    {onDelete&&<button className="canvas-icon canvas-resource-delete" type="button" disabled={disabled}
+     aria-label={`删除资源 ${item.assetName}`} title="删除资源" onClick={()=>onDelete(item.assetId)}><Trash2 size={14}/></button>}
+    </div>
+   })}
+  </div>
+  <footer className="canvas-resource-footer">
+   <Button className="ui-button primary canvas-wide" onClick={onAdd} disabled={disabled||!selected.length}>添加到画布{selected.length>0&&` · ${selected.length}`}</Button>
+  </footer>
+ </aside>
+}

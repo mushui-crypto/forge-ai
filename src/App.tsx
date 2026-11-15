@@ -40,8 +40,8 @@ const initialAssets: LegacyAssetData = {assets: [
   {id:'forest-01',project:'forest',name:'森林旅人',type:'角色',versions:[{number:1,status:'制作中',source:'创作任务 #001'}]},
  ], exports: []}
 const navGroups: {label:string; items:{id:Page; label:string; icon:typeof Box}[]}[] = [
- {label:'',items:[{id:'dashboard',label:'首页',icon:LayoutDashboard}]},
- {label:'AGENTS',items:[{id:'creative',label:'Game Director',icon:Sparkles}]},
+ {label:'',items:[{id:'dashboard',label:'Game Director',icon:LayoutDashboard}]},
+ {label:'AGENTS',items:[{id:'creative',label:'Agent 任务',icon:Sparkles}]},
  {label:'TOOLS',items:[{id:'canvas',label:'画布',icon:Grid2X2},{id:'workflow',label:'Workflow',icon:Workflow},{id:'review',label:'审核',icon:ClipboardCheck},{id:'members',label:'成员管理',icon:Shield}]},
  {label:'ASSETS',items:[{id:'projects',label:'项目',icon:FolderKanban},{id:'assets',label:'资产库',icon:Box},{id:'export',label:'导出',icon:ArrowDownToLine}]},
  {label:'INSPIRE',items:[{id:'community',label:'创作者社区',icon:Layers3}]},
@@ -100,6 +100,7 @@ function App() {
  useEffect(()=>{if(!toast)return;const t=window.setTimeout(()=>setToast(''),3000);return()=>window.clearTimeout(t)},[toast])
  useEffect(()=>{if(!dialog)return;const previous=document.activeElement instanceof HTMLElement?document.activeElement:null;const modal=dialogRef.current;const controls=()=>Array.from(modal?.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')||[]);(modal?.querySelector<HTMLElement>('input:not([disabled]),textarea:not([disabled])')||controls()[0])?.focus();const key=(event:KeyboardEvent)=>{if(event.key==='Escape'){event.preventDefault();setDialog(null)}else if(event.key==='Tab'){const items=controls();if(!items.length){event.preventDefault();return}const first=items[0],last=items[items.length-1];if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus()}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus()}}};document.addEventListener('keydown',key);return()=>{document.removeEventListener('keydown',key);previous?.focus()}},[dialog])
  const go=(p:Page)=>{if(page==='creative'&&p!=='creative')setHomePrompt('');setPage(p);location.hash=p;setSidebar(false);window.scrollTo(0,0)}
+ const startGamePrototype=()=>{const intent=homePrompt.trim();if(!intent)return;if(!hasProject){setToast('请先创建或选择一个项目，再生成游戏原型。');return}try{sessionStorage.setItem('forge.canvas.prototype-prompt',intent)}catch{setToast('浏览器暂时无法保存创作需求，请重试。');return}setHomePrompt('');go('canvas')}
  const chooseProject=(id:string)=>{projectState.select(id);setSelected([])}
  const openAsset=(a:Asset,p:Page='detail')=>{if(a.project!==project.id)chooseProject(a.project);go(p)}
  const projectCommandKey=(payload:unknown)=>{const json=JSON.stringify(payload);if(projectAttempt.current?.payload!==json)projectAttempt.current={payload:json,key:`project-command:${crypto.randomUUID()}`};return projectAttempt.current.key}
@@ -121,7 +122,7 @@ function App() {
    <div className="sidebar-bottom"><div className="user-avatar">F</div><div><strong>FORGE AI</strong><small>个人工作空间</small></div><button className="mode-switch" onClick={()=>{location.href='/?mode=server'}} aria-label="切换到 Server Mode">云端</button></div>
   </aside>{sidebar&&<button className="scrim" onClick={()=>setSidebar(false)} aria-label="关闭导航"/>}
   <main className="main-area"><button className="icon-btn mobile-only mobile-nav-trigger" onClick={()=>setSidebar(true)} aria-label="打开导航"><Menu size={20}/></button>
-  <div className="page-content">
+  <div className={['assets','export','community'].includes(renderPage)?'page-content workspace-full-width':'page-content'}>
   {!hasProject&&['context','creative','assets','detail','workflow','review','export'].includes(renderPage)&&<ProjectlessModuleState name={pageTitles[renderPage]} onCreateProject={setProjectDialog}/>}
   {projectState.preferenceError&&<div className="notice" role="status">{projectState.preferenceError}</div>}
   {projectState.status==='error'&&hasProject&&<div className="notice" role="alert">{projectState.error}</div>}
@@ -138,8 +139,8 @@ function App() {
      </div>
      {homeMode==='agents'?<div className="home-composer">
       <div id="home-mode-panel" role="tabpanel" aria-labelledby="home-agents-tab" tabIndex={0} className="home-agent-panel">
-      <textarea aria-label="创作需求" value={homePrompt} onChange={event=>setHomePrompt(event.target.value)} onKeyDown={event=>{if((event.metaKey||event.ctrlKey)&&event.key==='Enter'&&homePrompt.trim()){event.preventDefault();go('creative')}}}/>
-      <div className="home-composer-footer"><span><Sparkles size={16}/>Game Director</span><Button className="ui-button primary home-submit" aria-label="继续创作" disabled={!homePrompt.trim()} onClick={()=>go('creative')}><ArrowRight size={18}/></Button></div>
+      <textarea aria-label="创作需求" value={homePrompt} onChange={event=>setHomePrompt(event.target.value)} onKeyDown={event=>{if((event.metaKey||event.ctrlKey)&&event.key==='Enter'&&homePrompt.trim()){event.preventDefault();startGamePrototype()}}}/>
+      <div className="home-composer-footer"><span><Sparkles size={16}/>Game Director</span><Button className="ui-button primary home-submit" aria-label="生成游戏原型" disabled={!homePrompt.trim()} onClick={startGamePrototype}><ArrowRight size={18}/></Button></div>
       </div></div>:<div id="home-mode-panel" role="tabpanel" aria-labelledby="home-tools-tab" tabIndex={0} className="home-tool-grid">{homeTools.map(({label,icon:Icon,page:target})=><button key={target} onClick={()=>go(target)}><span><Icon size={18}/></span><strong>{label}</strong><ArrowRight size={15}/></button>)}</div>}
     </div>
    </section>

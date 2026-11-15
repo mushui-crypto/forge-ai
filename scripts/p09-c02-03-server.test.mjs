@@ -28,3 +28,68 @@ test('C02-03 Canvas → existing HTTP Runtime → independent Worker → PG', {t
  await t.test('EX production composition keeps Fake capability disabled',async()=>{const prod=await f.launch('production-api'),port=prod.messages.find(m=>m.event==='ready').port;const response=await fetch(`http://127.0.0.1:${port}${c.path}/preflight`,{method:'POST',headers:{origin:'http://127.0.0.1:4173',cookie:actors.owner.cookie,'content-type':'application/json','x-csrf-token':actors.owner.csrfToken,'idempotency-key':randomUUID()},body:JSON.stringify(body)});assert.ok([422,503].includes(response.status));await f.stop(prod)})
  await t.test('EX no real outbound model calls; no asset commits or second execution system',async()=>{assert.equal(f.children.flatMap(c=>c.messages).filter(m=>m.event==='outbound.blocked').length,0);assert.equal((await pool.query('SELECT count(*)::int n FROM asset_versions')).rows[0].n,0)})
 })
+
+ test('Canvas input survives source deletion and executes without an AssetVersion', {timeout:30000},async t=>{
+ const f=await executionFixture();t.after(()=>f.close());const {actors,call,root,pool}=f
+ let canvasInputRun
+ {
+   const definition=await f.graph(['Input'],[])
+   const canvas=await f.canvas(definition)
+   const [target,source]=canvas.objects
+   const canvasPath=root+'/canvases/'+canvas.document.id
+   const linked={...source,content:{text:'original text'},references:[{objectId:target.id,
+     workflowInput:{definitionId:definition.id,nodeId:'Input',portId:'in'}}]}
+   const saved=await call(actors.owner,canvasPath,'PATCH',{expectedRevision:canvas.document.revision,upsert:[linked],deleteIds:[]})
+   assert.equal(saved.status,200,JSON.stringify(saved.error))
+   const command={...f.body(definition,canvas),expectedCanvasRevision:saved.data.document.revision}
+   const preflight=await call(actors.owner,canvas.path+'/preflight','POST',command)
+   assert.equal(preflight.status,200,JSON.stringify(preflight.error))
+   const started=await call(actors.owner,canvas.path,'POST',command)
+   assert.equal(started.status,202,JSON.stringify(started.error))
+   canvasInputRun=started.data.executionId
+   const frozen=await new WorkflowPersistence(pool).getSnapshot(f.projectId,canvasInputRun)
+   assert.deepEqual(frozen.snapshot.canvasInputs,[{nodeId:'Input',portId:'in',objectId:source.id,value:'original text'}])
+   const changed=await call(actors.owner,canvasPath,'PATCH',{expectedRevision:saved.data.document.revision,upsert:[],deleteIds:[source.id]})
+   assert.equal(changed.status,200,JSON.stringify(changed.error))
+ }
+ await f.launch('worker')
+ {
+   assert.ok(canvasInputRun)
+   await until(async()=>{const run=await call(actors.owner,root+'/workflows/executions/'+canvasInputRun);return run.data?.execution.status==='succeeded'},'frozen input run')
+   const {rows}=await pool.query('SELECT inputs FROM workflow_node_attempts WHERE project_id=$1 AND execution_id=$2',[f.projectId,canvasInputRun])
+   assert.deepEqual(rows[0].inputs.in,['original text'])
+ }
+})
+
+test('Canvas image is pinned at start and retained after deleting the source layer', {timeout:30000},async t=>{
+ const {fakeRuntime}=await import('./lib/p09-b05-r1-fixture.mjs')
+ const {createNodeRegistry}=await import('../src/infrastructure/repository/workflow-node-registry.ts')
+ const base=fakeRuntime('test').manifest
+ const manifest={...base,inputs:[{id:'image',name:'Image',direction:'input',dataType:'material.image@1',required:true}]}
+ const registry=createNodeRegistry([manifest]).value
+ const f=await executionFixture({apiManifests:[manifest]});t.after(()=>f.close())
+ const {actors,call,root,pool,projectId}=f
+ const definition={id:randomUUID(),projectId,revision:1,schemaVersion:2,name:'Image input',createdAt:new Date().toISOString(),
+   nodes:[{id:'Image',type:manifest.typeId,nodeSchemaVersion:1,registryVersion:manifest.registryVersion,parameters:{label:'Image'},inputs:manifest.inputs,outputs:manifest.outputs}],edges:[]}
+ await f.repos.workflows.saveDefinition(projectId,definition,null,{schemaVersion:2,registry})
+ const canvas=await f.canvas(definition)
+ const [target,source]=canvas.objects
+ const materialId=randomUUID(),uri='forge-material:///'+materialId,sha256='a'.repeat(64)
+ await pool.query('INSERT INTO material_metadata(id,project_id,material_id,uri,storage_key,sha256,size_bytes,payload) VALUES($1,$2,$1,$3,$4,$5,80,$6)',
+   [materialId,projectId,uri,'test/'+materialId,sha256,{materialId,projectId,mediaType:'image/png',storageState:'verified'}])
+ const canvasPath=root+'/canvases/'+canvas.document.id
+ const linked={...source,kind:'image',content:{name:'Image source',material:{id:materialId,uri,mediaType:'image/png',mock:false}},
+   references:[{objectId:target.id,workflowInput:{definitionId:definition.id,nodeId:'Image',portId:'image'}}]}
+ const saved=await call(actors.owner,canvasPath,'PATCH',{expectedRevision:canvas.document.revision,upsert:[linked],deleteIds:[]})
+ assert.equal(saved.status,200,JSON.stringify(saved.error))
+ const command={...f.body(definition,canvas),expectedCanvasRevision:saved.data.document.revision}
+ const started=await call(actors.owner,canvas.path,'POST',command)
+ assert.equal(started.status,202,JSON.stringify(started.error))
+ const removed=await call(actors.owner,canvasPath,'PATCH',{expectedRevision:saved.data.document.revision,upsert:[],deleteIds:[source.id]})
+ assert.equal(removed.status,200,JSON.stringify(removed.error))
+ const frozen=await new WorkflowPersistence(pool).getSnapshot(projectId,started.data.executionId)
+ assert.deepEqual(frozen.snapshot.canvasInputs,[{nodeId:'Image',portId:'image',objectId:source.id,
+   value:{kind:'material',materialId,sha256,byteLength:80,mediaType:'image/png',simulation:false}}])
+ const pin=await pool.query("SELECT material_id FROM material_references WHERE project_id=$1 AND owner_type='workflow_execution' AND owner_id=$2",[projectId,started.data.executionId])
+ assert.deepEqual(pin.rows,[{material_id:materialId}])
+})

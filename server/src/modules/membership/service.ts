@@ -1,5 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { createPostgresRepositories } from '../../persistence/postgres.ts'
+import { ServerModeService } from '../server-mode/service.ts'
 import { IdentityError } from '../identity/service.ts'
 
 type Role = 'owner' | 'admin' | 'editor' | 'viewer'
@@ -20,34 +22,95 @@ export class MembershipService {
 
   async createProject(actor: Actor, nameValue: unknown, idempotencyKey?: string) {
     if (typeof nameValue !== 'string' || !nameValue.trim() || nameValue.trim().length > 120) fail('VALIDATION','Project name must be between 1 and 120 characters.',400)
-    const projectName=String(nameValue).trim()
+    return this.transaction(async client => {
+      await this.lockProjectCreation(client, actor)
+      return this.insertProject(client, actor, String(nameValue).trim(), idempotencyKey)
+    })
+  }
+
+  async ensureDefaultProject(actor: Actor) {
+    return this.transaction(async client => {
+      await this.lockProjectCreation(client, actor)
+      const projects = await this.listProjects(actor, client)
+      if (projects.length === 0) await this.insertDefaultProject(client, actor)
+      return { projects: projects.length ? projects : await this.listProjects(actor, client) }
+    })
+  }
+
+  private async lockProjectCreation(client: PoolClient, actor: Actor) {
+    await client.query('SELECT id FROM identity_users WHERE id=$1 FOR NO KEY UPDATE', [actor.userId])
+  }
+
+  private async insertDefaultProject(client: PoolClient, actor: Actor) {
+    const result = await this.insertProject(client, actor, 'My First Project')
+    const repositories = createPostgresRepositories(this.pool, { client })
+    await new ServerModeService(repositories).createCanvas(result.project.id)
+    await repositories.journal.recordReceipt(result.project.id, {
+      id: randomUUID(), service: 'MembershipService', operationName: 'project.default',
+      idempotencyKey: result.project.id, payloadHash: hash(result.project.id),
+      resultSnapshot: { projectId: result.project.id }, committedAt: result.project.createdAt,
+    })
+  }
+
+  private async insertProject(client: PoolClient, actor: Actor, projectName: string, idempotencyKey?: string) {
     const projectId=randomUUID(), contextId=randomUUID(), now=new Date().toISOString(), membershipId=randomUUID()
     const project={id:projectId,name:projectName,currentContextId:contextId,currentGameSpecId:null,revision:1,createdAt:now,updatedAt:now}
     const result={project,membership:{id:membershipId,projectId,userId:actor.userId,role:'owner',status:'active',createdAt:now,updatedAt:now}}
     const inputHash=hash(JSON.stringify({userId:actor.userId,name:projectName})),service=`MembershipService:${actor.userId}`
-    const replay=await this.transaction(async c=>{
-      if(idempotencyKey){const previous=await c.query('SELECT payload_hash,result_snapshot FROM command_receipts WHERE project_id IS NULL AND service=$1 AND operation_name=$2 AND idempotency_key=$3',[service,'project.create',idempotencyKey]);if(previous.rowCount){if(previous.rows[0]!.payload_hash!==inputHash)fail('EMAIL_UNAVAILABLE','Idempotency key was reused with different project data.',409);return previous.rows[0]!.result_snapshot}}
-      await c.query('INSERT INTO projects(id,name,current_context_id,current_game_spec_id,revision,created_at,updated_at,payload) VALUES($1,$2,$3,NULL,1,$4,$4,$5)',[projectId,project.name,contextId,now,project])
-      await c.query('INSERT INTO project_contexts(id,project_id,revision,created_at,payload) VALUES($1,$2,1,$3,$4)',[contextId,projectId,now,{id:contextId,projectId,revision:1,description:'',visualStyle:'',constraints:[],createdAt:now}])
-      await c.query('INSERT INTO project_memberships(id,project_id,user_id,role,status) VALUES($1,$2,$3,\'owner\',\'active\')',[membershipId,projectId,actor.userId])
-      if(idempotencyKey)await c.query('INSERT INTO command_receipts(id,project_id,scope_kind,service,operation_name,idempotency_key,payload_hash,result_snapshot,committed_at,payload) VALUES($1,NULL,\'global\',$2,\'project.create\',$3,$4,$5,$6,$5)',[randomUUID(),service,idempotencyKey,inputHash,result,now])
-    })
-    return replay ?? result
+    if (idempotencyKey) {
+      const previous = await client.query(
+        'SELECT payload_hash,result_snapshot FROM command_receipts WHERE project_id IS NULL AND service=$1 AND operation_name=$2 AND idempotency_key=$3',
+        [service, 'project.create', idempotencyKey],
+      )
+      if (previous.rowCount) {
+        if (previous.rows[0]!.payload_hash !== inputHash) fail('EMAIL_UNAVAILABLE','Idempotency key was reused with different project data.',409)
+        return previous.rows[0]!.result_snapshot as typeof result
+      }
+    }
+    await client.query('INSERT INTO projects(id,name,current_context_id,current_game_spec_id,revision,created_at,updated_at,payload) VALUES($1,$2,$3,NULL,1,$4,$4,$5)',[projectId,project.name,contextId,now,project])
+    await client.query('INSERT INTO project_contexts(id,project_id,revision,created_at,payload) VALUES($1,$2,1,$3,$4)',[contextId,projectId,now,{id:contextId,projectId,revision:1,description:'',visualStyle:'',constraints:[],createdAt:now}])
+    await client.query("INSERT INTO project_memberships(id,project_id,user_id,role,status) VALUES($1,$2,$3,'owner','active')",[membershipId,projectId,actor.userId])
+    if (idempotencyKey) await client.query(
+      "INSERT INTO command_receipts(id,project_id,scope_kind,service,operation_name,idempotency_key,payload_hash,result_snapshot,committed_at,payload) VALUES($1,NULL,'global',$2,$3,$4,$5,$6,$7,$6)",
+      [randomUUID(),service,'project.create',idempotencyKey,inputHash,result,now],
+    )
+    return result
   }
 
-  async listProjects(actor: Actor) {
-    const r=await this.pool.query('SELECT p.id,p.name,p.current_context_id,p.current_game_spec_id,p.revision,p.created_at,p.updated_at,m.role FROM projects p JOIN project_memberships m ON m.project_id=p.id WHERE m.user_id=$1 AND m.status=\'active\' ORDER BY p.updated_at DESC',[actor.userId])
-    return r.rows.map(x=>({id:x.id,name:x.name,currentContextId:x.current_context_id,currentGameSpecId:x.current_game_spec_id,revision:x.revision,createdAt:new Date(x.created_at).toISOString(),updatedAt:new Date(x.updated_at).toISOString(),role:x.role}))
+  async listProjects(actor: Actor, client: Pool | PoolClient = this.pool) {
+    const result = await client.query(`
+      SELECT p.id,p.name,p.current_context_id,p.current_game_spec_id,p.revision,p.created_at,p.updated_at,m.role,
+        GREATEST(
+          p.updated_at,
+          (SELECT max(updated_at) FROM canvas_documents WHERE project_id=p.id),
+          (SELECT max(updated_at) FROM assets WHERE project_id=p.id),
+          (SELECT max(updated_at) FROM tasks WHERE project_id=p.id),
+          (SELECT max(coalesce(completed_at,created_at)) FROM workflow_executions WHERE project_id=p.id)
+        ) AS last_activity_at
+      FROM projects p JOIN project_memberships m ON m.project_id=p.id
+      WHERE m.user_id=$1 AND m.status='active' ORDER BY p.updated_at DESC,p.id
+    `, [actor.userId])
+    return result.rows.map(row => ({
+      id: row.id, name: row.name, currentContextId: row.current_context_id,
+      currentGameSpecId: row.current_game_spec_id, revision: row.revision, role: row.role,
+      createdAt: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(),
+      lastActivityAt: new Date(row.last_activity_at).toISOString(),
+    }))
   }
 
   async deleteProject(actor: Actor, projectId: string) {
     return this.transaction(async c=>{
+      await this.lockProjectCreation(c, actor)
       const project=await c.query('SELECT id FROM projects WHERE id=$1 FOR UPDATE',[projectId]);if(!project.rowCount)fail('NOT_FOUND','Project not found.',404)
       const owner=await c.query("SELECT id FROM project_memberships WHERE project_id=$1 AND user_id=$2 AND role='owner' AND status='active' FOR UPDATE",[projectId,actor.userId]);if(!owner.rowCount)fail('NOT_FOUND','Project not found.',404)
       const history=await c.query('SELECT 1 FROM project_ownership_transfers WHERE project_id=$1 LIMIT 1',[projectId]);if(history.rowCount)fail('EMAIL_UNAVAILABLE','This project has ownership history and must be archived instead of hard-deleted.',409)
       const cloudFiles=await c.query("SELECT 1 FROM material_metadata WHERE project_id=$1 AND storage_key IS NOT NULL AND payload->>'storageState' IS DISTINCT FROM 'deleted' LIMIT 1",[projectId]);if(cloudFiles.rowCount)fail('EMAIL_UNAVAILABLE','Delete unreferenced cloud files before deleting this project.',409)
       const pendingUploads=await c.query("SELECT 1 FROM storage_upload_sessions WHERE project_id=$1 AND staging_cleaned_at IS NULL LIMIT 1",[projectId]);if(pendingUploads.rowCount)fail('EMAIL_UNAVAILABLE','Finish or clean up project uploads before deleting this project.',409)
+      const provisioned = await createPostgresRepositories(this.pool, { client: c }).journal.findReceipt(
+        projectId, 'MembershipService', 'project.default', projectId,
+      )
       await c.query('DELETE FROM projects WHERE id=$1',[projectId])
+      if (provisioned) await this.insertDefaultProject(c, actor)
       return {deleted:true,projectId}
     })
   }

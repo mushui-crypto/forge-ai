@@ -1,3 +1,4 @@
+import {DangerConfirmation, type DangerAction} from '@/components/ui/danger-confirmation'
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react'
 import {Box,Search,Trash2,X} from 'lucide-react'
 import {useServiceAccess} from '@/app/providers/ServiceProvider'
@@ -15,6 +16,8 @@ export function AssetWorkspace({projectId,projectName}:{projectId:string;project
  const runtime=useServiceAccess(),[access,setAccess]=useState<AppAccess|null>(null),[items,setItems]=useState<Asset[]>([]),[reviews,setReviews]=useState<ReviewRecord[]>([]),[detail,setDetail]=useState<Detail|null>(null),[selected,setSelected]=useState(''),[versionId,setVersionId]=useState(''),[url,setUrl]=useState(''),[metadata,setMetadata]=useState<{originalFileName:string|null;mediaType:string|null;sizeBytes:number;sha256:string}|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[trash,setTrash]=useState(false),[query,setQuery]=useState(''),[type,setType]=useState('all'),[tag,setTag]=useState('all'),[status,setStatus]=useState('all'),[sort,setSort]=useState('updated'),[name,setName]=useState(''),[description,setDescription]=useState(''),[tags,setTags]=useState(''),[usage,setUsage]=useState(''),[visualStyle,setVisualStyle]=useState('')
  const attempt=useRef<{payload:string;key:string}|null>(null),[sourceSnapshot,setSourceSnapshot]=useState<string|null>(null),[sourceObjectExists,setSourceObjectExists]=useState<boolean|null>(null)
  const [progress,setProgress]=useState('')
+ const [danger,setDanger]=useState<DangerAction|null>(null)
+ const trashToggle=useRef<HTMLButtonElement>(null)
  const load=useCallback(async()=>{setLoading(true);setError('');const connection=await runtime.connectExisting();if(!connection.ok){setError(connection.error.message);setLoading(false);return}const api=connection.value;setAccess(api);const assets:Asset[]=[],records:ReviewRecord[]=[];let cursor:string|undefined;do{const r=await api.asset.listPage({projectId,cursor});if(!r.ok){setError(r.error.message);setLoading(false);return}assets.push(...r.value.items);cursor=r.value.nextCursor??undefined}while(cursor);cursor=undefined;do{const r=await api.review.list({projectId,cursor});if(!r.ok){setError(r.error.message);setLoading(false);return}records.push(...r.value.items);cursor=r.value.nextCursor??undefined}while(cursor);setItems(assets);setReviews(records);setLoading(false)},[runtime,projectId])
  useEffect(()=>{let live=true;void (async()=>{if(live)await load()})();return()=>{live=false}},[load])
  useEffect(()=>{if(!access||!selected){setDetail(null);return}let live=true;setDetail(null);void access.asset.details({projectId,assetId:selected}).then(r=>{if(!live)return;if(!r.ok){setError(r.error.message);return}setDetail(r.value);setVersionId(r.value.asset.currentVersionId);setName(r.value.asset.name);setDescription(r.value.asset.description??'');setTags((r.value.asset.tags??[]).join(', '));setUsage(r.value.specification.usage);setVisualStyle(r.value.specification.visualStyle)});return()=>{live=false}},[access,selected,projectId])
@@ -27,14 +30,55 @@ export function AssetWorkspace({projectId,projectName}:{projectId:string;project
  const action=async(kind:'update_metadata'|'trash'|'restore_asset')=>{if(!access||!detail||busy)return;setBusy(true);setError('');const input={projectId,actorId:'local-user',expectedRevision:detail.asset.revision,assetId:detail.asset.id,action:kind,...(kind==='update_metadata'?{name,description,tags:tags.split(',').map(x=>x.trim()).filter(Boolean)}:{})},payload=JSON.stringify(input);if(attempt.current?.payload!==payload)attempt.current={payload,key:crypto.randomUUID()};const r=await access.asset.changeMetadata({...input,idempotencyKey:attempt.current.key});if(!r.ok)setError(r.error.message);else{attempt.current=null;setDetail({...detail,asset:r.value});await load();if(kind!=='update_metadata')setSelected('')}setBusy(false)}
  const saveSpecification=async()=>{if(!access||!detail||busy||usage===detail.specification.usage&&visualStyle===detail.specification.visualStyle)return;setBusy(true);setError('');const spec={...detail.specification,usage,visualStyle,revision:detail.specification.revision+1,updatedAt:new Date().toISOString()},input={projectId,actorId:'local-user',assetId:detail.asset.id,expectedRevision:detail.specification.revision,spec},payload=JSON.stringify(input);if(attempt.current?.payload!==payload)attempt.current={payload,key:crypto.randomUUID()};const r=await access.asset.updateSpecification({...input,idempotencyKey:attempt.current.key});if(!r.ok)setError(r.error.message);else{attempt.current=null;const loaded=await access.asset.details({projectId,assetId:detail.asset.id});if(loaded.ok)setDetail(loaded.value);await load()}setBusy(false)}
  const versionAction=async(kind:'select'|'restore')=>{if(!access||!detail||!version||busy)return;setBusy(true);const payload=JSON.stringify({kind,projectId,revision:detail.asset.revision,assetId:detail.asset.id,versionId:version.id});if(attempt.current?.payload!==payload)attempt.current={payload,key:crypto.randomUUID()};const base={projectId,actorId:'local-user',idempotencyKey:attempt.current.key,expectedRevision:detail.asset.revision,assetId:detail.asset.id,versionId:version.id};const r=kind==='select'?await access.asset.selectCurrent(base):await access.asset.restore({...base,source:{kind:'manual'},changeNote:`恢复 ${label(version.versionNumber)}`});if(!r.ok)setError(r.error.message);else{attempt.current=null;const d=await access.asset.details({projectId,assetId:detail.asset.id});if(d.ok){setDetail(d.value);setVersionId(d.value.asset.currentVersionId)}await load()}setBusy(false)}
- const purge=async(targets:Asset[])=>{if(!access||busy||!targets.length)return;if(!window.confirm(`将永久删除 ${targets.length} 个资产及其历史版本。任务与审核历史保留，共享素材受到保护。操作不可撤销，确认继续？`))return;setBusy(true);setError('');let success=0;const failures:string[]=[];for(const [index,asset] of targets.entries()){setProgress(`正在处理 ${index+1}/${targets.length}，已成功 ${success}，失败 ${failures.length}`);const r=await access.asset.permanentDelete({projectId,actorId:'local-user',idempotencyKey:`purge:${asset.id}:${asset.revision}`,expectedRevision:asset.revision,assetId:asset.id});if(r.ok)success++;else failures.push(`${asset.name}：${r.error.message}${r.error.recoveryId?`（恢复操作 ${r.error.recoveryId}）`:''}`)}setProgress(`完成：成功 ${success}，失败 ${failures.length}`);const failureMessage=failures.join('；');setSelected('');await load();if(failureMessage)setError(failureMessage);setBusy(false)}
+ const confirmPurge=(targets:Asset[],opener:HTMLElement)=>{
+  if(!access||busy||!targets.length)return
+  let pending=targets
+  let successes=0
+  setDanger({
+   title:targets.length===1?'永久删除资产？':'清空垃圾箱？',
+   description:`将永久删除${targets.length===1?`「${targets[0].name}」`:` ${targets.length} 个资产`}及其历史版本。任务与审核历史保留，共享素材受到保护。此操作不可撤销。`,
+   confirmLabel:targets.length===1?'永久删除':'清空垃圾箱',
+   opener,
+   run:async()=>{
+    setBusy(true)
+    setError('')
+    const failures:string[]=[]
+    const retryTargets:Asset[]=[]
+    try{
+     for(const asset of pending){
+      setProgress(`已成功 ${successes}，正在处理 ${asset.name}`)
+      try{
+       const result=await access.asset.permanentDelete({projectId,actorId:'local-user',
+        idempotencyKey:`purge:${asset.id}:${asset.revision}`,expectedRevision:asset.revision,assetId:asset.id})
+       if(!result.ok){
+        const {message,recoveryId}=result.error
+        throw new Error(message+(recoveryId?`（恢复操作 ${recoveryId}）`:''))
+       }
+       successes++
+       if(selected===asset.id)setSelected('')
+      }catch(reason){
+       retryTargets.push(asset)
+       failures.push(`${asset.name}：${reason instanceof Error?reason.message:'操作失败'}`)
+      }
+     }
+     pending=retryTargets
+     setProgress(`完成：成功 ${successes}，失败 ${failures.length}`)
+     await load()
+     if(failures.length)throw new Error(failures.join('；'))
+    }finally{
+     setBusy(false)
+    }
+   },
+  })
+ }
+
  return (
   <section className="asset-workspace" aria-label="资产管理">
    <div className="page-heading asset-heading">
     <div><h1>资产库</h1><p>{projectName}</p></div>
     <div className="button-row">
-     {trash&&trashed.length>0&&<Button className="ui-button" disabled={busy} onClick={()=>void purge(trashed)}>清空垃圾箱（{trashed.length}）</Button>}
-     <Button className="ui-button" aria-pressed={trash} onClick={()=>{setTrash(!trash);setSelected('')}}>{trash?'返回资产库':'垃圾箱'}</Button>
+     {trash&&trashed.length>0&&<Button className="ui-button" disabled={busy} onClick={event=>confirmPurge(trashed,event.currentTarget)}>清空垃圾箱（{trashed.length}）</Button>}
+     <Button ref={trashToggle} className="ui-button" aria-pressed={trash} onClick={()=>{setTrash(!trash);setSelected('')}}>{trash?'返回资产库':'垃圾箱'}</Button>
     </div>
    </div>
    {progress&&<p className="asset-progress" role="status">{progress}</p>}
@@ -54,7 +98,7 @@ export function AssetWorkspace({projectId,projectName}:{projectId:string;project
        <span className="asset-item-copy"><strong>{asset.name}</strong><small>{asset.type} · 更新于 {new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit'}).format(new Date(asset.updatedAt))}</small></span>
        <StatusBadge label={review} tone={tone}/>
       </button>
-      {asset.deletedAt&&trash&&<Button className="ui-button asset-purge" aria-label={'永久删除'+asset.name} disabled={busy} onClick={()=>void purge([asset])}><Trash2 size={15}/><span>永久删除</span></Button>}
+      {asset.deletedAt&&trash&&<Button className="ui-button asset-purge" aria-label={'永久删除'+asset.name} disabled={busy} onClick={event=>confirmPurge([asset],event.currentTarget)}><Trash2 size={15}/><span>永久删除</span></Button>}
      </article>})}</div>:<div className="asset-empty"><Box size={22}/><strong>{items.length===0&&!trash?'当前项目暂无资产':trash?'垃圾箱为空':'没有符合筛选条件的资产'}</strong>{items.length>0&&(query||type!=='all'||tag!=='all'||status!=='all')&&<Button className="ui-button" onClick={()=>{setQuery('');setType('all');setTag('all');setStatus('all')}}>清除筛选</Button>}</div>}
     </PanelContent></Panel>
     {detail&&<Panel className="asset-detail" aria-label="资产详情">
@@ -65,7 +109,7 @@ export function AssetWorkspace({projectId,projectName}:{projectId:string;project
       <label>名称<input value={name} onChange={event=>setName(event.target.value)}/></label>
       <label>描述<textarea value={description} onChange={event=>setDescription(event.target.value)}/></label>
       <label>标签<input value={tags} onChange={event=>setTags(event.target.value)}/></label>
-      <div className="button-row">{!detail.asset.deletedAt&&<Button className="ui-button primary" disabled={busy} onClick={()=>void action('update_metadata')}>保存信息</Button>}<Button className="ui-button" disabled={busy} onClick={()=>void action(detail.asset.deletedAt?'restore_asset':'trash')}>{detail.asset.deletedAt?'恢复资产':'移入垃圾箱'}</Button>{detail.asset.deletedAt&&<Button className="ui-button" disabled={busy} onClick={()=>void purge([detail.asset])}>永久删除</Button>}</div>
+      <div className="button-row">{!detail.asset.deletedAt&&<Button className="ui-button primary" disabled={busy} onClick={()=>void action('update_metadata')}>保存信息</Button>}<Button className="ui-button" disabled={busy} onClick={()=>void action(detail.asset.deletedAt?'restore_asset':'trash')}>{detail.asset.deletedAt?'恢复资产':'移入垃圾箱'}</Button>{detail.asset.deletedAt&&<Button className="ui-button" disabled={busy} onClick={event=>confirmPurge([detail.asset],event.currentTarget)}>永久删除</Button>}</div>
      </div>
      <div className="asset-editor"><h3>资产规范</h3>
       {detail.asset.deletedAt?<p>{detail.specification.usage||'未设置用途'} · {detail.specification.visualStyle||'未设置风格'}</p>:<><label>用途<input value={usage} onChange={event=>setUsage(event.target.value)}/></label><label>视觉风格<input value={visualStyle} onChange={event=>setVisualStyle(event.target.value)}/></label><Button className="ui-button" disabled={busy||usage===detail.specification.usage&&visualStyle===detail.specification.visualStyle} onClick={()=>void saveSpecification()}>保存规范</Button></>}
@@ -74,6 +118,7 @@ export function AssetWorkspace({projectId,projectName}:{projectId:string;project
      {version&&<details className="asset-technical"><summary>来源与文件信息</summary><p>文件：{metadata?.originalFileName??'文件名未知'} · {metadata?.mediaType??'类型未知'} · {metadata?.sizeBytes??'读取中'} bytes</p><p>SHA-256：{metadata?.sha256??'读取中'}</p><p>来源类型：{version.source.kind}</p><p>CanvasDocument：{version.source.canvasDocumentId??'—'} · CanvasObject：{version.source.canvasObjectId??'—'}{sourceObjectExists===false?'（来源对象已删除）':sourceObjectExists===true?'（当前对象存在）':''}</p><p>Task：{version.source.taskId??'—'} · TaskRun：{version.source.taskRunId??'—'} · WorkflowExecution：{version.source.workflowExecutionId??'—'}</p>{sourceSnapshot&&<pre>{sourceSnapshot}</pre>}{!detail.asset.deletedAt&&<div className="button-row"><Button className="ui-button" disabled={busy||version.id===detail.asset.currentVersionId} onClick={()=>void versionAction('select')}>设为当前版本</Button><Button className="ui-button" disabled={busy} onClick={()=>void versionAction('restore')}>恢复为新版本</Button></div>}</details>}
     </Panel>}
    </div>}
+   {danger&&<DangerConfirmation action={danger} onClose={()=>setDanger(null)} fallbackFocus={()=>trashToggle.current}/>}
   </section>
  )
 }

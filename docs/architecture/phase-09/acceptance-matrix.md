@@ -1,6 +1,18 @@
 # Phase 09 验收矩阵
 
-> **D3 Normal Server Integration / Stub Verified**。项目级 Text 模板接口已通过隔离 PostgreSQL 定向验收。D4 等待交互方案确认，正常 Server 的真实 Provider 验证单列。D2 Development Accepted / Closed。 [D3 接线与接口报告](d3-normal-server-integration.md)
+[2026-11-15｜本地集成验证](post-pr5-integration.md)记录本地提交、隔离验证及仍生效的发布门禁。
+
+## 2026-11-14｜现行 P0-02 验收矩阵
+
+| 验收 | 状态 | 当前影响 |
+| --- | --- | --- |
+| P0-02A 基础故障安全 | **Passed** | 既有实机 Crash 与本地专项覆盖九项 L1 断言。应用侧防重通过；供应商账单对照 **Not Verified**。 |
+| P0-02B 生产级 OOM 隔离与恢复 | **Deferred** | 历史 OOM 隔离 **Partial**；端到端恢复 **Not Verified**。 |
+| 生产图片 Promotion 发布 | **Blocked** | 等待适用生产门禁和发布批准。 |
+| D3 正常 Server 真实 Provider | **Passed** | 同 Run 的 Invocation、用量和 Output 已验证。 |
+
+[九项判定、证据范围与补证步骤](p0-02-l1-personal-acceptance.md#p0-02a-现有证据复核) · [D3 记录](d3-normal-server-integration.md)。下方旧门禁状态为历史，冻结约束继续适用。
+
 
 > **2026-11-13 复审：** D2 首个真实 Text 开发范围 **Accepted / Closed**，真实 Provider 已验证。正常 Server 创作入口仍开放，生产发布 **Blocked**。现行范围和依赖见 [D2 最终验收](d2-final-development-acceptance.md)及[阶段收口](phase-09-closeout-review.md)。下方冲突的旧状态及旧事后审核门槛为历史，事后 Approved 前置已 Superseded。
 
@@ -518,3 +530,17 @@ DP-01～08 沿用 [治理门禁](governance-convergence.md)，具体断言与环
 C02-04 的 AS-02/04/05/06 还须证明：同一 tx-bound `PoolClient` 中完成 AssetVersion、Material 关联、workflow provenance、promotion receipt、固定 Version slot、Attempt/NodeRun Success；若采用 Promotion Operation 备选，则逐一注入 version commit 后崩溃、output publish 响应丢失、取消和双请求，证明只产生一个 Version。当前代码只满足前四项中的部分基础，不能将现有 asset.create/append API 测试记作 GD-02 通过。
 
 D1 门禁证据还须包括两轮既有完整回归；本轮仅文档检查，未运行单元/PG/Chrome/Typecheck/Lint/Build。C02-04 的 AS 与 C03 的 E2E 仍未执行，不因 C02-03 关闭或本轮设计而通过。
+
+### D4-R2 核心验收
+
+| 项目 | 结果 |
+| --- | --- |
+| 登录默认项目、首页选项目发送、打开 Canvas 右栏 | Chrome 通过 |
+| 持久化、刷新恢复、历史分组与回跳、续发 | Chrome + PostgreSQL 通过 |
+| 直接执行、真实 TokenBox、Token 展示 | Chrome 实调通过 |
+| Session / Viewer、跨项目隔离、重放、取消及恢复 | PostgreSQL HTTP / Worker 回归通过 |
+| Provider 无用量、澄清续跑、调用未决恢复 | 可控 SSE + PostgreSQL 通过 |
+| P09 既有能力与门禁 | 全量串行 618 通过、2 媒体门禁跳过，生产图片 Promotion 保持 Blocked |
+| 产品验收 | 待产品验收 |
+
+详细覆盖和测试环境见 [D4-R2 交付记录](d4-r2-director.md)。

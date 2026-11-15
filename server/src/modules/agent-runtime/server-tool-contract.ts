@@ -5,7 +5,7 @@ export const serverToolSchemaVersion=1 as const
 
 export type ServerToolName=
   |'project_context.get'|'canvas.list'|'asset.list'|'canvas_object.create_text'|'asset_specification.create'
-  |'workflow.query'|'material.query'|'canvas_object.update'|'asset.create'|'asset_version.create'|'material_reference.create'
+  |'canvas_object.generate_image'|'workflow.query'|'material.query'|'canvas_object.update'|'asset.create'|'asset_version.create'|'material_reference.create'
 
 export type ServerPlanStep=Omit<AgentPlanDetail['steps'][number],'tool'>&{tool:ServerToolName}
 export type ServerPlanDetail=Omit<AgentPlanDetail,'steps'>&{serverToolSchemaVersion:1;steps:ServerPlanStep[]}
@@ -23,6 +23,7 @@ export const serverToolSchemas:Record<ServerToolName,Record<string,unknown>>={
   'canvas.list':{type:'object',additionalProperties:false,properties:{},required:[]},
   'asset.list':{type:'object',additionalProperties:false,properties:{},required:[]},
   'canvas_object.create_text':{type:'object',additionalProperties:false,properties:{documentId:{type:'string'},text:{type:'string',maxLength:3000},x:{type:'number'},y:{type:'number'},width:{type:'number',exclusiveMinimum:0},height:{type:'number',exclusiveMinimum:0}},required:['documentId','text','x','y','width','height']},
+  'canvas_object.generate_image':{type:'object',additionalProperties:false,properties:{documentId:{type:'string'},name:{type:'string',maxLength:100},prompt:{type:'string',maxLength:6000}},required:['documentId','name','prompt']},
   'asset_specification.create':{type:'object',additionalProperties:false,properties:{name:{type:'string',maxLength:100},usage:{type:'string',maxLength:200},visualStyle:{type:'string',maxLength:200},engine:{type:['string','null']},constraints:{type:'array',maxItems:40,items:{type:'string',maxLength:200}}},required:['name','usage','visualStyle','engine','constraints']},
   'workflow.query':{type:'object',additionalProperties:false,properties:{resource:{type:'string',enum:['definitions','executions']},id:{type:['string','null']}},required:['resource','id']},
   'material.query':{type:'object',additionalProperties:false,properties:{materialId:{type:['string','null']}},required:['materialId']},
@@ -38,6 +39,7 @@ export function validateServerToolInput(tool:unknown,value:unknown):value is Rec
   if(typeof tool!=='string'||!record(value))return false
   if(legacyNames.has(tool as ServerToolName))return validateToolInput(tool as Parameters<typeof validateToolInput>[0],value)
   switch(tool as ServerToolName){
+    case'canvas_object.generate_image':return keys(value,['documentId','name','prompt'])&&text(value.documentId,120,1)&&text(value.name,100,1)&&Boolean(String(value.name).trim())&&text(value.prompt,6000,1)&&Boolean(String(value.prompt).trim())
     case'workflow.query':return keys(value,['resource','id'])&&(value.resource==='definitions'||value.resource==='executions')&&nullableText(value.id,120)
     case'material.query':return keys(value,['materialId'])&&nullableText(value.materialId,120)
     case'canvas_object.update':return keys(value,['documentId','objectId','text','x','y','width','height'])&&text(value.documentId,120,1)&&text(value.objectId,120,1)&&nullableText(value.text,3000)&&nullableNumber(value.x)&&nullableNumber(value.y)&&nullableNumber(value.width)&&nullableNumber(value.height)&&(value.width===null||Number(value.width)>0)&&(value.height===null||Number(value.height)>0)&&[value.text,value.x,value.y,value.width,value.height].some(item=>item!==null)

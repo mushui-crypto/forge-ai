@@ -1,0 +1,234 @@
+import type { CanvasOutputRequest } from '@/infrastructure/repository/canvas-generation'
+import { History, Pause, Play, Square } from 'lucide-react'
+import { Popover } from 'radix-ui'
+import { AgentComposer, type GenerationType, type ComposerOptions } from '@/components/canvas/AgentComposer'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { apiClient, ApiClientError } from '@/api/client'
+import { Button } from '@/components/ui/button'
+import type { WorkspaceProject } from './CreationHome'
+
+export type DirectorTarget={projectId:string;conversationId:string;canvasId:string}
+type Conversation=Omit<DirectorTarget,'conversationId'>&{id:string;title:string;lastMessageAt:string}
+type Message={id:string;role:'user'|'assistant';kind:string;content:string}
+type Run={id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
+type Usage={inputTokens?:number|null;outputTokens?:number|null;totalTokens?:number|null}
+type Invocation={id:string;runId:string;model:string|null;usage:Usage|null;status:string;name:string}
+type Detail={conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[]}
+type Submission={projectId:string;conversationId?:string;canvasId?:string;prompt:string;imageCount?:number;generationType?:GenerationType;modelId?:string;aspectRatio?:string;referenceObjectId?:string;output?:CanvasOutputRequest;key:string}
+const path=(projectId:string)=>`/api/v1/projects/${encodeURIComponent(projectId)}` as const
+const target=(row:Conversation):DirectorTarget=>({projectId:row.projectId,conversationId:row.id,canvasId:row.canvasId})
+
+function validId(value:unknown):value is string{
+  return typeof value==='string'&&value.length>0&&value.length<=160
+}
+
+export function readDirectorSubmission(userId:string):Submission|null{
+  try{
+    const raw=sessionStorage.getItem(`forge-director-submit:${userId}`)
+    const value=raw?JSON.parse(raw):null
+    if(!value||!validId(value.projectId)||!validId(value.key)||typeof value.prompt!=='string'||!value.prompt.trim()||value.prompt.length>12000
+      ||value.canvasId!==undefined&&!validId(value.canvasId)||value.conversationId!==undefined&&!validId(value.conversationId))return null
+    return value
+  }catch{return null}
+}
+
+export function clearDirectorSubmission(userId:string){
+  try{sessionStorage.removeItem(`forge-director-submit:${userId}`)}catch{/* storage unavailable */}
+}
+
+export async function submitDirector(userId:string,input:Omit<Submission,'key'>){
+  const previous=readDirectorSubmission(userId)
+  if(previous&&(previous.projectId!==input.projectId||previous.conversationId!==input.conversationId||previous.canvasId!==input.canvasId||previous.prompt!==input.prompt||previous.generationType!==input.generationType||previous.modelId!==input.modelId||previous.aspectRatio!==input.aspectRatio||previous.referenceObjectId!==input.referenceObjectId||JSON.stringify(previous.output)!==JSON.stringify(input.output)||(previous.imageCount??1)!==(input.imageCount??1)))
+    throw new Error('有一条消息结果待确认，请先重试该消息。')
+  const submission=previous??{...input,key:crypto.randomUUID()}
+  const storageKey=`forge-director-submit:${userId}`
+  sessionStorage.setItem(storageKey,JSON.stringify(submission))
+  try{
+    const prefix=`${path(input.projectId)}/conversations` as const
+    const route=input.conversationId?`${prefix}/${encodeURIComponent(input.conversationId)}/messages` as const:prefix
+    const result=await apiClient.post<DirectorTarget & {runId:string}>(route,{prompt:input.prompt,canvasId:input.canvasId,imageCount:input.imageCount,generationType:input.generationType,modelId:input.modelId,aspectRatio:input.aspectRatio,referenceObjectId:input.referenceObjectId,output:input.output},submission.key)
+    // Retain the acknowledged result until the destination has been persisted.
+    sessionStorage.setItem(`forge-director-target:${userId}`,JSON.stringify(result))
+    clearDirectorSubmission(userId)
+    return result
+  }catch(error){
+    if(error instanceof ApiClientError&&[401,403,404,409,422].includes(error.status))clearDirectorSubmission(userId)
+    throw error
+  }
+}
+
+export function resumeDirectorTarget(userId:string):DirectorTarget|null{
+  try{
+    const value=sessionStorage.getItem(`forge-director-target:${userId}`)
+    const target=value?JSON.parse(value):null
+    return target&&validId(target.projectId)&&validId(target.canvasId)&&validId(target.conversationId)?target:null
+  }catch{return null}
+}
+
+export function clearDirectorTarget(userId:string){
+  try{sessionStorage.removeItem(`forge-director-target:${userId}`)}catch{/* storage unavailable */}
+}
+
+export function DirectorHistory({projects,onOpen,onNew,refreshKey,activeId,compact=false}:{
+  projects:WorkspaceProject[];onOpen:(target:DirectorTarget)=>void;onNew?:()=>void;refreshKey:number;activeId?:string;compact?:boolean
+}){
+  const [entries,setEntries]=useState<Conversation[]>([]),[status,setStatus]=useState('')
+  const [open,setOpen]=useState(false)
+  useEffect(()=>{
+    const signal=new AbortController()
+    Promise.allSettled(projects.map(async project=>{
+      const entries:Conversation[]=[]
+      let cursor:string|null=null
+      do{
+        const route=`${path(project.id)}/conversations${cursor?`?cursor=${encodeURIComponent(cursor)}`:''}` as const
+        const page:{conversations:Conversation[];nextCursor:string|null}=await apiClient.get(route,signal.signal)
+        entries.push(...page.conversations)
+        cursor=page.nextCursor
+      }while(cursor)
+      return entries
+    })).then(results=>{
+      if(signal.signal.aborted)return
+      setEntries(results.flatMap(row=>row.status==='fulfilled'?row.value:[]).sort((a,b)=>b.lastMessageAt.localeCompare(a.lastMessageAt)))
+      setStatus(results.some(row=>row.status==='rejected')?'部分对话暂时无法读取。':'')
+    })
+    return ()=>signal.abort()
+  },[projects,refreshKey])
+  const rows=<>
+    {status&&<p role="status">{status}</p>}
+    {projects.map(project=>{
+      const conversations=entries.filter(row=>row.projectId===project.id)
+      return conversations.length>0&&<section key={project.id} aria-label={project.name}>{(!compact||projects.length>1)&&<h3>{project.name}</h3>}
+        {conversations.map(row=><Button className="ui-button" key={row.id} title={row.title} aria-current={row.id===activeId?'true':undefined}
+          onClick={()=>{setOpen(false);onOpen(target(row))}}>{row.title}</Button>)}
+      </section>
+    })}
+  </>
+  if(compact)return <div className="canvas-agent-history">
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger asChild><Button type="button" variant="ghost" size="icon-sm" aria-label="对话历史" title="对话历史"><History size={16}/></Button></Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content className="canvas-agent-history-popover" side="top" align="start" sideOffset={8} collisionPadding={12} aria-label="对话历史">
+          <h2>对话历史</h2>
+          <div className="server-director-history">{rows}</div>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  </div>
+  return <section className="server-director-history" aria-label="对话历史">
+    <div className="server-card-head"><h2>对话</h2><Button className="ui-button" onClick={onNew}>新建对话</Button></div>
+    {rows}
+  </section>
+}
+
+function usageText(rows:Invocation[]){
+  const value=(key:keyof Usage)=>{
+    const known=rows.flatMap(row=>{const amount=row.usage?.[key];return typeof amount==='number'&&Number.isSafeInteger(amount)&&amount>=0?[amount]:[]})
+    if(!known.length)return '暂无数据'
+    return known.reduce((a,b)=>a+b,0).toLocaleString()+(known.length<rows.length?'（部分）':'')
+  }
+  return `输入 ${value('inputTokens')} · 输出 ${value('outputTokens')} · 总计 ${value('totalTokens')}`
+}
+
+function statusLabel(run:Run){
+  if(run.controlRequested)return run.controlRequested==='cancel'?'取消中':'暂停中'
+  return ({queued:'排队中',running:'执行中',completed:'已完成',failed:'失败',paused:'已暂停',cancelled:'已取消',
+    outcome_unknown:'结果待核对'} as Record<string,string>)[run.jobState]??run.status
+}
+
+export function DirectorThread({active,userId,canWrite,onSubmitted,onCompleted,compact=false,composerActions,imageCount,onImageCountChange,generationType,onGenerationTypeChange,modelId,...composerOptions}:ComposerOptions&{
+  active:DirectorTarget;userId:string;canWrite:boolean;compact?:boolean;composerActions?:ReactNode;modelId?:string;generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number)=>void;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
+}){
+  const saved=()=>{const pending=readDirectorSubmission(userId);return pending?.conversationId===active.conversationId?pending.prompt:''}
+  const [draft,setDraft]=useState(saved),[detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[busy,setBusy]=useState(false)
+  const writing=useRef(false),completed=useRef(new Set<string>())
+  useEffect(()=>{
+    const controller=new AbortController()
+    let timer:ReturnType<typeof setTimeout>
+    async function poll(){
+      try{
+        const data=await apiClient.get<Detail>(`${path(active.projectId)}/conversations/${encodeURIComponent(active.conversationId)}`,controller.signal)
+        if(!controller.signal.aborted){
+          setDetail(data);setReadError('')
+          const fresh=data.runs.filter(run=>run.steps.some(step=>step.status==='succeeded')&&!['queued','running','paused'].includes(run.jobState)&&!completed.current.has(run.id))
+          fresh.forEach(run=>completed.current.add(run.id))
+          if(fresh.length)onCompleted()
+        }
+      }catch(reason){
+        if(!controller.signal.aborted){
+          if(reason instanceof ApiClientError&&[401,403,404].includes(reason.status)){
+            setDetail(null)
+            controller.abort()
+          }
+          setReadError(reason instanceof Error?reason.message:'读取对话失败。')
+        }
+      }finally{if(!controller.signal.aborted)timer=setTimeout(poll,1500)}
+    }
+    void poll()
+    return ()=>{controller.abort();clearTimeout(timer)}
+  },[active.projectId,active.conversationId,onCompleted])
+
+  const pending=readDirectorSubmission(userId)
+  const retrying=pending?.conversationId===active.conversationId
+  const working=detail?.runs.some(run=>['queued','running','paused'].includes(run.jobState))
+  async function send(){
+    if(writing.current||busy||!draft.trim()||working&&!retrying)return
+    writing.current=true
+    setBusy(true);setError('')
+    try{
+      const next=await submitDirector(userId,{projectId:active.projectId,conversationId:active.conversationId,prompt:draft.trim(),imageCount:retrying?pending.imageCount:generationType==='text'?undefined:imageCount,generationType:retrying?pending.generationType:generationType,modelId:retrying?pending.modelId:modelId,aspectRatio:retrying?pending.aspectRatio:generationType==='image'?composerOptions.aspectRatio:undefined,referenceObjectId:retrying?pending.referenceObjectId:generationType==='image'?composerOptions.referenceImage?.id:undefined})
+      setDraft('');onSubmitted(next)
+    }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。')}
+    finally{writing.current=false;setBusy(false)}
+  }
+  async function control(id:string,action:'pause'|'cancel'|'resume'){
+    setBusy(true);setError('')
+    try{await apiClient.post(`${path(active.projectId)}/runs/${encodeURIComponent(id)}/control`,{action})}
+    catch(reason){setError(reason instanceof Error?reason.message:'更新任务失败。')}
+    finally{setBusy(false)}
+  }
+  const messagesRef=useRef<HTMLDivElement>(null)
+  const followMessages=useRef(true)
+  const lastMessage=detail?.messages.at(-1)?.id
+  useEffect(()=>{const list=messagesRef.current;if(compact&&list&&followMessages.current)list.scrollTop=list.scrollHeight},[compact,lastMessage])
+  const invocations=detail?.invocations??[]
+  return <section className={`server-director-thread ${compact?'is-compact':''}`} aria-label="当前对话">
+    {readError&&<p className="server-error" role="alert">{readError}</p>}
+    {!detail&&!readError&&<p role="status">正在读取对话…</p>}
+    {detail&&<>
+      <h3>{detail.conversation.title}</h3>
+      {!compact&&<details><summary>对话累计 Token</summary><p>{usageText(invocations)}</p></details>}
+      <div className="server-director-messages" ref={messagesRef} role="log" aria-label="对话消息" onScroll={event=>{
+        const list=event.currentTarget
+        followMessages.current=list.scrollHeight-list.scrollTop-list.clientHeight<32
+      }}>
+        {detail.messages.map(message=>{
+          const run=detail.runs.find(row=>row.messageId===message.id)
+          const controllable=canWrite&&run&&!run.controlRequested&&['queued','running','paused'].includes(run.jobState)
+          return <Fragment key={message.id}>
+            <article className={message.role==='user'?'is-user':undefined}><strong>{message.role==='user'?'你':'Game Director'}</strong><p>{message.content}</p></article>
+            {run&&<article className="director-run-status">
+             <strong>Game Director</strong>
+             <div className="director-run-row">
+              <span role="status">{statusLabel(run)}</span>
+            {controllable&&<div className="director-run-controls" role="group" aria-label="任务操作">
+              {run.jobState==='running'&&<Button type="button" variant="ghost" size="icon-xs" title="暂停" aria-label="暂停" disabled={busy} onClick={()=>void control(run.id,'pause')}><Pause/></Button>}
+              {run.jobState==='paused'&&<Button type="button" variant="ghost" size="icon-xs" title="继续" aria-label="继续" disabled={busy} onClick={()=>void control(run.id,'resume')}><Play/></Button>}
+              <Button type="button" variant="ghost" size="icon-xs" title="取消" aria-label="取消" disabled={busy} onClick={()=>void control(run.id,'cancel')}><Square/></Button>
+            </div>}
+             </div>
+             {run.jobState==='outcome_unknown'&&<p>调用结果待核对，可在任务记录中查看。</p>}
+             {run.jobState==='failed'&&<p>{run.configurationError==='STORAGE_UNAVAILABLE'?'服务端尚未连接对象存储，图片无法保存到画布。':run.configurationError==='MODEL_NOT_CONFIGURED'?'服务端尚未配置可用模型。':'可以补充信息后重试。'}</p>}
+            </article>}
+          </Fragment>
+        })}
+      </div>
+      {canWrite&&(compact?<AgentComposer {...composerOptions} aspectRatio={retrying?pending.aspectRatio:composerOptions.aspectRatio} generationType={retrying?pending.generationType:generationType} onGenerationTypeChange={onGenerationTypeChange} imageCount={retrying?pending.imageCount:imageCount} onImageCountChange={onImageCountChange} actions={composerActions} label="继续对话" value={draft} readOnly={retrying} onChange={setDraft} onSend={()=>void send()}
+        disabled={busy||Boolean(working)&&!retrying||!draft.trim()} sendLabel={retrying?'重试发送':busy?'发送中…':'发送'}/>:<form onSubmit={event=>{event.preventDefault();void send()}}>
+        <textarea aria-label="继续对话" placeholder="继续对话" value={draft} readOnly={retrying} maxLength={12000} onChange={event=>setDraft(event.target.value)}/>
+        <Button className="ui-button primary" disabled={busy||Boolean(working)&&!retrying||!draft.trim()}>{retrying?'重试发送':'发送'}</Button>
+      </form>)}
+    </>}
+    {compact&&(!detail||!canWrite)&&<div className="canvas-agent-history-fallback">{composerActions}</div>}
+    {error&&<p role="alert" className="server-error">{error}</p>}
+  </section>
+}

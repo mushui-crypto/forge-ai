@@ -94,7 +94,7 @@ export class WorkflowScheduler {
     const graph=parsed.value.definition
     // Validate the full graph with its persisted manifests. No live Definition reads.
     const report=validateWorkflowGraph(graph,registry.value),deps=resolveWorkflowDependencies(graph,registry.value)
-    if(!report.structurallyValid||!deps.ok)throw new NodeExecutionError('graph_contract')
+    if(report.issues.some(issue=>issue.severity==='error'&&issue.errorCode!=='REQUIRED_INPUT')||!deps.ok)throw new NodeExecutionError('graph_contract')
     const selected=new Set(plan.selectedNodeIds)
     if(selected.size!==plan.selectedNodeIds.length||plan.bindings.length!==selected.size)throw new NodeExecutionError('graph_contract')
     for(const b of plan.bindings){const n=graph.nodes.find(n=>n.id===b.nodeId);if(!n||!selected.has(n.id)||n.type!==b.type||n.nodeSchemaVersion!==b.nodeSchemaVersion||n.registryVersion!==b.registryVersion||n.type==='control.condition@1'||b.manifest.executorId!==b.executorId||b.manifest.adapterVersion!==b.executorVersion)throw new NodeExecutionError('graph_contract');this.executors.resolve(b)}
@@ -108,6 +108,11 @@ export class WorkflowScheduler {
       if(hasMedia){if(!mediaPolicy()||!this.outputStorage?.readObject)throw new NodeExecutionError('executor_unavailable');await assertMediaIsolation()}
       const inputs:PortValues={}
       for(const b of fixed.snapshot.inputBindings.filter(b=>b.nodeId===nodeId))inputs[b.portId]=b.versionId
+      const canvasInputs=(fixed.snapshot.canvasInputs??[]).filter(input=>input.nodeId===nodeId)
+      for(const input of canvasInputs){
+        const port=node.inputs.find(port=>port.id===input.portId)!
+        inputs[input.portId]=port.multiple?[input.value]:input.value
+      }
       for(const edge of graph.edges.filter(e=>e.relationType==='data'&&e.to.nodeId===nodeId)) {
         if(!selected.has(edge.from.nodeId)){if(!(edge.to.portId! in inputs))throw new NodeExecutionError('input_validation');continue}
         const source=latest.execution.nodeRuns.find(n=>n.nodeId===edge.from.nodeId),output=latest.attempts.find(a=>a.node_run_id===source?.id&&a.attempt===source?.attempts&&a.state==='succeeded')?.outputs
@@ -119,6 +124,17 @@ export class WorkflowScheduler {
         const value=inputs[port.id];if(value===undefined)continue
         for(const raw of port.multiple?value as import('../../../../src/infrastructure/repository/contract.ts').Json[]:[value]){
           if(!raw||typeof raw!=='object'||Array.isArray(raw)||typeof raw.materialId!=='string'||!this.outputStorage?.readObject)throw new NodeExecutionError('input_validation')
+          const fromCanvas=canvasInputs.find(input=>input.portId===port.id&&typeof input.value!=='string'&&input.value.materialId===raw.materialId)?.value
+          if(fromCanvas&&typeof fromCanvas!=='string'){
+            const {rows:[material]}=await this.pool.query<{storage_key:string;state:string}>(
+              "SELECT storage_key,payload->>'storageState' state FROM material_metadata WHERE project_id=$1 AND material_id=$2",[job.project_id,fromCanvas.materialId])
+            if(!material?.storage_key||!['verified','referenced'].includes(material.state))throw new NodeExecutionError('input_validation')
+            const bytes=await this.outputStorage.readObject(material.storage_key,50*1024*1024)
+            if(mediaSha(bytes)!==fromCanvas.sha256||bytes.byteLength!==fromCanvas.byteLength)throw new NodeExecutionError('input_validation')
+            const decoded=await decodeOutputImage(bytes,controller.signal)
+            if(decoded.mediaType!==fromCanvas.mediaType)throw new NodeExecutionError('input_validation')
+            continue
+          }
           const found=(await this.pool.query<{storage_key:string;sha256:string;byte_length:string;storage_state:string}>(`SELECT m.storage_key,s.sha256,s.byte_length,m.payload->>'storageState' storage_state FROM workflow_output_slots s JOIN material_metadata m ON m.project_id=s.project_id AND m.material_id=s.material_id JOIN workflow_node_attempts a ON a.project_id=s.project_id AND a.node_run_id=s.node_run_id AND a.attempt=s.attempt AND a.state='succeeded' WHERE s.project_id=$1 AND s.execution_id=$2 AND s.material_id=$3`,[job.project_id,job.execution_id,raw.materialId])).rows[0]
           if(!found||!['verified','referenced'].includes(found.storage_state))throw new NodeExecutionError('input_validation')
           const bytes=await this.outputStorage.readObject(found.storage_key,50*1024*1024)
@@ -136,7 +152,7 @@ export class WorkflowScheduler {
       try {
         validatePortValues(executor.inputSchema,inputs,'input_validation')
         const result=await executor.execute({projectId:job.project_id,executionId:job.execution_id,nodeRunId:run.id,attempt,operationId,fencingToken:String(job.fencing_token),parameters:node.parameters,inputs,signal:controller.signal,
-          reserveModelDispatch:(limit,provider)=>this.state.reserveModelDispatch(job,this.workerId,run.id,operationId,limit,provider),
+          reserveModelDispatch:(limit,provider,kind)=>this.state.reserveModelDispatch(job,this.workerId,run.id,operationId,limit,provider,kind),
           recordModelResult:result=>{modelResult=result}})
         outputs=result.media?.length?await stageMedia(this.pool,this.outputStorage,job,this.workerId,run.id,result.outputs,result.media,controller.signal):result.outputs
         validatePortValues(executor.outputSchema,outputs,'output_validation')
