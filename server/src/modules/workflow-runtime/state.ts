@@ -53,7 +53,7 @@ async function reconcileUnknownModelDispatches(tx:DbExecutor,job:WorkflowJob){
       ON o.project_id=a.project_id AND o.node_run_id=a.node_run_id AND o.attempt=a.attempt
     WHERE i.project_id=$1 AND a.project_id=$1 AND a.execution_id=$2
       AND a.state='outcome_unknown' AND i.id=o.operation_id
-      AND i.status='pending' AND i.payload->>'name' IN ('workflow.d2.text.stub','workflow.d2.text.tokenbox')`,[job.project_id,job.execution_id])
+      AND i.status='pending' AND i.payload->>'name' IN ('workflow.d2.text.stub','workflow.d2.text.tokenbox','workflow.d2.image.tokenbox')`,[job.project_id,job.execution_id])
 }
 
 export async function recoverWorkflowCheckpoint(pool:Pool,tx:DbExecutor,job:WorkflowJob):Promise<boolean> {
@@ -110,7 +110,7 @@ export class WorkflowStateRepository {
   async renewOutputRecovery(job:WorkflowJob,workerId:string){
     await this.pool.query("UPDATE workflow_output_operations o SET recovery_lease_expires_at=j.lease_expires_at FROM server_workflow_jobs j WHERE j.id=$1 AND j.project_id=$2 AND j.state='running' AND j.lease_owner=$3 AND j.fencing_token=$4 AND j.lease_expires_at>now() AND o.project_id=j.project_id AND o.execution_id=j.execution_id AND o.recovery_owner=$3 AND o.recovery_fencing_token=$4 AND o.state IN ('frozen','staged')",[job.id,job.project_id,workerId,job.fencing_token])
   }
-  async reserveModelDispatch(job:WorkflowJob,workerId:string,nodeRunId:string,operationId:string,limit:number|null,provider:'stub'|'tokenbox'='stub'){
+  async reserveModelDispatch(job:WorkflowJob,workerId:string,nodeRunId:string,operationId:string,limit:number|null,provider:'stub'|'tokenbox'='stub',kind:'text'|'image'='text'){
     await withTransaction(this.pool,async({client})=>{
       const current=await this.lock(client,job,workerId)
       if(current.cancel_requested_at)throw new NodeExecutionError('cancelled')
@@ -121,13 +121,16 @@ export class WorkflowStateRepository {
       const operation=(await client.query<{attempt:number}>("SELECT attempt FROM workflow_output_operations WHERE project_id=$1 AND execution_id=$2 AND node_run_id=$3 AND operation_id=$4 AND original_attempt_token=$5 AND manifest_state='open'",[job.project_id,job.execution_id,nodeRunId,operationId,job.fencing_token])).rows[0]
       if(!taskRun||!operation)throw new NodeExecutionError('graph_contract')
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',['workflow-d2:'+job.project_id])
-      const count=(await client.query<{total:number;same_run:number}>("SELECT count(*)::int total,count(*) FILTER(WHERE task_run_id=$2)::int same_run FROM agent_invocations WHERE project_id=$1 AND payload->>'name' IN ('workflow.d2.text.stub','workflow.d2.text.tokenbox')",[job.project_id,execution.taskRunId])).rows[0]!
+      const names=kind==='image'?['workflow.d2.image.tokenbox']:['workflow.d2.text.stub','workflow.d2.text.tokenbox']
+      const count=(await client.query<{total:number;same_run:number}>(
+        "SELECT count(*)::int total,count(*) FILTER(WHERE task_run_id=$2)::int same_run FROM agent_invocations WHERE project_id=$1 AND payload->>'name'=ANY($3::text[])",
+        [job.project_id,execution.taskRunId,names])).rows[0]!
       if(count.same_run)throw new NodeExecutionError('outcome_unknown')
       if(limit!==null&&count.total>=limit)throw new NodeExecutionError('definitive')
       const now=new Date().toISOString()
       await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{
         id:operationId,projectId:job.project_id,taskId:taskRun.task_id,taskRunId:execution.taskRunId,
-        kind:'model',name:'workflow.d2.text.'+provider,status:'pending',provider,startedAt:now,completedAt:null,
+        kind:'model',name:`workflow.d2.${kind}.${provider}`,status:'pending',provider,startedAt:now,completedAt:null,
         input:{executionId:job.execution_id,nodeRunId,attempt:operation.attempt,operationId,simulation:provider==='stub'},
       })
     }).catch((error: unknown) => {
@@ -138,7 +141,7 @@ export class WorkflowStateRepository {
     })
   }
   private async finishModelDispatch(client:import('pg').PoolClient,job:WorkflowJob,nodeRunId:string,result:WorkflowModelResult|null,status:'failed'|'outcome_unknown'|'succeeded',error?:string){
-    const row=(await client.query<{payload:Record<string,unknown>}>("SELECT payload FROM agent_invocations WHERE project_id=$1 AND status='pending' AND payload->>'name' IN ('workflow.d2.text.stub','workflow.d2.text.tokenbox') AND payload->'input'->>'executionId'=$2 AND payload->'input'->>'nodeRunId'=$3 FOR UPDATE",[job.project_id,job.execution_id,nodeRunId])).rows[0]
+    const row=(await client.query<{payload:Record<string,unknown>}>("SELECT payload FROM agent_invocations WHERE project_id=$1 AND status='pending' AND payload->>'name' IN ('workflow.d2.text.stub','workflow.d2.text.tokenbox','workflow.d2.image.tokenbox') AND payload->'input'->>'executionId'=$2 AND payload->'input'->>'nodeRunId'=$3 FOR UPDATE",[job.project_id,job.execution_id,nodeRunId])).rows[0]
     if(!row)return
     await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{
       ...row.payload,...(result??{}),status,completedAt:new Date().toISOString(),...(error?{error}:{}),
@@ -191,6 +194,7 @@ export class WorkflowStateRepository {
       }
       const updated=await client.query("UPDATE workflow_node_attempts SET state=$5,outputs=$6,error_class=$7,completed_at=CASE WHEN $5='outcome_unknown' THEN NULL ELSE now() END WHERE project_id=$1 AND node_run_id=$2 AND attempt=$3 AND fencing_token=$4 AND state='running' RETURNING attempt",[job.project_id,n.id,n.attempts,originalToken,status,status==='succeeded'?outputs:null,error])
       if(!updated.rowCount)throw new WorkflowLeaseLost()
+      if(status==='succeeded')await this.finishModelDispatch(client,job,nodeRunId,modelResult??null,'succeeded')
       if(status!=='succeeded'&&(modelResult||error))await this.finishModelDispatch(client,job,nodeRunId,modelResult??null,status==='outcome_unknown'?'outcome_unknown':'failed',error??status)
       if(status==='cancelled'||status==='failed')await client.query("UPDATE workflow_output_operations SET state='retained',updated_at=now() WHERE project_id=$1 AND node_run_id=$2 AND attempt=$3 AND state<>'published'",[job.project_id,n.id,n.attempts])
       if(status!=='outcome_unknown')n.status=status

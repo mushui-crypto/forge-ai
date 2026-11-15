@@ -1,3 +1,9 @@
+import sharp from 'sharp'
+import { parseCanvasRatio } from '../../../../src/infrastructure/repository/canvas-generation.ts'
+import type { CanvasGeneration, CanvasGenerationCandidate } from '../../../../src/infrastructure/repository/canvas-generation.ts'
+import { getTokenBoxConfig } from '../../../tokenbox-gateway.mjs'
+import { ConversationRepository } from './conversation-repository.ts'
+import { directorDecision, directorPrompt, directorSchema } from './director-plan.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { createPostgresRepositories, withTransaction } from '../../persistence/postgres.ts'
@@ -15,6 +21,7 @@ import { serverToolSchemaVersion, validateServerToolInput, type ServerPlanDetail
 type RunStepPayload={id:string;title:string;status:string;inputRefs:string[];outputRefs:string[];error:string|null}
 type RuntimeRunPayload=Record<string,unknown>&{status:string;startedAt?:string;steps:RunStepPayload[];logs:{id:string;runId:string;at:string;message:string;level:string}[]}
 type RuntimeDetail=Omit<AgentRunDetail,'planDetail'>&{serverToolSchemaVersion?:number;planDetail:ServerPlanDetail}
+type DirectorRunDetail=Omit<RuntimeDetail,'planDetail'>&{director:{conversationId:string;canvasId:string;imageCount?:number;generationType?:'image'|'text';modelId?:string;generation?:CanvasGeneration;referenceMaterialId?:string;aspectRatio?:string};planDetail?:ServerPlanDetail}
 
 /** Single-process PostgreSQL worker. Tool effects are committed one step at a time and never replayed after an uncertain model call. */
 export class ServerAgentRunner {
@@ -44,7 +51,13 @@ export class ServerAgentRunner {
     try{await this.execute(job,controller.signal);await this.queue.finishExecution(job,this.workerId,'completed');return true}
     catch(error){
       if(controller.signal.aborted){const control=await this.queue.controlRequested(job.id,this.workerId);if(control){const unresolvedModel=await this.pool.query("SELECT 1 FROM agent_invocations WHERE project_id=$1 AND task_run_id=$2 AND kind='model' AND status IN ('pending','outcome_unknown') LIMIT 1",[job.project_id,job.task_run_id]);if(unresolvedModel.rowCount)await this.queue.markOutcomeUnknown(job,this.workerId,'Control arrived while a model request was in flight.');else await this.queue.finishRequestedControl(job,this.workerId)}else await this.queue.markOutcomeUnknown(job,this.workerId,'Worker lost its lease or execution was cancelled.');return true}
-      const code=error instanceof Error?error.name:'UnknownError'
+      if(error instanceof Error&&error.message==='CONTROL_REQUESTED'){
+        await this.queue.finishRequestedControl(job,this.workerId)
+        return true
+      }
+      const code=error instanceof Error&&error.message==='STORAGE_UNAVAILABLE'?'STORAGE_UNAVAILABLE'
+        :error instanceof ModelProviderError&&error.kind==='not_configured'?'MODEL_NOT_CONFIGURED'
+        :error instanceof Error?error.name:'UnknownError'
       if(error&&typeof error==='object'&&'outcomeUnknown'in error)await this.queue.markOutcomeUnknown(job,this.workerId,code)
       else await this.queue.finishExecution(job,this.workerId,'failed',code)
       return true
@@ -55,10 +68,18 @@ export class ServerAgentRunner {
   get isStopped():boolean{return this.stopped}
   async waitForIdle():Promise<void>{while(this.activeRuns.size)await Promise.allSettled([...this.activeRuns])}
   private async execute(job:AgentJob,signal:AbortSignal):Promise<void>{
-    const detail=await withTransaction(this.pool,async({client})=>{
+    const stored=await withTransaction(this.pool,async({client})=>{
       await this.assertCurrent(client,job);const repos=createPostgresRepositories(this.pool,{client}),row=await repos.agentRunDetails.get(job.project_id,job.task_run_id)
-      if(!row)throw new Error('RUN_DETAIL_MISSING');const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(!run)throw new Error('RUN_NOT_FOUND');return {...row.payload as RuntimeDetail,run:run.payload as RuntimeRunPayload}
+      if(!row)throw new Error('RUN_DETAIL_MISSING');const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(!run)throw new Error('RUN_NOT_FOUND');return {...row.payload as RuntimeDetail|DirectorRunDetail,run:run.payload as RuntimeRunPayload}
     })
+    const director='director'in stored?stored.director:undefined
+    if(director?.modelId){
+      const config=getTokenBoxConfig()
+      const selected=director.generationType==='image'?config.image:config.llm
+      if(!selected.configured||selected.modelId!==director.modelId)throw new ModelProviderError('not_configured')
+    }
+    const detail=director?await this.prepareDirector(job,stored as DirectorRunDetail&{run:RuntimeRunPayload},signal):stored as RuntimeDetail&{run:RuntimeRunPayload}
+    if(!detail)return
     if(detail.schemaVersion!==1||!['mock','tokenbox'].includes(detail.runtimeMode))throw new Error('RUN_DETAIL_VERSION_UNSUPPORTED')
     const runToolVersion=detail.serverToolSchemaVersion??detail.planDetail.serverToolSchemaVersion??serverToolSchemaVersion
     if(runToolVersion!==serverToolSchemaVersion)throw new Error('SERVER_TOOL_SCHEMA_UNSUPPORTED')
@@ -78,30 +99,75 @@ export class ServerAgentRunner {
       if(!['pending','running'].includes(current.status))throw new Error('RUN_NOT_ACTIVE')
       const ready:NextStepCandidate[]=steps.map((step,index)=>({step,index})).filter(({step,index})=>!completed.has(index)&&step.dependsOn.every(dependency=>completed.has(dependency)))
       if(!ready.length)throw new Error('PLAN_DEPENDENCY_UNSATISFIED')
-      const selection=await this.selectStep(job,detail,ready,[...completed].sort((a,b)=>a-b),outputs,prior,signal),index=selection.index,step=steps[index]!,parameters=selection.input,inputHash=JSON.stringify({tool:step.tool,input:parameters}),startedAt=new Date().toISOString()
+      const selection=director?{index:ready[0]!.index,input:ready[0]!.step.input}:await this.selectStep(job,detail,ready,[...completed].sort((a,b)=>a-b),outputs,prior,signal),index=selection.index,step=steps[index]!,parameters=selection.input,inputHash=JSON.stringify({tool:step.tool,input:parameters}),startedAt=new Date().toISOString()
       const duplicate=prior.find(item=>item.kind==='tool'&&item.name===step.tool&&(item.input as {stepIndex?:number})?.stepIndex===index)
       if(duplicate)throw Object.assign(new Error(duplicate.status==='succeeded'?'TOOL_RUN_STATE_MISMATCH':'TOOL_OUTCOME_UNRESOLVED'),{outcomeUnknown:duplicate.status==='pending'||duplicate.status==='outcome_unknown'})
       const invocation:AgentInvocation={id:randomUUID(),projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,kind:'tool',name:step.tool,status:'pending',startedAt,completedAt:null,provider:'forge-tool-registry',input:{serverToolSchemaVersion:runToolVersion,stepIndex:index,parameters}}
       await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);const repos=createPostgresRepositories(this.pool,{client});await repos.invocations.save(job.project_id,invocation);const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(!run)throw new Error('RUN_NOT_FOUND');const payload=run.payload as RuntimeRunPayload;payload.status='running';payload.startedAt??=startedAt;payload.steps[index]={...payload.steps[index]!,status:'running'};await repos.tasks.saveRun(job.project_id,payload)})
+      const scope={projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,actorId:job.actor_id,idempotencyKey:`${job.task_run_id}:${index}:${inputHash}`}
+      const candidates:CanvasGenerationCandidate[]=[]
       try{
         let generatedImage:{bytes:Uint8Array;revisedPrompt:string|null}|undefined
-        if(step.tool==='asset_specification.create'){
+        if(step.tool==='asset_specification.create'||step.tool==='canvas_object.generate_image'){
           if(detail.runtimeMode!=='tokenbox')throw new Error('REAL_MODEL_REQUIRED')
           if(!this.tools.canStoreGeneratedAsset)throw new Error('STORAGE_UNAVAILABLE')
-          const prompt=`Create one production-ready visual asset. Usage: ${String(parameters.usage)}. Visual style: ${String(parameters.visualStyle)}. Constraints: ${JSON.stringify(parameters.constraints??[])}.`
+          const ratio=step.tool==='canvas_object.generate_image'?parseCanvasRatio(director?.aspectRatio)??1:1
+          const basePrompt=step.tool==='canvas_object.generate_image'?String(parameters.prompt):`Create one production-ready visual asset. Usage: ${String(parameters.usage)}. Visual style: ${String(parameters.visualStyle)}. Constraints: ${JSON.stringify(parameters.constraints??[])}.`
+          const prompt=ratio===1?basePrompt:`${basePrompt} Compose the subject for a centered crop at aspect ratio ${director?.aspectRatio}.`
           const generationParameters={size:'1024x1024',n:1,response_format:'b64_json'}
-          const modelInvocation:AgentInvocation={id:randomUUID(),projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,kind:'model',name:'image.generate',status:'pending',startedAt:new Date().toISOString(),completedAt:null,provider:'tokenbox',input:{serverToolSchemaVersion:runToolVersion,stepIndex:index,tool:step.tool,parameters,prompt,generationParameters}}
+          const imageCount=step.tool==='canvas_object.generate_image'&&director?.generation?.type==='image'
+            ?director.generation.slots.length:1
+          const modelInvocation:AgentInvocation={id:randomUUID(),projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,kind:'model',name:'image.generate',status:'pending',startedAt:new Date().toISOString(),completedAt:null,provider:'tokenbox',input:{serverToolSchemaVersion:runToolVersion,stepIndex:index,tool:step.tool,parameters,prompt,generationParameters,...(imageCount>1?{imageCount}:{})}}
           await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,modelInvocation)})
-          let image:Awaited<ReturnType<TokenBoxAdapter['image']>>
-          try{image=await this.provider.image({projectId:job.project_id,taskId:job.task_id,prompt,size:generationParameters.size,signal})}
-          catch(error){
+          const referenceMaterialId=step.tool==='canvas_object.generate_image'?director?.referenceMaterialId:undefined
+          const reference=referenceMaterialId?await withTransaction(this.pool,async({client})=>{
+            await this.assertCurrent(client,job)
+            return this.tools.readImage(client,job.project_id,referenceMaterialId)
+          }):undefined
+          const prepareImage=async (image:Awaited<ReturnType<TokenBoxAdapter['image']>>)=>({
+            bytes:ratio===1?image.bytes:await sharp(image.bytes,{limitInputPixels:16777216}).resize(Math.round(1024*Math.min(1,ratio)),Math.round(1024/Math.max(1,ratio)),{fit:'cover'}).png().toBuffer(),
+            revisedPrompt:image.revisedPrompt,
+          })
+          // Provider calls run concurrently. Serialize publication so each committed snapshot includes prior candidates.
+          let publication=Promise.resolve()
+          const results=await Promise.allSettled(Array.from({length:imageCount},async (_,slotIndex)=>{
+            const image=await this.provider.image({projectId:job.project_id,taskId:job.task_id,prompt,size:generationParameters.size,reference,signal})
+            const prepared=await prepareImage(image)
+            if(imageCount===1)generatedImage=prepared
+            else{
+              const save=publication.then(async ()=>{
+                const candidate=await withTransaction(this.pool,async({client})=>{
+                  await this.assertCurrent(client,job)
+                  const material=await this.tools.saveCanvasImage(client,scope,prepared.bytes)
+                  const candidate={id:randomUUID(),name:`${String(parameters.name).trim()} ${slotIndex+1}`,materialId:material.materialId,slotIndex}
+                  await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...invocation,output:{candidates:[...candidates,candidate]}})
+                  return candidate
+                })
+                candidates.push(candidate)
+                try{await this.tools.markGeneratedCommitted(job.project_id,candidate.materialId)}
+                catch{console.warn(JSON.stringify({event:'agent.generated-orphan-marker.retained',projectId:job.project_id,taskRunId:job.task_run_id}))}
+              })
+              publication=save.catch(()=>{})
+              await save
+            }
+            return {usage:image.usage,requestId:image.requestId,modelId:image.modelId,byteLength:image.bytes.byteLength,sha256:createHash('sha256').update(image.bytes).digest('hex')}
+          }))
+          const failure=results.find(result=>result.status==='rejected'&&result.reason instanceof ModelProviderError&&['timeout','unavailable','rate_limited'].includes(result.reason.kind))
+            ??results.find(result=>result.status==='rejected')
+          if(failure?.status==='rejected'){
+            const error:unknown=failure.reason
             const unknown=error instanceof ModelProviderError&&['timeout','unavailable','rate_limited'].includes(error.kind)
-            await withTransaction(this.pool,async({client})=>{await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...modelInvocation,status:unknown?'outcome_unknown':'failed',completedAt:new Date().toISOString(),error:error instanceof ModelProviderError?error.kind:'invalid_response'})})
+            await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...modelInvocation,status:unknown?'outcome_unknown':'failed',completedAt:new Date().toISOString(),error:error instanceof ModelProviderError?error.kind:'invalid_response'})})
             if(unknown)throw Object.assign(new Error('MODEL_OUTCOME_UNKNOWN'),{outcomeUnknown:true})
             throw error
           }
-          generatedImage={bytes:image.bytes,revisedPrompt:image.revisedPrompt}
-          const imageRecord={...modelInvocation,status:'succeeded' as const,completedAt:new Date().toISOString(),requestId:image.requestId,model:image.modelId,usage:image.usage,output:{byteLength:image.bytes.byteLength,sha256:createHash('sha256').update(image.bytes).digest('hex')}}
+          const images=results.flatMap(result=>result.status==='fulfilled'?[result.value]:[])
+          const image=images[0]!
+          const usage={...image.usage}
+          if(images.length>1)for(const key of ['inputTokens','outputTokens','totalTokens'] as const){
+            usage[key]=images.every(item=>item.usage[key]!=null)?images.reduce((total,item)=>total+(item.usage[key]??0),0):null
+          }
+          const imageRecord={...modelInvocation,status:'succeeded' as const,completedAt:new Date().toISOString(),requestId:image.requestId,model:image.modelId,usage,output:{byteLength:image.byteLength,sha256:image.sha256,...(images.length>1?{imageCount:images.length,requestIds:images.map(item=>item.requestId)}:{})}}
           try{await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,imageRecord)})}
           catch{
             try{await withTransaction(this.pool,async({client})=>{const existing=await client.query<{payload:AgentInvocation}>('SELECT payload FROM agent_invocations WHERE project_id=$1 AND id=$2 FOR UPDATE',[job.project_id,modelInvocation.id]);if(existing.rows[0]?.payload.status==='pending')await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...imageRecord,status:'outcome_unknown',error:'Provider response could not be committed safely.'})})}catch{/* keep the durable pending Invocation; the run will also become outcome_unknown */}
@@ -110,7 +176,7 @@ export class ServerAgentRunner {
         }
         const output=await withTransaction(this.pool,async({client})=>{
           await this.assertCurrent(client,job)
-          const repos=createPostgresRepositories(this.pool,{client}),service=new ServerModeService(repos),result=await this.tools.execute({tool:step.tool,parameters,scope:{projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,actorId:job.actor_id,idempotencyKey:`${job.task_run_id}:${index}:${inputHash}`},client,service,...(generatedImage?{generatedImage}:{})}),at=new Date().toISOString()
+          const repos=createPostgresRepositories(this.pool,{client}),service=new ServerModeService(repos),result=await this.tools.execute({tool:step.tool,parameters,scope,client,service,generation:director?.generation,generatedImage,canvasCandidates:candidates.length?candidates.sort((a,b)=>(a.slotIndex??0)-(b.slotIndex??0)):undefined}),at=new Date().toISOString()
           await repos.invocations.save(job.project_id,{...invocation,status:'succeeded',completedAt:at,output:result})
           const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(!run)throw new Error('RUN_NOT_FOUND')
           const payload=run.payload as RuntimeRunPayload,outputId=result&&typeof result==='object'&&'id'in result?String((result as {id:unknown}).id):null
@@ -118,14 +184,138 @@ export class ServerAgentRunner {
           await repos.tasks.saveRun(job.project_id,payload)
           return result
         })
-        if(generatedImage&&output&&typeof output==='object'&&'materialId'in output){try{await this.tools.markGeneratedCommitted(job.project_id,String((output as {materialId:unknown}).materialId))}catch{console.warn(JSON.stringify({event:'agent.generated-orphan-marker.retained',projectId:job.project_id,taskRunId:job.task_run_id}))}}
+        if(generatedImage&&output&&typeof output==='object'&&'materialId'in output){try{
+          const ids='materialIds'in output&&Array.isArray(output.materialIds)?output.materialIds:[output.materialId]
+          for(const id of ids)await this.tools.markGeneratedCommitted(job.project_id,String(id))
+        }catch{console.warn(JSON.stringify({event:'agent.generated-orphan-marker.retained',projectId:job.project_id,taskRunId:job.task_run_id}))}}
         completed.add(index);outputs.push({stepIndex:index,tool:step.tool,result:output});prior.push({...invocation,status:'succeeded',completedAt:new Date().toISOString(),output})
       }catch(error){
         if(error&&typeof error==='object'&&'outcomeUnknown'in error)throw error
-        const at=new Date().toISOString();await withTransaction(this.pool,async({client})=>{const repos=createPostgresRepositories(this.pool,{client});await repos.invocations.save(job.project_id,{...invocation,status:'failed',completedAt:at,error:error instanceof Error?error.name:'UnknownError'});const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(run){const payload=run.payload as RuntimeRunPayload;payload.steps[index]={...payload.steps[index]!,status:'failed',error:error instanceof Error?error.name:'UnknownError'};await repos.tasks.saveRun(job.project_id,payload)}});throw error
+        const at=new Date().toISOString();await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);const repos=createPostgresRepositories(this.pool,{client});await repos.invocations.save(job.project_id,{...invocation,status:'failed',...(candidates.length?{output:{candidates}}:{}),completedAt:at,error:error instanceof Error?error.name:'UnknownError'});const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(run){const payload=run.payload as RuntimeRunPayload;payload.steps[index]={...payload.steps[index]!,status:'failed',error:error instanceof Error?error.name:'UnknownError'};await repos.tasks.saveRun(job.project_id,payload)}});throw error
       }
     }
+    if(director)await this.finishDirectorReply(job,director.conversationId,steps,outputs,signal)
   }
+
+  private async prepareDirector(job:AgentJob,detail:DirectorRunDetail&{run:RuntimeRunPayload},signal:AbortSignal) {
+    if(detail.planDetail)return {...detail,planDetail:detail.planDetail}
+    const {canvasId,conversationId}=detail.director
+    if(detail.schemaVersion!==1||detail.runtimeMode!=='tokenbox')throw new Error('RUN_DETAIL_VERSION_UNSUPPORTED')
+    const scope=await withTransaction(this.pool,async({client})=>{
+      await this.assertCurrent(client,job)
+      const history=await new ConversationRepository(client).contextForRun(job.project_id,job.task_run_id)
+      if(!history?.messages?.length||history.conversationId!==conversationId)throw new Error('DIRECTOR_SCOPE_MISMATCH')
+      const repos=createPostgresRepositories(this.pool,{client})
+      if(!await repos.canvases.getDocument(job.project_id,canvasId))throw new Error('CANVAS_NOT_FOUND')
+      const current=await repos.tasks.getRun(job.project_id,job.task_run_id)
+      if(!current)throw new Error('RUN_NOT_FOUND')
+      const run=current.payload as RuntimeRunPayload
+      if(!['pending','running'].includes(run.status))throw new Error('RUN_NOT_ACTIVE')
+      detail.run={...run,status:'running',startedAt:run.startedAt??new Date().toISOString()}
+      await repos.tasks.saveRun(job.project_id,detail.run)
+      return history.messages
+    })
+    const recent=scope.slice(0,-1).map(message=>({role:message.role,content:message.content.slice(0,1000)}))
+    const explicitOutput=Boolean(detail.director.generation?.sourceObjectId)
+    const prompt=`${directorPrompt(canvasId,detail.director.generationType)}
+${explicitOutput?'The user confirmed a canvas output. Execute exactly one canvas write of the selected type. Use the supplied request as the creative brief.':''}
+Previous messages: ${JSON.stringify(recent).slice(-6000)}
+Latest user request: ${scope.at(-1)?.content??''}
+${detail.director.referenceMaterialId?'A source image is attached. Use canvas_object.generate_image with the requested edit.':''}`
+    const decision=await this.directorModel(job,'director.plan',prompt,JSON.stringify(detail.run.contextSnapshot).slice(0,6500),directorSchema,
+      result=>{
+        const decision=directorDecision(result,canvasId,detail.director.generationType)
+        if(explicitOutput){
+          const expected=detail.director.generationType==='image'?'canvas_object.generate_image':'canvas_object.create_text'
+          const writes=decision.steps.filter(step=>step.tool==='canvas_object.generate_image'||step.tool==='canvas_object.create_text')
+          if(writes.length!==1||writes[0]?.tool!==expected)throw new Error('DIRECTOR_CANVAS_OUTPUT_REQUIRED')
+        }
+        return decision
+      },signal)
+    return withTransaction(this.pool,async({client})=>{
+      await this.assertCurrent(client,job)
+      const repos=createPostgresRepositories(this.pool,{client}),conversations=new ConversationRepository(client)
+      if(decision.mode!=='execute'){
+        await conversations.appendReply(job.project_id,conversationId,job.task_run_id,decision.mode==='clarify'?'clarification':'reply',decision.message)
+        return null
+      }
+      const createdAt=new Date().toISOString()
+      const planDetail:ServerPlanDetail={id:randomUUID(),planKey:`${job.task_id}:1`,projectId:job.project_id,taskId:job.task_id,planRevision:1,
+        schemaVersion:1,serverToolSchemaVersion,runtimeMode:'tokenbox',goal:decision.message,steps:decision.steps,createdAt}
+      const run={...detail.run,steps:decision.steps.map((step,index)=>({
+        id:randomUUID(),runId:job.task_run_id,sequence:index+1,title:step.title,status:'pending',inputRefs:[],outputRefs:[],error:null,
+      }))}
+      const {run: originalRun,...storedDetail}=detail
+      const prepared={...storedDetail,planDetail}
+      await repos.agentRunDetails.save(job.project_id,job.task_id,job.task_run_id,prepared)
+      await repos.tasks.saveRun(job.project_id,run)
+      return {...storedDetail,planDetail,run:{...originalRun,...run}}
+    })
+  }
+
+  private async finishDirectorReply(job:AgentJob,conversationId:string,steps:ServerPlanDetail['steps'],outputs:unknown[],signal:AbortSignal) {
+    if(signal.aborted||await this.queue.controlRequested(job.id,this.workerId))throw new Error('CONTROL_REQUESTED')
+    const schema={type:'object',additionalProperties:false,required:['message'],properties:{message:{type:'string',minLength:1,maxLength:3000}}}
+    const result=await this.directorModel(job,'director.reply',
+      'Summarize the completed work in the user’s language. Use only actual results and do not claim unperformed actions.',
+      JSON.stringify({steps:steps.map(step=>step.title),outputs}).slice(0,9000),schema,output=>{
+        if(typeof output.message!=='string'||!output.message.trim()||output.message.length>3000)throw new Error('DIRECTOR_REPLY_INVALID')
+        return {message:output.message}
+      },signal)
+    await withTransaction(this.pool,async({client})=>{
+      await this.assertCurrent(client,job)
+      await new ConversationRepository(client).appendReply(job.project_id,conversationId,job.task_run_id,'reply',result.message)
+    })
+  }
+
+  private async directorModel<T extends Record<string,unknown>>(job:AgentJob,name:string,prompt:string,context:string,schema:Record<string,unknown>,validate:(result:Record<string,unknown>)=>T,signal:AbortSignal):Promise<T>{
+    if(signal.aborted||await this.queue.controlRequested(job.id,this.workerId))throw new Error('CONTROL_REQUESTED')
+    const invocation:AgentInvocation={id:randomUUID(),projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,
+      kind:'model',name,status:'pending',startedAt:new Date().toISOString(),completedAt:null,provider:'tokenbox',input:{}}
+    const prior=await withTransaction(this.pool,async({client})=>{
+      await this.assertCurrent(client,job)
+      const control=await client.query<{control_requested:string|null}>("SELECT control_requested FROM server_agent_jobs WHERE id=$1 FOR NO KEY UPDATE",[job.id])
+      if(control.rows[0]?.control_requested)throw new Error('CONTROL_REQUESTED')
+      const existing=await client.query<{payload:AgentInvocation}>(
+        "SELECT payload FROM agent_invocations WHERE project_id=$1 AND task_run_id=$2 AND kind=$3 AND payload->>'name'=$4 LIMIT 1",
+        [job.project_id,job.task_run_id,'model',name])
+      if(existing.rows[0])return existing.rows[0].payload
+      await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,invocation)
+      return null
+    })
+    if(prior){
+      if(prior.status==='succeeded')return prior.output as T
+      throw Object.assign(new Error('DIRECTOR_INVOCATION_UNRESOLVED'),{outcomeUnknown:prior.status!=='failed'})
+    }
+    let response:Awaited<ReturnType<TokenBoxAdapter['structuredStreaming']>>|undefined
+    let output:T
+    try{
+      response=await this.provider.structuredStreaming({projectId:job.project_id,taskId:job.task_id,prompt,context,schema,maxOutputTokens:2400,signal})
+      output=validate(response.result)
+    }catch(error){
+      const providerError=error instanceof ModelProviderError?error:undefined
+      const unknown=signal.aborted||Boolean(providerError&&['timeout','unavailable'].includes(providerError.kind))
+      await withTransaction(this.pool,async({client})=>{
+        const repos=createPostgresRepositories(this.pool,{client})
+        await repos.invocations.save(job.project_id,{...invocation,status:unknown?'outcome_unknown':'failed',completedAt:new Date().toISOString(),
+          error:providerError?.kind??'invalid_response',requestId:response?.requestId??providerError?.requestId,
+          model:response?.usage.modelId??providerError?.modelId,usage:response?.usage??providerError?.usage})
+      })
+      if(unknown)throw Object.assign(new Error('DIRECTOR_MODEL_OUTCOME_UNKNOWN'),{outcomeUnknown:true})
+      throw error
+    }
+    try{
+      await withTransaction(this.pool,async({client})=>{
+        await this.assertCurrent(client,job)
+        await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...invocation,status:'succeeded',
+          completedAt:new Date().toISOString(),requestId:response.requestId,model:response.usage.modelId,usage:response.usage,output})
+      })
+    }catch{
+      throw Object.assign(new Error('DIRECTOR_RESPONSE_NOT_COMMITTED'),{outcomeUnknown:true})
+    }
+    return output
+  }
+
   private async selectStep(job:AgentJob,detail:RuntimeDetail,ready:NextStepCandidate[],completedSteps:number[],results:{stepIndex:number;tool:ServerToolName;result:unknown}[],prior:AgentInvocation[],signal:AbortSignal):Promise<{index:number;input:Record<string,unknown>}>{
     if(completedSteps.length===0||detail.runtimeMode==='mock')return{index:ready[0]!.index,input:ready[0]!.step.input}
     const decisionKey=`${job.task_run_id}:next:${completedSteps.join(',')}`,decisionInput:NextStepDecisionInput={decisionKey,completedSteps,results,candidates:ready.map(({step,index})=>({index,title:step.title,tool:step.tool,input:step.input,expectedOutput:step.expectedOutput,completionCriteria:step.completionCriteria}))}

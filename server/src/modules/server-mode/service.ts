@@ -1,3 +1,5 @@
+import { canvasNodeLifetime, closesCanvasReferenceCycle, isCanvasGenerationNode } from '../../../../src/infrastructure/repository/canvas-generation.ts'
+import { validCanvasHierarchy } from '../../../../src/infrastructure/repository/canvas-hierarchy.ts'
 import { previewWorkflowBindingUpgrade } from '../../../../src/infrastructure/repository/workflow-binding.ts'
 import { validateWorkflowDraft } from '../../../../src/infrastructure/repository/workflow-graph.ts'
 import { workflowNodeRegistry, type NodeRegistry } from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
@@ -55,8 +57,8 @@ export class ServerModeService {
   async listCanvases(projectId: string): Promise<CanvasDocument[]> { return (await this.repos().canvases.listDocuments(projectId)).map(row => row.payload as CanvasDocument) }
   async createCanvas(projectId: string): Promise<CanvasDocument> {
     const at = now(), doc: CanvasDocument = { id: id(), projectId, revision: 1, objectIds: [], createdAt: at, updatedAt: at }
-    await this.repos().canvases.saveDocument(projectId, doc as unknown as Record<string, unknown>)
-    return doc
+    const row = await this.repos().canvases.getOrCreateDocument(projectId, doc as unknown as Record<string, unknown>)
+    return row.payload as CanvasDocument
   }
   async canvas(projectId: string, canvasId: string) {
     const repos = this.repos(), doc = payload<CanvasDocument>(await repos.canvases.getDocument(projectId, canvasId))
@@ -64,15 +66,36 @@ export class ServerModeService {
     const objects = (await repos.canvases.listObjects(projectId, canvasId)).map(row => row.payload as CanvasObject)
     return { document: doc, objects }
   }
-  async applyCanvas(projectId: string, canvasId: string, expectedRevision: number, input: {upsert: unknown; deleteIds: unknown}) {
+  async applyCanvas(projectId: string, canvasId: string, expectedRevision: number, input: {upsert: unknown; deleteIds: unknown; objectIds?: unknown}) {
     if (!Number.isInteger(expectedRevision) || !Array.isArray(input.upsert) || !Array.isArray(input.deleteIds) || input.deleteIds.some(value => typeof value !== 'string')) return invalid('Canvas update is invalid.')
     const current = await this.canvas(projectId, canvasId)
     if (current.document.revision !== expectedRevision) throw new IdentityError('EMAIL_UNAVAILABLE', 'Canvas revision conflict.', 409)
     const upsert = input.upsert as CanvasObject[], removed = new Set(input.deleteIds as string[])
-    if (upsert.some(object => !object || typeof object.id !== 'string' || object.projectId !== projectId || object.documentId !== canvasId || !object.position || !object.size || !Array.isArray(object.references)) || new Set(upsert.map(object => object.id)).size !== upsert.length || [...removed].some(objectId => !current.objects.some(object => object.id === objectId)) || upsert.some(object => removed.has(object.id))) return invalid('Canvas objects must belong to this project and document.')
+    if (upsert.some(object => !object || typeof object.id !== 'string' || object.projectId !== projectId || object.documentId !== canvasId || !object.position || !object.size || !Number.isFinite(object.size.width) || object.size.width < 0 || !Number.isFinite(object.size.height) || object.size.height < 0 || !Array.isArray(object.references)) || new Set(upsert.map(object => object.id)).size !== upsert.length || [...removed].some(objectId => !current.objects.some(object => object.id === objectId)) || upsert.some(object => removed.has(object.id))) return invalid('Canvas objects must belong to this project and document.')
     const objects = new Map(current.objects.filter(object => !removed.has(object.id)).map(object => [object.id, object]))
-    for (const object of upsert) { const previous = objects.get(object.id); objects.set(object.id, { ...object, revision: previous ? previous.revision + 1 : 1 }) }
-    const at = now(), next: CanvasDocument = { ...current.document, revision: expectedRevision + 1, objectIds: [...objects.keys()], updatedAt: at }
+    for (const object of upsert) {
+      const previous = objects.get(object.id)
+      let content=object.content
+      if(content&&typeof content==='object'&&!Array.isArray(content)){
+        const {generationLifetime:_,...fields}=content
+        void _
+        const lifetime=previous?canvasNodeLifetime(previous.content):isCanvasGenerationNode(content)?randomUUID():undefined
+        content=lifetime?{...fields,generationLifetime:lifetime}:fields
+      }
+      objects.set(object.id,{...object,content,revision:previous?previous.revision+1:1})
+    }
+    const previousObjects=new Map(current.objects.map(object=>[object.id,object]))
+    for(const object of upsert){
+      const oldTargets=new Set(previousObjects.get(object.id)?.references.map(ref=>ref.objectId))
+      for(const ref of object.references){
+        if(ref?.objectId&&!oldTargets.has(ref.objectId)&&closesCanvasReferenceCycle(objects,object.id,ref.objectId))
+          return invalid('不能创建循环连线。')
+      }
+    }
+    if(!validCanvasHierarchy([...objects.values()]))return invalid('Canvas hierarchy contains an invalid parent or cycle.')
+    const order=input.objectIds??[...objects.keys()]
+    if(!Array.isArray(order)||order.length!==objects.size||new Set(order).size!==objects.size||order.some(id=>typeof id!=='string'||!objects.has(id)))return invalid('Canvas object order is invalid.')
+    const at = now(), next: CanvasDocument = { ...current.document, revision: expectedRevision + 1, objectIds: order, updatedAt: at }
     const saved = await this.repos().canvases.apply(projectId, next as unknown as Record<string, unknown>, [...objects.values()] as unknown as Record<string, unknown>[], [...removed], expectedRevision)
     return { document: saved.payload as CanvasDocument, objects: [...objects.values()] }
   }
@@ -130,6 +153,12 @@ export class ServerModeService {
     const rows = await this.repos().assets.list(projectId), assets = rows.map(row => row.payload as Asset)
     return assets.filter(asset => includeDeleted || !asset.deletedAt)
   }
+  async listActiveAssetPage(projectId: string, after: string | null) {
+    const rows = await this.repos().assets.listActivePage(projectId, after)
+    const assets = rows.slice(0, 50).map(row => ({...row.payload as Asset, materialId:row.material_id as string|null}))
+    return { assets, nextCursor: rows.length > 50 ? assets.at(-1)!.id : null }
+  }
+
   async asset(projectId: string, assetId: string) {
     const repos = this.repos(), asset = payload<Asset>(await repos.assets.get(projectId, assetId))
     if (!asset) return notFound()

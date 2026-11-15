@@ -1,3 +1,10 @@
+import sharp from 'sharp'
+import { TokenBoxAdapter } from '../modules/agent-runtime/tokenbox-adapter.ts'
+import { workflowNodeRegistry } from '../../../src/infrastructure/repository/workflow-node-registry.ts'
+import { getTokenBoxConfig } from '../../tokenbox-gateway.mjs'
+import {generateZipExport,readZipExport} from '../modules/server-mode/zip-export.ts'
+import { DirectorService } from '../modules/agent-runtime/director.ts'
+import { ConversationRepository } from '../modules/agent-runtime/conversation-repository.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { Pool, PoolClient } from 'pg'
@@ -15,8 +22,10 @@ import { StorageError, StorageService } from '../modules/storage/service.ts'
 import { ServerAgentOrchestrator, AgentRuntimeError } from '../modules/agent-runtime/orchestrator.ts'
 import { AgentJobQueue } from '../modules/agent-runtime/job-queue.ts'
 import { WorkflowExecutionApi, WorkflowExecutionApiError } from '../modules/workflow-runtime/api.ts'
-import { readTextTemplateInput, textTemplateDefinition, workflowTextTemplateId, type WorkflowTextIntegration } from '../modules/workflow-runtime/text-template.ts'
+import { readTextTemplateInput, textTemplateDefinition, workflowImageTextTemplateId, workflowTextTemplateId, type WorkflowTextIntegration } from '../modules/workflow-runtime/text-template.ts'
 import {readOutputContent} from '../modules/workflow-runtime/output-reader.ts'
+import {buildCardDownload,previewCanvasOutput,resolveCardExport} from '../modules/workflow-runtime/output-card-export.ts'
+import {OutputCards,parseOutputCardItems,parseOutputCardName,parseOutputCardRevision} from '../modules/workflow-runtime/output-cards.ts'
 import {readCommittedInlineOutputs} from '../modules/workflow-runtime/outputs.ts'
 import {promoteOutput,readImagePromotion} from '../modules/workflow-runtime/promotion.ts'
 import { generateTextExport, readTextExport } from '../modules/server-mode/text-export.ts'
@@ -34,7 +43,7 @@ const DEV_COOKIE='forge_session', PROD_COOKIE='__Host-forge_session', CSRF_COOKI
 function cookie(request:IncomingMessage,name:string):string|undefined { return request.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith(`${name}=`))?.slice(name.length+1) }
 function sessionCookie(environment:ServerConfig['environment']):string{return environment==='production'?PROD_COOKIE:DEV_COOKIE}
 function decodeCookie(value:string|undefined):string|undefined { if(!value)return undefined;try{return decodeURIComponent(value)}catch{return undefined} }
-function isBusinessPath(path:string):boolean { return /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|tasks|runs|workflows|reviews|exports|storage)(?:\/.*)?|$)/.test(path) }
+function isBusinessPath(path:string):boolean { return /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|conversations|tasks|runs|workflows|reviews|exports|storage)(?:\/.*)?|$)/.test(path) }
 function pgError(error:unknown):BusinessApiError {
   if(error instanceof BusinessApiError)return error
   if(error instanceof IdentityError)return new BusinessApiError(error.status,error.code,error.message)
@@ -60,9 +69,10 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
   if (workflowOptions && config.environment !== 'test') throw new Error('Workflow test injection requires environment=test.')
   const authorization=new AuthorizationService()
   const agentRuntime=pool&&identity?new ServerAgentOrchestrator(pool,identity):undefined
+  const textForProject=(projectId:string)=>d2&&(d2.projectId===null||d2.projectId===projectId)?d2:undefined
   const workflowRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,d2?{registry:d2.registry,d2ProjectId:d2.projectId,simulation:d2.simulation}:workflowOptions):undefined
   const storageProvider=createStorageProviderFromEnvironment()
-  const storage=storageProvider?new StorageService(storageProvider):undefined
+  const storage=storageProvider?new StorageService(storageProvider,pool):undefined
   return async function handle(request:IncomingMessage,path:string,body:Record<string,unknown>,requestId:string):Promise<Result|null>{
     if(!isBusinessPath(path))return null
     const method=request.method||'GET'
@@ -92,7 +102,8 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       let readRole: ProjectRole = 'viewer'
       const actor={userId:auth.userId,email:auth.email},key=method==='GET'?undefined:idempotency(request)
       const authorizationDb=readTransaction??pool
-      const svc=new ServerModeService(createPostgresRepositories(pool,readTransaction?{client:readTransaction}:undefined))
+      const registry=textForProject(projectId)?.registry??workflowOptions?.registry??workflowNodeRegistry
+      const svc=new ServerModeService(createPostgresRepositories(pool,readTransaction?{client:readTransaction}:undefined),registry)
       const read=async(action:ProjectAction,resource?:ScopedResource,resourceId?:string,parentId?:string)=>{
         readRole = await authorization.authorizeProject(authorizationDb,actor.userId,projectId,action,Boolean(readTransaction))
         if(resource&&resourceId&&!await authorization.authorizeResource(authorizationDb,projectId,resource,resourceId,parentId))throw new BusinessApiError(404,'NOT_FOUND','Resource not found in this project.')
@@ -102,7 +113,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         try{return await withTransaction(pool,async({client})=>{
           await identity.lockActiveSession(client,session)
           await authorization.authorizeProject(client,actor.userId,projectId,action,true)
-          const repositories=createPostgresRepositories(pool,{client}),service=new ServerModeService(repositories,d2?.projectId===projectId?d2.registry:undefined),audit=new SecurityAuditService(client)
+          const repositories=createPostgresRepositories(pool,{client}),service=new ServerModeService(repositories,registry),audit=new SecurityAuditService(client)
           const result=await fn(service,repositories,audit,client)
           await audit.record({actorId:actor.userId,projectId,action:`${method.toLowerCase()}.${resourceType}`,resourceType,resourceId,result:'success',requestId})
           return result
@@ -115,7 +126,123 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       }
       let result:unknown, status=200
       const tail=parts.slice(4)
-      if(tail[0]==='workflows'&&tail[1]==='executions'&&tail[3]==='outputs'&&method==='GET'&&tail.length===4){
+      if(tail[0]==='workflows'&&tail[1]==='output-cards'){
+        const cardId=tail[2],section=tail[3]
+        if(method==='GET'){
+          const role=await read('workflow.read')
+          if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','Output Card not found.')
+          const cards=new OutputCards(readTransaction!,projectId)
+          if(tail.length===2){
+            const after=new URL(request.url||path,'http://localhost').searchParams.get('after')
+            result=await cards.list(after,50)
+          }else if(cardId&&tail.length===3)result=await cards.get(cardId)
+          else if(cardId&&section==='draft'&&tail.length===7&&tail[4]==='items'&&tail[6]==='content'){
+            const item=await cards.draftItem(cardId,tail[5]!)
+            if(item.executionId!==null)throw new BusinessApiError(404,'NOT_FOUND','Canvas result not found.')
+            const [source]=await resolveCardExport(readTransaction!,projectId,[item])
+            await finishRead(true)
+            result=await previewCanvasOutput(source!,new URL(request.url||path,'http://localhost').searchParams.get('preview')==='true',storageProvider)
+          }
+          else if(cardId&&section==='versions'&&tail.length===4){
+            const query=new URL(request.url||path,'http://localhost').searchParams
+            const after=Number(query.get('after')??0),limit=Number(query.get('limit')??20)
+            if(!Number.isInteger(after)||after<0||after>2147483647||!Number.isInteger(limit)||limit<1||limit>50){
+              throw new BusinessApiError(422,'VALIDATION','Invalid Output Card history page.')
+            }
+            result=await cards.versions(cardId,after,limit)
+          }else if(cardId&&section==='versions'&&(
+            tail.length===6&&tail[5]==='zip'||tail.length===8&&tail[5]==='items'&&tail[7]==='download'
+          )){
+            await read('export.download')
+            const version=parseOutputCardRevision(Number(tail[4]))
+            const archive=tail.length===6
+            const ids=archive?new URL(request.url||path,'http://localhost').searchParams.getAll('outputId'):[tail[6]!]
+            if(!ids.length||ids.length>100||new Set(ids).size!==ids.length||ids.some(id=>!id||id.length>160)){
+              throw new BusinessApiError(422,'VALIDATION','Select between 1 and 100 distinct results.')
+            }
+            const snapshot=await cards.version(cardId,version)
+            const selected=new Set(ids)
+            const items=snapshot.items.filter(item=>selected.has(item.outputId))
+            if(items.length!==ids.length)throw new BusinessApiError(404,'NOT_FOUND','A selected result is not part of this version.')
+            const sources=await resolveCardExport(readTransaction!,projectId,items)
+            await finishRead(true)
+            return {status:200,file:await buildCardDownload(sources,archive?`output-card-${cardId}-v${version}`:null,storageProvider)}
+          }else if(cardId&&section==='versions'&&(tail.length===5||tail.length===8&&tail[5]==='items'&&tail[7]==='content')){
+            const version=parseOutputCardRevision(Number(tail[4]))
+            if(tail.length===5)result=await cards.version(cardId,version)
+            else{
+              const item=await cards.versionItem(cardId,version,tail[6]!)
+              const preview=new URL(request.url||path,'http://localhost').searchParams.get('preview')==='true'
+              if(item.executionId===null){
+                const [source]=await resolveCardExport(readTransaction!,projectId,[item])
+                await finishRead(true)
+                result=await previewCanvasOutput(source!,preview,storageProvider)
+              }else result=await readOutputContent(readTransaction!,projectId,item.executionId,item.outputId,actor.userId,()=>finishRead(true),preview)
+            }
+          }else throw new BusinessApiError(404,'NOT_FOUND','Output Card route not found.')
+        }else if(method==='POST'&&cardId&&section==='versions'&&tail.length===8&&tail[5]==='items'&&tail[7]==='promote'){
+          const version=parseOutputCardRevision(Number(tail[4]))
+          const outputId=tail[6]!
+          const target=body.assetId===undefined?undefined:{
+            assetId:parseOutputCardName(body.assetId),expectedRevision:body.expectedRevision===0?0:parseOutputCardRevision(body.expectedRevision),
+          }
+          const name=target?'':parseOutputCardName(body.name)
+          const source=await withTransaction(pool,async({client})=>{
+            await identity.lockActiveSession(client,session)
+            await authorization.authorizeProject(client,actor.userId,projectId,'asset.write',true)
+            return new OutputCards(client,projectId).versionItem(cardId,version,outputId)
+          })
+          if(source.executionId===null)throw new BusinessApiError(422,'UNSUPPORTED_TYPE','Select a Workflow result to promote.')
+          const promoted=await promoteOutput({projectId,...source,executionId:source.executionId,actorId:actor.userId,requestId,idempotencyKey:key!,
+            name,card:{id:cardId,version},target},fn=>withTransaction(pool,async({client})=>{
+            await identity.lockActiveSession(client,session)
+            await authorization.authorizeProject(client,actor.userId,projectId,'asset.write',true)
+            return fn(client,new ServerModeService(createPostgresRepositories(pool,{client})))
+          }),storageProvider??undefined) as {asset:{id:string};version:{id:string;versionNumber:number}}
+          result={assetId:promoted.asset.id,versionId:promoted.version.id,versionNumber:promoted.version.versionNumber}
+          status=201
+        }else{
+          const addCanvas=method==='POST'&&(tail.length===3&&cardId==='canvas-items'||tail.length===4&&section==='canvas-items')
+          const addWorkflow=method==='POST'&&(tail.length===3&&cardId==='workflow-items'||tail.length===4&&section==='workflow-items')
+          const createWithItems=(addCanvas||addWorkflow)&&tail.length===3
+          const create=method==='POST'&&tail.length===2
+          const save=method==='PATCH'&&cardId&&section==='draft'&&tail.length===4
+          const confirm=method==='POST'&&cardId&&section==='versions'&&tail.length===4
+          if(!create&&!save&&!confirm&&!addCanvas&&!addWorkflow)throw new BusinessApiError(404,'NOT_FOUND','Output Card route not found.')
+          const name=create||createWithItems?parseOutputCardName(body.name):''
+          const revision=create||addWorkflow?0:parseOutputCardRevision(addCanvas?body.expectedCanvasRevision:body.expectedDraftRevision)
+          const canvasId=addCanvas?parseOutputCardName(body.canvasId):null
+          const objectIds=addCanvas&&Array.isArray(body.objectIds)?body.objectIds.map(parseOutputCardName):[]
+          if(addCanvas&&(!objectIds.length||objectIds.length>100||new Set(objectIds).size!==objectIds.length)){
+            throw new BusinessApiError(422,'VALIDATION','Choose up to 100 distinct canvas objects.')
+          }
+          const items=save||addWorkflow?parseOutputCardItems(body.items):[]
+          if(addWorkflow&&(!items.length||items.some(item=>item.executionId===null)))
+            throw new BusinessApiError(422,'VALIDATION','Choose committed Workflow results.')
+          const operationName=addWorkflow?'addWorkflow':addCanvas?'addCanvas':create?'create':save?'saveDraft':'confirm'
+          const payloadHash=hash(JSON.stringify(addCanvas?{cardId,name,revision,canvasId,objectIds}:{cardId,name,revision,items}))
+          result=await write('workflow.write','workflow-output-card',cardId??null,async(_service,repositories,_audit,client)=>{
+            const operationKey=key!
+            await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[JSON.stringify(['OutputCards',projectId,operationName,operationKey])])
+            const prior=await repositories.journal.findReceipt(projectId,'OutputCards',operationName,operationKey)
+            if(prior){
+              if(prior.payload_hash!==payloadHash)throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','Idempotency key was reused with different input.')
+              return prior.result_snapshot
+            }
+            const cards=new OutputCards(client,projectId)
+            if(addCanvas)await authorization.authorizeProject(client,actor.userId,projectId,'canvas.read',true)
+            const targetId=createWithItems?(await cards.create(name,actor.userId)).id:cardId
+            const resultSnapshot=canvasId?await cards.addCanvasItems(targetId!,canvasId,revision,objectIds):addWorkflow?await cards.addWorkflowItems(targetId!,items):create?await cards.create(name,actor.userId):save?await cards.saveDraft(cardId!,revision,items):await cards.confirm(cardId!,revision,actor.userId)
+            await repositories.journal.recordReceipt(projectId,{
+              id:randomUUID(),service:'OutputCards',operationName,actorId:actor.userId,idempotencyKey:operationKey,
+              payloadHash,resultSnapshot,committedAt:new Date().toISOString(),
+            })
+            return resultSnapshot
+          })
+          if(create||confirm||createWithItems)status=201
+        }
+      }
+      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail[3]==='outputs'&&method==='GET'&&tail.length===4){
         await read('workflow.read','workflow_executions',tail[2])
         const query=new URL(request.url||path,'http://localhost').searchParams,limit=Number(query.get('limit')??20)
         if(!Number.isInteger(limit)||limit<1||limit>50)throw new BusinessApiError(400,'INVALID_LIMIT','Output limit must be from 1 to 50.')
@@ -129,7 +256,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         const active=await client.query("SELECT id FROM identity_users WHERE id=$1 AND status='active' FOR SHARE",[actor.userId])
         if(!active.rowCount)throw new IdentityError('UNAUTHENTICATED','User is no longer active.',401)
         await read('workflow.read','workflow_executions',tail[2])
-        result=await readOutputContent(client,projectId,tail[2]!,tail[4]!,actor.userId,()=>finishRead(true))
+        result=await readOutputContent(client,projectId,tail[2]!,tail[4]!,actor.userId,()=>finishRead(true),new URL(request.url||path,'http://localhost').searchParams.get('preview')==='true')
       }
       else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail[3]==='outputs'&&tail[5]==='promote'&&method==='GET'&&tail.length===6){
         await read('workflow.read','workflow_executions',tail[2])
@@ -165,13 +292,51 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       else if(tail[0]==='canvases'&&tail.length===1&&method==='POST'){
         const inputHash=JSON.stringify({projectId,operation:'canvas.create'})
         result=await write('canvas.write','canvas',null,async(service,repositories)=>{
-          const previous=await repositories.journal.findReceipt(projectId,'ServerModeApi','canvas.create',key!)
-          if(previous){if(previous.payload_hash!==hash(inputHash))throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','Idempotency key was reused with different input.');return previous.result_snapshot}
           const canvas=await service.createCanvas(projectId)
+          const previous=await repositories.journal.findReceipt(projectId,'ServerModeApi','canvas.create',key!)
+          if(previous){if(previous.payload_hash!==hash(inputHash))throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','Idempotency key was reused with different input.');return canvas}
           const receipt={id:randomUUID(),service:'ServerModeApi',operationName:'canvas.create',actorId:actor.userId,idempotencyKey:key!,payloadHash:hash(inputHash),resultSnapshot:canvas,committedAt:new Date().toISOString()}
           await repositories.journal.recordReceipt(projectId,receipt)
           return canvas
         });status=201
+      }
+      else if(tail[0]==='canvases'&&tail.length===3&&tail[2]==='generations'&&method==='GET'){
+        await read('canvas.read','canvases',tail[1])
+        const conversations=new ConversationRepository(authorizationDb)
+        const [runs,nodeRuns]=await Promise.all([
+          conversations.pendingCanvasGenerations(projectId,tail[1]!),
+          conversations.canvasNodeRuns(projectId,tail[1]!,true),
+        ])
+        result={runs,nodeRuns}
+      }
+      else if(tail[0]==='canvases'&&tail.length===4&&tail[2]==='generations'&&method==='POST'){
+        const canvasId=tail[1]!,runId=tail[3]!,ids=body.ids
+        if(!Array.isArray(ids)||!ids.length||ids.length>4||new Set(ids).size!==ids.length||ids.some(id=>typeof id!=='string'))throw new BusinessApiError(422,'VALIDATION','请选择候选图片。')
+        result=await write('canvas.write','canvas',canvasId,async(service,repositories,_audit,client)=>{
+          await client.query('SELECT task_run_id FROM agent_run_details WHERE project_id=$1 AND task_run_id=$2 FOR UPDATE',[projectId,runId])
+          const inputHash=hash(JSON.stringify([...ids].sort()))
+          const receipt=await repositories.journal.findReceipt(projectId,'CanvasGeneration','accept',runId)
+          if(receipt){
+            if(receipt.payload_hash!==inputHash)throw new BusinessApiError(409,'CONFLICT','这组候选已确认。')
+            return service.canvas(projectId,canvasId)
+          }
+          const pending=await new ConversationRepository(client).pendingCanvasGenerations(projectId,canvasId)
+          const run=pending.find(item=>item.runId===runId)
+          const task=await repositories.tasks.getRun(projectId,runId)
+          if(!run?.candidates||!task||ids.some(id=>!run.candidates?.some(candidate=>candidate.id===id)))throw new BusinessApiError(404,'NOT_FOUND','找不到候选图片。')
+          if(!run.ready)throw new BusinessApiError(409,'CONFLICT','请等整组图片生成完成后再确认。')
+          const canvas=await service.canvas(projectId,canvasId)
+          const upsert=await Promise.all(run.candidates.flatMap((candidate,index)=>ids.includes(candidate.id)?[(async()=>{
+            const {material}=await storageRequired(storage).get(client,projectId,candidate.materialId)
+            const {x,y,width,height}=run.generation.slots[candidate.slotIndex??index]!
+            return {id:candidate.id,projectId,documentId:canvasId,kind:'image',position:{x,y},size:{width,height},
+              content:{name:candidate.name,material:{id:material.materialId,uri:material.uri,mediaType:material.mediaType,mock:false},result:true},
+              references:[],source:{kind:'task',taskRunId:runId,taskId:task.task_id},revision:1}
+          })()]:[]))
+          const saved=await service.applyCanvas(projectId,canvasId,canvas.document.revision,{upsert,deleteIds:[]})
+          await repositories.journal.recordReceipt(projectId,{id:randomUUID(),service:'CanvasGeneration',operationName:'accept',idempotencyKey:runId,payloadHash:inputHash,resultSnapshot:{canvasId},committedAt:new Date().toISOString()})
+          return saved
+        })
       }
       else if(tail[0]==='canvases'&&tail.length===2&&method==='GET'){await read('canvas.read','canvases',tail[1]);result=await svc.canvas(projectId,tail[1]!)}
       else if(tail[0]==='canvases'&&tail.length===4&&tail[2]==='workflow-binding-upgrades'&&tail[3]==='preview'&&method==='POST'){await read('canvas.read','canvases',tail[1]);if(Object.keys(body).some(k=>!['definitionId','sourceRevision','targetRevision','expectedCanvasRevision'].includes(k))||typeof body.definitionId!=='string'||![body.sourceRevision,body.targetRevision,body.expectedCanvasRevision].every(value=>Number.isSafeInteger(value)&&Number(value)>0))throw new BusinessApiError(422,'VALIDATION','Invalid upgrade preview.');result=await svc.previewCanvasBindingRevisionUpgrade(projectId,tail[1]!,body as never)}
@@ -189,6 +354,61 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           return service.unbindCanvasWorkflowNode(projectId,tail[1]!,body.expectedRevision,tail[3]!)
         })
       }
+      else if(tail[0]==='canvases'&&tail.length===5&&tail[2]==='objects'&&tail[4]==='remove-background'&&method==='POST'){
+        const canvasId=tail[1]!,objectId=tail[3]!,expectedRevision=Number(body.expectedRevision)
+        await read('canvas.write','canvases',canvasId)
+        if(!Number.isSafeInteger(body.expectedRevision)||expectedRevision<1)throw new BusinessApiError(422,'VALIDATION','画布版本无效。')
+        if(!storage)throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。')
+        const loadTarget=async(service:ServerModeService)=>{
+          const canvas=await service.canvas(projectId,canvasId)
+          if(canvas.document.revision!==expectedRevision)throw new BusinessApiError(409,'CANVAS_REVISION_CONFLICT','画布已更新，请刷新后重试。')
+          const target=canvas.objects.find(object=>object.id===objectId)
+          const content=target?.content
+          if(!target||!content||typeof content!=='object'||Array.isArray(content))throw new BusinessApiError(404,'NOT_FOUND','图片图层已不存在。')
+          const layers=new Map(canvas.objects.map(object=>[object.id,object.content]))
+          const visited=new Set<string>()
+          let layer=content
+          while(true){
+            if(layer.locked===true)throw new BusinessApiError(409,'LAYER_LOCKED','图片图层已锁定。')
+            if(typeof layer.parentId!=='string'||visited.has(layer.parentId))break
+            visited.add(layer.parentId)
+            const parent=layers.get(layer.parentId)
+            if(!parent||typeof parent!=='object'||Array.isArray(parent))break
+            layer=parent
+          }
+          return {target,content}
+        }
+        const {content}=await loadTarget(svc)
+        const source=content.material
+        if(!source||typeof source!=='object'||Array.isArray(source)||typeof source.id!=='string')
+          throw new BusinessApiError(422,'VALIDATION','请选择已保存的图片图层。')
+        const client=await pool.connect()
+        let reference:Awaited<ReturnType<StorageService['readImage']>>
+        try{reference=await storage.readImage(client,projectId,source.id)}finally{client.release()}
+        let bytes:Uint8Array
+        try{
+          const edited=await new TokenBoxAdapter().image({projectId,taskId:requestId,reference,
+            prompt:'Remove only the background. Preserve the subject, framing, aspect ratio, and details. Return a PNG with a real transparent alpha channel. Do not draw a checkerboard or a solid background.'})
+          const image=sharp(edited.bytes,{limitInputPixels:16_777_216,failOn:'warning'})
+          const metadata=await image.metadata()
+          if(!metadata.hasAlpha)throw new Error('Missing alpha channel')
+          const {channels}=await image.stats()
+          if(channels.at(-1)!.min>=255||channels.at(-1)!.max===0)throw new Error('Missing transparent background or subject')
+          bytes=await image.png().toBuffer()
+        }catch{
+          throw new BusinessApiError(502,'BACKGROUND_REMOVAL_FAILED','未能生成带透明背景的图片，请重试。')
+        }
+        const saved=await write('canvas.write','canvas-remove-background',objectId,async(service,_repositories,_audit,transaction)=>{
+          const {target,content}=await loadTarget(service)
+          const material=await storage.saveGenerated(transaction,{projectId,fileName:'background-removed.png',mediaType:'image/png',bytes,
+            source:{operation:'remove-background',requestId,sourceMaterialId:source.id},owner:{type:'canvas_object',id:objectId}})
+          const canvas=await service.applyCanvas(projectId,canvasId,expectedRevision,{upsert:[{...target,
+            content:{...content,transparentImageMaterialId:material.materialId,material:{id:material.materialId,uri:material.uri,mediaType:material.mediaType,mock:false}}}],deleteIds:[]})
+          return {canvas,materialId:material.materialId}
+        })
+        await storage.markGeneratedCommitted(projectId,saved.materialId).catch(()=>{})
+        result=saved.canvas
+      }
       else if(tail[0]==='canvases'&&tail.length===2&&method==='PATCH'){
         result=await write('canvas.write','canvas',tail[1]!,async(service)=>{
           const deletion=Array.isArray(body.deleteIds)?body.deleteIds.filter(value=>typeof value==='string') as string[]:[]
@@ -202,10 +422,18 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
             }
           }
           for(const objectId of deletion)if(!(await authorization.authorizeCanvasObjectUpsert(pool,projectId,tail[1]!,objectId)))throw new BusinessApiError(404,'NOT_FOUND','Canvas object not found in this project.')
-          return service.applyCanvas(projectId,tail[1]!,Number(body.expectedRevision),{upsert:body.upsert,deleteIds:deletion})
+          return service.applyCanvas(projectId,tail[1]!,Number(body.expectedRevision),{upsert:body.upsert,deleteIds:deletion,objectIds:body.objectIds})
         })
       }
-      else if(tail[0]==='assets'&&tail.length===1&&method==='GET'){await read('asset.read');result={assets:await svc.listAssets(projectId,body.includeDeleted===true)}}
+      else if(tail[0]==='assets'&&tail.length===1&&method==='GET'){
+        await read('asset.read')
+        const query = new URL(request.url||path,'http://localhost').searchParams
+        const cursor = query.get('cursor')
+        if (cursor !== null && (!cursor || cursor.length > 160)) throw new BusinessApiError(400,'INVALID_CURSOR','Invalid asset cursor.')
+        result = query.get('paged') === 'true'
+          ? await svc.listActiveAssetPage(projectId,cursor)
+          : {assets:await svc.listAssets(projectId,body.includeDeleted===true)}
+      }
       else if(tail[0]==='assets'&&tail.length===1&&method==='POST'){
         const source=body.source&&typeof body.source==='object'&&!Array.isArray(body.source)?body.source as Record<string,unknown>:{kind:'manual'}
         const specification=body.specification&&typeof body.specification==='object'&&!Array.isArray(body.specification)?body.specification as Record<string,unknown>:{}
@@ -236,14 +464,17 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         });status=201
       }
       else if(tail[0]==='assets'&&tail.length===2&&method==='GET'){await read('asset.read','assets',tail[1]);result=await svc.asset(projectId,tail[1]!)}
-      else if(tail[0]==='assets'&&tail.length===3&&tail[2]==='versions'&&method==='POST'){
+      else if(tail[0]==='assets'&&tail[2]==='versions'&&method==='POST'&&(tail.length===3||tail.length===4&&tail[3]==='material-set')){
+        const replaceMaterials=tail[3]==='material-set'
         const source=body.source&&typeof body.source==='object'&&!Array.isArray(body.source)?body.source as Record<string,unknown>:{kind:'manual'}
-        const requestInput={expectedRevision:body.expectedRevision,materialId:body.materialId,source,changeNote:body.changeNote}
+        const requestInput={expectedRevision:body.expectedRevision,materialId:body.materialId,source,changeNote:body.changeNote,...(replaceMaterials?{materialIds:body.materialIds}:{})}
         const inputHash=hash(JSON.stringify({assetId:tail[1],...requestInput}))
         result=await write('asset.write','asset-version-create',tail[1]!,async(service,repositories,_audit,client)=>{
           const prior=await repositories.journal.findReceipt(projectId,'ServerModeApi','asset.append-version',key!)
           if(prior){if(prior.payload_hash!==inputHash)throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','Idempotency key was reused with different input.');return prior.result_snapshot}
           if(!Number.isInteger(requestInput.expectedRevision)||typeof requestInput.materialId!=='string'||!requestInput.materialId||typeof requestInput.changeNote!=='string'||!requestInput.changeNote.trim()||requestInput.changeNote.length>500||!['manual','task'].includes(String(source.kind)))throw new BusinessApiError(422,'VALIDATION','AssetVersion input is invalid.')
+          const materialIds=requestInput.materialIds
+          if(replaceMaterials&&(!Array.isArray(materialIds)||materialIds.length<1||materialIds.length>100||materialIds[0]!==requestInput.materialId||materialIds.some(id=>typeof id!=='string'||!id)||new Set(materialIds).size!==materialIds.length))throw new BusinessApiError(422,'VALIDATION','Invalid version material list.')
           const material=(await storageRequired(storage).get(client,projectId,requestInput.materialId)).material
           let safeSource:Record<string,unknown>={kind:'manual'}
           if(source.kind==='task'){
@@ -253,6 +484,9 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           }
           const created=await service.appendAssetVersion(projectId,tail[1]!,Number(requestInput.expectedRevision),{material:{id:material.materialId,uri:material.uri,mediaType:material.mediaType,mock:false},actual:material.actual,source:safeSource as import('../../../src/infrastructure/repository/domain.ts').AssetVersion['source'],changeNote:requestInput.changeNote})
           const reference=await storageRequired(storage).linkVersion(client,projectId,tail[1]!,created.version.id,material.materialId),output={...created,material,reference}
+          for(const materialId of (materialIds as string[]|undefined)?.slice(1)??[]){
+            await storageRequired(storage).linkVersion(client,projectId,tail[1]!,created.version.id,materialId)
+          }
           await repositories.journal.recordReceipt(projectId,{id:randomUUID(),service:'ServerModeApi',operationName:'asset.append-version',actorId:actor.userId,idempotencyKey:key!,payloadHash:inputHash,resultSnapshot:output,committedAt:new Date().toISOString()})
           return output
         });status=201
@@ -327,6 +561,33 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         try{await storageProvider!.delete(job.storageKey);await write('asset.delete','storage-material-delete',tail[2]!,async(_service,_repositories,_audit,client)=>storageRequired(storage).finishDelete(client,projectId,tail[2]!,job.jobId));result={deleted:true}}
         catch{try{await write('asset.delete','storage-material-delete',tail[2]!,async(_service,_repositories,_audit,client)=>storageRequired(storage).failDelete(client,projectId,tail[2]!,job.jobId))}catch{/* pending job remains recoverable */}throw new BusinessApiError(503,'DELETE_PENDING','Object deletion is pending and can be retried.',true)}
       }
+      else if(tail[0]==='agent-models'&&tail.length===1&&method==='GET'){
+        await read('agent.read')
+        const {llm,image}=getTokenBoxConfig()
+        result={text:llm.configured?llm.modelId:null,image:image.configured&&storage?image.modelId:null}
+      }
+      else if(tail[0]==='conversations'&&method==='GET'&&tail.length<=2){
+        await read('agent.read')
+        const conversations=new ConversationRepository(authorizationDb)
+        if(tail.length===1){
+          const before=new URL(request.url||path,'http://localhost').searchParams.get('cursor')??undefined
+          if(before!==undefined&&(!before||before.length>160))throw new BusinessApiError(400,'INVALID_CURSOR','Invalid conversation cursor.')
+          result=await conversations.list(projectId,before)
+        }else{
+          const conversation=await conversations.get(projectId,tail[1]!)
+          if(!conversation)throw new BusinessApiError(404,'NOT_FOUND','Conversation not found.')
+          const messages=await conversations.messages(projectId,conversation.id)
+          const runs=await conversations.runs(projectId,conversation.id)
+          const invocations=await conversations.modelUsage(projectId,conversation.id)
+          result={conversation,messages,runs,invocations}
+        }
+      }
+      else if(tail[0]==='conversations'&&method==='POST'&&(tail.length===1||tail.length===3&&tail[2]==='messages')){
+        if(process.env.FORGE_AGENT_RUNTIME_ENABLED==='false'&&config.environment!=='test')throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true)
+        result=await new DirectorService(pool,identity).submit({projectId,conversationId:tail[1],canvasId:body.canvasId,
+          prompt:body.prompt,imageCount:body.imageCount,generationType:body.generationType,modelId:body.modelId,referenceObjectId:body.referenceObjectId,aspectRatio:body.aspectRatio,output:body.output,actorId:actor.userId,session,key:key!,requestId})
+        status=202
+      }
       else if(tail[0]==='tasks'&&tail.length===1&&method==='GET'){await read('agent.read');result={tasks:relatedProjection(await svc.listTasks(projectId),readRole)}}
       else if(tail[0]==='tasks'&&tail.length===2&&method==='GET'){await read('agent.read','tasks',tail[1]);result=relatedProjection(await svc.task(projectId,tail[1]!),readRole)}
       else if(tail[0]==='tasks'&&tail.length===3&&tail[2]==='invocations'&&method==='GET'){await read('agent.read','tasks',tail[1]);result={invocations:relatedProjection(await svc.invocations(projectId,tail[1]!),readRole)}}
@@ -340,6 +601,10 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           const found=await client.query<{id:string}>('SELECT id FROM server_agent_jobs WHERE project_id=$1 AND task_run_id=$2',[projectId,tail[1]!]);if(!found.rowCount)throw new BusinessApiError(404,'NOT_FOUND','Agent execution not found.')
           return new AgentJobQueue(pool).setControl(projectId,found.rows[0]!.id,actor.userId,action as 'pause'|'resume'|'cancel')
         });status=202
+      }
+      else if(tail[0]==='workflows'&&tail[1]==='node-manifests'&&tail.length===2&&method==='GET'){
+        await read('workflow.read')
+        result={manifests:registry.manifests}
       }
       else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===2&&method==='GET'){await read('workflow.read');result={definitions:(await svc.listWorkflowDefinitions(projectId)).map(value=>definitionProjection(value,readRole))}}
       else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===3&&method==='GET'){
@@ -372,13 +637,15 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       }
       else if(tail[0]==='workflows'&&tail[1]==='text-runs'&&tail.length===2&&method==='GET'){
         const role=await read('workflow.read')
-        const enabled=d2?.projectId===projectId&&(role==='owner'||role==='editor')
-        result={enabled,templates:enabled?[{id:workflowTextTemplateId,maxPromptBytes:d2.maxPromptBytes}]:[]}
+        const integration=textForProject(projectId)
+        const enabled=Boolean(integration&&(role==='owner'||role==='editor'))
+        result={enabled,templates:enabled&&integration?[workflowTextTemplateId,...(integration.imageModel?[workflowImageTextTemplateId]:[])].map(id=>({id,maxPromptBytes:integration.maxPromptBytes})):[]}
       }
       else if(tail[0]==='workflows'&&tail[1]==='text-runs'&&tail.length===2&&method==='POST'){
         await authorization.authorizeProject(pool,actor.userId,projectId,'workflow.execute')
-        if(!workflowRuntime||d2?.projectId!==projectId)throw new BusinessApiError(503,'CAPABILITY_UNAVAILABLE','Text generation is unavailable for this project.')
-        const input=readTextTemplateInput(body,d2.maxPromptBytes)
+        const integration=textForProject(projectId)
+        if(!workflowRuntime||!integration)throw new BusinessApiError(503,'CAPABILITY_UNAVAILABLE','Text generation is unavailable for this project.')
+        const input=readTextTemplateInput(body,integration.maxPromptBytes,Boolean(integration.imageModel))
         const payloadHash=hash(JSON.stringify(input))
         const operation='workflow.text-template.prepare'
         const actorKey=hash(JSON.stringify([actor.userId,key]))
@@ -389,7 +656,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
             if(previous.payload_hash!==payloadHash)throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','Idempotency key was reused with different template input.')
             return previous.result_snapshot as {definitionId:string;definitionRevision:number}
           }
-          const definition=await service.saveWorkflowDefinition(projectId,textTemplateDefinition(d2,input.prompt))
+          const definition=await service.saveWorkflowDefinition(projectId,textTemplateDefinition(integration,input.prompt,input.templateId===workflowImageTextTemplateId))
           const snapshot={definitionId:definition.id,definitionRevision:definition.revision}
           await repositories.journal.recordReceipt(projectId,{id:randomUUID(),service:'ServerModeApi',operationName:operation,actorId:actor.userId,idempotencyKey:actorKey,payloadHash,resultSnapshot:snapshot,committedAt:new Date().toISOString()})
           return snapshot
@@ -435,6 +702,13 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         await read('export.download','exports',tail[1])
         const {record}=await svc.export(projectId,tail[1]!)
         if(record.status!=='ready'||!record.file)throw new BusinessApiError(409,'EXPORT_NOT_READY','导出尚未就绪，请先生成文件。')
+        if(record.format==='zip'){
+          for(const source of record.sourceSnapshot)await read('asset.read','asset_versions',source.version.id,source.asset.id)
+          const file=await readZipExport(readTransaction!,record,storageProvider)
+          if(record.file.sha256!==file.sha256||record.file.sizeBytes!==file.bytes.byteLength||record.file.mediaType!==file.mediaType||record.file.fileName!==file.fileName)throw new BusinessApiError(409,'ZIP_SOURCE_UNAVAILABLE','素材包校验失败。')
+          await finishRead(true)
+          return {status:200,file:{bytes:file.bytes,headers:{'content-type':file.mediaType,'content-disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(file.fileName),'content-length':String(file.bytes.byteLength),'x-forge-sha256':file.sha256}}}
+        }
         await read('asset.read','asset_versions',record.sourceSnapshot[0]?.version.id,record.sourceSnapshot[0]?.asset.id)
         const text=await readTextExport(readTransaction!,projectId,record)
         if(record.file.sha256!==text.sha256||record.file.sizeBytes!==text.bytes.byteLength||record.file.mediaType!=='text/plain'||record.file.fileName!==text.fileName)throw new BusinessApiError(409,'TEXT_EXPORT_UNAVAILABLE','导出文件校验失败。')
@@ -446,7 +720,8 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         if(Object.keys(body).length)throw new BusinessApiError(400,'INVALID_REQUEST','Text export generation does not accept file or source overrides.')
         result=await write('export.create','export-generation',tail[1]!,async(_service,repositories,_audit,client)=>{
           if(!await authorization.authorizeResource(client,projectId,'exports',tail[1]!))throw new BusinessApiError(404,'NOT_FOUND','Export not found in this project.')
-          return generateTextExport(client,repositories,projectId,tail[1]!)
+          const record=await repositories.exports.get(projectId,tail[1]!)
+          return record?.format==='zip' ? generateZipExport(client,repositories,projectId,tail[1]!,storageProvider) : generateTextExport(client,repositories,projectId,tail[1]!)
         })
       }
       else throw new BusinessApiError(404,'NOT_FOUND','API route not found.')

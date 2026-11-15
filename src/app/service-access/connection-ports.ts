@@ -1,3 +1,4 @@
+import { createNodeRegistry, type NodeManifest } from '../../infrastructure/repository/workflow-node-registry.ts'
 import type { AppAccess } from '../bootstrap/runtime.ts'
 import { apiClient } from '../../api/client.ts'
 import type { WorkflowDefinitionV2 } from '../../infrastructure/repository/domain.ts'
@@ -22,6 +23,10 @@ export function serverConnectionPort(projectId: string, canvasId: string, actorI
   const definitionPath=(id:string)=>`${root}/workflows/definitions/${encodeURIComponent(id)}` as const
   return {
     scope:JSON.stringify(['server',actorId,projectId,canvasId]),projectId,canvasId,canEdit,
+    registry:async()=>{
+      const {manifests}=await apiClient.get<{manifests:NodeManifest[]}>(`${root}/workflows/node-manifests`)
+      return unwrap(createNodeRegistry(manifests))
+    },
     canvas:()=>apiClient.get<ConnectionCanvas>(canvas),
     latest:async id=>(await apiClient.get<{revision:number}>(definitionPath(id))).revision,
     definition:async(id,revision)=>{

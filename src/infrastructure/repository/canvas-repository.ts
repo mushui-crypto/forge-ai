@@ -44,7 +44,7 @@ export function createCanvasRepository(config:RepositoryConfig & {materials?:Mat
     const removed=new Set(b.deleteIds??[]),merged=new Map((old?.data.objects??[]).map(o=>[o.id,o]))
     for(const id of removed){if(!merged.has(id))err('NOT_FOUND','画布对象不存在。');merged.delete(id)}
     for(const object of objects){
-      if(!isString(object.id)||object.documentId!==document.id||object.projectId!==b.projectId||!object.position||!object.size||!Number.isFinite(object.position.x)||!Number.isFinite(object.position.y)||!(object.size.width>0)||!(object.size.height>0)||!Array.isArray(object.references)||!object.source||!isJson(object.content))err('VALIDATION_ERROR','画布对象无效。')
+      if(!isString(object.id)||object.documentId!==document.id||object.projectId!==b.projectId||!object.position||!object.size||!Number.isFinite(object.position.x)||!Number.isFinite(object.position.y)||!Number.isFinite(object.size.width)||object.size.width<0||!Number.isFinite(object.size.height)||object.size.height<0||!Array.isArray(object.references)||!object.source||!isJson(object.content))err('VALIDATION_ERROR','画布对象无效。')
       if(removed.has(object.id))err('VALIDATION_ERROR','同一对象不能同时删除和保存。')
       const before=merged.get(object.id)
       if(!before){await requireAllocated(tx,'canvas_object',object.id,projectScope(b.projectId));if(object.revision!==1)err('REVISION_CONFLICT','新画布对象 revision 必须从 1 开始。')}

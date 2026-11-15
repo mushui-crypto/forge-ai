@@ -56,6 +56,10 @@ process.stdin.on('end',async()=>{
     const pixels=image.toColourspace('srgb').raw()
     if(process.env.FORGE_C02_04B_EXTERNAL_DEADLINE!=='1')pixels.timeout({seconds:9})
     for await(const chunk of pixels){decoded+=chunk.length;if(decoded>160000000)throw Error('decode budget')}
-    process.stdout.write(JSON.stringify({width:m.width,height:m.height,mediaType:`image/${m.format}`}))
+    const thumbnail=process.argv.includes('--thumbnail')
+      ? (await sharp(input,{limitInputPixels:40000000,failOn:'warning'})
+        .rotate().resize(160,120,{fit:'inside',withoutEnlargement:true}).webp({quality:72}).toBuffer()).toString('base64')
+      : undefined
+    process.stdout.write(JSON.stringify({width:m.width,height:m.height,mediaType:`image/${m.format}`,thumbnail}))
   }catch{process.exitCode=2}
 })

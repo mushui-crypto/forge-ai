@@ -49,11 +49,24 @@ export async function executionFixture({origin=defaultOrigin,localStorage=false,
  async function graph(ids=['A','B','C'],edges=[['A','B','data'],['B','C','dependency'],['C','A','reference']],behavior={}){
   const d={id:randomUUID(),projectId,revision:1,schemaVersion:2,name:'Simulation DAG',createdAt:new Date().toISOString(),nodes:ids.map(id=>({id,type:manifest.typeId,nodeSchemaVersion:1,registryVersion:manifest.registryVersion,parameters:{label:id,...behavior[id]},inputs:manifest.inputs,outputs:manifest.outputs})),edges:edges.map(([from,to,relationType],i)=>({id:`edge-${i}`,relationType,from:{nodeId:from,portId:relationType==='data'?'text':null},to:{nodeId:to,portId:relationType==='data'?'in':null}}))};await repos.workflows.saveDefinition(projectId,d,null,{schemaVersion:2,registry});return d
  }
- async function canvas(d,boundIds=d.nodes.map(n=>n.id)){
-  const r=await call(actors.owner,root+'/canvases','POST',{});assert.equal(r.status,201);const doc=r.data
+ async function canvas(d,boundIds=d.nodes.map(n=>n.id),{reuse=false}={}){
+  let doc
+  if(reuse){
+    const result=await call(actors.owner,root+'/canvases','POST',{})
+    assert.equal(result.status,201)
+    doc=result.data
+  }else{
+    const at=new Date().toISOString()
+    doc={id:randomUUID(),projectId,revision:1,objectIds:[],createdAt:at,updatedAt:at}
+    // The product entry point opens the project's primary canvas. These cases need independent documents.
+    await pool.query('INSERT INTO canvas_documents(id,project_id,revision,created_at,updated_at,payload) VALUES($1,$2,1,$3,$3,$4)',
+      [doc.id,projectId,at,doc])
+  }
   const objects=[...boundIds.map((nodeId,i)=>({id:randomUUID(),projectId,documentId:doc.id,kind:'text',position:{x:40+i*230,y:90},size:{width:190,height:100},content:{name:nodeId,text:nodeId,workflowBinding:{workflowDefinitionId:d.id,definitionRevision:d.revision,nodeId,bindingVersion:1}},references:[],source:{kind:'manual'},revision:1})),{id:randomUUID(),projectId,documentId:doc.id,kind:'text',position:{x:40,y:260},size:{width:190,height:80},content:{name:'Free',text:'Free'},references:[],source:{kind:'manual'},revision:1}]
-  await repos.canvases.apply(projectId,{...doc,revision:2,objectIds:objects.map(o=>o.id)},objects,[],1)
-  return{document:{...doc,revision:2,objectIds:objects.map(o=>o.id)},objects,path:`${root}/canvases/${doc.id}/workflow-executions`}
+  const revision=doc.revision
+  const document={...doc,revision:revision+1,objectIds:objects.map(o=>o.id)}
+  await repos.canvases.apply(projectId,document,objects,reuse?doc.objectIds:[],revision)
+  return{document,objects,path:`${root}/canvases/${doc.id}/workflow-executions`}
  }
  const body=(d,c,scope={kind:'all',nodeIds:[]})=>({definitionId:d.id,definitionRevision:d.revision,scope,inputs:[],modelOverrides:[],expectedCanvasRevision:c.document.revision})
  return{pool,repos,registry,manifest,get base(){return base},root,projectId,actors,call,graph,canvas,body,launch,stop,children,close,database}

@@ -114,8 +114,15 @@ test('E1-A real PG / Worker / HTTP Text Export',{timeout:180000},async t=>{
   assert.equal(p.status,202);assert.equal((await f.generate(p.data.id)).data.record.status,'ready');assert.equal(await (await f.download(p.data.id)).text(),originalText)
   const run=await f.call(f.actors.owner,`${f.root}/workflows/executions/${promoted.executionId}`);assert.equal(run.data.execution.status,terminal)
  })
- await t.test('15 ZIP and non-Promotion versions never become downloadable',async()=>{
-  const zip=await f.call(f.actors.owner,f.root+'/exports','POST',{...f.exportBody(),format:'zip'});assert.equal(zip.status,202);assert.equal((await f.generate(zip.data.id)).status,409);assert.equal((await f.download(zip.data.id)).status,409)
+ await t.test('15 ZIP downloads with matching digest; original export still rejects non-Promotion versions',async()=>{
+  const zip=await f.call(f.actors.owner,f.root+'/exports','POST',{...f.exportBody(),format:'zip'});assert.equal(zip.status,202);assert.equal((await f.download(zip.data.id)).status,409)
+  const result=await f.generate(zip.data.id);assert.equal(result.status,200)
+  const download=await f.download(zip.data.id)
+  assert.equal(download.headers.get('content-type'),'application/zip')
+  const bytes=Buffer.from(await download.arrayBuffer())
+  assert.equal(bytes.readUInt32LE(0),0x04034b50)
+  assert.ok(bytes.includes('manifest.json'))
+  assert.equal(createHash('sha256').update(bytes).digest('hex'),result.data.record.file.sha256)
   const next=(await f.repos.assets.listVersions(f.projectId,f.promoted.asset.id)).find(v=>v.payload.versionNumber===2).payload
   const p=await f.call(f.actors.owner,f.root+'/exports','POST',{format:'original',sources:[{assetId:next.assetId,assetVersionId:next.id}]});assert.equal(p.status,202);assert.equal((await f.generate(p.data.id)).status,409)
  })

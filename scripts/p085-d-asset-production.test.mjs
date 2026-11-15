@@ -32,6 +32,102 @@ test('P08.5-D generated-asset pipeline persists verified RustFS bytes and formal
   const links=await pool.query('SELECT count(*)::int count FROM asset_version_materials WHERE project_id=$1 AND version_id=$2 AND material_id=$3',[project.id,asset.rows[0].current_version_id,asset.rows[0].material_id]);assert.equal(links.rows[0].count,1)
   const orphan=await pool.query('SELECT count(*)::int count FROM storage_orphan_objects WHERE project_id=$1 AND state IN (\'pending\',\'retry\')',[project.id]);assert.equal(orphan.rows[0].count,0)
 
+  const submitted=await request(`${path}/conversations`,{method:'POST',body:{prompt:'Generate a cave landscape on the canvas',imageCount:4},...actor})
+  assert.equal(submitted.status,202)
+  const turn=(await submitted.json()).data
+  const canvasStep=(title,tool,input,dependsOn)=>({title,tool,input:JSON.stringify(input),dependsOn,expectedOutput:'Ready',completionCriteria:'Saved'})
+  const {TokenBoxAdapter}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
+  let planned=false,receivedReference=false,imageCalls=0
+  const remainingImages=Promise.withResolvers()
+  const sharp=(await import('sharp')).default
+  const validPng=await sharp({create:{width:64,height:64,channels:3,background:'#f08a3c'}}).png().toBuffer()
+  const directorProvider=new TokenBoxAdapter({TOKENBOX_BASE_URL:'https://provider.invalid',TOKENBOX_LLM_API_KEY:'fixture',TOKENBOX_LLM_MODEL_ID:'fixture',TOKENBOX_IMAGE_API_KEY:'fixture',TOKENBOX_IMAGE_MODEL_ID:'fixture'},async (url,init)=>{
+    if(url.endsWith('/images/generations')){
+      if(imageCalls++!==2)await remainingImages.promise
+      return Response.json({data:[{b64_json:validPng.toString('base64')}]})
+    }
+    if(url.endsWith('/images/edits')){
+      const reference=init.body.get('image')
+      assert.deepEqual(Buffer.from(await reference.arrayBuffer()),validPng)
+      receivedReference=true
+      return Response.json({data:[{b64_json:validPng.toString('base64')}]})
+    }
+    const result=planned?{message:'Image placed on the canvas'}:{mode:'execute',message:'I will generate an image',steps:[
+      canvasStep('Read context','project_context.get',{},[]),canvasStep('Generate image','canvas_object.generate_image',{documentId:turn.canvasId,name:'Cave landscape',prompt:'Cave landscape'},[0]),
+    ]}
+    planned=true
+    return new Response(`data: ${JSON.stringify({choices:[{delta:{content:JSON.stringify(result)}}]})}\n\ndata: [DONE]\n\n`)
+  })
+  const directorWorker=new ServerAgentRunner(pool,new IdentityService(pool,config),{provider:directorProvider})
+  const canvasRoute=`${path}/canvases/${turn.canvasId}`
+  const pending=(await (await request(`${canvasRoute}/generations`,actor)).json()).data.runs[0]
+  assert.equal(pending.generation.slots.length,4)
+  assert.equal(pending.generation.slots[0].x,pending.generation.slots[2].x)
+  assert.equal(pending.generation.slots[0].y,pending.generation.slots[1].y)
+  assert.equal(pending.ready,false)
+  assert.equal(pending.candidates,null)
+  const batch=directorWorker.drain(10,project.id)
+  let firstCandidate
+  try {
+    for(let attempt=0;attempt<100&&!firstCandidate;attempt++){
+      const progress=(await (await request(`${canvasRoute}/generations`,actor)).json()).data.runs[0]
+      if(progress?.candidates?.length){
+        assert.equal(progress.candidates.length,1)
+        assert.equal(progress.ready,false)
+        firstCandidate=progress.candidates[0]
+        break
+      }
+      await new Promise(resolve=>setTimeout(resolve,50))
+    }
+    assert.equal(firstCandidate?.slotIndex,2)
+    const interimPreview=await request(`${path}/storage/materials/${firstCandidate.materialId}/preview`,actor)
+    assert.equal(interimPreview.status,200)
+    const premature=await request(`${canvasRoute}/generations/${turn.runId}`,{method:'POST',body:{ids:[firstCandidate.id]},...actor})
+    assert.equal(premature.status,409)
+  } finally {
+    remainingImages.resolve()
+    assert.equal(await batch,1)
+  }
+  const conversation=(await (await request(`${path}/conversations/${turn.conversationId}`,actor)).json()).data
+  assert.equal(conversation.runs.at(-1).jobState,'completed')
+  const beforeConfirmation=(await (await request(canvasRoute,actor)).json()).data
+  assert.equal(beforeConfirmation.objects.filter(object=>object.source.taskRunId===turn.runId).length,0)
+  const review=(await (await request(`${canvasRoute}/generations`,actor)).json()).data.runs[0]
+  assert.equal(review.ready,true)
+  assert.equal(review.candidates.length,4)
+  assert.deepEqual(review.candidates[2],firstCandidate)
+  const ids=[review.candidates[0].id,review.candidates[2].id]
+  const confirmation=await request(`${canvasRoute}/generations/${turn.runId}`,{method:'POST',body:{ids},...actor})
+  assert.equal(confirmation.status,200,JSON.stringify(confirmation.status===200?{}:await confirmation.json()))
+  const images=(await confirmation.json()).data.objects.filter(object=>object.source.taskRunId===turn.runId)
+  assert.deepEqual(images.map(object=>object.id),ids)
+  assert.equal((await (await request(`${canvasRoute}/generations`,actor)).json()).data.runs.length,0)
+  const [image]=images
+  assert.equal(image.kind,'image')
+  const materialId=image.content.material.id
+  const preview=await request(`${path}/storage/materials/${materialId}/preview`,actor)
+  assert.equal(preview.status,200)
+  assert.equal((await pool.query("SELECT 1 FROM asset_versions WHERE project_id=$1 AND material_ref->>'id'=$2",[project.id,materialId])).rowCount,0)
+  const promoted=await request(`${path}/assets`,{method:'POST',body:{name:'Cave landscape',type:'场景',materialId,source:image.source,specification:{usage:'画布素材',visualStyle:'',target:{width:null,height:null,format:null,engine:null},constraints:[],referenceAssetIds:[]}},...actor})
+  assert.equal(promoted.status,201)
+  assert.equal((await promoted.json()).data.version.material.id,materialId)
+
+  planned=false
+  const editResponse=await request(`${path}/conversations/${turn.conversationId}/messages`,{method:'POST',body:{
+    prompt:'Add a blue glow',generationType:'image',aspectRatio:'16:9',referenceObjectId:image.id,
+  },...actor})
+  assert.equal(editResponse.status,202)
+  const edit=(await editResponse.json()).data
+  assert.equal(await directorWorker.drain(10,project.id),1)
+  assert.equal(receivedReference,true)
+  const editedCanvas=(await (await request(canvasRoute,actor)).json()).data
+  const edited=editedCanvas.objects.find(object=>object.source.taskRunId===edit.runId)
+  assert.deepEqual(edited.size,{width:320,height:180})
+  const editedPreview=(await (await request(`${path}/storage/materials/${edited.content.material.id}/preview`,actor)).json()).data
+  const rendered=await sharp(Buffer.from(await (await fetch(editedPreview.url)).arrayBuffer())).metadata()
+  assert.equal(rendered.width/rendered.height,16/9)
+  assert.ok(editedCanvas.objects.some(object=>object.id===image.id))
+
   const {withTransaction,createPostgresRepositories}=await import('../server/src/persistence/postgres.ts'),{StorageService}=await import('../server/src/modules/storage/service.ts'),{ServerModeService}=await import('../server/src/modules/server-mode/service.ts')
   const pngHeader=Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),cleanOrphan=async storageKey=>{await provider.delete(storageKey);await pool.query('DELETE FROM storage_orphan_objects WHERE project_id=$1 AND storage_key=$2',[project.id,storageKey])}
 

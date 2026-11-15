@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { readdir, readFile } from 'node:fs/promises'
 import { parseEnv } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { fork, spawnSync } from 'node:child_process'
@@ -96,7 +96,15 @@ test('P09-B05-R1 real HTTP → independent Workflow Worker → PostgreSQL → HT
   const databaseUrl = parsed.toString()
   pool = createPostgresPool(databaseUrl, { max: 8 })
   await migratePostgres(pool)
-  assert.equal((await pool.query('SELECT count(*)::int n FROM schema_migrations')).rows[0].n, 21)
+  const migrationDir = new URL('../server/src/persistence/migrations/', import.meta.url)
+  const files = (await readdir(migrationDir)).filter(name => /^\d+_.+\.sql$/.test(name)).sort()
+  assert.ok(files.length > 0, 'Expected migration files')
+  const expectedMigrations = await Promise.all(files.map(async version => ({
+    version,
+    checksum: createHash('sha256').update(await readFile(new URL(version, migrationDir))).digest('hex'),
+  })))
+  const applied = await pool.query('SELECT version, checksum FROM schema_migrations ORDER BY version')
+  assert.deepEqual(applied.rows, expectedMigrations)
   const repos = createPostgresRepositories(pool), { registry, manifest } = fakeRuntime('test')
   const apiChild = launch('api', databaseUrl); children.push(apiChild)
   const apiReady = await apiChild.ready(), base = `http://127.0.0.1:${apiReady.port}`

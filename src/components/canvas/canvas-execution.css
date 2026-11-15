@@ -1,0 +1,24 @@
+.canvas-execution{color:#e5eaf0;background:#141b22;border:1px solid #39434f;border-radius:6px;margin:10px 0;font-size:13px;min-width:0}
+.canvas-execution summary{display:flex;align-items:center;gap:12px;cursor:pointer;padding:12px;font-weight:600;list-style:revert}
+.canvas-execution summary:focus-visible{outline:2px solid #f08a3c;outline-offset:2px}
+.canvas-execution-body{padding:0 12px 14px;max-height:520px;overflow:auto;overscroll-behavior:contain}
+.canvas-execution p{color:#c1cad4;margin:8px 0;line-height:1.6;overflow-wrap:anywhere}
+.canvas-execution h4{margin:16px 0 8px;font-size:13px}
+.execution-heading,.execution-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.execution-actions{justify-content:flex-start;margin:10px 0}
+.execution-fields{display:flex;flex-wrap:wrap;gap:12px;margin:10px 0}.execution-fields label{display:flex;flex:1 1 180px;min-width:0;flex-direction:column;gap:6px}.execution-fields .select-trigger{width:100%;min-width:0}
+.execution-current{margin-top:16px;padding-top:14px;border-top:1px solid #39434f}.execution-run-id{font-family:monospace;font-size:12px}.canvas-execution progress{display:block;width:100%;height:6px;margin:10px 0;accent-color:#69c8c8}
+.execution-nodes,.execution-history{list-style:none;padding:0;margin:6px 0}.execution-nodes>li,.execution-history>li{border-bottom:1px solid #303944}.execution-nodes .ui-button,.execution-history .ui-button{display:flex;width:100%;justify-content:space-between;gap:12px;text-align:left;white-space:normal;overflow-wrap:anywhere;min-width:0}.canvas-execution pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;color:#d5e3e8;font-size:12px;background:#0b0f14;padding:10px;border-radius:4px}
+.canvas-execution .execution-error{color:#ffb1a4}.run-status{font-size:12px;color:#c1cad4}.run-succeeded{color:#8ad6b2}.run-failed{color:#ffb1a4}.run-running{color:#8cdbdc}.run-paused,.run-awaiting_review{color:#f3c47c}.canvas-node-run{display:block;margin-top:8px;font-size:12px;font-weight:600}
+@media(max-width:600px){.canvas-execution-body{max-height:420px}.execution-fields{flex-direction:column}.execution-fields label{flex-basis:auto}.canvas-execution .ui-button{min-height:40px}.execution-actions>.ui-button{flex:1 1 auto}.execution-heading strong{max-width:100%;overflow-wrap:anywhere}}
+
+.canvas-execution progress::-webkit-progress-bar{background:#303944;border-radius:3px}.canvas-execution progress::-webkit-progress-value{background:#69c8c8;border-radius:3px}.canvas-execution progress::-moz-progress-bar{background:#69c8c8}
+
+.canvas-side[data-panel="workflow"] .canvas-execution { margin: 0; font-size: 12px; }
+.canvas-side[data-panel="workflow"] .canvas-execution summary { padding: 6px 8px; gap: 6px; }
+.canvas-side[data-panel="workflow"] .canvas-execution-body { padding: 0 8px 8px; }
+.canvas-side[data-panel="workflow"] .canvas-execution p { margin: 5px 0; font-size: 11px; line-height: 1.4; }
+.canvas-side[data-panel="workflow"] .canvas-execution h4 { margin: 8px 0 4px; font-size: 12px; }
+.canvas-side[data-panel="workflow"] :is(.execution-fields, .execution-actions) { gap: 6px; margin-block: 6px; }
+.canvas-side[data-panel="workflow"] .execution-fields label { gap: 4px; }
+.canvas-side[data-panel="workflow"] .execution-current { margin-top: 8px; padding-top: 8px; }

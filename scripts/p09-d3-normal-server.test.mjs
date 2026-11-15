@@ -112,9 +112,27 @@ test('D3 template API through normal Server with Stub and isolated PostgreSQL', 
   const timedKey = randomUUID()
   const timed = (await run(owner, timedKey)).data
   assert.equal((await settled(timed.executionId)).status, 'paused')
-  assert.equal((await invocations(timed.executionId))[0].status, 'outcome_unknown')
+  const unknown = await invocations(timed.executionId)
+  assert.equal(unknown.length, 1)
+  assert.equal(unknown[0].status, 'outcome_unknown')
+  const persisted = async () => (await pool.query(`SELECT
+    (SELECT count(*)::int FROM workflow_definitions WHERE project_id=$1) AS definitions,
+    (SELECT count(*)::int FROM workflow_executions WHERE project_id=$1) AS executions,
+    (SELECT count(*)::int FROM task_runs WHERE project_id=$1) AS tasks,
+    (SELECT count(*)::int FROM workflow_output_slots WHERE project_id=$1 AND execution_id=$2 AND node_run_id=$3) AS outputs
+  `, [projectId, timed.executionId, unknown[0].input.nodeRunId])).rows[0]
+  const beforeReplay = await persisted()
+  assert.equal(beforeReplay.outputs, 0, 'the unresolved model node has no published output')
   await start(true)
-  assert.equal((await run(owner, timedKey)).data.executionId, timed.executionId)
+  for (const replay of await Promise.all([run(owner, timedKey), run(owner, timedKey)])) {
+    assert.equal(replay.status, 200)
+    assert.equal(replay.data.executionId, timed.executionId)
+    assert.equal(replay.data.definitionId, timed.definitionId)
+    assert.equal(replay.data.taskRunId, timed.taskRunId)
+  }
+  assert.equal((await settled(timed.executionId)).status, 'paused')
+  assert.deepEqual(await persisted(), beforeReplay)
+  assert.deepEqual(await invocations(timed.executionId), unknown)
   assert.equal(calls, 2)
 
   let abortName

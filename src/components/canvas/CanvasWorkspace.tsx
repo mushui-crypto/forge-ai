@@ -1,21 +1,320 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronDown, Circle, Copy, Expand, ExternalLink, Hand, ImagePlus, Layers3, LayoutDashboard, Minus, MousePointer2, Move, Pencil, Plus, Redo2, Ruler, Save, Sparkles, Square, Trash2, Type, Undo2, UserRound, Workflow, X } from 'lucide-react'
+import { assetCategoryOptions, classifyProjectAsset } from '@/presentation/project-asset-categories'
+import {ApiClientError} from '@/api/client'
+import {readCanvasReferenceSelection,resolveCanvasGenerationSources,isCanvasGenerationNode,readCanvasOutputDraft,type CanvasNodeRun,type CanvasOutputRequest} from '@/infrastructure/repository/canvas-generation'
+import { CanvasImagePrompt, type CanvasImageAction } from './CanvasImageActions'
+import { CanvasGenerationStatus } from './CanvasGenerationStatus'
+import { CanvasGenerationOverlay } from './CanvasGenerationOverlay'
+import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
+import { AlertDialog, ContextMenu, Dialog, DropdownMenu, Popover } from 'radix-ui'
+import { CanvasPanelResizeHandle } from './CanvasPanelResizeHandle'
+import { layerFamily, layerRows, rootLayers } from './layer-hierarchy'
+import { arrangeSelection, normalizeRotation, selectionBounds, snapAxis, snapSpacing, transformLayer, visualBounds, type Arrangement, type SpacingGuide } from './selection-geometry'
+import { CanvasResourceLibrary } from './CanvasResourceLibrary'
+import { resolveCanvasResource, useCanvasResources, type CanvasResource } from '@/app/service-access/canvas-resources'
+import { AgentComposer } from './AgentComposer'
+import { LocalExecutionGate } from './CanvasExecutionPanel'
+import {WorkflowConnections} from './WorkflowConnections'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type MouseEvent, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceBetween, AlignStartHorizontal, AlignStartVertical, AlignVerticalSpaceBetween, FlipHorizontal2, FlipVertical2, RotateCwSquare, RotateCw } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Eye, EyeOff, Lock, Unlock, ChevronDown, ChevronRight, Circle, ClipboardPaste, Copy, Eraser, Expand, File, Group, ImageUp, Scan, ExternalLink, Hand, ImagePlus, Layers3, LayoutDashboard, LoaderCircle, Minus, MousePointer2, Move, PackagePlus, Pencil, Plus, Redo2, Ruler, Save, Sparkles, Square, Trash2, Type, Undo2, UserRound, Workflow, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { Select } from '@/components/ui/select'
 import { DotMatrix, type DotMatrixHandle } from './DotMatrix'
 import {useCanvasController} from '@/app/providers/useCanvasController'
-import type {CanvasObjectView} from '@/presentation/canvas-mapper'
+import {canvasTextPurposes,type CanvasObjectView,type ImageFillMode,type ImageCrop} from '@/presentation/canvas-mapper'
+import {cropFromPlacement,cropImageEdge,imagePlacement,resizeImageFrame} from './image-geometry'
 import './canvas.css'
 
+type ResizeDirection = {x:number;y:number;label:string}
+const resizeCorners:ResizeDirection[]=[
+ {x:-1,y:-1,label:'左上角'},{x:1,y:-1,label:'右上角'},
+ {x:-1,y:1,label:'左下角'},{x:1,y:1,label:'右下角'},
+]
+const resizeEdges:ResizeDirection[]=[
+ {x:0,y:-1,label:'上边'},{x:1,y:0,label:'右边'},{x:0,y:1,label:'下边'},{x:-1,y:0,label:'左边'},
+]
+const resizeCursors=['ew-resize','nwse-resize','ns-resize','nesw-resize'] as const
 type CanvasObject = CanvasObjectView
-type Props = { project:{id:string;name:string;genre:string;style:string;cover?:string|null}; onNavigate:(page:'dashboard'|'projects'|'context'|'creative'|'assets'|'workflow'|'export'|'review')=>void }
-const groups={reference:'方向与参考',concept:'角色概念',note:'便笺',text:'文本'}
-const clone=(objects:CanvasObject[])=>objects.map(o=>({...o}))
-function CanvasNumberField({label,value,onValueChange}:{label:string;value:number;onValueChange:(value:number)=>void}){
- const [draft,setDraft]=useState(String(value))
- useEffect(()=>{setDraft(String(value))},[value])
- return <input aria-label={label} type="text" inputMode="numeric" value={draft} onChange={e=>{const next=e.target.value;setDraft(next);if(/^-?\d+$/.test(next))onValueChange(Number(next))}} onBlur={()=>setDraft(String(value))} onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();if(e.key==='Escape'){setDraft(String(value));e.currentTarget.blur()}}}/>
+type CanvasDeletion={deleted:CanvasObject[];before:CanvasObject[];after:CanvasObject[]}
+type CanvasHistory=CanvasObject[]|CanvasDeletion|{connection:true}
+
+function applyDeletionHistory(current:CanvasObject[],entry:CanvasDeletion,undoing:boolean){
+ const ids=new Set(entry.deleted.map(object=>object.id))
+ const before=new Map(entry.before.map(object=>[object.id,object]))
+ const after=new Map(entry.after.map(object=>[object.id,object]))
+ const next=current.filter(object=>undoing||!ids.has(object.id)).map(object=>{
+  const old=before.get(object.id),remaining=after.get(object.id)
+  if(!old||!remaining||old.references===remaining.references||
+    !old.references?.some(ref=>ref.objectId&&ids.has(ref.objectId)))return object
+  const from=undoing?remaining:old,to=undoing?old:remaining
+  const key=(ref:NonNullable<CanvasObject['references']>[number])=>JSON.stringify(ref)
+  const fromKeys=new Set(from.references?.map(key)),toKeys=new Set(to.references?.map(key))
+  const refs=(object.references??[]).filter(ref=>!fromKeys.has(key(ref))||toKeys.has(key(ref)))
+  const existing=new Set(refs.map(key))
+  for(const ref of to.references??[]){
+   if(!fromKeys.has(key(ref))&&!existing.has(key(ref)))refs.push(ref)
+  }
+  return {...object,references:refs}
+ })
+ if(undoing){
+  const present=new Set(next.map(object=>object.id))
+  for(const object of entry.deleted){
+   if(present.has(object.id))continue
+   const following=entry.before.slice(entry.before.findIndex(item=>item.id===object.id)+1).find(item=>present.has(item.id))
+   const index=following?next.findIndex(item=>item.id===following.id):next.length
+   next.splice(index,0,object)
+   present.add(object.id)
+  }
+ }
+ return next
 }
+type Props = { project:{id:string;name:string;genre:string;style:string;description?:string;specs?:Record<string,string>;cover?:string|null}; onNavigate:(page:'dashboard'|'projects'|'context'|'creative'|'assets'|'workflow'|'export'|'review')=>void }
+const shortcutModifier=/Mac|iPhone|iPad/.test(navigator.platform)?'⌘':'Ctrl+'
+const toolShortcuts={v:'select',h:'hand',r:'rectangle',o:'ellipse',f:'frame',p:'pen',t:'text'} as const
+function textColorForBackground(background:string,opacity=100){
+ const channels=background.slice(1).match(/.{2}/g) ?? []
+ const [r,g,b]=channels.map(value=>{
+  const alpha=opacity/100
+  const channel=(parseInt(value,16)*alpha+16*(1-alpha))/255
+  return channel<=0.04045?channel/12.92:((channel+0.055)/1.055)**2.4
+ })
+ return 0.2126*r+0.7152*g+0.0722*b>0.179?'#000000':'#ffffff'
+}
+const groups={reference:'方向与参考',concept:'角色概念',note:'便笺',text:'文本'}
+const alignmentGroups = [
+ { label: '水平对齐', actions: [
+  { action: 'left', label: '左对齐', Icon: AlignStartVertical },
+  { action: 'center', label: '水平居中', Icon: AlignCenterVertical },
+  { action: 'right', label: '右对齐', Icon: AlignEndVertical },
+ ] },
+ { label: '垂直对齐', actions: [
+  { action: 'top', label: '顶对齐', Icon: AlignStartHorizontal },
+  { action: 'middle', label: '垂直居中', Icon: AlignCenterHorizontal },
+  { action: 'bottom', label: '底对齐', Icon: AlignEndHorizontal },
+ ] },
+] as const
+const distributionActions = [
+ { action: 'space-y', label: '垂直等距', Icon: AlignVerticalSpaceBetween },
+ { action: 'space-x', label: '水平等距', Icon: AlignHorizontalSpaceBetween },
+] as const
+const clone=(objects:CanvasObject[])=>objects.map(o=>({...o}))
+function GamePrototypeFrame({html,title,objectId}:{html:string;title:string;objectId?:string}){
+ const policy="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+ const meta=`<meta http-equiv="Content-Security-Policy" content="${policy.replaceAll('&','&amp;').replaceAll('"','&quot;')}">`
+ const head=html.match(/<head\b[^>]*>/i),root=html.match(/<html\b[^>]*>/i)
+ const inputBridge=`<script>(()=>{const objectId=${JSON.stringify(objectId||null)};document.documentElement.style.userSelect="none";document.documentElement.style.webkitUserSelect="none";let panning=false,clickStart=null;const send=(phase,event)=>parent.postMessage({type:"forge-canvas-pan",phase,x:event.clientX,y:event.clientY},"*");const sendObjectDrag=(phase,event)=>parent.postMessage({type:"forge-canvas-object-drag",phase,objectId,x:event.clientX,y:event.clientY},"*");window.addEventListener("message",event=>{if(event.source===parent&&event.data?.type==="forge-canvas-pan-cancel"){panning=false;document.documentElement.style.cursor=""}},true);if(objectId)window.addEventListener("contextmenu",event=>{event.preventDefault();parent.postMessage({type:"forge-canvas-context-menu",objectId,x:event.clientX,y:event.clientY},"*")},true);window.addEventListener("wheel",event=>{event.preventDefault();parent.postMessage({type:"forge-canvas-wheel",deltaX:event.deltaX,deltaY:event.deltaY,deltaMode:event.deltaMode,x:event.clientX,y:event.clientY,ctrlKey:event.ctrlKey,metaKey:event.metaKey},"*")},{capture:true,passive:false});window.addEventListener("pointerdown",event=>{if(event.button===0)clickStart={x:event.clientX,y:event.clientY,moved:false};if(event.pointerType==="mouse"&&event.button===1){event.preventDefault();event.stopPropagation();panning=true;document.documentElement.style.cursor="grabbing";event.target.setPointerCapture?.(event.pointerId);send("start",event)}},true);window.addEventListener("pointermove",event=>{if(clickStart&&!clickStart.moved&&Math.hypot(event.clientX-clickStart.x,event.clientY-clickStart.y)>4){clickStart.moved=true;if(objectId)sendObjectDrag("start",event)}if(clickStart?.moved&&objectId)sendObjectDrag("move",event);if(panning)send("move",event)},true);const finish=event=>{if(panning){panning=false;document.documentElement.style.cursor="";send("end",event)}if(clickStart?.moved&&objectId)sendObjectDrag(event.type==="pointerup"?"end":"cancel",event);else if(event.type==="pointerup"&&clickStart&&!clickStart.moved&&objectId)parent.postMessage({type:"forge-canvas-select"},"*");clickStart=null};window.addEventListener("pointerup",finish,true);window.addEventListener("pointercancel",finish,true)})()</script>`
+ const srcDoc=head?html.replace(head[0],`${head[0]}${meta}${inputBridge}`):root?html.replace(root[0],`${root[0]}<head>${meta}${inputBridge}</head>`):`<!doctype html><html><head>${meta}${inputBridge}</head><body>${html}</body></html>`
+ return <iframe className="canvas-game-prototype" title={`${title} · 可玩预览`} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={srcDoc}/>
+}
+function GameGenerationAnimation(){
+ const [motionAllowed,setMotionAllowed]=useState(()=>!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+ useEffect(()=>{const query=window.matchMedia('(prefers-reduced-motion: reduce)'),update=()=>setMotionAllowed(!query.matches);query.addEventListener('change',update);return()=>query.removeEventListener('change',update)},[])
+ return <div className="canvas-game-loading-visual"><video src="/assets/game-preview-generating.mp4" autoPlay={motionAllowed} loop muted playsInline preload="auto" aria-hidden="true"/><div><strong>正在生成游戏原型</strong><small>Game Director 正在构建可玩的预览</small></div><span className="canvas-game-loading-progress"/></div>
+}
+function CanvasNumberField({label,value,precision=0,readOnly,onValueChange}:{label:string;value:number;precision?:number;readOnly?:boolean;onValueChange:(value:number)=>void}){
+ const format=(number:number)=>precision?number.toFixed(precision):String(number)
+ const [draft,setDraft]=useState(()=>format(value))
+ const lastEmittedValue=useRef<number|null>(null)
+ useEffect(()=>{if(lastEmittedValue.current===value){lastEmittedValue.current=null;return}setDraft(format(value))},[value,precision])
+ return <input aria-label={label} type="text" readOnly={readOnly} inputMode={precision?'decimal':'numeric'} value={draft} onChange={e=>{const next=e.target.value;setDraft(next);if(/^-?(?:\d+\.?\d*|\.\d+)$/.test(next)){const parsed=Number(next);if(Number.isFinite(parsed)){lastEmittedValue.current=parsed;onValueChange(parsed)}}}} onBlur={()=>setDraft(format(value))} onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();if(e.key==='Escape'){setDraft(format(value));e.currentTarget.blur()}}}/>
+}
+function CanvasRotationField({value,onCommit}:{value:number;onCommit:(value:number)=>void}){
+ const [draft,setDraft]=useState<string|null>(null)
+ const cancelled=useRef(false)
+ const display=String(Number(value.toFixed(8)))
+ return <input aria-label="旋转" type="text" inputMode="decimal" value={draft??display}
+  onFocus={event=>{cancelled.current=false;event.currentTarget.select()}}
+  onChange={event=>setDraft(event.target.value)}
+  onBlur={()=>{
+   const input=draft?.trim().replace(/°$/, '').trim()
+   if(!cancelled.current&&input&&/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(input)){
+    const degrees=Number(input)
+    if(Number.isFinite(degrees))onCommit(normalizeRotation(degrees))
+   }
+   setDraft(null)
+  }}
+  onKeyDown={event=>{
+   if(event.nativeEvent.isComposing)return
+   if(event.key==='Enter'||event.key==='Escape'){
+    event.preventDefault()
+    event.stopPropagation()
+    cancelled.current=event.key==='Escape'
+    event.currentTarget.blur()
+   }
+  }}/>
+}
+function CanvasAlignmentControls({enabled,onArrange}:{enabled:boolean;onArrange:(action:Arrangement)=>void}){
+ return alignmentGroups.map(group=><div key={group.label} className="canvas-alignment-group" role="group" aria-label={group.label}>
+  {group.actions.map(({action,label,Icon})=><Button key={action} aria-label={label} title={label}
+   disabled={!enabled} onClick={()=>onArrange(action)}><Icon size={15} aria-hidden="true"/></Button>)}
+ </div>)
+}
+const imageFillOptions:{value:ImageFillMode;label:string}[]=[
+ {value:'fill',label:'填充'},{value:'fit',label:'适应'},{value:'crop',label:'裁切'},{value:'tile',label:'平铺'},
+]
+function ImageFill({layer,visible=true}:{layer:CanvasObject;visible?:boolean}){
+ const mode=layer.imageFillMode??'fill'
+ const crop=mode==='crop'?layer.imageCrop:undefined
+ const placement=crop&&layer.width>0&&layer.height>0?imagePlacement(layer.width,layer.height,crop.aspect,crop):undefined
+ return <div className="canvas-image-fill" style={{
+  visibility:visible?undefined:'hidden',opacity:(layer.shapeFillOpacity??100)/100,
+  ...(mode==='tile'?{backgroundImage:`url(${JSON.stringify(layer.image)})`,backgroundPosition:`${layer.imageTileX??0}px ${layer.imageTileY??0}px`}:{}),
+ }}>
+  <img src={layer.image} draggable={false} alt="" style={{
+   objectFit:mode==='fit'?'contain':mode==='fill'?'fill':'cover',visibility:mode==='tile'?'hidden':undefined,
+   ...(placement?{left:`${placement.x/layer.width*100}%`,top:`${placement.y/layer.height*100}%`,
+    width:`${placement.width/layer.width*100}%`,height:`${placement.height/layer.height*100}%`}:{}),
+  }}/>
+ </div>
+}
+function ImageCropEditor({layer,aspect,zoom,onConfirm,onCancel}:{
+ layer:CanvasObject;aspect:number;zoom:number;onConfirm:(crop:ImageCrop)=>void;onCancel:()=>void
+}){
+ const frame=useRef<HTMLDivElement>(null)
+ const move=useRef<{x:number;y:number;image:ReturnType<typeof imagePlacement>}|null>(null)
+ const [crop,setCrop]=useState(()=>(layer.imageFillMode==='crop'?layer.imageCrop:undefined)??cropFromPlacement(layer,imagePlacement(layer.width,layer.height,aspect),aspect))
+ const placement=imagePlacement(layer.width,layer.height,aspect,crop)
+ const visible=cropFromPlacement(layer,placement,aspect)
+ const left=`${visible.x*100}%`,right=`${(visible.x+visible.width)*100}%`
+ const top=`${visible.y*100}%`,bottom=`${(visible.y+visible.height)*100}%`
+ const minimum=imagePlacement(layer.width,layer.height,aspect)
+ const factor=placement.width/minimum.width
+ const maxFactor=Math.max(8,imagePlacement(layer.width,layer.height,aspect,layer.imageFillMode==='crop'?layer.imageCrop:undefined).width/minimum.width)
+ const zoomImage=(change:(current:number)=>number)=>setCrop(current=>{
+  const image=imagePlacement(layer.width,layer.height,aspect,current)
+  const currentFactor=image.width/minimum.width
+  const next=Math.min(maxFactor,Math.max(1,change(currentFactor)))
+  const ratio=next/currentFactor
+  return cropFromPlacement(layer,{
+   x:layer.width/2+(image.x-layer.width/2)*ratio,
+   y:layer.height/2+(image.y-layer.height/2)*ratio,
+   width:image.width*ratio,height:image.height*ratio,
+  },aspect)
+ })
+ useEffect(()=>{frame.current?.focus({preventScroll:true})},[])
+ return <div className="canvas-crop-editor" ref={frame} tabIndex={-1} role="group" aria-label="裁切图片"
+  onKeyDown={event=>{
+   if(event.key==='Escape'||(event.key==='Enter'&&!(event.target instanceof HTMLButtonElement))){
+    event.preventDefault();event.stopPropagation()
+    if(event.key==='Escape')onCancel()
+    else onConfirm(crop)
+   }
+  }}
+  onWheel={event=>{
+   if(!event.deltaY)return
+   const unit=event.deltaMode===1?16:event.deltaMode===2?80:1
+   const step=Math.min(.25,Math.max(-.25,-event.deltaY*unit/330))
+   zoomImage(value=>value*Math.exp(step))
+  }}
+  onPointerDown={event=>event.stopPropagation()}
+  onPointerMove={event=>event.stopPropagation()}
+  onPointerUp={event=>event.stopPropagation()}
+  onPointerCancel={event=>event.stopPropagation()}>
+  <img className="canvas-crop-ghost" src={layer.image} alt="" aria-hidden="true" draggable={false} style={{
+   left:`${placement.x/layer.width*100}%`,top:`${placement.y/layer.height*100}%`,
+   width:`${placement.width/layer.width*100}%`,height:`${placement.height/layer.height*100}%`,
+   opacity:.32*(layer.shapeFillOpacity??100)/100,
+   clipPath:`polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${left} ${top}, ${left} ${bottom}, ${right} ${bottom}, ${right} ${top}, ${left} ${top})`,
+  }}/>
+  <ImageFill layer={{...layer,imageFillMode:'crop',imageCrop:crop}}/>
+  <div className="canvas-crop-target" onPointerDown={event=>{
+   if(event.button!==0)return
+   event.stopPropagation()
+   frame.current?.focus({preventScroll:true})
+   move.current={x:event.clientX,y:event.clientY,image:placement}
+   event.currentTarget.setPointerCapture(event.pointerId)
+  }} onPointerMove={event=>{
+   if(!move.current)return
+   const {x,y,image}=move.current
+   const dx=(event.clientX-x)/zoom,dy=(event.clientY-y)/zoom
+   const angle=(layer.rotation??0)*Math.PI/180
+   setCrop(cropFromPlacement(layer,{
+    ...image,x:image.x+(dx*Math.cos(angle)+dy*Math.sin(angle))*(layer.flippedX?-1:1),
+    y:image.y+(dy*Math.cos(angle)-dx*Math.sin(angle))*(layer.flippedY?-1:1),
+   },aspect,event.ctrlKey?0:6/zoom))
+  }} onLostPointerCapture={()=>{move.current=null}}/>
+  <div className="canvas-crop-controls" style={{'--canvas-crop-mirror':`scale(${layer.flippedX?-1:1}, ${layer.flippedY?-1:1})`} as CSSProperties}>
+   <input type="range" aria-label="图片缩放" min={1} max={maxFactor} step={.01}
+    value={factor} onChange={event=>{const value=Number(event.target.value);zoomImage(()=>value)}}/>
+   <Button type="button" size="xs" variant="ghost" onClick={onCancel}>取消</Button>
+   <Button type="button" size="xs" onClick={()=>onConfirm(crop)}>确定</Button>
+  </div>
+ </div>
+}
+function ImageFillPicker({layer,disabled,onChange,onReplace}:{layer:CanvasObject;disabled:boolean;
+ onChange:(mode:ImageFillMode)=>void;onReplace?:(anchor:HTMLButtonElement)=>void}){
+ return <Popover.Root>
+  <Popover.Trigger asChild><button type="button" className="canvas-paint-color" aria-label="图片填充方式">
+   {layer.image&&<img src={layer.image} alt=""/>}<span>图片</span>
+  </button></Popover.Trigger>
+  <Popover.Portal><Popover.Content className="canvas-image-fill-popover" aria-label="图片填充" side="left" align="start" sideOffset={8} collisionPadding={12}>
+   <div className="canvas-fill-popover-header"><strong>图片填充</strong><Popover.Close asChild>
+    <button type="button" className="canvas-paint-icon" aria-label="关闭图片填充"><X size={15}/></button>
+   </Popover.Close></div>
+   <Select label="填充方式" options={imageFillOptions} value={layer.imageFillMode??'fill'} disabled={disabled} onValueChange={value=>{
+    const option=imageFillOptions.find(item=>item.value===value)
+    if(option)onChange(option.value)
+   }}/>
+   {layer.image&&<div className="canvas-fill-preview" style={{aspectRatio:Math.max(1,layer.width)/Math.max(1,layer.height),width:`min(100%, ${180*Math.max(1,layer.width)/Math.max(1,layer.height)}px)`}}>
+    <ImageFill layer={layer}/>
+   </div>}
+   {onReplace&&<Button size="xs" variant="outline" onClick={event=>onReplace(event.currentTarget)}>替换图片</Button>}
+  </Popover.Content></Popover.Portal>
+ </Popover.Root>
+}
+function LayerColorPicker({label,color,onColor}:{label:string;color:string;onColor:(value:string)=>void}){
+ const [open,setOpen]=useState(false)
+ const [draft,setDraft]=useState(color)
+ const valid=/^#[0-9a-f]{6}$/i.test(draft)
+ const confirm=()=>{
+  if(!valid)return
+  if(draft.toLowerCase()!==color.toLowerCase())onColor(draft.toLowerCase())
+  setOpen(false)
+ }
+ return <Popover.Root open={open} onOpenChange={next=>{if(next)setDraft(color);setOpen(next)}}>
+  <Popover.Trigger asChild>
+   <button type="button" className="canvas-paint-color" aria-label={`${label}颜色`}>
+    <span className="canvas-paint-swatch" style={{background:color}}/><span>{color.slice(1).toUpperCase()}</span>
+   </button>
+  </Popover.Trigger>
+  <Popover.Portal><Popover.Content className="canvas-image-fill-popover canvas-color-popover"
+   aria-label={`编辑${label}颜色`} side="left" align="start" sideOffset={8} collisionPadding={12}>
+   <form onSubmit={event=>{event.preventDefault();confirm()}}>
+    <div className="canvas-color-fields">
+     <input type="color" aria-label="选择颜色" value={valid?draft:color} onChange={event=>setDraft(event.target.value)}/>
+     <input aria-label="十六进制颜色" value={draft} maxLength={7} onChange={event=>setDraft(event.target.value)} spellCheck={false}/>
+    </div>
+    <div className="canvas-color-actions">
+     <Popover.Close asChild><Button size="xs" type="button" variant="ghost">取消</Button></Popover.Close>
+     <Button size="xs" type="submit" disabled={!valid}>确定</Button>
+    </div>
+   </form>
+  </Popover.Content></Popover.Portal>
+ </Popover.Root>
+}
+function LayerPaintRow({label,color,fillPicker,opacity,hidden,onColor,onOpacity,onToggle,onRemove}:{
+ label:string;color:string;fillPicker?:ReactNode;opacity:number;hidden?:boolean
+ onColor:(color:string)=>void;onOpacity:(value:number)=>void;onToggle:()=>void;onRemove:()=>void
+}){
+ return <div className="canvas-paint-row">
+  <div className="canvas-paint-value">
+   {fillPicker??<LayerColorPicker label={label} color={color} onColor={onColor}/>}
+   <label className="canvas-paint-opacity">
+    <CanvasNumberField label={`${label}不透明度`} value={opacity} onValueChange={value=>onOpacity(Math.max(0,Math.min(100,value)))}/>
+    <span>%</span>
+   </label>
+  </div>
+  <button type="button" className="canvas-paint-icon" aria-label={hidden?`显示${label}`:`隐藏${label}`} onClick={onToggle}>{hidden?<EyeOff size={15}/>:<Eye size={15}/>}</button>
+  <button type="button" className="canvas-paint-icon" aria-label={`移除${label}`} onClick={onRemove}><Minus size={15}/></button>
+ </div>
+}
+const hasLayerStroke=(object:CanvasObject,text:boolean)=>!(object.strokeRemoved??!(text||object.shape||object.shapeStroke))
+const layerStrokeColor=(object:CanvasObject,text:boolean)=>object.shapeStroke??(text?'#8797a5':object.shape==='pen'?'#d3e0e5':object.shape?'#abb6bd':'#000000')
+const layerStrokeOpacity=(object:CanvasObject,text:boolean)=>object.strokeOpacity??(text?23:100)
+const defaultTextFill=(layer:CanvasObject)=>layer.textBackground&&!layer.fillHidden&&!layer.fillRemoved
+ ?textColorForBackground(layer.textBackground,layer.shapeFillOpacity):'#f0f1f2'
+
 function CanvasRulers({camera,zoom}:{camera:{x:number;y:number};zoom:number}){
  const ref=useRef<HTMLDivElement>(null),[size,setSize]=useState({width:0,height:0})
  useEffect(()=>{const node=ref.current;if(!node)return;const observer=new ResizeObserver(entries=>{const rect=entries[0]?.contentRect;if(rect)setSize({width:rect.width,height:rect.height})});observer.observe(node);return()=>observer.disconnect()},[])
@@ -24,20 +323,31 @@ function CanvasRulers({camera,zoom}:{camera:{x:number;y:number};zoom:number}){
  return <div ref={ref} className="canvas-rulers" aria-label="画布标尺"><div className="canvas-ruler-corner"/><div className="canvas-ruler-top">{xs.map(value=><span key={value} style={{left:camera.x+(value+50)*scale-18}}>{value}</span>)}</div><div className="canvas-ruler-left">{ys.map(value=><span key={value} style={{top:camera.y+(value+68)*scale-16}}>{value}</span>)}</div></div>
 }
 
-export function CanvasWorkspace({project,onNavigate}:Props){
- const canvas=useCanvasController(project.id)
+export function CanvasWorkspace(props:Props){
+ const canvas=useCanvasController(props.project.id)
+ return <CanvasWorkspaceView {...props} canvas={canvas}/>
+}
+
+export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
+ canvas:ReturnType<typeof useCanvasController>
+ server?:{onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
+}){
+ const canEdit=server?.canEdit??true
+ const projectMetadata=[project.genre,project.style].filter(Boolean).join(' · ')
  const [objects,setObjects]=useState<CanvasObject[]>([])
  const [storageError,setStorageError]=useState('')
  const [selected,setSelected]=useState<string[]>([])
  const lastProjectId=useRef(project.id),lastDocumentId=useRef<string|null>(null)
- useEffect(()=>{setStorageError(canvas.error);if(canvas.status==='ready'){const projectChanged=lastProjectId.current!==project.id,documentChanged=!!lastDocumentId.current&&lastDocumentId.current!==canvas.document?.id;if(projectChanged||documentChanged){setPast([]);setFuture([]);setAgentTaskResult(null)}lastProjectId.current=project.id;lastDocumentId.current=canvas.document?.id??null;setObjects(canvas.objects);objectsRef.current=canvas.objects;setSelected(current=>projectChanged?[]:current.map(id=>{const mapped=canvas.objectIdMap[id];return mapped&&canvas.objects.some(object=>object.id===mapped)?mapped:id}).filter(id=>canvas.objects.some(object=>object.id===id))) }},[project.id,canvas.document?.id,canvas.error,canvas.objects,canvas.objectIdMap,canvas.status])
- const [tool,setTool]=useState<'select'|'hand'|'pen'|'rectangle'|'ellipse'>('select')
+ useEffect(()=>{setStorageError(canvas.error);if(canvas.status==='loading'){setPast([]);setFuture([])}if(canvas.status==='ready'){const projectChanged=lastProjectId.current!==project.id,documentChanged=!!lastDocumentId.current&&lastDocumentId.current!==canvas.document?.id;if(projectChanged||documentChanged){setPast([]);setFuture([]);setAgentTaskResult(null)}lastProjectId.current=project.id;lastDocumentId.current=canvas.document?.id??null;setObjects(canvas.objects);objectsRef.current=canvas.objects;setSelected(current=>projectChanged?[]:current.map(id=>{const mapped=canvas.objectIdMap[id];return mapped&&canvas.objects.some(object=>object.id===mapped)?mapped:id}).filter(id=>canvas.objects.some(object=>object.id===id)));setFocusedGameId(current=>projectChanged?null:current?canvas.objectIdMap[current]??current:null) }},[project.id,canvas.document?.id,canvas.error,canvas.objects,canvas.objectIdMap,canvas.status])
+ const [tool,setTool]=useState<'select'|'hand'|'pen'|'rectangle'|'ellipse'|'frame'|'text'>('select')
+ const drawingTool=tool!=='select'&&tool!=='hand'
+ const [isPanning,setIsPanning]=useState(false)
  const [shapeDraft,setShapeDraft]=useState<CanvasObject|null>(null)
  const shapeDraftRef=useRef<CanvasObject|null>(null)
- const shapeDrawing=useRef<{shape:'rectangle'|'ellipse';x:number;y:number}|null>(null)
+ const shapeDrawing=useRef<{shape:'rectangle'|'ellipse'|'frame'|'text';x:number;y:number}|null>(null)
+ const [textDraft,setTextDraft]=useState<{object:CanvasObject;projectId:string;documentId:string|undefined}|null>(null)
+ const cancelTextDraft=useRef(false)
  const [rulersOn,setRulersOn]=useState(true)
- const [headingVisible,setHeadingVisible]=useState(()=>localStorage.getItem(`forge.canvas.heading.hidden:${project.id}`)!=='true')
- useEffect(()=>setHeadingVisible(localStorage.getItem(`forge.canvas.heading.hidden:${project.id}`)!=='true'),[project.id])
  const [zoom,setZoom]=useState(100)
  const [zoomDraft,setZoomDraft]=useState('100')
  const zoomRef=useRef(zoom);zoomRef.current=zoom
@@ -46,15 +356,48 @@ export function CanvasWorkspace({project,onNavigate}:Props){
  const pointerRef=useRef<{x:number;y:number}|null>(null)
  const pendingViewportRef=useRef<{zoom:number;x:number;y:number}|null>(null)
  const viewportFrameRef=useRef<number|null>(null)
- const [panel,setPanel]=useState<'info'|'properties'|'generate'|'compare'|'agent'>('info')
+ const [panel,setPanel]=useState<'info'|'properties'|'generate'|'compare'|'agent'|'workflow'>(()=>server?.openDirector?'agent':'info')
+ const [flowList,setFlowList]=useState<HTMLDivElement|null>(null)
+ const [bindingDefinitionId,setBindingDefinitionId]=useState('')
+ const [bindingNodeId,setBindingNodeId]=useState('')
+ const [bindingBusy,setBindingBusy]=useState(false)
  const [jumpMenuOpen,setJumpMenuOpen]=useState(false)
  const [accountMenuOpen,setAccountMenuOpen]=useState(false)
  const [view,setView]=useState<'canvas'|'compare'>('canvas')
+ const rulersVisible=view==='canvas'&&rulersOn
+ const [leftPanelWidth,setLeftPanelWidth]=useState(280)
+ const [rightPanelWidth,setRightPanelWidth]=useState(280)
  const [layersOpen,setLayersOpen]=useState(()=>window.innerWidth>1000)
- const [inspectorOpen,setInspectorOpen]=useState(()=>window.innerWidth>1000)
- const openPanel=(next:'properties'|'generate'|'compare'|'agent')=>{setPanel(next);setInspectorOpen(true);if(window.innerWidth<=800)setLayersOpen(false)}
- const toggleLayers=()=>{if(!layersOpen&&window.innerWidth<=800)setInspectorOpen(false);setLayersOpen(!layersOpen)}
- const toggleInspector=()=>{if(!inspectorOpen&&window.innerWidth<=800)setLayersOpen(false);setInspectorOpen(!inspectorOpen)}
+ const [resourcesOpen,setResourcesOpen]=useState(false)
+ const showResources=()=>{setResourcesOpen(true);setView('canvas');setResourceError('');if(window.innerWidth<=800)setInspectorOpen(false)}
+ const showLayers=()=>{setResourcesOpen(false);setLayersOpen(true);if(window.innerWidth<=800)setInspectorOpen(false)}
+ const [resourceQuery,setResourceQuery]=useState('')
+ const [resourceSelection,setResourceSelection]=useState<string[]>([])
+ const [resourceError,setResourceError]=useState('')
+ const [addingResources,setAddingResources]=useState(false)
+ const resourceDrag=useRef<string[]>([])
+ const resourceRequest=useRef<AbortController|null>(null)
+ const [addImageOpen,setAddImageOpen]=useState(false)
+ const [imageReplaceObjectId,setImageReplaceObjectId]=useState<string|null>(null)
+ const [removedResources,setRemovedResources]=useState<Record<string,{ids:string[];revision:number}>>({})
+ const removal=removedResources[project.id]
+ const serverResources=useCanvasResources(project.id,!!server,removal?.revision??0)
+ const pendingRemoval=serverResources?.revision===(removal?.revision??0)?undefined:removal?.ids
+ const resourceItems:CanvasResource[]=(server?serverResources?.items??[]:canvas.materials).filter(item=>!pendingRemoval?.includes(item.assetId))
+ const [resourceDelete,setResourceDelete]=useState<{projectId:string;items:CanvasResource[];fromImage?:boolean}|null>(null)
+ const [deletingResources,setDeletingResources]=useState(false)
+ const [resourceDeleteError,setResourceDeleteError]=useState('')
+ const deleteRequest=useRef(false)
+ const resourceDisabled=!canEdit||view!=='canvas'||canvas.saveState!=='Saved'||addingResources
+ useEffect(()=>()=>resourceRequest.current?.abort(),[project.id,canvas.document?.id])
+ const [inspectorOpen,setInspectorOpen]=useState(()=>!!server?.openDirector||window.innerWidth>1000)
+ useEffect(()=>{if(server?.openDirector){setPanel('agent');setInspectorOpen(true);if(window.innerWidth<=800)setLayersOpen(false)}},[server?.openDirector,server?.directorKey])
+ const openPanel=(next:'properties'|'generate'|'compare'|'agent'|'workflow')=>{setPanel(next);setInspectorOpen(true);server?.onDirectorToggle?.(next==='agent');if(window.innerWidth<=800)setLayersOpen(false)}
+ const toggleLayers=()=>{if(resourcesOpen){setResourcesOpen(false);setLayersOpen(true);return}if(!layersOpen&&window.innerWidth<=800)setInspectorOpen(false);setLayersOpen(!layersOpen)}
+ const openSelectionPanel=()=>{if(panel!=='workflow'||!inspectorOpen)openPanel('properties')}
+ const toggleInspector=()=>{if(server){if(inspectorOpen&&panel==='properties'){setInspectorOpen(false)}else openPanel('properties');return}if(!inspectorOpen&&window.innerWidth<=800)setLayersOpen(false);setInspectorOpen(!inspectorOpen)}
+ const [composerOpen,setComposerOpen]=useState(false)
+ const [imageSubmitting,setImageSubmitting]=useState(false)
  const [prompt,setPrompt]=useState('')
  const [reference,setReference]=useState<string[]>([])
  const [generationType,setGenerationType]=useState('角色概念')
@@ -64,22 +407,36 @@ export function CanvasWorkspace({project,onNavigate}:Props){
  const [agentPrompt,setAgentPrompt]=useState('将选中的画布对象整齐排列。')
  const [agentPreview,setAgentPreview]=useState(false)
  const [saveOpen,setSaveOpen]=useState(false)
- const [addImageOpen,setAddImageOpen]=useState(false)
  const [imageChoice,setImageChoice]=useState('')
- const [imageReplaceObjectId,setImageReplaceObjectId]=useState<string|null>(null)
  const [imageUploading,setImageUploading]=useState(false)
  const [imageUploadError,setImageUploadError]=useState('')
  const imageFileRef=useRef<HTMLInputElement>(null)
  const [saveTarget,setSaveTarget]=useState('new')
  const [saveName,setSaveName]=useState('')
  const [saveType,setSaveType]=useState('角色')
+ const [saveCategory,setSaveCategory]=useState('graphics')
  const [saved,setSaved]=useState(false)
+ const [assetMarks,setAssetMarks]=useState<Record<string,CanvasResource>>({})
+ const [imageAction,setImageAction]=useState<{id:string;offset:number;left:boolean}|null>(null)
+ const [removingBackground,setRemovingBackground]=useState(false)
+ const imageActionRequest=useRef(false)
  const [assetSaving,setAssetSaving]=useState(false)
  const [agentSubmitting,setAgentSubmitting]=useState(false)
+ const [gamePrompt,setGamePrompt]=useState(()=>sessionStorage.getItem('forge.canvas.prototype-prompt')||'')
+ const [focusedGameId,setFocusedGameId]=useState<string|null>(null)
+ const [gameGenerating,setGameGenerating]=useState(false)
+ const localMessagesRef=useRef<HTMLDivElement>(null)
+ const [gameConversation,setGameConversation]=useState<{role:'user'|'assistant';text:string;state?:'pending'|'error'}[]>([])
+ useEffect(()=>{const list=localMessagesRef.current;if(list)list.scrollTop=list.scrollHeight},[gameConversation])
+ const prototypeStarted=useRef(false)
  const [agentTaskResult,setAgentTaskResult]=useState<{taskId:string;runId:string;status:string;assetId:string|null;sourceObjectId:string}|null>(null)
- const [past,setPast]=useState<CanvasObject[][]>([])
- const [future,setFuture]=useState<CanvasObject[][]>([])
+ const [past,setPast]=useState<CanvasHistory[]>([])
+ const [future,setFuture]=useState<CanvasHistory[]>([])
  const boardRef=useRef<HTMLDivElement>(null)
+ const modalOpener=useRef<HTMLElement|null>(null)
+ const fileMenuOpeningDialog=useRef(false)
+ const fileMenuTrigger=useRef<HTMLButtonElement>(null)
+ const closeCanvasDialog=(event:Event)=>restoreDialogFocus(event,modalOpener.current,boardRef.current)
  const workspaceRef=useRef<HTMLDivElement>(null)
  const hoverDotsRef=useRef<DotMatrixHandle>(null)
  useEffect(()=>{setZoomDraft(String(Number(zoom.toFixed(2))))},[zoom])
@@ -90,46 +447,879 @@ export function CanvasWorkspace({project,onNavigate}:Props){
  useEffect(()=>{hoverDotsRef.current?.setView(zoom/100,camera.x,camera.y)},[zoom,camera.x,camera.y,view])
  useEffect(()=>{const board=boardRef.current;if(board){board.scrollLeft=0;board.scrollTop=0}},[view])
  const objectsRef=useRef(objects); objectsRef.current=objects
- const drag=useRef<{mode:'move'|'resize'|'pan';startX:number;startY:number;before:CanvasObject[];ids:string[];panX:number;panY:number;changed:boolean}|null>(null)
+ const drag=useRef<{mode:'move'|'resize'|'pan';startX:number;startY:number;before:CanvasObject[];ids:string[];panX:number;panY:number;changed:boolean;resizeDirection?:ResizeDirection;imageAspect?:number}|null>(null)
+ const marquee=useRef<{pointerId:number;x:number;y:number;previous:string[];additive:boolean}|null>(null)
+ const [marqueeRect,setMarqueeRect]=useState<{left:number;top:number;width:number;height:number}|null>(null)
  const penPoints=useRef<{x:number;y:number}[]>([])
- const selectedObject=objects.find(o=>o.id===selected[0])
+ const hiddenIds=new Set(layerFamily(objects,objects.filter(object=>object.hidden).map(object=>object.id)).map(object=>object.id))
+ const lockedIds=new Set(layerFamily(objects,objects.filter(object=>object.locked).map(object=>object.id)).map(object=>object.id))
+ const visibleObjects=objects.filter(object=>!hiddenIds.has(object.id)&&object.container!=='group')
+ const [textHeights,setTextHeights]=useState<Record<string,number>>({})
+ useLayoutEffect(()=>{
+  if(view!=='canvas')return
+  const editors=boardRef.current?.querySelectorAll<HTMLElement>('.canvas-text-auto > .canvas-text-edit')
+  if(!editors)return
+  const update=()=>{
+   const heights:Record<string,number>={}
+   for(const editor of editors){
+    const id=editor.parentElement?.dataset.canvasObjectId
+    if(id)heights[id]=Math.max(30,editor.offsetHeight/(zoom/100))
+   }
+   setTextHeights(current=>Object.keys(current).length===Object.keys(heights).length&&
+    Object.entries(heights).every(([id,height])=>current[id]===height)?current:heights)
+  }
+  update()
+  const observer=new ResizeObserver(update)
+  editors.forEach(editor=>observer.observe(editor,{box:'border-box'}))
+  return()=>observer.disconnect()
+ },[objects,view,zoom])
+ const [outputBoxes,setOutputBoxes]=useState<Record<string,{x:number;y:number;width:number;height:number}>>({})
+ useLayoutEffect(()=>{
+  if(view!=='canvas')return
+  const cards=boardRef.current?.querySelectorAll<HTMLElement>('.canvas-object > .canvas-output-draft')
+  if(!cards)return
+  const update=()=>{
+   const next:typeof outputBoxes={}
+   for(const card of cards){
+    const layer=card.parentElement
+    const id=layer?.dataset.canvasObjectId
+    if(layer&&id)next[id]={x:card.offsetLeft+layer.clientLeft,y:card.offsetTop+layer.clientTop,width:card.offsetWidth,height:card.offsetHeight}
+   }
+   setOutputBoxes(current=>Object.keys(current).length===Object.keys(next).length&&Object.entries(next).every(([id,box])=>{
+    const previous=current[id]
+    return previous&&previous.x===box.x&&previous.y===box.y&&previous.width===box.width&&previous.height===box.height
+   })?current:next)
+  }
+  update()
+  const observer=new ResizeObserver(update)
+  cards.forEach(card=>observer.observe(card,{box:'border-box'}))
+  return()=>observer.disconnect()
+ },[objects,view,zoom])
+ const displayObject=(object:CanvasObject):CanvasObject=>{
+  if(object.textSizing==='auto-height'&&textHeights[object.id]!==undefined)return {...object,height:textHeights[object.id]}
+  const box=outputBoxes[object.id]
+  if(!box||!readCanvasOutputDraft(object.domainContent))return object
+  // The card rotates around the saved layer center, even when its display box grows.
+  const angle=(object.rotation??0)*Math.PI/180
+  const dx=box.x+(box.width-object.width)/2,dy=box.y+(box.height-object.height)/2
+  return {...object,width:box.width,height:box.height,
+   x:object.x+(object.width-box.width)/2+dx*Math.cos(angle)-dy*Math.sin(angle),
+   y:object.y+(object.height-box.height)/2+dx*Math.sin(angle)+dy*Math.cos(angle)}
+ }
+ const isImageLayer=(object:CanvasObject)=>!object.container&&!object.shape&&!object.gameHtml&&!object.textMode&&
+  Boolean(object.image||object.legacyImage||object.domainKind==='image'||object.material?.mediaType?.startsWith('image/'))
+ const isTextLayer=(object:CanvasObject)=>!object.container&&!object.shape&&!object.gameHtml&&
+  !readCanvasOutputDraft(object.domainContent)&&
+  (object.textMode==='canvas'||(!isImageLayer(object)&&(object.domainKind==='text'||object.group==='note'||object.text!==undefined)))
+ const selectedObjects=objects.filter(object=>selected.includes(object.id)&&!hiddenIds.has(object.id))
+ const editableSelectionCount = rootLayers(objects,selectedObjects.map(object=>object.id)).filter(object=>!lockedIds.has(object.id)).length
+ const selectedObject=selectedObjects.find(object=>object.id===selected[0])??selectedObjects[0]
+ const selectedFamily=selectedObject?layerFamily(objects,[selectedObject.id]):[]
+ const transformDisabled=!canEdit||selectedFamily.some(object=>lockedIds.has(object.id))
+ const flipDisabled=selectedFamily.some(object=>readCanvasOutputDraft(object.domainContent))
+ const selectedRotation=normalizeRotation(selectedObject?.rotation??0)
+ const [cropEditor,setCropEditor]=useState<{id:string;aspect:number}|null>(null)
+ const liveCropEditor=selectedObjects.length===1&&selectedObject?.id===cropEditor?.id&&
+  !selectedObject.fillHidden&&!selectedObject.fillRemoved&&view==='canvas'&&tool==='select'&&canEdit&&!lockedIds.has(selectedObject.id)?cropEditor:null
+ useEffect(()=>{if(cropEditor&&!liveCropEditor)setCropEditor(null)},[cropEditor,liveCropEditor])
+ const boundsFor=(item:CanvasObject)=>item.container==='group'
+  ?selectionBounds(layerFamily(objects,[item.id]).filter(child=>child.container!=='group'&&!hiddenIds.has(child.id)).map(visualBounds))??visualBounds(item)
+  :visualBounds(item)
+ const displayedBoundsFor=(item:CanvasObject)=>item.container==='group'
+  ?selectionBounds(layerFamily(objects,[item.id]).filter(child=>child.container!=='group'&&!hiddenIds.has(child.id)).map(child=>visualBounds(displayObject(child))))??boundsFor(item)
+  :visualBounds(displayObject(item))
+ const selectedBounds=selectionBounds(selectedObjects.map(displayedBoundsFor))
+ const [collapsedLayers,setCollapsedLayers]=useState<string[]>([])
+ const collapsedLayerIds=new Set(collapsedLayers.map(id=>canvas.objectIdMap[id]??id))
+ const hierarchyRows=layerRows(objects)
+ const parentLayers=new Set(objects.map(object=>object.parentId))
+ const hiddenLayerRows=new Set<string>()
+ const visibleLayerRows=hierarchyRows.filter(({object,depth})=>{
+  if(depth===0)return true
+  const parent=object.parentId??''
+  if(!collapsedLayerIds.has(parent)&&!hiddenLayerRows.has(parent))return true
+  hiddenLayerRows.add(object.id)
+  return false
+ })
+ const multiSelection=selectedObjects.length>1
+ const canShowOutputAction=multiSelection||Boolean(selectedObject?.result&&selectedObject.domainSource?.kind==='task')
+ const outputSelectionDisabled=canvas.saveState!=='Saved'||selectedObjects.some(object=>object.container||object.id.startsWith('draft:')||
+  !(typeof object.text==='string'||object.material?.mediaType?.startsWith('image/')||object.references?.some(ref=>ref.assetId&&ref.versionId)))
+ const [resizeFlip,setResizeFlip]=useState({x:1,y:1})
+ const workflowConnectMode=inspectorOpen&&panel==='workflow'
+ const [guides,setGuides]=useState<{x?:number;y?:number;spacing?:SpacingGuide[]}>({})
+ const clipboard=useRef<CanvasObject[]>([])
+ const [canPaste,setCanPaste]=useState(false)
+ const [sidebarTarget,setSidebarTarget]=useState<string>()
+ const [sidebarMessage,setSidebarMessage]=useState('')
+ const sidebarLayer=objects.find(object=>object.id===sidebarTarget)
+ const [menuOnObject,setMenuOnObject]=useState(false)
+ const layerDrag=useRef<string|null>(null)
+ const selectedBinding=selectedObject?canvas.workflowBindings.find(item=>item.objectId===selectedObject.id):undefined
+ const selectedDefinition=canvas.workflowDefinitions.find(item=>item.id===bindingDefinitionId)
+ const definitionNodes=selectedDefinition?.nodes??[]
+ const changeWorkflowBinding=async()=>{
+  if(bindingBusy||!selectedObject||!canEdit||canvas.saveState!=='Saved')return
+  const input=selectedDefinition&&definitionNodes.some(node=>node.id===bindingNodeId)
+   ?{objectId:selectedObject.id,workflowDefinitionId:selectedDefinition.id,definitionRevision:selectedDefinition.revision,nodeId:bindingNodeId}
+   :null
+  if(!selectedBinding&&!input)return
+  setBindingBusy(true)
+  try{
+   const result=input&&!selectedBinding
+    ?await canvas.bindWorkflowNode(input)
+    :await canvas.unbindWorkflowNode(selectedObject.id)
+   setMessage(result.ok?(selectedBinding?'Workflow 节点已解除绑定':'Workflow 节点已绑定'):result.message)
+  }catch(reason){
+   setMessage(reason instanceof Error?reason.message:'Workflow 绑定操作失败。')
+  }finally{setBindingBusy(false)}
+ }
+ useEffect(()=>{if(selectedBinding){setBindingDefinitionId(selectedBinding.workflowDefinitionId);setBindingNodeId(selectedBinding.nodeId)}else{setBindingDefinitionId('');setBindingNodeId('')}},[selectedBinding?.workflowDefinitionId,selectedBinding?.nodeId,selectedObject?.id])
  const resultObjects=objects.filter(o=>o.result)
+ const executionNode=(id:string)=>{
+  const binding=canvas.workflowBindings.find(item=>item.objectId===id)
+  const run=server?.projection
+  return binding&&run&&run.execution.workflowId===binding.workflowDefinitionId&&run.execution.definitionRevision===binding.definitionRevision
+    ?run.nodes.find(node=>node.nodeId===binding.nodeId):undefined
+ }
  const referenced=objects.filter(o=>reference.includes(o.id))
  useEffect(()=>{if(!message)return;const timer=window.setTimeout(()=>setMessage(''),3500);return()=>window.clearTimeout(timer)},[message])
- const commit=(next:CanvasObject[],before=objectsRef.current)=>{setPast(p=>[...p.slice(-39),clone(before)]);setFuture([]);objectsRef.current=next;setObjects(next);canvas.persist(next)}
- const undo=()=>{if(!past.length||canvas.saveState!=='Saved')return;const previous=past[past.length-1],current=clone(objectsRef.current);setFuture(f=>[...f,current]);setPast(p=>p.slice(0,-1));objectsRef.current=previous;setObjects(previous);canvas.persist(previous);setSelected([]);setPanel('info');setMessage('正在保存撤销操作')}
- const redo=()=>{if(!future.length||canvas.saveState!=='Saved')return;const next=future[future.length-1],current=clone(objectsRef.current);setPast(p=>[...p,current]);setFuture(f=>f.slice(0,-1));objectsRef.current=next;setObjects(next);canvas.persist(next);setSelected([]);setMessage('正在保存重做操作')}
- const patch=(id:string,changes:Partial<CanvasObject>)=>commit(objectsRef.current.map(o=>o.id===id?{...o,...changes}:o))
- const startDrag=(e:ReactPointerEvent,mode:'move'|'resize'|'pan',id?:string)=>{
-  if(e.button!==0)return
+ const familyIds=(ids:string[])=>layerFamily(objectsRef.current,ids).map(item=>item.id)
+ const [renamingLayer,setRenamingLayer]=useState<{id:string;surface:'canvas'|'sidebar'}|null>(null)
+ const startLayerRename=(id:string,surface:'canvas'|'sidebar')=>{
+  if(!canEdit||lockedIds.has(id))return
+  setSelected([id])
+  setRenamingLayer({id,surface})
+ }
+ const layerNameInput=(object:CanvasObject)=> <input autoFocus defaultValue={object.name} aria-label="图层名称"
+  className="canvas-layer-name-input" onFocus={event=>event.currentTarget.select()}
+  onBlur={event=>{
+   const name=event.currentTarget.value.trim()
+   if(name&&name!==object.name&&canEdit&&!lockedIds.has(object.id))patch(object.id,{name})
+   setRenamingLayer(null)
+  }}
+  onKeyDown={event=>{
+   if(event.nativeEvent.isComposing)return
+   if(event.key==='Enter'){event.preventDefault();event.currentTarget.blur()}
+   if(event.key==='Escape'){event.preventDefault();event.stopPropagation();event.currentTarget.value=object.name;event.currentTarget.blur()}
+  }}/>
+ const pickLayer=(id:string,inside:boolean)=>{
+  if(inside)return id
+  const byId=new Map(objectsRef.current.map(item=>[item.id,item]))
+  let result=id
+  const seen=new Set([id])
+  for(let parent=byId.get(id)?.parentId;parent&&!seen.has(parent);parent=byId.get(parent)?.parentId){
+   if(byId.get(parent)?.container==='group')result=parent
+   seen.add(parent)
+  }
+  return result
+ }
+ const createContainer=(kind:'group'|'frame',items:CanvasObject[],bounds:{x:number;y:number;width:number;height:number})=>{
+  const id=`draft:${crypto.randomUUID()}`
+  const excluded=new Set(layerFamily(objectsRef.current,items.map(item=>item.id)).map(item=>item.id))
+  const enclosing=[...objectsRef.current].reverse().find(item=>item.container==='frame'&&!excluded.has(item.id)&&!hiddenIds.has(item.id)&&!lockedIds.has(item.id)&&
+   bounds.x>=item.x&&bounds.y>=item.y&&bounds.x+bounds.width<=item.x+item.width&&bounds.y+bounds.height<=item.y+item.height)
+  const parentId=items.length&&items.every(item=>item.parentId===items[0].parentId)?items[0].parentId:enclosing?.id
+  const ids=new Set(items.map(item=>item.id))
+  const container:CanvasObject={...bounds,id,parentId,container:kind,name:kind==='group'?'编组':'画框',caption:'',group:items[0]?.group??'concept',opacity:100,shape:undefined}
+  commit([container,...objectsRef.current.map(item=>ids.has(item.id)?{...item,parentId:id}:item)])
+  setSelected([id]);openPanel('properties')
+ }
+ const groupSelection=()=>{
+  const items=rootLayers(objectsRef.current,selected).filter(item=>!lockedIds.has(item.id)&&!hiddenIds.has(item.id))
+  const bounds=selectionBounds(items.map(boundsFor))
+  if(items.length>1&&bounds)createContainer('group',items,bounds)
+ }
+ const releaseContainer=()=>{
+  const containers=new Map(rootLayers(objectsRef.current,selected).filter(item=>item.container&&!lockedIds.has(item.id)).map(item=>[item.id,item]))
+  if(!containers.size)return
+  const children=objectsRef.current.filter(item=>item.parentId&&containers.has(item.parentId))
+  commit(objectsRef.current.filter(item=>!containers.has(item.id)).map(item=>item.parentId&&containers.has(item.parentId)?{...item,parentId:containers.get(item.parentId)?.parentId??null}:item))
+  setSelected(children.map(item=>item.id))
+ }
+ // Store the height at 100% zoom so changing the viewport never changes the document.
+ const fitTextHeights=(next:CanvasObject[],before:CanvasObject[])=>{
+  const previous=new Map(before.map(object=>[object.id,object]))
+  return next.map(object=>{
+   if(object.textSizing!=='auto-height')return object
+   const old=previous.get(object.id)
+   if(old?.textSizing===object.textSizing&&old.width===object.width&&old.text===object.text){
+    return object.height===old.height?object:{...object,height:old.height}
+   }
+   const host=workspaceRef.current
+   if(!host)return object
+   const measure=document.createElement('div')
+   measure.className='canvas-text-edit canvas-text-measure'
+   measure.style.width=`${object.width}px`
+   measure.textContent=object.text??''
+   host.append(measure)
+   const height=Math.max(30,measure.offsetHeight)
+   measure.remove()
+   return {...object,height}
+  })
+ }
+ const commit=(next:CanvasObject[],before=objectsRef.current)=>{if(!canEdit)return;next=fitTextHeights(next,before);setPast(p=>[...p.slice(-39),clone(before)]);setFuture([]);objectsRef.current=next;setObjects(next);canvas.persist(next)}
+ const undo=()=>{
+  const entry=past.at(-1)
+  if(!entry||canvas.saveState!=='Saved')return
+  if('connection' in entry){boardRef.current?.dispatchEvent(new CustomEvent('forge-connection-history',{detail:'undo'}));return}
+  const previous=Array.isArray(entry)?entry:applyDeletionHistory(objectsRef.current,entry,true)
+  setFuture(f=>[...f,Array.isArray(entry)?clone(objectsRef.current):entry]);setPast(p=>p.slice(0,-1))
+  objectsRef.current=previous;setObjects(previous);canvas.persist(previous);setSelected([]);setPanel('info')
+ }
+ const redo=()=>{
+  const entry=future.at(-1)
+  if(!entry||canvas.saveState!=='Saved')return
+  if('connection' in entry){boardRef.current?.dispatchEvent(new CustomEvent('forge-connection-history',{detail:'redo'}));return}
+  const next=Array.isArray(entry)?entry:applyDeletionHistory(objectsRef.current,entry,false)
+  setPast(p=>[...p,Array.isArray(entry)?clone(objectsRef.current):entry]);setFuture(f=>f.slice(0,-1))
+  objectsRef.current=next;setObjects(next);canvas.persist(next);setSelected([])
+ }
+ const [outputSubmitting,setOutputSubmitting]=useState<string|null>(null)
+ const [sourceReview,setSourceReview]=useState<{id:string;loaded:boolean}|null>(null)
+ const [sourceDetailId,setSourceDetailId]=useState<string|null>(null)
+ const sourceDetailAnchor=useRef<HTMLElement|null>(null)
+ const openSourceDetails=(id:string,anchor?:HTMLElement)=>{
+  sourceDetailAnchor.current=anchor??boardRef.current?.querySelector<HTMLElement>(`[data-canvas-object-id="${CSS.escape(id)}"] > .canvas-output-draft`)
+   ??boardRef.current?.querySelector<HTMLElement>(`[data-canvas-object-id="${CSS.escape(id)}"]`)??null
+  setSourceDetailId(id)
+ }
+ const toggleSourceDetails=(id:string,anchor:HTMLElement)=>{
+  if(sourceDetailId===id&&sourceDetailAnchor.current===anchor)setSourceDetailId(null)
+  else openSourceDetails(id,anchor)
+ }
+ const [nodeRuns,setNodeRuns]=useState<CanvasNodeRun[]>([])
+ const patch=(id:string,changes:Partial<CanvasObject>)=>commit(objectsRef.current.map(o=>o.id===id&&(!lockedIds.has(o.id)||Object.keys(changes).every(key=>key==='locked'||key==='hidden'))?{...o,...changes}:o))
+ const startPanAt=(clientX:number,clientY:number)=>{flushPendingViewport();drag.current={mode:'pan',startX:clientX,startY:clientY,before:clone(objectsRef.current),ids:[],panX:cameraRef.current.x,panY:cameraRef.current.y,changed:false};setIsPanning(true)}
+ const movePanTo=(clientX:number,clientY:number)=>{const current=drag.current;if(!current||current.mode!=='pan')return;const dx=clientX-current.startX,dy=clientY-current.startY;if(Math.abs(dx)+Math.abs(dy)<1)return;current.changed=true;setCameraPosition(current.panX+dx,current.panY+dy)}
+ const startObjectDragAt=(id:string,clientX:number,clientY:number)=>{if(!canEdit||objectsRef.current.find(object=>object.id===id)?.locked)return;flushPendingViewport();const ids=(selected.includes(id)?selected:[id]).filter(key=>objectsRef.current.some(object=>object.id===key&&!object.locked&&!object.hidden));setSelected(ids);drag.current={mode:'move',startX:clientX,startY:clientY,before:clone(objectsRef.current),ids,panX:cameraRef.current.x,panY:cameraRef.current.y,changed:false}}
+ const moveObjectTo=(clientX:number,clientY:number)=>{const current=drag.current;if(!current||current.mode!=='move')return;const dx=clientX-current.startX,dy=clientY-current.startY;if(Math.abs(dx)+Math.abs(dy)<2)return;current.changed=true;const scale=zoomRef.current/100,next=current.before.map(object=>!current.ids.includes(object.id)?object:{...object,x:Math.round(object.x+dx/scale),y:Math.round(object.y+dy/scale)});objectsRef.current=next;setObjects(next)}
+ const startDrag=(e:ReactPointerEvent,mode:'move'|'resize'|'pan',id?:string,resizeDirection=resizeCorners[3])=>{
+  if(mode==='pan'?e.button!==0&&e.button!==1:e.button!==0)return
+  if(mode==='pan'&&e.button===1)e.preventDefault()
   flushPendingViewport()
-  e.stopPropagation();const ids=id?(selected.includes(id)?selected:[id]):selected
-  if(id&&e.shiftKey){setSelected(current=>current.includes(id)?current.filter(x=>x!==id):[...current,id]);openPanel('properties');return}
-  if(id){if(!selected.includes(id))setSelected([id]);openPanel('properties');setInspectorOpen(true)}
-  drag.current={mode,startX:e.clientX,startY:e.clientY,before:clone(objectsRef.current),ids,panX:cameraRef.current.x,panY:cameraRef.current.y,changed:false}
+  e.stopPropagation();const roots=(id?(selected.includes(id)?selected:[id]):selected).filter(key=>!lockedIds.has(key)&&!hiddenIds.has(key));const ids=mode==='move'?familyIds(roots):roots
+  if(mode!=='pan'&&id&&lockedIds.has(id))return
+  if(!canEdit&&mode!=='pan'){if(id){setSelected([id]);openSelectionPanel()}return}
+  if(id&&e.shiftKey&&mode!=='resize'){setSelected(current=>current.includes(id)?current.filter(x=>x!==id):[...current,id]);openSelectionPanel();return}
+  if(id){if(!selected.includes(id))setSelected([id]);openSelectionPanel();setInspectorOpen(true)}
+  if(mode!=='pan'&&!ids.length)return
+  if(mode!=='pan')boardRef.current?.focus({preventScroll:true})
+  const image=mode==='resize'&&id?e.currentTarget.closest('.canvas-object')?.querySelector<HTMLImageElement>('.canvas-image-fill img'):null
+  const imageAspect=image?.naturalWidth&&image.naturalHeight?image.naturalWidth/image.naturalHeight:undefined
+  drag.current={mode,startX:e.clientX,startY:e.clientY,before:clone(objectsRef.current),ids,panX:cameraRef.current.x,panY:cameraRef.current.y,changed:false,resizeDirection,imageAspect}
+  setIsPanning(mode==='pan')
   ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
  }
- const moveDrag=(e:ReactPointerEvent)=>{if(penPoints.current.length){const rect=boardRef.current?.getBoundingClientRect();if(!rect)return;const scale=zoomRef.current/100;penPoints.current.push({x:(e.clientX-rect.left-cameraRef.current.x)/scale-50,y:(e.clientY-rect.top-cameraRef.current.y)/scale-68});return}if(shapeDrawing.current){const rect=boardRef.current?.getBoundingClientRect();if(!rect)return;const scale=zoomRef.current/100;let x=(e.clientX-rect.left-cameraRef.current.x)/scale-50,y=(e.clientY-rect.top-cameraRef.current.y)/scale-68,dx=x-shapeDrawing.current.x,dy=y-shapeDrawing.current.y;if(e.shiftKey){const side=Math.max(Math.abs(dx),Math.abs(dy));dx=Math.sign(dx||1)*side;dy=Math.sign(dy||1)*side;x=shapeDrawing.current.x+dx;y=shapeDrawing.current.y+dy}const draft={id:'draft:shape-preview',name:shapeDrawing.current.shape==='rectangle'?'矩形':'椭圆',caption:'',group:'concept' as const,x:Math.min(shapeDrawing.current.x,x),y:Math.min(shapeDrawing.current.y,y),width:Math.abs(dx),height:Math.abs(dy),shape:shapeDrawing.current.shape,shapeFill:'#a6bbc0',shapeFillOpacity:10,shapeStroke:'#abb6bd',shapeStrokeWidth:1,cornerRadius:0,opacity:100};shapeDraftRef.current=draft;setShapeDraft(draft);return}const d=drag.current;if(!d)return;const dx=e.clientX-d.startX,dy=e.clientY-d.startY;if(Math.abs(dx)+Math.abs(dy)<2)return;d.changed=true
-  if(d.mode==='pan'){setCameraPosition(d.panX+dx,d.panY+dy);return}
-  const x=dx/(zoom/100),y=dy/(zoom/100)
-  const next=d.before.map(o=>!d.ids.includes(o.id)?o:d.mode==='move'?{...o,x:Math.round(o.x+x),y:Math.round(o.y+y)}:{...o,width:Math.max(o.shape?1:90,Math.round(o.width+x)),height:Math.max(o.shape?1:70,Math.round(o.height+y))})
+ const layerLabelDragged=useRef(false)
+ const pressLayerLabel=(event:ReactPointerEvent<HTMLButtonElement>,object:CanvasObject)=>{
+  if(event.button!==0)return
+  layerLabelDragged.current=false
+  if(tool==='hand'){startDrag(event,'pan');return}
+  if(tool!=='select')return
+  if(lockedIds.has(object.id)){
+   setSelected(current=>event.shiftKey?(current.includes(object.id)?current.filter(id=>id!==object.id):[...current,object.id]):[object.id])
+   return
+  }
+  startDrag(event,'move',object.id)
+ }
+ const moveDrag=(e:ReactPointerEvent)=>{if(penPoints.current.length){const rect=boardRef.current?.getBoundingClientRect();if(!rect)return;const scale=zoomRef.current/100;penPoints.current.push({x:(e.clientX-rect.left-cameraRef.current.x)/scale-50,y:(e.clientY-rect.top-cameraRef.current.y)/scale-68});return}if(shapeDrawing.current&&shapeDraftRef.current){
+  const rect=boardRef.current?.getBoundingClientRect()
+  if(!rect)return
+  const {shape,x,y}=shapeDrawing.current
+  const scale=zoomRef.current/100
+  let dx=(e.clientX-rect.left-cameraRef.current.x)/scale-50-x
+  let dy=(e.clientY-rect.top-cameraRef.current.y)/scale-68-y
+  if(e.shiftKey&&shape!=='text'){
+   const side=Math.max(Math.abs(dx),Math.abs(dy))
+   dx=Math.sign(dx||1)*side
+   dy=Math.sign(dy||1)*side
+  }
+  const draft={...shapeDraftRef.current,x:x+Math.min(0,dx),y:y+Math.min(0,dy),width:Math.abs(dx),height:Math.abs(dy)}
+  shapeDraftRef.current=draft
+  setShapeDraft(draft)
+  return
+ }const d=drag.current;if(!d)return;const dx=e.clientX-d.startX,dy=e.clientY-d.startY;if(!d.changed&&Math.abs(dx)+Math.abs(dy)<2)return;d.changed=true
+  if(d.mode==='pan'){movePanTo(e.clientX,e.clientY);return}
+  const scale=zoomRef.current/100
+  const moving=d.before.filter(object=>d.ids.includes(object.id))
+  // A generation card keeps its 100% display size below 100% canvas zoom.
+  const resizingOutput=d.mode==='resize'&&moving.length===1&&readCanvasOutputDraft(moving[0].domainContent)
+  const dragScale=resizingOutput?Math.max(1,scale):scale
+  let x=dx/dragScale,y=dy/dragScale
+  const bounds=selectionBounds(d.mode==='move'?moving.map(object=>visualBounds(displayObject(object))):moving)
+  if(!bounds)return
+  const direction=d.resizeDirection??resizeCorners[3]
+  const rotation=d.mode==='resize'&&moving.length===1?(moving[0].rotation??0)*Math.PI/180:0
+  const cos=Math.cos(rotation),sin=Math.sin(rotation)
+  const image=d.mode==='resize'&&moving.length===1&&isImageLayer(moving[0])&&!readCanvasOutputDraft(moving[0].domainContent)?moving[0]:undefined
+  const corner=direction.x!==0&&direction.y!==0
+  const proportional=!!image&&(!!image.imageRatioLocked||(corner&&e.shiftKey))
+  const edgeCrop=!!image&&!corner&&!proportional
+  let snapGuides:typeof guides={}
+  if(!e.ctrlKey&&!e.altKey&&(d.mode==='move'||(!rotation&&!(resizingOutput&&scale<1)))){
+   const targets=d.before.filter(object=>!d.ids.includes(object.id)&&!hiddenIds.has(object.id)&&object.container!=='group')
+    .map(object=>visualBounds(displayObject(object)))
+   const horizontalTargets=targets.flatMap(o=>[o.x,o.x+o.width/2,o.x+o.width])
+   const verticalTargets=targets.flatMap(o=>[o.y,o.y+o.height/2,o.y+o.height])
+   const nudgeX=proportional&&corner&&Math.abs(x)/Math.max(1,bounds.width)<Math.abs(y)/Math.max(1,bounds.height)
+   const edgesX=d.mode==='move'?[bounds.x+x,bounds.x+x+bounds.width/2,bounds.x+x+bounds.width]
+    :direction.x&&!(proportional&&corner&&nudgeX)?[bounds.x+x+(direction.x>0?bounds.width:0)]:[]
+   const edgesY=d.mode==='move'?[bounds.y+y,bounds.y+y+bounds.height/2,bounds.y+y+bounds.height]
+    :direction.y&&!(proportional&&corner&&!nudgeX)?[bounds.y+y+(direction.y>0?bounds.height:0)]:[]
+   const horizontal=snapAxis(edgesX,horizontalTargets,5/scale)
+   const vertical=snapAxis(edgesY,verticalTargets,5/scale)
+   x+=horizontal.offset;y+=vertical.offset
+   if(proportional&&corner){
+    if(horizontal.guide!==undefined)y=0
+    if(vertical.guide!==undefined)x=0
+   }
+   snapGuides={x:horizontal.guide,y:vertical.guide}
+   if(d.mode==='move'){
+    const roots=rootLayers(d.before,d.ids)
+    const parentId=roots[0]?.parentId??null
+    const spacingTargets=roots.every(item=>(item.parentId??null)===parentId)
+     ?d.before.filter(item=>!d.ids.includes(item.id)&&!hiddenIds.has(item.id)&&(item.parentId??null)===parentId)
+      .map(item=>item.container==='group'?displayedBoundsFor(item):visualBounds(displayObject(item)))
+     :[]
+    const spacingX=snapSpacing({...bounds,x:bounds.x+x-horizontal.offset,y:bounds.y+y},spacingTargets,'x',5/scale)
+    const spacingY=snapSpacing({...bounds,x:bounds.x+x,y:bounds.y+y-vertical.offset},spacingTargets,'y',5/scale)
+    const spacing:SpacingGuide[]=[]
+    if(spacingX&&(horizontal.guide===undefined||Math.abs(spacingX.offset)<=Math.abs(horizontal.offset))){
+     x+=spacingX.offset-horizontal.offset
+     snapGuides.x=undefined
+     spacing.push(spacingX.guide)
+    }
+    if(spacingY&&(vertical.guide===undefined||Math.abs(spacingY.offset)<=Math.abs(vertical.offset))){
+     y+=spacingY.offset-vertical.offset
+     snapGuides.y=undefined
+     spacing.push(spacingY.guide)
+    }
+    snapGuides.spacing=spacing
+   }
+  }
+  const localX=x*cos+y*sin,localY=y*cos-x*sin
+  if(image){
+   const tile=image.imageFillMode==='tile'
+   const resizingCrop=edgeCrop&&image.imageFillMode==='crop'
+   const aspect=d.imageAspect??image.imageCrop?.aspect
+   if(resizingCrop&&(!aspect||!image.width||!image.height)){setGuides({});return}
+   const croppedFrame=resizingCrop&&aspect
+    ?cropImageEdge(image,direction,localX,localY,aspect,image.imageCrop,e.ctrlKey||e.altKey?0:6/scale)
+    :undefined
+   const frame=croppedFrame??resizeImageFrame(image,direction,localX,localY,proportional)
+   const centerX=frame.x+(frame.width-image.width)/2,centerY=frame.y+(frame.height-image.height)/2
+   const updated={...image,
+    x:image.x+frame.x+centerX*cos-centerY*sin-centerX,
+    y:image.y+frame.y+centerX*sin+centerY*cos-centerY,
+    width:frame.width,height:frame.height,
+    ...(croppedFrame?{imageFillMode:'crop' as const,imageCrop:croppedFrame.imageCrop}:{}),
+    ...(edgeCrop&&tile?{imageTileX:(image.imageTileX??0)-frame.x,imageTileY:(image.imageTileY??0)-frame.y}:{}),
+   }
+   const edgeX=updated.x+(direction.x>0?updated.width:0),edgeY=updated.y+(direction.y>0?updated.height:0)
+   setGuides({
+    x:snapGuides.x!==undefined&&Math.abs(snapGuides.x-edgeX)<.01?snapGuides.x:undefined,
+    y:snapGuides.y!==undefined&&Math.abs(snapGuides.y-edgeY)<.01?snapGuides.y:undefined,
+   })
+   const next=d.before.map(object=>object.id===image.id?updated:object)
+   objectsRef.current=next;setObjects(next)
+   return
+  }
+  setGuides(snapGuides)
+  const signedWidth=Math.round(bounds.width+localX*direction.x)
+  const signedHeight=Math.round(bounds.height+localY*direction.y)
+  const originX=bounds.x+(direction.x<0?bounds.width-signedWidth:0)
+  const originY=bounds.y+(direction.y<0?bounds.height-signedHeight:0)
+  const sx=bounds.width?signedWidth/bounds.width:0
+  const sy=bounds.height?signedHeight/bounds.height:0
+  if(d.mode==='resize')setResizeFlip({x:signedWidth<0?-1:1,y:signedHeight<0?-1:1})
+  const next=d.before.map(o=>{
+   if(!d.ids.includes(o.id))return o
+   if(d.mode==='move')return {...o,
+    x:snapGuides.spacing?.some(guide=>guide.axis==='x')?o.x+x:Math.round(o.x+x),
+    y:snapGuides.spacing?.some(guide=>guide.axis==='y')?o.y+y:Math.round(o.y+y)}
+   const left=Math.round(bounds.width?originX+(o.x-bounds.x)*sx:originX)
+   const right=Math.round(bounds.width?originX+(o.x+o.width-bounds.x)*sx:originX+signedWidth)
+   const top=Math.round(bounds.height?originY+(o.y-bounds.y)*sy:originY)
+   const bottom=Math.round(bounds.height?originY+(o.y+o.height-bounds.y)*sy:originY+signedHeight)
+   const width=Math.abs(right-left),height=Math.abs(bottom-top)
+   const pathWidth=o.width||Math.max(1,...(o.pathPoints??[]).map(point=>point.x))
+   const pathHeight=o.height||Math.max(1,...(o.pathPoints??[]).map(point=>point.y))
+   const centerX=(left+right-o.width)/2-o.x,centerY=(top+bottom-o.height)/2-o.y
+   return {...o,x:Math.min(left,right)+centerX*cos-centerY*sin-centerX,
+    y:Math.min(top,bottom)+centerX*sin+centerY*cos-centerY,width,height,
+    pathPoints:o.pathPoints?.map(point=>({x:width?point.x*width/pathWidth:point.x,y:height?point.y*height/pathHeight:point.y}))}
+  })
   objectsRef.current=next;setObjects(next)
  }
- const endDrag=()=>{if(penPoints.current.length){const points=penPoints.current;penPoints.current=[];if(points.length<2)return;const xs=points.map(point=>point.x),ys=points.map(point=>point.y),minX=Math.min(...xs),minY=Math.min(...ys),width=Math.max(2,Math.max(...xs)-minX),height=Math.max(2,Math.max(...ys)-minY),id=`draft:${crypto.randomUUID()}`;commit([...objectsRef.current,{id,name:'钢笔路径',caption:'',group:'concept',x:Math.round(minX),y:Math.round(minY),width,height,shape:'pen',pathPoints:points.map(point=>({x:point.x-minX,y:point.y-minY})),shapeStroke:'#abb6bd',shapeStrokeWidth:2,opacity:100}]);setSelected([id]);openPanel('properties');return}if(shapeDrawing.current){const draft=shapeDraftRef.current;shapeDrawing.current=null;shapeDraftRef.current=null;setShapeDraft(null);if(draft&&draft.width>=4&&draft.height>=4){const id=`draft:${crypto.randomUUID()}`;commit([...objectsRef.current,{...draft,id}]);setSelected([id]);openPanel('properties')}setTool('select');return}const d=drag.current;if(!d)return;if(d.changed&&d.mode!=='pan'){setPast(p=>[...p.slice(-39),d.before]);setFuture([]);canvas.persist(objectsRef.current)}drag.current=null}
- const updateCanvasHover=(e:ReactPointerEvent<HTMLDivElement>)=>{const glow=hoverDotsRef.current;if(!glow)return;const overGroup=Array.from(e.currentTarget.querySelectorAll('.canvas-group')).some(group=>{const rect=group.getBoundingClientRect();return e.clientX>=rect.left&&e.clientX<=rect.right&&e.clientY>=rect.top&&e.clientY<=rect.bottom});const isBlank=e.pointerType==='mouse'&&!drag.current&&view==='canvas'&&!overGroup&&!(e.target as HTMLElement).closest('.canvas-object, .canvas-heading');if(isBlank){const bounds=e.currentTarget.getBoundingClientRect();glow.setCenter(e.clientX-bounds.left,e.clientY-bounds.top)}else glow.clear()}
- const clearCanvasHover=()=>hoverDotsRef.current?.clear()
+ const cancelLayerDrag=()=>{
+  const current=drag.current
+  if(!current||current.mode==='pan')return false
+  drag.current=null
+  if(current.changed){objectsRef.current=current.before;setObjects(current.before)}
+  setResizeFlip({x:1,y:1})
+  setGuides({})
+  return true
+ }
+ const endDrag=()=>{if(drag.current?.mode==='resize')setResizeFlip({x:1,y:1});setIsPanning(false);setGuides({});if(penPoints.current.length){const points=penPoints.current;penPoints.current=[];if(points.length<2)return;const xs=points.map(point=>point.x),ys=points.map(point=>point.y),minX=Math.min(...xs),minY=Math.min(...ys),width=Math.max(2,Math.max(...xs)-minX),height=Math.max(2,Math.max(...ys)-minY),id=`draft:${crypto.randomUUID()}`;commit([...objectsRef.current,{id,name:'钢笔路径',caption:'',group:'concept',x:Math.round(minX),y:Math.round(minY),width,height,shape:'pen',pathPoints:points.map(point=>({x:point.x-minX,y:point.y-minY})),shapeStroke:'#abb6bd',shapeStrokeWidth:2,opacity:100}]);setSelected([id]);openPanel('properties');return}if(shapeDrawing.current){const draft=shapeDraftRef.current;shapeDrawing.current=null;shapeDraftRef.current=null;setShapeDraft(null);if(draft&&draft.width>=4&&draft.height>=4){if(tool==='frame'){
+   const items=rootLayers(objectsRef.current,objectsRef.current.filter(item=>{
+    const box=boundsFor(item)
+    return !lockedIds.has(item.id)&&!hiddenIds.has(item.id)&&box.x>=draft.x&&box.y>=draft.y&&box.x+box.width<=draft.x+draft.width&&box.y+box.height<=draft.y+draft.height
+   }).map(item=>item.id))
+   createContainer('frame',items,draft)
+  }else{
+   const id=`draft:${crypto.randomUUID()}`
+   const object=draft.textMode==='canvas'?{...draft,id,height:Math.max(30,draft.height)}:{...draft,id}
+   const parent=[...objectsRef.current].reverse().find(item=>item.container==='frame'&&!lockedIds.has(item.id)&&!hiddenIds.has(item.id)&&object.x>=item.x&&object.y>=item.y&&object.x+object.width<=item.x+item.width&&object.y+object.height<=item.y+item.height)
+   if (draft.textMode==='canvas') {
+    cancelTextDraft.current=false
+    setTextDraft({object:{...object,parentId:parent?.id},projectId:project.id,documentId:canvas.document?.id})
+   } else {
+    commit([...objectsRef.current,{...object,parentId:parent?.id}]);setSelected([id]);openPanel('properties')
+   }
+  }}setTool('select');return}const d=drag.current;if(!d)return;if(d.changed&&d.mode!=='pan')commit(objectsRef.current,d.before);drag.current=null}
+ const renderResizeHandles=(object?:CanvasObject,box?:{x:number;y:number;width:number;height:number})=>
+  (workflowConnectMode?resizeCorners:[...resizeCorners,...resizeEdges]).filter(direction=>object?.textSizing!=='auto-height'||direction.x).map(direction=>{
+   const effectiveDirection=object?.textSizing==='auto-height'?{...direction,y:0}:direction
+   const x=direction.x*resizeFlip.x,y=direction.y*resizeFlip.y
+   const horizontal=(x*(object?.flippedX?-1:1)+1)/2,vertical=(y*(object?.flippedY?-1:1)+1)/2
+   const angle=Math.atan2(effectiveDirection.y*resizeFlip.y,x)+(object?.rotation??0)*Math.PI/180
+   const cursor=resizeCursors[(Math.round(angle/(Math.PI/4))%4+4)%4]
+   return <span key={direction.label} className="canvas-resize" role="button"
+    aria-label={`从${direction.label}调整${object?.name??'选区'}大小`}
+    style={{left:box?box.x-1+box.width*horizontal:`${horizontal*100}%`,top:box?box.y-1+box.height*vertical:`${vertical*100}%`,cursor}}
+    onPointerDown={event=>startDrag(event,'resize',object?.id,effectiveDirection)}
+    onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={()=>{if(!cancelLayerDrag())endDrag()}}/>
+  })
+ const [hoveredLayerId,setHoveredLayerId]=useState<string|null>(null)
+ const hoveredLayer=tool==='select'&&view==='canvas'&&!marqueeRect&&!isPanning&&!renamingLayer
+  ?objects.find(object=>object.id===hoveredLayerId&&!hiddenIds.has(object.id)):undefined
+ const hoveredGroupBounds=hoveredLayer?.container==='group'?displayedBoundsFor(hoveredLayer):null
+ const updateCanvasHover=(event:ReactPointerEvent<HTMLDivElement>)=>{
+  const hit=(event.target as Element).closest<HTMLElement>('[data-canvas-object-id],[data-canvas-label-id],[data-connection-anchor-id]')
+  const mouse=event.pointerType==='mouse'&&view==='canvas'&&!drag.current
+  setHoveredLayerId(mouse&&tool==='select'?hit?.dataset.canvasLabelId??hit?.dataset.canvasObjectId??hit?.dataset.connectionAnchorId??null:null)
+  if(mouse&&!hit){
+   const bounds=event.currentTarget.getBoundingClientRect()
+   hoverDotsRef.current?.setCenter(event.clientX-bounds.left,event.clientY-bounds.top)
+  }else hoverDotsRef.current?.clear()
+ }
+ const clearCanvasHover=()=>{setHoveredLayerId(null);hoverDotsRef.current?.clear()}
  const worldCenter=()=>{const board=boardRef.current;const scale=zoomRef.current/100;return {x:((board?.clientWidth||0)/2-cameraRef.current.x)/scale-50,y:((board?.clientHeight||0)/2-cameraRef.current.y)/scale-68}}
+ const addResources=async(ids:string[],point?:{x:number;y:number})=>{
+  if(resourceDisabled||resourceRequest.current||!ids.length)return
+  const wanted=ids.flatMap(id=>{const item=resourceItems.find(resource=>resource.assetId===id);return item?[item]:[]})
+  if(wanted.length!==ids.length)return
+  const controller=new AbortController()
+  resourceRequest.current=controller
+  setAddingResources(true);setResourceError('')
+  const center=point??worldCenter()
+  try{
+   const items=server?await Promise.all(wanted.map(item=>resolveCanvasResource(project.id,item,controller.signal))):wanted
+   if(controller.signal.aborted)return
+   const width=180,height=150,spacing=200,columns=Math.min(3,items.length)
+   const startX=center.x-(point?0:((columns-1)*spacing+width)/2)
+   const startY=center.y-(point?0:((Math.ceil(items.length/columns)-1)*170+height)/2)
+   const added:CanvasObject[]=items.map((item,index)=>({
+    id:`draft:${crypto.randomUUID()}`,name:item.assetName,caption:'项目资产参考',group:'reference',
+    x:Math.round(startX+index%columns*spacing),y:Math.round(startY+Math.floor(index/columns)*170),
+    width,height,opacity:100,image:item.image,material:item.ref,materialStatus:item.image?'ready':undefined,
+    references:[{assetId:item.assetId,versionId:item.versionId}],
+   }))
+   commit([...objectsRef.current,...added])
+   setSelected(added.map(item=>item.id))
+   setResourceSelection(selection=>selection.filter(id=>!ids.includes(id)))
+  }catch(reason){
+   if(!controller.signal.aborted)setResourceError(reason instanceof Error?reason.message:'添加资源失败，请重试。')
+  }finally{
+   if(resourceRequest.current===controller){resourceRequest.current=null;if(!controller.signal.aborted)setAddingResources(false)}
+  }
+ }
+ const requestResourceDelete=(id?:string)=>{
+  if(resourceDisabled||deleteRequest.current)return
+  const ids=id&&!resourceSelection.includes(id)?[id]:resourceSelection
+  const items=resourceItems.filter(item=>ids.includes(item.assetId))
+  if(!items.length)return
+  setResourceDeleteError('')
+  setResourceDelete({projectId:project.id,items})
+ }
+ const confirmResourceDelete=async()=>{
+  if(!resourceDelete||resourceDelete.projectId!==project.id||resourceDisabled||deleteRequest.current)return
+  deleteRequest.current=true
+  setDeletingResources(true);setResourceDeleteError('')
+  const remaining=[...resourceDelete.items],removed:string[]=[]
+  try{
+   for(const item of resourceDelete.items){
+    await canvas.trashResource(item.assetId)
+    removed.push(item.assetId);remaining.shift()
+   }
+   setResourceDelete(null)
+  }catch(error){
+   setResourceDelete({...resourceDelete,items:remaining})
+   setResourceDeleteError(error instanceof Error?error.message:'删除资源失败，请重试。')
+  }finally{
+   if(removed.length){
+    setAssetMarks(current=>Object.fromEntries(Object.entries(current).filter(([id])=>!removed.includes(id))))
+    if(server)setRemovedResources(current=>({...current,[project.id]:{ids:removed,revision:(current[project.id]?.revision??0)+1}}))
+    setResourceSelection(current=>current.filter(id=>!removed.includes(id)))
+    resourceDrag.current=resourceDrag.current.filter(id=>!removed.includes(id))
+   }
+   deleteRequest.current=false
+   setDeletingResources(false)
+  }
+ }
+ const dragResource=(event:React.DragEvent,id:string)=>{
+  resourceDrag.current=resourceSelection.includes(id)?resourceSelection:[id]
+  event.dataTransfer.setData('application/x-forge-canvas-resource','project-resource')
+  event.dataTransfer.effectAllowed='copy'
+ }
+ const dropResource=(event:React.DragEvent<HTMLDivElement>)=>{
+  if(!resourceDrag.current.length||!event.dataTransfer.types.includes('application/x-forge-canvas-resource'))return
+  event.preventDefault()
+  const ids=resourceDrag.current;resourceDrag.current=[]
+  flushPendingViewport()
+  const rect=event.currentTarget.getBoundingClientRect(),scale=zoomRef.current/100
+  void addResources(ids,{x:(event.clientX-rect.left-cameraRef.current.x)/scale-50,y:(event.clientY-rect.top-cameraRef.current.y)/scale-68})
+ }
+ const openImport=(opener:HTMLElement|null)=>{
+  if(server){onNavigate('assets');return}
+  modalOpener.current=opener
+  setImageChoice(canvas.materials[0]?.assetId||'')
+  setImageReplaceObjectId(null);setImageUploadError('');setAddImageOpen(true)
+ }
+ const selectableLayers=objects.filter(object=>!hiddenIds.has(object.id)&&!lockedIds.has(object.id))
+ const selectAll=()=>setSelected(rootLayers(objects,selectableLayers.map(object=>object.id)).map(object=>object.id))
+ const canChangeHistory=canEdit&&canvas.saveState==='Saved'
+ const canReplace=canChangeHistory&&!multiSelection&&!!selectedObject&&isImageLayer(selectedObject)&&!lockedIds.has(selectedObject.id)
+ const replaceOptions=resourceItems.filter(item=>server||item.ref?.mediaType?.startsWith('image/'))
+ const openReplace=(opener?:HTMLElement)=>{
+  if(!canReplace||!selectedObject)return
+  modalOpener.current=opener??(document.activeElement instanceof HTMLElement?document.activeElement:null)
+  setImageChoice('');setImageReplaceObjectId(selectedObject.id);setImageUploadError('');setAddImageOpen(true)
+ }
+ const replaceFromResource=async()=>{
+  const source=replaceOptions.find(item=>item.assetId===imageChoice)
+  if(!source||!imageReplaceObjectId||!canReplace||imageUploading)return
+  const id=imageReplaceObjectId
+  setImageUploading(true);setImageUploadError('')
+  try{
+   const item=server?await resolveCanvasResource(project.id,source,AbortSignal.timeout(15000)):source
+   if(!item.ref?.mediaType?.startsWith('image/')){setImageUploadError('请选择有可用图片版本的项目资产。');return}
+   const current=objectsRef.current.find(object=>object.id===id)
+   if(!current)return
+   const connections=(current.references??[]).flatMap(ref=>ref.objectId?[{objectId:ref.objectId,workflowInput:ref.workflowInput}]:[])
+   patch(id,{image:item.image,material:item.ref,materialStatus:item.image?'ready':'loading',
+    references:[...connections,{assetId:item.assetId,versionId:item.versionId}]})
+   setAddImageOpen(false);setImageReplaceObjectId(null)
+  }catch(error){setImageUploadError(error instanceof Error?error.message:'替换图片失败。')}
+  finally{setImageUploading(false)}
+ }
  const addImage=()=>{const source=canvas.materials.find(item=>item.assetId===imageChoice);if(!source)return;const center=worldCenter();const id=canvas.addMaterialReference(source,{x:Math.round(center.x-90),y:Math.round(center.y-75)});setSelected([id]);openPanel('properties');setAddImageOpen(false);setMessage('已添加项目资产到画布')}
- const uploadImage=async(event:React.ChangeEvent<HTMLInputElement>)=>{const file=event.currentTarget.files?.[0];event.currentTarget.value='';if(!file)return;setImageUploading(true);setImageUploadError('');const center=worldCenter();const result=await canvas.importImage({bytes:file,fileName:file.name,objectId:imageReplaceObjectId,position:{x:Math.round(center.x-130),y:Math.round(center.y-95)}});setImageUploading(false);if(!result.ok){setImageUploadError(result.message);return}setSelected([result.objectId]);setPanel('properties');setInspectorOpen(true);setAddImageOpen(false);setImageReplaceObjectId(null);setMessage(imageReplaceObjectId?'已替换图片，旧素材已保留':'图片已保存并添加到画布')}
+ const uploadImage=async(event:React.ChangeEvent<HTMLInputElement>)=>{const file=event.currentTarget.files?.[0];event.currentTarget.value='';if(!file)return;const before=clone(objectsRef.current);setImageUploading(true);setImageUploadError('');const center=worldCenter();const result=await canvas.importImage({bytes:file,fileName:file.name,objectId:imageReplaceObjectId,position:{x:Math.round(center.x-130),y:Math.round(center.y-95)}});setImageUploading(false);if(!result.ok){setImageUploadError(result.message);return}setPast(p=>[...p.slice(-39),before]);setFuture([]);setSelected([result.objectId]);setPanel('properties');setInspectorOpen(true);setAddImageOpen(false);setImageReplaceObjectId(null);setMessage(imageReplaceObjectId?'已替换图片，旧素材已保留':'图片已保存并添加到画布')}
  const addNote=()=>{const id=`draft:${crypto.randomUUID()}`;const center=worldCenter();commit([...objectsRef.current,{id,name:'便笺',caption:'',group:'note',x:Math.round(center.x-130),y:Math.round(center.y-38),width:260,height:76,text:'输入创作方向',opacity:100}]);setSelected([id]);openPanel('properties')}
- const addCanvasText=()=>{const id=`draft:${crypto.randomUUID()}`;const center=worldCenter();commit([...objectsRef.current,{id,name:'文本',caption:'',group:'note',x:Math.round(center.x),y:Math.round(center.y),width:240,height:48,text:'文本',textMode:'canvas',opacity:100}]);setSelected([id]);openPanel('properties')}
- const startShape=(e:ReactPointerEvent<HTMLDivElement>)=>{if(e.button!==0||(tool!=='rectangle'&&tool!=='ellipse'))return;e.preventDefault();e.stopPropagation();const rect=boardRef.current?.getBoundingClientRect();if(!rect)return;const scale=zoomRef.current/100,x=(e.clientX-rect.left-cameraRef.current.x)/scale-50,y=(e.clientY-rect.top-cameraRef.current.y)/scale-68,shape=tool;shapeDrawing.current={shape,x,y};const draft={id:'draft:shape-preview',name:shape==='rectangle'?'矩形':'椭圆',caption:'',group:'concept' as const,x,y,width:0,height:0,shape,shapeFill:'#a6bbc0',shapeFillOpacity:10,shapeStroke:'#abb6bd',shapeStrokeWidth:1,cornerRadius:0,opacity:100};shapeDraftRef.current=draft;setShapeDraft(draft);e.currentTarget.setPointerCapture(e.pointerId)}
+ const finishTextDraft=(value:string)=>{
+  setTextDraft(null)
+  if(cancelTextDraft.current||!textDraft||!canEdit||!value.trim()||textDraft.projectId!==project.id||textDraft.documentId!==canvas.document?.id)return
+  commit([...objectsRef.current,{...textDraft.object,text:value}])
+  setSelected([textDraft.object.id])
+  openPanel('properties')
+ }
+ const generateGame=async(intent=gamePrompt)=>{
+  const request=intent.trim();if(!request||gameGenerating||canvas.saveState!=='Saved')return
+  setGamePrompt(request);setGameGenerating(true);setGameConversation(messages=>[...messages,{role:'user',text:request},{role:'assistant',text:'正在生成游戏原型…',state:'pending'}]);openPanel('agent')
+  try{
+   const existing=objects.find(object=>object.gameHtml)
+   const context=[project.name,project.description,project.style,...Object.entries(project.specs||{}).map(([key,value])=>`${key}: ${value}`)].filter(Boolean).join('\n').slice(0,4000)
+   const prompt=existing?.gameHtml
+    ?`请基于当前游戏原型进行增量修改。只返回完整、可独立运行的 HTML 游戏，不要 Markdown 代码围栏。\n\n玩家修改要求：${request}\n\n当前 HTML：\n${existing.gameHtml.slice(0,60000)}`
+    :`根据用户需求制作一个可直接游玩的单文件 HTML 游戏原型。只返回完整 HTML，不要 Markdown 代码围栏。必须包含内联 CSS 与 JavaScript、清楚的操作说明、可重玩机制；适配 720×460 预览区域。不要外部脚本、网络请求、远程资源或依赖。\n\n用户需求：${request}\n\n输出 HTML。`
+   const result=await canvas.generateGame({projectId:project.id,prompt,context})
+   if(!result.ok)throw new Error(result.error.message)
+   const {html,title}=result.value
+   if(existing){
+    patch(existing.id,{name:title,caption:request,gameHtml:html,result:true})
+    setSelected([existing.id]);setFocusedGameId(existing.id)
+   }else{
+    const id=canvas.add({name:title,caption:request,group:'concept',x:0,y:0,width:720,height:460,opacity:100,result:true,gameHtml:html,source:'TokenBox 游戏原型'})
+    setSelected([id]);setFocusedGameId(id)
+   }
+   setGameConversation(messages=>messages.map((message,index)=>index===messages.length-1?{role:'assistant',text:result.value.summary||`${title}已生成，可以继续描述修改。`}:message));setGamePrompt('')
+   setMessage(existing?'游戏原型已更新，可撤销回到上一版。':'游戏原型已生成，正在保存到画布。')
+  }catch(error){const message=error instanceof Error?error.message:'游戏原型生成失败，请重试。';setGameConversation(messages=>messages.map((item,index)=>index===messages.length-1?{role:'assistant',text:message,state:'error'}:item))}
+  finally{setGameGenerating(false)}
+ }
+ useEffect(()=>{
+  if(server||canvas.status!=='ready'||canvas.readyProjectId!==project.id||prototypeStarted.current)return
+  const initialPrompt=sessionStorage.getItem('forge.canvas.prototype-prompt')
+  if(!initialPrompt?.trim()||canvas.saveState!=='Saved')return
+  prototypeStarted.current=true;sessionStorage.removeItem('forge.canvas.prototype-prompt');void generateGame(initialPrompt)
+ },[canvas.status,canvas.readyProjectId,canvas.saveState,generateGame,project.id,server])
+ const startMarquee=(event:ReactPointerEvent<HTMLDivElement>)=>{
+  if(!event.isPrimary||event.button!==0||marquee.current)return
+  const board=boardRef.current
+  if(!board)return
+  const bounds=board.getBoundingClientRect()
+  flushPendingViewport()
+  board.focus({preventScroll:true})
+  event.preventDefault()
+  marquee.current={pointerId:event.pointerId,x:event.clientX-bounds.left,y:event.clientY-bounds.top,previous:selected,additive:event.shiftKey}
+  board.setPointerCapture(event.pointerId)
+ }
+ const updateMarquee=(event:ReactPointerEvent<HTMLDivElement>)=>{
+  const start=marquee.current
+  if(!start||start.pointerId!==event.pointerId)return
+  const bounds=event.currentTarget.getBoundingClientRect()
+  const x=event.clientX-bounds.left,y=event.clientY-bounds.top
+  if(Math.hypot(x-start.x,y-start.y)<4){
+   setMarqueeRect(null)
+   setSelected(start.previous)
+   return
+  }
+  const left=Math.min(x,start.x),top=Math.min(y,start.y),right=Math.max(x,start.x),bottom=Math.max(y,start.y)
+  setMarqueeRect({left,top,width:right-left,height:bottom-top})
+  const scale=zoomRef.current/100,viewport=cameraRef.current
+  const hits=objectsRef.current.filter(object=>{
+   if(hiddenIds.has(object.id)||lockedIds.has(object.id)||object.container==='group')return false
+   const box=visualBounds(displayObject(object)),objectLeft=viewport.x+(box.x+50)*scale,objectTop=viewport.y+(box.y+68)*scale
+   return objectLeft<=right&&objectLeft+box.width*scale>=left&&objectTop<=bottom&&objectTop+box.height*scale>=top
+  }).map(object=>pickLayer(object.id,false))
+  setSelected(start.additive?[...new Set([...start.previous,...hits]) ]:[...new Set(hits)])
+ }
+ const finishMarquee=(event?:ReactPointerEvent<HTMLDivElement>,cancel=false)=>{
+  const start=marquee.current
+  if(!start||(event&&start.pointerId!==event.pointerId))return
+  if(cancel)setSelected(start.previous)
+  else if(event){
+   updateMarquee(event)
+   const bounds=event.currentTarget.getBoundingClientRect()
+   if(!start.additive&&Math.hypot(event.clientX-bounds.left-start.x,event.clientY-bounds.top-start.y)<4)setSelected([])
+  }
+  marquee.current=null
+  setMarqueeRect(null)
+  const board=boardRef.current
+  if(board?.hasPointerCapture(start.pointerId))board.releasePointerCapture(start.pointerId)
+ }
+ const startBlankGesture=(event:ReactPointerEvent<HTMLDivElement>)=>{
+  if(event.target!==event.currentTarget||view!=='canvas')return
+  if(tool==='select')startMarquee(event)
+  else if(tool==='hand')startDrag(event,'pan')
+ }
+ const startShape=(e:ReactPointerEvent<HTMLDivElement>)=>{
+  if(e.button!==0||(tool!=='rectangle'&&tool!=='ellipse'&&tool!=='frame'&&tool!=='text'))return
+  const rect=boardRef.current?.getBoundingClientRect()
+  if(!rect)return
+  e.preventDefault()
+  e.stopPropagation()
+  boardRef.current?.focus({preventScroll:true})
+  const scale=zoomRef.current/100
+  const x=(e.clientX-rect.left-cameraRef.current.x)/scale-50
+  const y=(e.clientY-rect.top-cameraRef.current.y)/scale-68
+  shapeDrawing.current={shape:tool,x,y}
+  const bounds={id:'draft:shape-preview',caption:'',x,y,width:0,height:0,opacity:100}
+  const draft:CanvasObject=tool==='text'
+   ?{...bounds,name:'文本',group:'text',textMode:'canvas',textSizing:'auto-height',text:''}
+   :{...bounds,name:tool==='frame'?'画框':tool==='rectangle'?'矩形':'椭圆',group:'concept',shape:tool==='frame'?'rectangle':tool,shapeFill:'#a6bbc0',shapeFillOpacity:10,shapeStroke:'#abb6bd',shapeStrokeWidth:1,cornerRadius:0}
+  shapeDraftRef.current=draft
+  setShapeDraft(draft)
+  e.currentTarget.setPointerCapture(e.pointerId)
+ }
+ const cancelTextDrawing=()=>{
+  if(shapeDrawing.current?.shape!=='text')return false
+  shapeDrawing.current=null
+  shapeDraftRef.current=null
+  setShapeDraft(null)
+  return true
+ }
  const startPen=(e:ReactPointerEvent<HTMLDivElement>)=>{if(e.button!==0||tool!=='pen')return;e.preventDefault();e.stopPropagation();const rect=boardRef.current?.getBoundingClientRect();if(!rect)return;const scale=zoomRef.current/100;penPoints.current=[{x:(e.clientX-rect.left-cameraRef.current.x)/scale-50,y:(e.clientY-rect.top-cameraRef.current.y)/scale-68}];e.currentTarget.setPointerCapture(e.pointerId)}
- const deleteSelected=()=>{if(!selected.length)return;commit(objectsRef.current.filter(o=>!selected.includes(o.id)));setSelected([]);setReference(r=>r.filter(id=>!selected.includes(id)));setPanel('info')}
- const duplicate=()=>{if(!selected.length)return;const copies=objectsRef.current.filter(o=>selected.includes(o.id)).map((o,i)=>({...o,id:`draft:${crypto.randomUUID()}-${i}`,name:`${o.name} 副本`,x:o.x+24,y:o.y+24}));commit([...objectsRef.current,...copies]);setSelected(copies.map(o=>o.id))}
+ const deleteSelected=()=>{if(!canEdit||!selected.length)return;const removed=new Set(familyIds(selected.filter(id=>!lockedIds.has(id))));if(!removed.size)return
+ const runningNodeRemoved=nodeRuns.some(run=>removed.has(run.targetId)&&['queued','running','paused'].includes(run.state))
+ const before=objectsRef.current
+ const after=before.filter(o=>!removed.has(o.id)).map(object=>{
+  if(!object.references?.some(reference=>reference.objectId&&removed.has(reference.objectId)))return object
+  return {...object,references:object.references.flatMap(reference=>{
+   if(!reference.objectId||!removed.has(reference.objectId))return [reference]
+   return reference.assetId||reference.versionId?[{assetId:reference.assetId,versionId:reference.versionId}]:[]
+  })}
+ })
+ setPast(p=>[...p.slice(-39),{deleted:before.filter(object=>removed.has(object.id)),before,after}])
+ setFuture([]);objectsRef.current=after;setObjects(after);canvas.persist(after)
+ setSelected([]);setReference(r=>r.filter(id=>!selected.includes(id)));setPanel('info');if(runningNodeRemoved){setNodeRuns(current=>current.filter(run=>!removed.has(run.targetId)));setMessage('已删除生成节点，正在运行的结果不会写回画布。')}}
+ const pasteLayers=(items:CanvasObject[],suffix='')=>{
+  const ids=new Map(items.map(item=>[item.id,`draft:${crypto.randomUUID()}`]))
+  const copies=items.map(item=>({...item,id:ids.get(item.id)!,parentId:item.parentId?(ids.get(item.parentId)??(objectsRef.current.some(o=>o.id===item.parentId)?item.parentId:null)):null,
+   name:item.name+suffix,x:item.x+24,y:item.y+24,locked:false}))
+  commit([...objectsRef.current,...copies])
+  setSelected(rootLayers(copies,copies.map(item=>item.id)).map(item=>item.id))
+ }
+ const copySelection=()=>{
+  clipboard.current=clone(layerFamily(objectsRef.current,selected))
+  setCanPaste(clipboard.current.length>0)
+ }
+ const duplicate=()=>{const ids=selected.filter(id=>!lockedIds.has(id));if(ids.length)pasteLayers(layerFamily(objectsRef.current,ids),' 副本')}
+ const arrange=(action:Arrangement)=>{
+  const roots=rootLayers(objectsRef.current,selected).filter(object=>!lockedIds.has(object.id)&&!hiddenIds.has(object.id))
+  const arranged=arrangeSelection(roots.map(object=>({...boundsFor(object),id:object.id})),action)
+  const offsets=new Map<string,{x:number;y:number}>()
+  arranged.forEach((target,index)=>{
+   const before=boundsFor(roots[index])
+   for(const id of familyIds([target.id]))offsets.set(id,{x:target.x-before.x,y:target.y-before.y})
+  })
+  commit(objectsRef.current.map(object=>{const offset=offsets.get(object.id);return offset?{...object,x:object.x+offset.x,y:object.y+offset.y}:object}))
+ }
+ const transformSelection=(transform:{rotation:number}|{turn:number}|{flip:'x'|'y'})=>{
+  if(!canEdit||!selectedObject)return
+  const current=objectsRef.current.find(object=>object.id===selectedObject.id)
+  if(!current)return
+  const family=layerFamily(objectsRef.current,[current.id])
+  if(family.some(object=>lockedIds.has(object.id)))return
+  if('flip' in transform&&family.some(object=>readCanvasOutputDraft(object.domainContent)))return
+  const previous=current.rotation??0
+  const rotation='rotation' in transform?transform.rotation:
+   'turn' in transform?normalizeRotation(previous+transform.turn):undefined
+  if(previous===rotation)return
+  const bounds=current.container==='group'?displayedBoundsFor(current):current.textSizing==='auto-height'?displayObject(current):current
+  const pivot={x:bounds.x+bounds.width/2,y:bounds.y+bounds.height/2}
+  const operation='flip' in transform?transform:{turn:((rotation??previous)-previous)%360}
+  const changes=new Map(family.map(object=>{
+   const shown=object.textSizing==='auto-height'?displayObject(object):object
+   const next=transformLayer(shown,pivot,operation)
+   return [object.id,{...next,x:object.x+(next.x-shown.x),y:object.y+(next.y-shown.y),
+    ...(object.id===current.id&&rotation!==undefined?{rotation}:{})}]
+  }))
+  commit(objectsRef.current.map(object=>changes.has(object.id)?{...object,...changes.get(object.id)}:object))
+ }
+ const fitSelection=(bounds:typeof selectedBounds,fitBetweenPanels=false)=>{
+  const board=boardRef.current
+  if(!board||!bounds)return
+  let left=0,right=board.clientWidth
+  if(fitBetweenPanels){
+   const viewport=board.getBoundingClientRect()
+   const dock=board.parentElement?.querySelector('.canvas-left-dock')?.getBoundingClientRect()
+   const inspector=flowList?.closest('.canvas-side')?.getBoundingClientRect()
+   const usableLeft=dock?Math.max(0,dock.right-viewport.left):0
+   const usableRight=inspector?Math.min(right,inspector.left-viewport.left):right
+   if(usableRight-usableLeft>=120){left=usableLeft;right=usableRight}
+  }
+  const scale=Math.max(.01,Math.min(256,(right-left-80)/bounds.width,(board.clientHeight-80)/bounds.height))
+  flushPendingViewport();zoomRef.current=scale*100;setZoom(zoomRef.current)
+  setCameraPosition((left+right)/2-(bounds.x+50+bounds.width/2)*scale,board.clientHeight/2-(bounds.y+68+bounds.height/2)*scale)
+ }
+ const zoomSelection=()=>fitSelection(selectedBounds)
+ const selectFlow=(ids:string[])=>{
+  setSelected(ids)
+  fitSelection(selectionBounds(visibleObjects.filter(object=>ids.includes(object.id)).map(boundsFor)),true)
+ }
+ const reorderLayer=(targetId:string,inside:boolean)=>{
+  const id=layerDrag.current;layerDrag.current=null
+  if(!canEdit||!id||id===targetId)return
+  const all=objectsRef.current
+  const moving=all.find(object=>object.id===id),target=all.find(object=>object.id===targetId)
+  if(!moving||!target||lockedIds.has(id)||lockedIds.has(targetId)||familyIds([id]).includes(targetId))return
+  const next=all.filter(object=>object.id!==id)
+  const index=next.findIndex(object=>object.id===targetId)
+  next.splice(index+(inside?1:0),0,{...moving,parentId:inside?target.id:target.parentId??null})
+  commit(next)
+ }
+ const reorderSelected=(toTop:boolean)=>{const ids=new Set(selectedObjects.filter(object=>!object.locked).map(object=>object.id)),chosen=objectsRef.current.filter(object=>ids.has(object.id)),rest=objectsRef.current.filter(object=>!ids.has(object.id));commit(toTop?[...rest,...chosen]:[...chosen,...rest])}
  const generate=async()=>{if(!prompt.trim()){setMessage('请先输入创作指令');return}const sourceObject=objectsRef.current.find(o=>reference.includes(o.id))||selectedObject;if(!sourceObject||sourceObject.id.startsWith('draft:')){setMessage('请选择已保存的画布对象');return}if(progress!==null)return;setView('canvas');openPanel('generate');setProgress(0);const result=await canvas.submitAgentTask({objectId:sourceObject.id,intent:prompt,createResult:true});setProgress(null);if(result.ok){setAgentTaskResult(result);if(result.status==='succeeded'&&result.assetId){const placed=await canvas.placeAgentOutput({taskId:result.taskId,runId:result.runId,assetId:result.assetId,name:`${generationType} · Mock 结果`,x:sourceObject.x+sourceObject.width+36,y:sourceObject.y});if(placed.ok){setSelected([placed.objectId]);setMessage('Mock 结果已添加到画布')}else setMessage(`任务已完成；${placed.message}`)}else setMessage(`Mock 任务已创建 · ${result.runId}`)}else setMessage(result.message)}
- const openSave=()=>{if(!selectedObject?.material){setMessage('请选择带正式素材的画布对象');return}setSaveTarget('new');setSaveName(selectedObject.name);setSaveType('角色');setSaved(false);setSaveOpen(true)}
- const save=async()=>{if(!selectedObject||!saveName.trim()||assetSaving)return;setAssetSaving(true);try{const result=await canvas.saveAsset({objectId:selectedObject.id,name:saveName.trim(),type:saveType,target:saveTarget});if(!result.ok){setMessage(result.message);return}setSaveOpen(false);setSaved(true);setMessage(`正式资产已保存 · ${result.assetId}`)}finally{setAssetSaving(false)}}
+ const submitCanvasImage=async()=>{
+  if(!server){await generate();return}
+  if(!prompt.trim()||imageSubmitting||!canEdit||canvas.saveState!=='Saved')return
+  const source=objectsRef.current.find(object=>reference.includes(object.id)&&!object.id.startsWith('draft:'))
+  if(reference.length&&!source){setMessage('引用的图层已不存在，请重新选择。');return}
+  const context=source?.text?.trim()
+  const type=source?.material?.mediaType
+  const referenceObjectId=type&&['image/png','image/jpeg','image/webp'].includes(type)?source?.id:undefined
+  if(source&&!referenceObjectId&&!context){setMessage('请选择有效的图片或文本图层。');return}
+  setImageSubmitting(true)
+  try{
+   const intent=`请生成一张${generationType}图片，并把生成结果放到当前画布。\n\n${prompt.trim()}`
+   await server.onGenerateImage(context?`${intent}\n\n参考文本：\n${context.slice(0,2000)}`:intent,referenceObjectId)
+   setPrompt('')
+   setReference([])
+   setComposerOpen(false)
+   setView('canvas')
+   openPanel('agent')
+  }catch(error){setMessage(error instanceof Error?error.message:'无法提交生成任务，请重试。')}
+  finally{setImageSubmitting(false)}
+ }
+ const assetCandidates=selectedObjects.filter(object=>object.material?.mediaType?.startsWith('image/')&&!object.id.startsWith('draft:'))
+ const [batchAssets,setBatchAssets]=useState<CanvasObject[]>([])
+ const saveBatchAssets=async()=>{
+  if(assetSaving||!batchAssets.length)return
+  setAssetSaving(true)
+  const failed:CanvasObject[]=[]
+  try{
+   for(const object of batchAssets){
+    const result=await canvas.saveAsset({objectId:object.id,name:object.name,type:saveType,target:'new',category:saveCategory}).catch(()=>({ok:false as const}))
+    if(!result.ok)failed.push(object)
+    else markAsset(object,result)
+   }
+   setBatchAssets(failed)
+   const savedCount=batchAssets.length-failed.length
+   setMessage(failed.length?`已添加 ${savedCount} 张，${failed.length} 张未添加，可重试。`:`已添加 ${savedCount} 张图片到资产库。`)
+  }finally{setAssetSaving(false)}
+ }
+ const markAsset=(object:CanvasObject,result:{assetId:string;versionId:string})=>{
+  const materialId=object.material?.id
+  if(materialId)setAssetMarks(current=>({...current,[result.assetId]:{...result,assetName:object.name,materialId}}))
+ }
+ const assetsByMaterial=new Map<string,Map<string,CanvasResource>>()
+ for(const item of [...Object.values(assetMarks),...resourceItems]){
+  const materialId=item.materialId??item.ref?.id
+  if(!materialId)continue
+  const assets=assetsByMaterial.get(materialId)??new Map()
+  assets.set(item.assetId,item)
+  assetsByMaterial.set(materialId,assets)
+ }
+ const isAssetMarked=(object:CanvasObject)=>!!object.material&&assetsByMaterial.has(object.material.id)
+ const textShortcut=!multiSelection&&selectedObject&&isTextLayer(selectedObject)?selectedObject:null
+ const imageShortcut=!multiSelection&&selectedObject&&isImageLayer(selectedObject)?selectedObject:null
+ const removeImageAsset=()=>{
+  const items=imageShortcut?.material?assetsByMaterial.get(imageShortcut.material.id):undefined
+  if(!items?.size||resourceDisabled||deleteRequest.current)return
+  setResourceDeleteError('')
+  setResourceDelete({projectId:project.id,items:[...items.values()],fromImage:true})
+ }
+ const canUseImageAgent=!!server&&canEdit&&canvas.saveState==='Saved'&&assetCandidates.length===1&&!lockedIds.has(imageShortcut?.id??'')&&['image/png','image/jpeg','image/webp'].includes(imageShortcut?.material?.mediaType??'')
+ const removeImageBackground=async()=>{
+  if(!server||!imageShortcut||!canUseImageAgent||imageActionRequest.current)return
+  imageActionRequest.current=true;setRemovingBackground(true);setImageAction(null)
+  const before=objectsRef.current
+  try{
+   if(!canvas.document)return
+   const result=await server.onRemoveBackground(imageShortcut.id,canvas.document.revision)
+   if(objectsRef.current===before){setPast(p=>[...p.slice(-39),clone(before)]);setFuture([])}
+   await server.onGeneratedCanvasSaved(result)
+   setMessage('已移除背景。')
+  }catch(error){setMessage(error instanceof Error?error.message:'移除背景失败。')}
+  finally{imageActionRequest.current=false;setRemovingBackground(false)}
+ }
+ const openSave=(opener:HTMLElement)=>{
+  if(!selectedObject||(!selectedObject.material&&!selectedObject.text?.trim())){setMessage('请选择带内容的文本或带素材的图片。');return}
+  const text=isTextLayer(selectedObject)
+  modalOpener.current=opener
+  setSaveTarget('new');setSaveName(selectedObject.name);setSaveType(text?'文本':'角色')
+  setSaveCategory(text?'text':classifyProjectAsset({name:selectedObject.name,mediaType:selectedObject.material?.mediaType??''}))
+  setSaved(false);setSaveOpen(true)
+ }
+ const save=async()=>{
+  if(!selectedObject||!saveName.trim()||assetSaving)return
+  setAssetSaving(true)
+  try{
+   const result=await canvas.saveAsset({objectId:selectedObject.id,name:saveName.trim(),type:saveType,target:saveTarget,category:saveTarget==='new'?saveCategory:undefined})
+   if(!result.ok){setMessage(result.message);return}
+   markAsset({...selectedObject,name:saveName.trim()},result);setSaveOpen(false);setSaved(true);setMessage(`正式资产已保存 · ${result.assetId}`)
+  }catch(error){setMessage(error instanceof Error?error.message:'保存资产失败。')}
+  finally{setAssetSaving(false)}
+ }
+ const generateFromText=(object:CanvasObject)=>{
+  if(!object.text?.trim())return
+  setPrompt(object.text)
+  setReference([])
+  setComposerOpen(true)
+  requestAnimationFrame(()=>workspaceRef.current?.querySelector<HTMLTextAreaElement>('[aria-label="画布创作指令"]')?.focus())
+ }
  const applyAgent=()=>{const ids=selected.length?selected:objectsRef.current.filter(o=>o.group==='concept').map(o=>o.id);const chosen=objectsRef.current.filter(o=>ids.includes(o.id));const next=objectsRef.current.map(o=>{const index=chosen.findIndex(x=>x.id===o.id);return index<0?o:{...o,x:330+(index%2)*300,y:68+Math.floor(index/2)*260}});commit(next);setAgentPreview(false);setMessage('已应用排列，可撤销')}
  const agentIds=selected.length?selected:objects.filter(o=>o.group==='concept').map(o=>o.id)
  const agentTargets=objects.filter(o=>agentIds.includes(o.id))
@@ -142,90 +1332,864 @@ export function CanvasWorkspace({project,onNavigate}:Props){
   if(!workspace)return
   const onWheel=(e:WheelEvent)=>{
    const board=boardRef.current
-   if(!board)return
+   if(!board||!e.composedPath().includes(board))return
+   if(e.target instanceof Element&&e.target.closest('.canvas-crop-editor')){e.preventDefault();return}
+   if(view==='compare'){
+    const track=board.querySelector('.iteration-track')
+    if(!track||e.ctrlKey||e.metaKey||Math.abs(e.deltaX)>=Math.abs(e.deltaY))return
+    const unit=e.deltaMode===WheelEvent.DOM_DELTA_LINE?40:e.deltaMode===WheelEvent.DOM_DELTA_PAGE?track.clientWidth:1
+    const delta=e.deltaY*unit
+    if(delta<0?track.scrollLeft<=0:track.scrollLeft>=track.scrollWidth-track.clientWidth-1)return
+    e.preventDefault()
+    track.scrollLeft+=delta
+    return
+   }
    const rect=board.getBoundingClientRect()
-   const isOverBoard=e.clientX>=rect.left&&e.clientX<=rect.right&&e.clientY>=rect.top&&e.clientY<=rect.bottom
    const unit=e.deltaMode===WheelEvent.DOM_DELTA_LINE?40:e.deltaMode===WheelEvent.DOM_DELTA_PAGE?800:1
    const dx=e.deltaX*unit,dy=e.deltaY*unit
    const isPinchZoom=e.ctrlKey||e.metaKey
-   const isHorizontalGesture=Math.abs(dx)>0&&Math.abs(dx)>Math.abs(dy)
    const current=pendingViewportRef.current||{zoom:zoomRef.current,x:cameraRef.current.x,y:cameraRef.current.y}
 
    if(isPinchZoom){
     e.preventDefault()
-    if(view!=='canvas')return
-    const x=isOverBoard?e.clientX-rect.left:rect.width/2
-    const y=isOverBoard?e.clientY-rect.top:rect.height/2
-    const factor=Math.min(1.25,Math.max(0.75,Math.exp(-dy/50)))
+    const x=e.clientX-rect.left
+    const y=e.clientY-rect.top
+    const factor=Math.min(1.25,Math.max(0.75,Math.exp(-dy/100)))
     const nextZoom=Math.max(1,Math.min(25600,current.zoom*factor))
     const ratio=nextZoom/current.zoom
     queueViewport({zoom:nextZoom,x:x-(x-current.x)*ratio,y:y-(y-current.y)*ratio})
     return
    }
 
-   // Horizontal edge swipes must stay inside the editor instead of navigating browser history.
-   if(isHorizontalGesture)e.preventDefault()
-   if(!isOverBoard||view!=='canvas')return
    e.preventDefault()
-   queueViewport({zoom:current.zoom,x:current.x-dx,y:current.y-dy})
+   const isTrackpad=e.deltaMode===WheelEvent.DOM_DELTA_PIXEL&&(Math.abs(dx)>0||Math.abs(dy)<80)
+   if(isTrackpad){
+    queueViewport({zoom:current.zoom,x:current.x-dx,y:current.y-dy})
+    return
+   }
+   const x=e.clientX-rect.left
+   const y=e.clientY-rect.top
+   const factor=Math.min(1.25,Math.max(0.75,Math.exp(-dy/100)))
+   const nextZoom=Math.max(1,Math.min(25600,current.zoom*factor))
+   const ratio=nextZoom/current.zoom
+   queueViewport({zoom:nextZoom,x:x-(x-current.x)*ratio,y:y-(y-current.y)*ratio})
   }
   workspace.addEventListener('wheel',onWheel,{capture:true,passive:false})
-  return()=>workspace.removeEventListener('wheel',onWheel,true)
- },[view,canvas.status])
- const handleKey=(e:React.KeyboardEvent)=>{if(e.defaultPrevented||e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement||e.target instanceof HTMLButtonElement||e.target instanceof HTMLSelectElement)return;if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='z'){e.preventDefault();if(e.shiftKey)redo();else undo()}else if((e.key==='Delete'||e.key==='Backspace')&&selected.length){e.preventDefault();deleteSelected()}else if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)&&selected.length){e.preventDefault();const dx=e.key==='ArrowLeft'?-1:e.key==='ArrowRight'?1:0,dy=e.key==='ArrowUp'?-1:e.key==='ArrowDown'?1:0;commit(objectsRef.current.map(o=>selected.includes(o.id)?{...o,x:o.x+dx*(e.shiftKey?10:1),y:o.y+dy*(e.shiftKey?10:1)}:o))}}
+  const onFrameWheel=(event:MessageEvent<{type?:unknown;phase?:unknown;objectId?:unknown;deltaX?:unknown;deltaY?:unknown;deltaMode?:unknown;x?:unknown;y?:unknown;ctrlKey?:unknown;metaKey?:unknown}>)=>{
+   if(!workspaceRef.current)return
+   const frame=Array.from(workspaceRef.current.querySelectorAll<HTMLIFrameElement>('.canvas-game-prototype')).find(item=>item.contentWindow===event.source)
+   if(!frame)return
+   const rect=frame.getBoundingClientRect()
+   const x=typeof event.data.x==='number'?rect.left+event.data.x:rect.left+rect.width/2
+   const y=typeof event.data.y==='number'?rect.top+event.data.y:rect.top+rect.height/2
+   if(event.data?.type==='forge-canvas-context-menu'){
+    const object=frame.closest<HTMLElement>('[data-canvas-object-id]')
+    if(view==='canvas'&&object?.dataset.canvasObjectId===event.data.objectId){
+     object?.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:x,clientY:y}))
+    }
+    return
+   }
+   if(event.data?.type==='forge-canvas-object-drag'){
+    const objectId=frame.closest<HTMLElement>('.canvas-object')?.dataset.canvasObjectId
+    if(!objectId||event.data.objectId!==objectId)return
+    if(event.data.phase==='start')startObjectDragAt(objectId,x,y)
+    else if(event.data.phase==='move')moveObjectTo(x,y)
+    else if(event.data.phase==='end'||event.data.phase==='cancel')endDrag()
+    return
+   }
+   if(event.data?.type==='forge-canvas-select'){
+    const objectId=frame.closest<HTMLElement>('.canvas-object')?.dataset.canvasObjectId
+    if(!objectId)return
+    setSelected([objectId]);openSelectionPanel();setInspectorOpen(true)
+    return
+   }
+   if(event.data?.type==='forge-canvas-pan'){
+    if(event.data.phase==='start')startPanAt(x,y)
+    else if(event.data.phase==='move')movePanTo(x,y)
+    else if(event.data.phase==='end')endDrag()
+    return
+   }
+   if(event.data?.type!=='forge-canvas-wheel')return
+   onWheel({clientX:x,clientY:y,deltaX:typeof event.data.deltaX==='number'?event.data.deltaX:0,deltaY:typeof event.data.deltaY==='number'?event.data.deltaY:0,deltaMode:typeof event.data.deltaMode==='number'?event.data.deltaMode:WheelEvent.DOM_DELTA_PIXEL,ctrlKey:event.data.ctrlKey===true,metaKey:event.data.metaKey===true,preventDefault:()=>{}} as WheelEvent)
+  }
+  window.addEventListener('message',onFrameWheel)
+  const onWindowBlur=()=>{if(drag.current?.mode!=='pan')return;drag.current=null;setIsPanning(false);workspace.querySelectorAll<HTMLIFrameElement>('.canvas-game-prototype').forEach(frame=>frame.contentWindow?.postMessage({type:'forge-canvas-pan-cancel'},'*'))}
+  window.addEventListener('blur',onWindowBlur)
+  return()=>{workspace.removeEventListener('wheel',onWheel,true);window.removeEventListener('message',onFrameWheel);window.removeEventListener('blur',onWindowBlur)}
+ },[view,canvas.status,panel,selected])
+ const handleKey=(e:React.KeyboardEvent)=>{if(e.defaultPrevented||(e.target instanceof HTMLElement&&e.target.isContentEditable)||e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement||e.target instanceof HTMLSelectElement||(e.target instanceof Element&&e.target.closest('[role=menu],[role=dialog]')))return;if(e.key==='Escape'&&cancelLayerDrag()){e.preventDefault();return}if(e.key==='Escape'&&marquee.current){e.preventDefault();finishMarquee(undefined,true);return}if(e.key==='Escape'&&tool==='text'){e.preventDefault();cancelTextDrawing();setTool('select');return}if(e.key==='Escape'){setSelected([]);return}
+  if(view==='canvas'&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&!e.nativeEvent.isComposing){
+   const shortcut=e.key.toLowerCase()
+   const next=toolShortcuts[shortcut as keyof typeof toolShortcuts]
+   if(next&&(canEdit||next==='select'||next==='hand')){
+    e.preventDefault();if(!drag.current&&!shapeDrawing.current&&!penPoints.current.length&&!marquee.current)setTool(next)
+    return
+   }
+  }
+  if(view!=='canvas'||addImageOpen||e.nativeEvent.isComposing)return
+  if(e.key==='Enter'&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&tool==='select'&&selectedObjects.length===1&&selectedObject?.textMode==='canvas'){
+   const editor=boardRef.current?.querySelector<HTMLElement>(`[data-canvas-object-id="${CSS.escape(selectedObject.id)}"] [contenteditable]`)
+   if(editor&&e.target===boardRef.current){e.preventDefault();editor.focus();return}
+  }
+  if((e.metaKey||e.ctrlKey)&&e.altKey&&!e.shiftKey&&e.code==='KeyR'){if(canReplace){e.preventDefault();openReplace()}return}
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='g'&&canEdit&&view==='canvas'){e.preventDefault();if(e.shiftKey)releaseContainer();else groupSelection();return}
+  if(e.code==='Digit2'&&e.shiftKey&&selectedBounds){e.preventDefault();zoomSelection();return}
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='a'&&view==='canvas'){e.preventDefault();selectAll();return}
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='c'&&selectedObjects.length){e.preventDefault();copySelection();return}
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='v'&&clipboard.current.length&&canEdit){
+   e.preventDefault()
+   pasteLayers(clipboard.current);return
+  }
+  if((e.metaKey||e.ctrlKey)&&!e.altKey&&['z','y'].includes(e.key.toLowerCase())){e.preventDefault();if(e.shiftKey||e.key.toLowerCase()==='y')redo();else undo()}else if((e.key==='Delete'||e.key==='Backspace')&&canEdit&&selected.length){e.preventDefault();deleteSelected()}else if(!(e.target instanceof HTMLButtonElement)&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)&&selected.length){e.preventDefault();const dx=e.key==='ArrowLeft'?-1:e.key==='ArrowRight'?1:0,dy=e.key==='ArrowUp'?-1:e.key==='ArrowDown'?1:0;const moved=new Set(familyIds(selected.filter(id=>!lockedIds.has(id))));commit(objectsRef.current.map(o=>moved.has(o.id)?{...o,x:o.x+dx*(e.shiftKey?10:1),y:o.y+dy*(e.shiftKey?10:1)}:o))}}
  if(canvas.status==='loading'||canvas.status==='ready'&&canvas.readyProjectId!==project.id)return <main className="canvas-workspace" role="status">正在读取画布…</main>
  if(canvas.status==='error')return <main className="canvas-workspace" role="alert"><p>{canvas.error}</p><Button className="ui-button" onClick={()=>void canvas.load()}>重试</Button></main>
-  return <div ref={workspaceRef} className="canvas-workspace" onKeyDown={handleKey} onPointerMoveCapture={e=>{if(e.pointerType==='mouse')pointerRef.current={x:e.clientX,y:e.clientY}}}>
+  return <div ref={workspaceRef} className={`canvas-workspace${rulersVisible?' has-rulers':''}`} style={{'--canvas-left-panel-width':`${leftPanelWidth}px`,'--canvas-right-panel-width':`${rightPanelWidth}px`} as CSSProperties} onKeyDown={handleKey} onPointerMoveCapture={e=>{if(e.pointerType==='mouse')pointerRef.current={x:e.clientX,y:e.clientY}}}>
+  <div className="canvas-toast-stack">
+  {server?.error&&<div className="canvas-toast" role="alert">{server.error}</div>}
   {storageError&&<div className="toast" role="alert"><span>{storageError}</span>{(storageError||canvas.saveState==='Conflict'||canvas.saveState==='Error')&&<div className="button-row"><Button className="ui-button" onClick={()=>void canvas.load()}>重新读取画布</Button><small>重新读取将丢弃未保存的画布更改。</small></div>}</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='recovering'&&<div className="canvas-toast" role="status">正在恢复项目操作 · 已处理 {canvas.recovery.recovered}</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='completed'&&canvas.recovery.recovered>0&&<div className="canvas-toast" role="status">恢复完成 · {canvas.recovery.recovered} 项</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='failed'&&<div className="canvas-toast" role="alert"><strong>恢复失败，需要处理</strong>{canvas.recovery.failures.map((failure,index)=><div key={failure.operationId||index}><p>{failure.operationId||'恢复队列'}：{failure.message}</p>{failure.canRetainAgentAsset&&<Button className="ui-button" onClick={()=>void canvas.recovery.retainAgentAsset(failure.operationId)}>保留资产并结束关联</Button>}</div>)}<p>数据已保留，请检查素材与画布冲突后重试。</p><Button className="ui-button" onClick={canvas.recovery.retry}>重试恢复</Button></div>}
-  <div className="canvas-projectbar"><button className="canvas-back" onClick={()=>onNavigate(project.id?'context':'dashboard')} aria-label={project.id?'返回项目':'返回工作台'}><ArrowLeft size={16}/></button><img className="canvas-brand-mark" src="/assets/forge-mark.svg" alt="FORGE AI"/><div className="canvas-projectname"><strong>{project.name||'自由画布'}</strong><span>{project.id?'/ 角色概念画布':'/ 临时草稿'}</span></div><div className="canvas-tabs"><button onClick={()=>onNavigate('dashboard')}>Overview</button><button onClick={()=>onNavigate('context')}>Context</button><button className="active">Canvas</button><button onClick={()=>onNavigate('assets')}>Assets</button><button onClick={()=>onNavigate('workflow')}>Workflows</button></div><div className="canvas-project-actions"><button className="canvas-icon canvas-panel-toggle" onClick={toggleLayers} title={layersOpen?"收起图层面板":"展开图层面板"} aria-label={layersOpen?"收起图层面板":"展开图层面板"} aria-expanded={layersOpen} aria-controls="canvas-layers"><Layers3 size={17}/></button><button className="canvas-icon canvas-panel-toggle" onClick={toggleInspector} title={inspectorOpen?"收起右侧面板":"展开右侧面板"} aria-label={inspectorOpen?"收起右侧面板":"展开右侧面板"} aria-expanded={inspectorOpen} aria-controls="canvas-inspector"><Move size={17}/></button><span className="canvas-saved"><i/>{!project.id?'临时草稿':storageError||canvas.saveState==='Error'||canvas.saveState==='Conflict'?'未保存':canvas.saveState==='Pending'?'待保存':canvas.saveState==='Saving'?'保存中':'已保存'}</span><button className="canvas-icon" onClick={undo} disabled={!past.length||canvas.saveState!=='Saved'} title="撤销" aria-label="撤销"><Undo2 size={17}/></button><button className="canvas-icon" onClick={redo} disabled={!future.length||canvas.saveState!=='Saved'} title="重做" aria-label="重做"><Redo2 size={17}/></button></div></div>
-  <div className={`canvas-layout ${inspectorOpen?'':'inspector-closed'} ${layersOpen?'':'layers-closed'}`}><div className="canvas-main"><div className={`canvas-stage-scroll ${view==='compare'?'is-compare':''}`} ref={boardRef} onPointerDown={e=>{if(e.target===e.currentTarget&&tool==='hand')startDrag(e,'pan')}} onPointerMove={e=>{moveDrag(e);updateCanvasHover(e)}} onPointerLeave={clearCanvasHover} onPointerUp={endDrag} onPointerCancel={endDrag}>
-   {view==='canvas'?<div className="canvas-world-space" onPointerDown={e=>{if(e.target===e.currentTarget&&tool==='hand')startDrag(e,'pan');else if(e.target===e.currentTarget&&tool==='pen')startPen(e);else if(e.target===e.currentTarget&&(tool==='rectangle'||tool==='ellipse'))startShape(e)}} style={{width:'100%',height:'100%'}}><div className="canvas-world" style={{transform:`translate(${camera.x}px, ${camera.y}px) scale(${zoom/100})`}} onPointerDown={e=>{if(e.target===e.currentTarget&&tool==='hand')startDrag(e,'pan');else if(e.target===e.currentTarget&&tool==='pen')startPen(e);else if(e.target===e.currentTarget&&(tool==='rectangle'||tool==='ellipse'))startShape(e)}}>
-    {headingVisible&&<div className="canvas-heading"><button className="canvas-heading-remove" aria-label="删除画布标题" title="删除标题" onClick={()=>{setHeadingVisible(false);localStorage.setItem(`forge.canvas.heading.hidden:${project.id}`,'true')}}><X size={12}/></button><small>CHARACTER EXPLORATION</small><strong>{project.id==='ashfall'?'流浪守卫 · 视觉探索':`${project.name} · 视觉探索`}</strong></div>}
-    {objects.length>0&&<><div className="canvas-group group-reference"><span><b>01</b> 方向与参考</span></div><div className="canvas-group group-concept"><span><b>02</b> 角色概念</span></div><div className="canvas-linkline"/></>}
-    {objects.map(o=><div key={o.id} className={`canvas-object ${o.group==='note'?'canvas-note':''} ${o.textMode==='canvas'?'canvas-object-text':''} ${o.shape?`canvas-object-${o.shape}`:''} ${selected.includes(o.id)?'selected':''} ${agentPreview&&agentIds.includes(o.id)?'agent-selected':''}`} data-canvas-object-id={o.id} style={{left:o.x+50,top:o.y+68,width:o.width,height:o.height,opacity:o.opacity/100}} role="button" tabIndex={0} aria-label={`${o.name}，${o.result?'画布结果':'画布对象'}`} aria-pressed={selected.includes(o.id)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();setSelected([o.id]);openPanel('properties');setInspectorOpen(true)}}} onClick={()=>{if(!drag.current?.changed){setSelected([o.id]);openPanel('properties');setInspectorOpen(true)}}} onPointerDown={e=>tool==='select'?startDrag(e,'move',o.id):tool==='hand'?startDrag(e,'pan'):undefined} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}>
-     {o.shape==='pen'?<svg className="canvas-pen-path" viewBox={`0 0 ${o.width} ${o.height}`} aria-hidden="true"><polyline points={(o.pathPoints||[]).map(point=>`${point.x},${point.y}`).join(' ')}/></svg>:o.shape?<div className="canvas-shape" aria-hidden="true" style={{backgroundColor:`color-mix(in srgb, ${o.shapeFill||'#a6bbc0'} ${o.shapeFillOpacity??10}%, transparent)`,borderColor:o.shapeStroke||'#abb6bd',borderWidth:o.shapeStrokeWidth??1,borderRadius:o.shape==='ellipse'?'50%':o.cornerRadius??0}}/>:o.textMode==='canvas'?<div className="canvas-text-edit" contentEditable suppressContentEditableWarning role="textbox" aria-label="画布文本" onPointerDown={e=>e.stopPropagation()} onBlur={e=>patch(o.id,{text:e.currentTarget.textContent||''})}>{o.text}</div>:o.image?<img src={o.image} draggable={false} alt=""/>:o.text?<div className="canvas-note-content"><strong>{o.name}</strong><span>{o.text}</span></div>:<div className="canvas-blank"><ImagePlus size={25}/></div>}{o.group!=='note'&&!o.shape&&<div className="canvas-object-caption"><strong>{o.name}</strong><small>{o.caption}</small></div>}{selected.length===1&&selected[0]===o.id&&<span className="canvas-resize" role="button" aria-label={`调整 ${o.name} 大小`} onPointerDown={e=>startDrag(e,'resize',o.id)} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}/>}</div>)}
-    {shapeDraft&&<div className={`canvas-object canvas-shape-preview canvas-object-${shapeDraft.shape}`} style={{left:shapeDraft.x+50,top:shapeDraft.y+68,width:shapeDraft.width,height:shapeDraft.height}}><div className="canvas-shape" style={{backgroundColor:`color-mix(in srgb, ${shapeDraft.shapeFill} ${shapeDraft.shapeFillOpacity}%, transparent)`,borderColor:shapeDraft.shapeStroke,borderWidth:shapeDraft.shapeStrokeWidth,borderRadius:shapeDraft.shape==='ellipse'?'50%':shapeDraft.cornerRadius}}/></div>}{agentPreview&&<><div className="agent-preview-chip"><Sparkles size={13}/> Agent 建议 · 排列 {agentIds.length} 个对象</div>{agentTargets.map((o,i)=><div key={o.id} className="agent-target" style={{left:380+(i%2)*300,top:136+Math.floor(i/2)*260,width:o.width,height:o.height}}><span>{o.name}</span></div>)}</>}
-   </div></div>:<div className="iteration-view"><div className="iteration-head"><div><h2>版本探索 / {resultObjects[0]?.name||'画布结果'}</h2><p>从参考素材到画布结果</p></div><button onClick={()=>{setView('canvas');setPanel('info')}}>返回画布</button></div><div className="iteration-track">{[objects.find(o=>o.group==='reference'),...resultObjects,objects.find(o=>o.id==='ref-spear')].filter((o):o is CanvasObject=>!!o).map((o,i)=><button className={`iteration-card ${selected.includes(o.id)?'selected':''}`} key={`${o.id}-${i}`} onClick={()=>{setSelected([o.id]);openPanel('compare')}}>{o.image?<img src={o.image} alt=""/>:<div className="iteration-empty"/>}<strong>{o.name}</strong><small>{o.caption||'画布参考'}</small></button>)}</div><div className="iteration-line"><span>版本关系</span>{resultObjects.map((o,i)=><button key={o.id} className={selected.includes(o.id)?'selected':''} onClick={()=>setSelected([o.id])}>V{String(i+1).padStart(2,'0')} {o.name}</button>)}<button onClick={()=>{setReference(selected);setView('canvas');openPanel('generate');setMessage('填写指令后生成演示结果')}}><Plus size={14}/> 新版本</button></div></div>}
-  </div><div className="canvas-topbar" role="toolbar" aria-label="工作区操作">
-   <div className="canvas-topbar-group" role="group" aria-label="面板"><button onClick={toggleLayers} className={layersOpen?'active':''} title={layersOpen?'收起图层':'展开图层'}><Layers3 size={15}/>图层</button><button onClick={toggleInspector} className={inspectorOpen?'active':''} title={inspectorOpen?'收起属性':'展开属性'}><Move size={15}/>属性</button></div>
-   <div className="canvas-topbar-group" role="group" aria-label="项目内容"><button onClick={()=>onNavigate('assets')} title="打开资产库"><ImagePlus size={15}/>资源</button><button onClick={()=>{openPanel('agent');setAgentPreview(false)}} title="打开 AI Chat"><Sparkles size={15}/>AI Chat</button><button onClick={()=>{setImageChoice(canvas.materials[0]?.assetId||'');setImageReplaceObjectId(null);setImageUploadError('');setAddImageOpen(true)}} title="导入图片"><ArrowDown size={15}/>导入</button><button onClick={()=>onNavigate('export')} title="打开导出中心"><ArrowUp size={15}/>导出</button></div>
+  {message&&<div className="canvas-toast" role="status">{message}</div>}
+  </div>
+  <div className={`canvas-layout ${inspectorOpen?'':'inspector-closed'} ${layersOpen?'':'layers-closed'}`}><div className="canvas-main"><ContextMenu.Root modal={false}><ContextMenu.Trigger asChild disabled={view!=='canvas'}><div className={`canvas-stage-scroll ${view==='compare'?'is-compare':''} ${isPanning?'is-panning':tool==='hand'?'is-hand-mode':drawingTool?'is-drawing-mode':''}`} ref={boardRef} tabIndex={-1} onContextMenu={event=>{
+   if(view!=='canvas')return
+   const target=event.target as HTMLElement
+   const id=target.closest<HTMLElement>('[data-canvas-object-id]')?.dataset.canvasObjectId??target.closest<HTMLElement>('[data-canvas-label-id]')?.dataset.canvasLabelId
+   const onSelection=!!target.closest('.canvas-selection-toolbar,.canvas-multi-selection')
+   setMenuOnObject(Boolean(id)||onSelection)
+   if(id&&!selected.includes(id)){
+    const picked=pickLayer(id,event.altKey)
+    if(!selected.includes(picked))setSelected([picked])
+   }
+  }} onPointerDownCapture={e=>{
+   if(view!=='canvas'||marquee.current)return
+   if(e.button===0&&document.activeElement instanceof HTMLTextAreaElement&&
+      document.activeElement.matches('.canvas-text-draft')&&!document.activeElement.contains(e.target as Node)){
+    document.activeElement.blur()
+    boardRef.current?.focus({preventScroll:true})
+    e.preventDefault()
+    e.stopPropagation()
+    return
+   }
+   if(e.button===1){startDrag(e,'pan');return}
+   if(!canEdit||!drawingTool||e.button!==0||!e.isPrimary||(e.target as HTMLElement).closest('.canvas-selection-toolbar,.canvas-image-prompt,.canvas-layer-label,.connection-anchor,[data-canvas-generation]'))return
+   if(tool==='pen')startPen(e)
+   else startShape(e)
+  }} onPointerDown={startBlankGesture} onPointerMove={e=>{if(marquee.current){updateMarquee(e);clearCanvasHover()}else{moveDrag(e);updateCanvasHover(e)}}} onPointerLeave={clearCanvasHover} onPointerUp={e=>{if(marquee.current)finishMarquee(e);else{if(shapeDrawing.current?.shape==='text')moveDrag(e);endDrag()}}} onPointerCancel={e=>{if(marquee.current)finishMarquee(e,true);else if(!cancelTextDrawing()&&!cancelLayerDrag())endDrag()}} onLostPointerCapture={e=>{finishMarquee(e,true);cancelTextDrawing()}} onDragOver={event=>{
+   if(!resourceDisabled&&resourceDrag.current.length&&event.dataTransfer.types.includes('application/x-forge-canvas-resource')){event.preventDefault();event.dataTransfer.dropEffect='copy'}
+  }} onDrop={dropResource}>
+   {view==='canvas'?<div className="canvas-world-space" onPointerDown={startBlankGesture} style={{width:'100%',height:'100%'}}><div className="canvas-world" style={{transform:`translate(${camera.x}px, ${camera.y}px) scale(${zoom/100})`,'--canvas-zoom-scale':zoom/100} as CSSProperties} onPointerDown={startBlankGesture}>
+    {server&&canvas.document&&<CanvasGenerationOverlay projectId={project.id} canvasId={canvas.document.id} canEdit={canEdit}
+     onNodeRuns={setNodeRuns} canConfirm={canvas.saveState==='Saved'} onSaved={server.onGeneratedCanvasSaved} onError={setMessage}/>}
+    {canvas.connectionPort&&<WorkflowConnections key={canvas.connectionPort.scope} port={canvas.connectionPort} objects={visibleObjects.map(displayObject)} allObjects={objects}
+     workflowVisible={inspectorOpen&&panel==='workflow'} flowList={flowList} onSelectFlow={selectFlow} lockedIds={lockedIds} selected={selected}
+     hoveredId={hoveredLayer?.id} zoom={zoom/100} showAnchors={tool==='select'&&workflowConnectMode&&!liveCropEditor} onCreateOutput={server?.onGenerateOutput?async(output,type,prompt)=>{
+      const source=objectsRef.current.find(item=>item.id===output.sourceId)
+      if(!source||lockedIds.has(source.id)||canvas.saveState!=='Saved')throw new Error('请等待画布保存后再创建生成节点。')
+      const id=crypto.randomUUID()
+      const draft:CanvasObject={id,name:'生成节点',caption:'',group:'concept',domainKind:type==='text'?'text':'result',
+        x:output.x,y:output.y,width:280,height:150,opacity:100,domainContent:{outputDraft:{type,prompt}}}
+      commit([...objectsRef.current.map(item=>item.id===source.id?{...item,references:[...(item.references??[]),{objectId:id}]}:item),draft])
+      setSelected([id])
+     }:undefined} onConnectWorkflowInput={server?(source,target,workflowInput,replaceTarget)=>{
+      const object=objectsRef.current.find(item=>item.id===source)
+      if(!canEdit||canvas.saveState!=='Saved'||!object||lockedIds.has(source))return
+      const references=(object.references??[]).filter(ref=>!(ref.workflowInput&&ref.objectId===replaceTarget))
+      patch(source,{references:[...references,{objectId:target,workflowInput}]})
+     }:undefined} onReferenceChange={(source,target,remove,replacement)=>{
+      const object=objectsRef.current.find(item=>item.id===source)
+      if(!canEdit||canvas.saveState!=='Saved'||!object||lockedIds.has(source))return
+      const references=object.references??[]
+      patch(source,{references:remove?references.flatMap(reference=>{
+       if(reference.objectId!==target)return [reference]
+       if(replacement)return [{...reference,objectId:replacement}]
+       return reference.assetId||reference.versionId?[{assetId:reference.assetId,versionId:reference.versionId}]:[]
+      }):[...references,{objectId:target}]})
+     }} revision={canvas.document?.revision??0} enabled={canvas.saveState==='Saved'} board={boardRef} onSaved={canvas.refreshConnections} onRequestHistory={direction=>direction==='undo'?undo():redo()} onHistory={direction=>{if(direction==='reset'){setPast([]);setFuture([])}else if(direction==='undo'){setPast(p=>p.slice(0,-1));setFuture(f=>[...f,{connection:true}])}else if(direction==='redo'){setFuture(f=>f.slice(0,-1));setPast(p=>[...p,{connection:true}])}else{setPast(p=>[...p.slice(-39),{connection:true}]);setFuture([])}}}/>}
+    {visibleObjects.slice().sort((a,b)=>Number(b.container==='frame')-Number(a.container==='frame')).map(o=>{const node=executionNode(o.id),outputDraft=readCanvasOutputDraft(o.domainContent)
+     const transparentImage=!!o.material&&!!o.domainContent&&typeof o.domainContent==='object'&&!Array.isArray(o.domainContent)&&
+      o.domainContent.transparentImageMaterialId===o.material.id
+     const outputBox=outputDraft?outputBoxes[o.id]:undefined
+     const textLayer=isTextLayer(o)
+     const imageLayer=!outputDraft&&isImageLayer(o)
+     const editText=o.textMode==='canvas'&&canEdit&&!lockedIds.has(o.id)
+     const fillVisible=!o.fillHidden&&!o.fillRemoved
+     const background=textLayer&&fillVisible?o.textBackground:undefined
+     const textSurface=textLayer&&(fillVisible&&background!==null)
+      ?`color-mix(in srgb, ${background??'var(--canvas-surface)'} ${o.shapeFillOpacity??100}%, transparent)`
+      :undefined
+     const textInk=o.textFillColor??defaultTextFill(o)
+     const inkOpacity=o.textFillRemoved||o.textFillHidden?0:o.textFillOpacity??100
+     const strokeWidth=o.shapeStrokeWidth??(o.shape==='pen'?2:1)
+     const showStroke=!outputDraft&&!o.container&&!o.gameHtml&&(textLayer||o.shape||isImageLayer(o))&&hasLayerStroke(o,textLayer)&&!o.strokeHidden&&strokeWidth>0
+     const strokeColor=`color-mix(in srgb, ${layerStrokeColor(o,textLayer)} ${layerStrokeOpacity(o,textLayer)}%, transparent)`
+     const strokeInset=o.strokePosition==='outside'?-strokeWidth:o.strokePosition==='center'?-strokeWidth/2:0
+     const run=nodeRuns.find(item=>item.targetId===o.id)
+     const applied=run?.applied?.runId===o.domainSource?.taskRunId?run?.applied:undefined
+     const settings=outputDraft??applied
+     const retry=run?.state==='failed'||run?.state==='cancelled'
+     const active=run?.state==='queued'||run?.state==='running'||run?.state==='paused'||(run?.state==='completed'&&run.runId!==o.domainSource?.taskRunId)
+     const connected=settings?objects.filter(item=>item.references?.some(ref=>ref.objectId===o.id)):[]
+     const selectedReferenceId=settings?.type==='image'?readCanvasReferenceSelection(o.domainContent):undefined
+     const inputRows=settings?resolveCanvasGenerationSources(connected,settings.type,item=>({
+      text:item.text,material:item.material,outputDraft:readCanvasOutputDraft(item.domainContent),
+     }),selectedReferenceId):[]
+     const missingReference=Boolean(selectedReferenceId&&!inputRows.some(row=>row.reference))
+     const waiting=inputRows.some(row=>row.waiting)
+     const usable=inputRows.filter(row=>row.text||row.reference).map(row=>row.source)
+     const minimumSources=usable.some(item=>isCanvasGenerationNode(item.domainContent)||
+      nodeRuns.some(upstream=>upstream.targetId===item.id&&upstream.applied))?1:2
+     const retryFixed=retry&&(run?.referenceSourceId??undefined)===selectedReferenceId
+     const ready=!missingReference&&!waiting&&usable.length>=minimumSources
+     const sourcesUpdated=run?.sourcesUpdated===true
+     const recovering=server?.pendingGeneration===o.id
+     const needsReview=sourceReview?.id===o.id
+     async function reviewSources(){
+      setSourceReview({id:o.id,loaded:false})
+      try{
+       await (server?.onRefreshGenerationSources??canvas.refreshConnections)()
+       setSourceReview({id:o.id,loaded:true})
+       openSourceDetails(o.id)
+      }catch{setMessage('读取最新画布失败，请重试。')}
+     }
+     async function generate(useFixedInput:boolean){
+      if(!recovering&&(!settings||!server?.onGenerateOutput||needsReview||(!useFixedInput&&!ready)))return
+      setOutputSubmitting(o.id)
+      try{
+       const next=recovering?await server?.onRecoverGeneration?.():await server?.onGenerateOutput?.({
+        sourceId:usable[0]?.id??o.id,targetId:o.id,x:o.x,y:o.y,
+        retryRunId:useFixedInput?run?.runId:undefined,
+        replaceRunId:applied?.runId,expectedCanvasRevision:canvas.document?.revision,
+       },settings!.type,settings!.prompt)
+       if(next){
+        setNodeRuns(current=>[...current.filter(item=>item.targetId!==o.id),{targetId:o.id,runId:next,state:'queued',applied,sourcesUpdated}])
+        if(recovering)setMessage('已恢复生成任务。')
+       }
+      }catch(error){
+       if(error instanceof ApiClientError&&error.code==='CANVAS_REVISION_CONFLICT'){
+        setMessage('画布已更新，请重新核对来源。')
+        await reviewSources()
+       }else if(error instanceof ApiClientError&&(error.status===0||error.retryable)){
+        setMessage('提交结果待确认，请在节点上点「恢复生成任务」。')
+       }else setMessage(error instanceof Error?error.message:'启动生成失败，请重试。')
+      }finally{setOutputSubmitting(null)}
+     }
+     const loading=outputSubmitting===o.id||run?.state==='queued'||run?.state==='running'||
+      (run?.state==='completed'&&active)
+     const statusMessage=recovering?'提交结果待确认':needsReview?'画布已更新，请重新核对来源':
+      outputSubmitting===o.id?'正在提交生成…':run?.state==='queued'?'正在排队…':
+      run?.state==='paused'?'生成已暂停':active&&run?.state==='completed'?'正在载入结果…':
+      active?(applied?'正在重新生成…':'正在生成…'):
+      run?.state==='outcome_unknown'?'生成结果未确认，请查看任务':
+      run?.state==='failed'?(applied?(settings?.type==='image'?'重新生成失败，已保留原图':'重新生成失败，已保留原结果'):'生成失败，可重试'):
+      run?.state==='cancelled'?'生成已取消':
+      missingReference?'所选参考图已不可用，请重新选择':sourcesUpdated?'来源已更新':''
+     const statusDetail=applied&&!active&&!ready&&!missingReference
+      ?waiting?'等待来源结果':`再连接 ${minimumSources-usable.length} 个可用来源`:undefined
+     const openImageCrop=(element:HTMLElement)=>{
+      if(tool!=='select'||!canEdit||lockedIds.has(o.id)||!imageLayer||!fillVisible||o.width<=0||o.height<=0)return false
+      const image=element.querySelector<HTMLImageElement>('.canvas-image-fill > img')
+      if(!image?.naturalWidth||!image.naturalHeight)return false
+      setSelected([o.id])
+      setCropEditor({id:o.id,aspect:image.naturalWidth/image.naturalHeight})
+      return true
+     }
+     return <div key={o.id} className={`canvas-object ${o.width===0?'is-zero-width':''} ${o.height===0?'is-zero-height':''} ${o.container==='frame'?'canvas-frame':''} ${o.gameHtml?'canvas-game-object':''} ${outputDraft&&o.group==='note'?'canvas-note':''} ${textLayer?'canvas-object-text':''} ${textLayer&&o.textSizing==='auto-height'?'canvas-text-auto':''} ${imageLayer&&o.image?'canvas-object-image':''} ${o.shape?`canvas-object-${o.shape}`:''} ${selected.includes(o.id)?'selected':''} ${isAssetMarked(o)?'canvas-saved-asset':''} ${agentPreview&&agentIds.includes(o.id)?'agent-selected':''}`} data-canvas-object-id={o.id} style={{left:o.x+50,top:o.y+68,width:o.width,height:o.textSizing==='auto-height'?displayObject(o).height:o.height,opacity:o.opacity/100,transform:o.rotation||o.flippedX||o.flippedY?`rotate(${o.rotation??0}deg) scale(${o.flippedX?-1:1}, ${o.flippedY?-1:1})`:undefined,...(textLayer?{backgroundColor:textSurface??'transparent'}:transparentImage?{backgroundColor:'transparent'}:{})}} role="button" tabIndex={0} aria-label={`${o.name}，${o.gameHtml?'可玩游戏预览':o.result?'画布结果':'画布对象'}`} aria-pressed={selected.includes(o.id)} onKeyDown={e=>{
+      if(e.target!==e.currentTarget||(e.key!=='Enter'&&e.key!==' '))return
+      e.preventDefault()
+      if(e.key==='Enter'&&selected.includes(o.id)&&tool==='select'){
+       const editor=editText?e.currentTarget.querySelector<HTMLElement>('[contenteditable]'):null
+       if(editor){editor.focus();return}
+       if(openImageCrop(e.currentTarget))return
+      }
+      setSelected([o.id]);openSelectionPanel();setInspectorOpen(true)
+     }} onClick={e=>{if(e.detail===0){setSelected([o.id]);openSelectionPanel()}}} onFocusCapture={()=>{if(o.gameHtml)setSelected([o.id])}} onDoubleClick={event=>{
+      if(event.target instanceof Element&&event.target.closest('.canvas-resize,.canvas-crop-editor,button'))return
+      if(openImageCrop(event.currentTarget))event.stopPropagation()
+     }} onPointerDown={e=>tool==='select'?startDrag(e,'move',pickLayer(o.id,e.altKey)):tool==='hand'?startDrag(e,'pan'):undefined} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={()=>{if(!cancelLayerDrag())endDrag()}}>
+     {outputDraft?<div className="canvas-output-draft" style={{'--canvas-output-layout-width':`${o.width}px`} as CSSProperties}>
+      <strong>生成节点 · {outputDraft.type==='image'?'图片':'文本'}</strong>
+      {loading?<div className="canvas-generation-skeleton" aria-hidden="true"><i/><i/></div>:<>
+       <small>{missingReference?'所选参考图已不可用，请重新选择':waiting?'等待来源结果':
+        usable.length<minimumSources?`再连接 ${minimumSources-usable.length} 个可用来源`:`已连接 ${usable.length} 个可用来源`}</small>
+       {!run&&!waiting&&connected.length>usable.length&&<small>{outputDraft.type==='image'?'可使用非空文本和一张可用参考图':'文本生成需要非空文本来源'}</small>}
+       {outputDraft.prompt&&<p>{outputDraft.prompt}</p>}
+      </>}
+      <div className="canvas-generation-actions">
+      <Button size="sm" className="ui-button primary" onPointerDown={event=>event.stopPropagation()} disabled={!canEdit||canvas.saveState!=='Saved'||Boolean(outputSubmitting)||(!recovering&&!needsReview&&(active||
+        run?.state==='outcome_unknown'||missingReference||(!retryFixed&&!ready)))} onClick={()=>void (needsReview?reviewSources():generate(retryFixed))}>{outputSubmitting===o.id?'正在启动…':recovering?'恢复生成任务':needsReview?'核对最新来源':retryFixed?'重试生成':'确认生成'}</Button></div>
+     </div>:o.container==='frame'?null:o.gameHtml?<><GamePrototypeFrame html={o.gameHtml} title={o.name} objectId={o.id}/>{gameGenerating&&<div className="canvas-game-generating-overlay"><GameGenerationAnimation/></div>}</>:o.shape==='pen'?<svg className="canvas-pen-path" viewBox={`0 0 ${o.width||1} ${o.height||1}`} aria-hidden="true"><polyline style={{stroke:showStroke?strokeColor:'none',strokeWidth}} points={(o.pathPoints||[]).map(point=>`${point.x},${point.y}`).join(' ')}/></svg>:o.shape?<div className="canvas-shape" aria-hidden="true" style={{backgroundColor:fillVisible?`color-mix(in srgb, ${o.shapeFill||'#a6bbc0'} ${o.shapeFillOpacity??10}%, transparent)`:'transparent',borderWidth:0,borderRadius:o.shape==='ellipse'?'50%':o.cornerRadius??0}}/>:textLayer?<div className="canvas-text-edit" style={{color:`color-mix(in srgb, ${textInk} ${inkOpacity}%, transparent)`,caretColor:textInk}}
+      contentEditable={editText?'plaintext-only':undefined} suppressContentEditableWarning
+      role={editText?'textbox':undefined} aria-label={editText?'画布文本':undefined} aria-multiline={editText||undefined}
+      onPointerDown={editText?e=>e.stopPropagation():undefined}
+      onBlur={editText?e=>{const text=e.currentTarget.innerText;if(text!==(o.text??''))patch(o.id,{text})}:undefined}
+     >{o.text}</div>:o.image?(liveCropEditor?.id===o.id?
+      <ImageCropEditor key={o.material?.id??o.image} layer={o} aspect={liveCropEditor.aspect} zoom={zoom/100}
+       onConfirm={imageCrop=>{if(o.imageFillMode!=='crop'||imageCrop!==o.imageCrop)patch(o.id,{imageFillMode:'crop',imageCrop});setCropEditor(null);boardRef.current?.focus({preventScroll:true})}}
+       onCancel={()=>{setCropEditor(null);boardRef.current?.focus({preventScroll:true})}}/>
+      :<ImageFill layer={o} visible={fillVisible}/>):<div className="canvas-blank"><ImagePlus size={25}/></div>}{showStroke&&o.shape!=='pen'&&<div aria-hidden="true" className="canvas-layer-stroke" style={{
+      inset:strokeInset,borderColor:strokeColor,borderWidth:strokeWidth,
+      borderRadius:o.shape==='ellipse'?'50%':o.shape==='rectangle'?Math.max(0,(o.cornerRadius??0)-strokeInset):textLayer?4:0,
+     }}/>}{statusMessage&&<CanvasGenerationStatus key={statusMessage} message={statusMessage} loading={loading} detail={statusDetail}>
+       {applied&&(recovering||needsReview||(!active&&run?.state!=='outcome_unknown'))&&canEdit&&<Button size="xs" variant="outline"
+        disabled={!!outputSubmitting||(!recovering&&!needsReview&&!ready)||canvas.saveState!=='Saved'||lockedIds.has(o.id)}
+        onClick={()=>void (needsReview?reviewSources():generate(false))}>{recovering?'恢复生成任务':needsReview?'核对最新来源':'用最新输入重新生成'}</Button>}
+      </CanvasGenerationStatus>}{settings&&sourceDetailId===o.id&&<Popover.Root open onOpenChange={open=>{if(!open)setSourceDetailId(null)}}>
+       <Popover.Anchor virtualRef={sourceDetailAnchor}/>
+       <Popover.Portal>
+        <Popover.Content className="canvas-output-form canvas-source-detail" aria-label="来源明细"
+         side="right" align="start" sideOffset={8} collisionPadding={12} updatePositionStrategy="always" hideWhenDetached
+         onInteractOutside={event=>{
+          if(event.target instanceof Node&&sourceDetailAnchor.current?.contains(event.target))event.preventDefault()
+         }}
+         onPointerDown={event=>event.stopPropagation()} onClick={event=>event.stopPropagation()}>
+         <header className="canvas-source-detail-header">
+          <h2>来源明细</h2>
+          <Popover.Close asChild><Button size="sm" variant="ghost" aria-label="关闭来源明细"><X size={16}/></Button></Popover.Close>
+         </header>
+         {needsReview&&<p role="status">画布已更新，请重新核对来源。</p>}
+         {missingReference&&<p role="status">所选参考图已不可用，请重新选择。</p>}
+         {inputRows.length?<ul>{inputRows.map(row=><li key={row.source.id}>
+          {row.source.image&&<img src={row.source.image} alt=""/>}
+          <div><strong>{row.source.name}</strong><small>{row.waiting?'等待来源结果':
+           row.reference?[row.text?'将使用文本':'',selectedReferenceId?'已设为参考图':'采用为参考图'].filter(Boolean).join(' · '):
+           row.unusedImage?(row.text?'将使用文本 · 图片未采用':'未采用 · 仅使用一张参考图'):
+           row.text?'将使用文本':'不支持'}</small></div>
+          {settings.type==='image'&&!row.waiting&&(row.reference||row.unusedImage)&&canEdit&&
+           <Button size="sm" variant="outline" aria-label={`将 ${row.source.name} 设为参考图`}
+            disabled={active||lockedIds.has(o.id)||canvas.saveState!=='Saved'||selectedReferenceId===row.source.id}
+            onClick={()=>{
+             const current=objectsRef.current.find(item=>item.id===o.id)?.domainContent
+             const content=current&&typeof current==='object'&&!Array.isArray(current)?current:{}
+             patch(o.id,{domainContent:{...content,referenceSourceId:row.source.id}})
+            }}>设为参考图</Button>}
+         </li>)}</ul>:<p>尚未连接来源</p>}
+         {needsReview&&sourceReview.loaded&&<Button size="sm" onClick={()=>{setSourceReview(null);setSourceDetailId(null)}}>已核对来源</Button>}
+        </Popover.Content>
+       </Popover.Portal>
+      </Popover.Root>}{canEdit&&tool==='select'&&selected.length===1&&selected[0]===o.id&&!lockedIds.has(o.id)&&liveCropEditor?.id!==o.id&&renderResizeHandles(o,outputBox)}{node&&<span className={`canvas-node-run run-${node.status}`} aria-label={`节点执行状态 ${node.nodeId}`}>{node.status}</span>}</div>})}
+    {gameGenerating&&!objects.some(object=>object.gameHtml)&&<div className="canvas-game-loading canvas-game-object" role="status"><GameGenerationAnimation/></div>}{shapeDraft&&<div className={`canvas-object canvas-shape-preview ${shapeDraft.textMode==='canvas'?'canvas-text-preview':`canvas-object-${shapeDraft.shape}`}`} style={{left:shapeDraft.x+50,top:shapeDraft.y+68,width:shapeDraft.width,height:shapeDraft.height}}>{!shapeDraft.textMode&&<div className="canvas-shape" style={{backgroundColor:`color-mix(in srgb, ${shapeDraft.shapeFill} ${shapeDraft.shapeFillOpacity}%, transparent)`,borderColor:shapeDraft.shapeStroke,borderWidth:shapeDraft.shapeStrokeWidth,borderRadius:shapeDraft.shape==='ellipse'?'50%':shapeDraft.cornerRadius}}/>}</div>}{agentPreview&&<><div className="agent-preview-chip"><Sparkles size={13}/> Agent 建议 · 排列 {agentIds.length} 个对象</div>{agentTargets.map((o,i)=><div key={o.id} className="agent-target" style={{left:380+(i%2)*300,top:136+Math.floor(i/2)*260,width:o.width,height:o.height}}><span>{o.name}</span></div>)}</>}
+    {textDraft&&textDraft.projectId===project.id&&textDraft.documentId===canvas.document?.id&&canEdit&&<textarea
+     className="canvas-text-draft canvas-text-edit" aria-label="输入新图层文本" autoFocus
+     style={{left:textDraft.object.x+50,top:textDraft.object.y+68,width:textDraft.object.width*zoom/100,height:textDraft.object.height*zoom/100}}
+     onPointerDown={event=>event.stopPropagation()}
+     onBlur={event=>finishTextDraft(event.currentTarget.value)}
+     onKeyDown={event=>{
+      if(event.nativeEvent.isComposing)return
+      if(event.key==='Escape'||(event.key==='Enter'&&(event.metaKey||event.ctrlKey))){
+       event.preventDefault()
+       cancelTextDraft.current=event.key==='Escape'
+       event.currentTarget.blur()
+       boardRef.current?.focus({preventScroll:true})
+      }
+     }}/>}
+   </div>
+    {visibleObjects.filter(object=>object.container!=='group').map(object=>{
+     const bounds=visualBounds(displayObject(object))
+     const editing=renamingLayer?.id===object.id&&renamingLayer.surface==='canvas'
+     return <div key={object.id} data-canvas-label-id={object.id}
+      className={`canvas-layer-label${selected.includes(object.id)?' is-selected':''}${hoveredLayer?.id===object.id?' is-hovered':''}${isAssetMarked(object)?' is-asset':''}`}
+      style={{left:camera.x+(bounds.x+50)*zoom/100,top:camera.y+(bounds.y+68)*zoom/100}}>
+      {editing?layerNameInput(object):<button type="button" aria-pressed={selected.includes(object.id)}
+       onPointerDown={event=>pressLayerLabel(event,object)}
+       onPointerUp={()=>{layerLabelDragged.current=!!drag.current?.changed}}
+       onClick={event=>{if(event.detail===0)setSelected([object.id])}}
+       onDoubleClick={()=>{if(tool==='select'&&!layerLabelDragged.current)startLayerRename(object.id,'canvas')}}
+       onKeyDown={event=>{if(event.key==='F2'){event.preventDefault();startLayerRename(object.id,'canvas')}}}>{object.name}</button>}
+     </div>
+    })}
+    {[...selectedObjects.filter(object=>object.container!=='group'),...(hoveredLayer&&hoveredLayer.container!=='group'&&!selected.includes(hoveredLayer.id)?[hoveredLayer]:[])].map(displayObject).map(object=><div key={object.id}
+     className={`canvas-selection-outline${isAssetMarked(object)?' is-asset':''}${hoveredLayer?.id===object.id?' is-hovered':''}${selected.includes(object.id)?' is-selected':''}`} aria-hidden="true" style={{
+      left:camera.x+(object.x+50)*zoom/100,top:camera.y+(object.y+68)*zoom/100,
+      width:object.width*zoom/100,height:object.height*zoom/100,
+      transform:object.rotation?`rotate(${object.rotation}deg)`:undefined,
+     }}/>)}
+    {hoveredGroupBounds&&hoveredLayer&&!selected.includes(hoveredLayer.id)&&<div className="canvas-selection-outline is-hovered" aria-hidden="true" style={{
+     left:camera.x+(hoveredGroupBounds.x+50)*zoom/100,top:camera.y+(hoveredGroupBounds.y+68)*zoom/100,
+     width:hoveredGroupBounds.width*zoom/100,height:hoveredGroupBounds.height*zoom/100,
+    }}/>}
+    {guides.spacing?.flatMap(({axis,cross,gap,segments})=>segments.map(([start,end],index)=>{
+     const horizontal=axis==='x',scale=zoom/100
+     return <div key={`${axis}-${index}`} className={`canvas-spacing-guide ${horizontal?'horizontal':'vertical'}`}
+      style={{left:camera.x+((horizontal?start:cross)+50)*scale,top:camera.y+((horizontal?cross:start)+68)*scale,
+       [horizontal?'width':'height']:(end-start)*scale}} aria-hidden="true">
+      <span>{Number(gap.toFixed(2))}</span>
+     </div>
+    }))}
+    {guides.x!==undefined&&<div className="canvas-snap-guide vertical" style={{left:camera.x+(guides.x+50)*zoom/100}}/>}
+    {guides.y!==undefined&&<div className="canvas-snap-guide horizontal" style={{top:camera.y+(guides.y+68)*zoom/100}}/>}
+    {(multiSelection||selectedObject?.container==='group')&&selectedBounds&&!marqueeRect&&<div className="canvas-multi-selection" style={{left:camera.x+(selectedBounds.x+50)*zoom/100,top:camera.y+(selectedBounds.y+68)*zoom/100,width:selectedBounds.width*zoom/100,height:selectedBounds.height*zoom/100}}>
+     {canEdit&&tool==='select'&&multiSelection&&selectedObjects.every(object=>!object.container&&!lockedIds.has(object.id))&&renderResizeHandles()}
+    </div>}
+    {marqueeRect&&<div className="canvas-marquee" style={marqueeRect} aria-hidden="true"/>}
+    {selectedObject&&selectedBounds&&!marqueeRect&&!liveCropEditor&&<div className="canvas-selection-toolbar" style={{left:camera.x+(selectedBounds.x+50+selectedBounds.width)*zoom/100+8,top:camera.y+(selectedBounds.y+68)*zoom/100}} role="toolbar" aria-orientation="vertical" aria-label={`${selectedObject.name}快捷操作`}>
+     {multiSelection&&<button disabled={!canEdit} onClick={groupSelection} aria-label="编组"><Group size={15}/></button>}
+     {!textShortcut&&canShowOutputAction&&canEdit&&server?.onAddToOutput&&<button disabled={outputSelectionDisabled}
+      onClick={event=>server.onAddToOutput?.(selectedObjects.map(object=>object.id),event.currentTarget)} aria-label="添加到 Output Card"><PackagePlus size={15}/></button>}
+     {!textShortcut&&!multiSelection&&(readCanvasOutputDraft(selectedObject.domainContent)||nodeRuns.some(run=>run.targetId===selectedObject.id&&run.applied))&&
+      <button aria-label="来源明细" aria-haspopup="dialog" aria-expanded={sourceDetailId===selectedObject.id}
+       onClick={event=>toggleSourceDetails(selectedObject.id,event.currentTarget)}><Layers3 size={15}/></button>}
+     {multiSelection?<>
+      <button onClick={zoomSelection} aria-label="缩放到选区"><Expand size={15}/></button>
+     </>:<>
+     {selectedObjects.some(object=>object.container)&&<button disabled={!canEdit} onClick={releaseContainer} aria-label={selectedObject.container==='frame'?'移除画框并保留内容':'解组'}><Layers3 size={15}/></button>}
+     {textShortcut?<>
+      <button type="button" title="添加为资产" aria-label="添加为资产"
+       disabled={resourceDisabled||assetSaving||!textShortcut.text?.trim()} onClick={event=>openSave(event.currentTarget)}><Save size={15}/></button>
+      <button type="button" title="文本转图片" aria-label="文本转图片" aria-expanded={composerOpen}
+       disabled={!canEdit||imageSubmitting||!textShortcut.text?.trim()} onClick={()=>generateFromText(textShortcut)}><Sparkles size={15}/></button>
+     </>:imageShortcut?<>
+      <button disabled={resourceDisabled||!assetCandidates.length||assetSaving} onClick={isAssetMarked(imageShortcut)?removeImageAsset:event=>openSave(event.currentTarget)} aria-label={isAssetMarked(imageShortcut)?'移除资产':'添加为资产'}>{isAssetMarked(imageShortcut)?<Trash2 size={15}/>:<Save size={15}/>}</button>
+      <button disabled={!canUseImageAgent||removingBackground} onClick={event=>{
+       const offset=event.currentTarget.offsetTop
+       const rect=event.currentTarget.getBoundingClientRect()
+       const left=window.innerWidth-rect.right<326&&rect.left>=326
+       setImageAction(current=>current?.id===imageShortcut.id?null:{id:imageShortcut.id,offset,left})
+      }} aria-expanded={imageAction?.id===imageShortcut.id} aria-label="使用提示编辑"><Sparkles size={15}/></button>
+      <button disabled={!canUseImageAgent||removingBackground} onClick={()=>void removeImageBackground()} aria-label={removingBackground?'正在移除背景':'移除背景'} aria-busy={removingBackground}>{removingBackground?<LoaderCircle size={15} className="canvas-generation-spinner"/>:<Eraser size={15}/>}</button>
+      <button disabled={!canEdit} onClick={duplicate} aria-label="复制对象"><Copy size={15}/></button>
+      {server&&imageAction?.id===imageShortcut.id&&<div className={`canvas-image-prompt-anchor${imageAction.left?' is-left':''}`} style={{top:imageAction.offset}}>
+       <CanvasImagePrompt key={imageAction.id} name={imageShortcut.name} modelControl={server.imageModelControl}
+        onClose={()=>setImageAction(null)} onSend={(prompt,includeReference)=>server.onImageAction(imageShortcut,'prompt',prompt,includeReference)}/>
+      </div>}
+     </>:<>     <button onClick={zoomSelection} aria-label="缩放到选区"><Expand size={15}/></button>
+     <button onClick={()=>openPanel('properties')} aria-label="查看对象属性"><Move size={15}/></button>
+     {selectedObject.gameHtml&&<button onClick={()=>{setFocusedGameId(selectedObject.id);openPanel('agent')}} aria-label="打开 Game Director"><Sparkles size={15}/></button>}<button disabled={!canEdit} onClick={duplicate} aria-label="复制对象"><Copy size={15}/></button>
+     <button disabled={!canEdit} onClick={()=>reorderSelected(true)} aria-label="置于顶层"><ArrowUp size={15}/></button>
+     <button disabled={!canEdit} onClick={()=>reorderSelected(false)} aria-label="置于底层"><ArrowDown size={15}/></button>
+     </>}
+     </>}
+     <button disabled={!canEdit||!selectedObjects.some(object=>!lockedIds.has(object.id))} onClick={deleteSelected} aria-label="删除对象"><Trash2 size={15}/></button>
+    </div>}
+   </div>:<div className="iteration-view"><Button className="iteration-back" variant="outline" size="sm" onClick={()=>{setView('canvas');setPanel('info')}}><ArrowLeft size={14}/>返回画布</Button><div className="iteration-track" tabIndex={0} role="region" aria-label="画布版本">{[objects.find(o=>o.group==='reference'),...resultObjects,objects.find(o=>o.id==='ref-spear')].filter((o):o is CanvasObject=>!!o).map((o,i)=><button className={`iteration-card ${selected.includes(o.id)?'selected':''}`} key={`${o.id}-${i}`} onClick={()=>{setSelected([o.id]);openPanel('compare')}}>{o.image?<img src={o.image} alt=""/>:<div className="iteration-empty"/>}<strong>{o.name}</strong><small>{o.caption||'画布参考'}</small></button>)}</div><div className="iteration-line"><span>版本关系</span>{resultObjects.map((o,i)=><button key={o.id} className={selected.includes(o.id)?'selected':''} onClick={()=>setSelected([o.id])}>V{String(i+1).padStart(2,'0')} {o.name}</button>)}<button onClick={()=>{setReference(selected);setView('canvas');openPanel('generate');setMessage('填写指令后生成演示结果')}}><Plus size={14}/> 新版本</button></div></div>}
+  </div></ContextMenu.Trigger>
+  <ContextMenu.Portal>
+   <ContextMenu.Content className="canvas-context-menu" aria-label="画布操作" collisionPadding={10} onCloseAutoFocus={event=>{
+    event.preventDefault()
+    boardRef.current?.focus({preventScroll:true})
+   }}>
+    {menuOnObject&&selectedObject?<>
+     <ContextMenu.Item onSelect={()=>openPanel('properties')}>属性</ContextMenu.Item>
+     <ContextMenu.Item onSelect={zoomSelection}>缩放到选区</ContextMenu.Item>
+     <ContextMenu.Separator/>
+     <ContextMenu.Item onSelect={copySelection}>复制</ContextMenu.Item>
+     <ContextMenu.Item disabled={!canEdit||!canPaste} onSelect={()=>pasteLayers(clipboard.current)}>粘贴</ContextMenu.Item>
+     <ContextMenu.Item disabled={!canEdit||selectedObjects.every(object=>lockedIds.has(object.id))} onSelect={duplicate}>创建副本</ContextMenu.Item>
+     {multiSelection&&<ContextMenu.Item disabled={!canEdit} onSelect={groupSelection}>编组</ContextMenu.Item>}
+     {canShowOutputAction&&canEdit&&server?.onAddToOutput&&<ContextMenu.Item
+      disabled={outputSelectionDisabled}
+      onSelect={()=>server.onAddToOutput?.(selectedObjects.map(object=>object.id),boardRef.current)}>添加到 Output Card</ContextMenu.Item>}
+     {multiSelection&&<>
+      <ContextMenu.Item disabled={!canEdit||selectedObjects.every(object=>lockedIds.has(object.id))} onSelect={()=>reorderSelected(true)}>置于顶层</ContextMenu.Item>
+      <ContextMenu.Item disabled={!canEdit||selectedObjects.every(object=>lockedIds.has(object.id))} onSelect={()=>reorderSelected(false)}>置于底层</ContextMenu.Item>
+     </>}
+     {selectedObjects.some(object=>object.container)&&<ContextMenu.Item disabled={!canEdit} onSelect={releaseContainer}>解组或移除画框</ContextMenu.Item>}
+     <ContextMenu.Separator/>
+     <ContextMenu.Item disabled={!canEdit||selectedObjects.every(object=>lockedIds.has(object.id))} onSelect={deleteSelected}>删除</ContextMenu.Item>
+    </>:<>
+     <ContextMenu.Item disabled={!canEdit||!canPaste} onSelect={()=>pasteLayers(clipboard.current)}>粘贴</ContextMenu.Item>
+     <ContextMenu.Item disabled={!canEdit} onSelect={addNote}>新建便笺</ContextMenu.Item>
+     <ContextMenu.Item disabled={!canEdit} onSelect={()=>setTool('frame')}>画框工具</ContextMenu.Item>
+     <ContextMenu.Separator/>
+     <ContextMenu.Item disabled={!past.length||canvas.saveState!=='Saved'} onSelect={undo}>撤销</ContextMenu.Item>
+     <ContextMenu.Item disabled={!future.length||canvas.saveState!=='Saved'} onSelect={redo}>重做</ContextMenu.Item>
+     <ContextMenu.Item onSelect={resetCanvasView}>重置视图</ContextMenu.Item>
+    </>}
+   </ContextMenu.Content>
+  </ContextMenu.Portal>
+  </ContextMenu.Root>{focusedGameId&&objects.find(object=>object.id===focusedGameId)?.gameHtml&&<section className="canvas-game-focus" role="dialog" aria-modal="false" aria-labelledby="canvas-game-focus-title"><header><div><strong id="canvas-game-focus-title">{objects.find(object=>object.id===focusedGameId)?.name||'游戏预览'}</strong><span>可玩预览</span></div><button className="canvas-icon" onClick={()=>setFocusedGameId(null)} aria-label="关闭游戏预览" title="关闭游戏预览"><X size={17}/></button></header><div className="canvas-game-focus-frame"><GamePrototypeFrame html={objects.find(object=>object.id===focusedGameId)?.gameHtml||''} title={objects.find(object=>object.id===focusedGameId)?.name||'游戏原型'}/>{gameGenerating&&<div className="canvas-game-generating-overlay"><GameGenerationAnimation/></div>}</div></section>}<div className="canvas-topbar" role="toolbar" aria-label="工作区操作">
+   <DropdownMenu.Root>
+    <DropdownMenu.Trigger asChild><button ref={fileMenuTrigger}><File size={15}/>文件<ChevronDown size={12}/></button></DropdownMenu.Trigger>
+    <DropdownMenu.Portal><DropdownMenu.Content className="canvas-file-menu" align="start" sideOffset={8} onCloseAutoFocus={event=>{if(fileMenuOpeningDialog.current){event.preventDefault();fileMenuOpeningDialog.current=false}}}>
+     <DropdownMenu.Item disabled={!canEdit} onSelect={()=>{fileMenuOpeningDialog.current=!server;openImport(fileMenuTrigger.current)}}><ArrowDown size={15}/>导入</DropdownMenu.Item>
+     <DropdownMenu.Item onSelect={()=>onNavigate('export')}><ArrowUp size={15}/>导出</DropdownMenu.Item>
+    </DropdownMenu.Content></DropdownMenu.Portal>
+   </DropdownMenu.Root>
+   <div className="canvas-topbar-group canvas-edit-tools" role="group" aria-label="编辑">
+    {[
+     {label:'撤销',icon:Undo2,keys:shortcutModifier+'Z',ariaKeys:'Meta+Z Control+Z',disabled:!canChangeHistory||!past.length,run:undo},
+     {label:'重做',icon:Redo2,keys:shortcutModifier+'Shift+Z',ariaKeys:'Meta+Shift+Z Control+Shift+Z Control+Y',disabled:!canChangeHistory||!future.length,run:redo},
+     {label:'复制',icon:Copy,keys:shortcutModifier+'C',ariaKeys:'Meta+C Control+C',disabled:!selectedObjects.length,run:copySelection},
+     {label:'粘贴',icon:ClipboardPaste,keys:shortcutModifier+'V',ariaKeys:'Meta+V Control+V',disabled:!canEdit||!canPaste,run:()=>pasteLayers(clipboard.current)},
+     {label:'删除',icon:Trash2,keys:'Delete / Backspace',ariaKeys:'Delete Backspace',disabled:!canEdit||!selectedObjects.some(object=>!lockedIds.has(object.id)),run:deleteSelected},
+     {label:'替换图片',icon:ImageUp,keys:shortcutModifier+'Alt+R',ariaKeys:'Meta+Alt+R Control+Alt+R',disabled:!canReplace,run:(event:MouseEvent<HTMLButtonElement>)=>openReplace(event.currentTarget)},
+     {label:'全选',icon:Scan,keys:shortcutModifier+'A',ariaKeys:'Meta+A Control+A',disabled:!selectableLayers.length,run:selectAll},
+    ].map(({label,icon:Icon,keys,ariaKeys,disabled,run})=><button key={label} type="button" onClick={run}
+     aria-label={label} aria-keyshortcuts={ariaKeys} title={`${label} (${keys})`} disabled={view!=='canvas'||disabled}><Icon size={15}/></button>)}
+   </div>
+   <div className="canvas-topbar-group" role="group" aria-label="面板"><button onClick={toggleLayers} className={layersOpen&&!resourcesOpen?'active':''} aria-expanded={layersOpen&&!resourcesOpen} aria-controls="canvas-layers" title={layersOpen&&!resourcesOpen?'收起图层':'展开图层'}><Layers3 size={15}/>图层</button><button onClick={()=>resourcesOpen?setResourcesOpen(false):showResources()} className={resourcesOpen?'active':''} aria-expanded={resourcesOpen} aria-controls="canvas-resources"><ImagePlus size={15}/>资源</button><button onClick={toggleInspector} className={inspectorOpen?'active':''} title={inspectorOpen?'收起属性':'展开属性'}><Move size={15}/>属性</button></div>
+   <div className="canvas-topbar-group" role="group" aria-label="项目内容"><button onClick={()=>{if(server&&inspectorOpen&&panel==='agent'){setInspectorOpen(false);server.onDirectorToggle?.(false)}else openPanel('agent');setAgentPreview(false)}} aria-expanded={inspectorOpen&&panel==='agent'} title="打开 AI Chat"><Sparkles size={15}/>AI Chat</button></div>
    <div className="canvas-topbar-menu-wrap"><button className={jumpMenuOpen?'active':''} onClick={()=>{setJumpMenuOpen(value=>!value);setAccountMenuOpen(false)}} aria-expanded={jumpMenuOpen}><ExternalLink size={15}/>跳转<ChevronDown size={13}/></button>{jumpMenuOpen&&<div className="canvas-topbar-menu" role="menu" aria-label="页面跳转"><button role="menuitem" onClick={()=>onNavigate('dashboard')}><LayoutDashboard size={15}/>工作台首页</button><button role="menuitem" onClick={()=>onNavigate('projects')}><Layers3 size={15}/>项目概览</button><button role="menuitem" onClick={()=>onNavigate('context')}><Move size={15}/>项目上下文</button><button role="menuitem" onClick={()=>onNavigate('workflow')}><Workflow size={15}/>Workflow</button><button role="menuitem" onClick={()=>onNavigate('review')}><Check size={15}/>审核</button></div>}</div>
-   <div className="canvas-topbar-menu-wrap"><button className="canvas-topbar-account" onClick={()=>{setAccountMenuOpen(value=>!value);setJumpMenuOpen(false)}} aria-expanded={accountMenuOpen} title="FORGE AI · 个人工作空间"><span>F</span><b>FORGE AI</b><ChevronDown size={13}/></button>{accountMenuOpen&&<div className="canvas-topbar-menu canvas-account-menu" role="menu" aria-label="账号信息"><div className="canvas-account-summary"><i>F</i><span><strong>FORGE AI</strong><small>个人工作空间</small></span></div><button role="menuitem" onClick={()=>onNavigate('dashboard')}><UserRound size={15}/>工作空间</button></div>}</div>
-  </div>{view==='canvas'&&rulersOn&&<CanvasRulers camera={camera} zoom={zoom}/>}<DotMatrix ref={hoverDotsRef}/>{layersOpen&&<aside id="canvas-layers" className="canvas-layers" aria-label="图层"><div className="canvas-layers-head"><Layers3 size={16}/><strong>图层</strong><button className="canvas-icon" onClick={()=>setLayersOpen(false)} aria-label="收起图层面板"><X size={15}/></button></div><div className="canvas-layers-list">{(['reference','concept','note','text'] as const).map(g=><div className="canvas-layer-group" key={g}><div className="canvas-layer-heading">{groups[g]} <span>{objects.filter(o=>o.group===g).length}</span></div>{objects.filter(o=>o.group===g).map(o=><button key={o.id} className={`canvas-layer-item ${selected.includes(o.id)?'active':''}`} onClick={()=>{setSelected([o.id]);openPanel('properties');setInspectorOpen(true)}}>{o.shape?<Square size={14}/>:o.image?<ImagePlus size={14}/>:<Type size={14}/>}<span>{o.name}</span></button>)}</div>)}</div></aside>}<div className="canvas-tools" aria-label="画布工具">
+   {!server&&<div className="canvas-topbar-menu-wrap"><button className="canvas-topbar-account" onClick={()=>{setAccountMenuOpen(value=>!value);setJumpMenuOpen(false)}} aria-expanded={accountMenuOpen} title="FORGE AI · 个人工作空间"><span>F</span><b>FORGE AI</b><ChevronDown size={13}/></button>{accountMenuOpen&&<div className="canvas-topbar-menu canvas-account-menu" role="menu" aria-label="账号信息"><div className="canvas-account-summary"><i>F</i><span><strong>FORGE AI</strong><small>个人工作空间</small></span></div><button role="menuitem" onClick={()=>onNavigate('dashboard')}><UserRound size={15}/>工作空间</button></div>}</div>}
+  </div>{rulersVisible&&<CanvasRulers camera={camera} zoom={zoom}/>}<DotMatrix ref={hoverDotsRef}/><div className="canvas-left-dock">
+   <Button variant="ghost" className="canvas-return-project" onClick={()=>onNavigate(project.id?'context':'dashboard')}><ArrowLeft size={16}/>{project.id?'返回项目':'返回工作台'}</Button>
+   {(layersOpen||resourcesOpen)&&<ContextMenu.Root modal={false}><ContextMenu.Trigger asChild>
+   <div className="canvas-left-panel" onContextMenu={event=>{
+    const target=event.target as HTMLElement
+    const id=target.closest<HTMLElement>('[data-layer-id]')?.dataset.layerId
+    setSidebarTarget(resourcesOpen?target.closest<HTMLElement>('[data-canvas-resource-id]')?.dataset.canvasResourceId:id)
+    if(id&&!selected.includes(id))setSelected([id])
+   }}>
+    <nav className="canvas-left-rail" aria-label="画布左栏">
+     <button type="button" aria-label="切换到图层" aria-pressed={!resourcesOpen} onClick={showLayers}><Layers3 size={16}/>图层</button>
+     <button type="button" aria-label="切换到资源" aria-pressed={resourcesOpen} onClick={showResources}><ImagePlus size={16}/>资源</button>
+    </nav>
+   {resourcesOpen?<CanvasResourceLibrary projectId={server?project.id:undefined} items={resourceItems} selected={resourceSelection} query={resourceQuery}
+    onQuery={setResourceQuery} onToggle={id=>setResourceSelection(values=>values.includes(id)?values.filter(value=>value!==id):[...values,id])}
+    onAdd={()=>void addResources(resourceSelection)} onClose={()=>setResourcesOpen(false)} onDragStart={dragResource} onDragEnd={()=>{resourceDrag.current=[]}}
+    loading={!!server&&!serverResources} error={resourceError||serverResources?.error||''} disabled={resourceDisabled} onDelete={canEdit?requestResourceDelete:undefined}/>
+   :layersOpen&&<aside id="canvas-layers" className="canvas-layers" aria-label="图层">
+    <header className="canvas-layer-project">
+     <div className="canvas-layer-project-details">
+      <strong>{project.name||'自由画布'}</strong>
+      {projectMetadata&&<span>{projectMetadata}</span>}
+     </div>
+     <button className="canvas-icon canvas-panel-close" onClick={()=>setLayersOpen(false)} aria-label="收起图层面板" title="收起图层面板"><X size={15}/></button>
+    </header>
+    <h2 className="canvas-layers-title">图层</h2>
+    <div className="canvas-layers-list">
+     {visibleLayerRows.map(({object,depth})=><div className="canvas-layer-row" data-layer-id={object.id} style={{paddingInlineStart:Math.min(depth,5)*9}} key={object.id} draggable={canEdit&&!lockedIds.has(object.id)&&renamingLayer?.id!==object.id}
+        onDragStart={event=>{layerDrag.current=object.id;event.dataTransfer.setData('application/x-forge-layer',object.id);event.dataTransfer.effectAllowed='move'}}
+        onDragEnd={()=>{layerDrag.current=null}}
+        onDragOver={event=>{if(layerDrag.current)event.preventDefault()}}
+        onDrop={event=>{if(layerDrag.current){event.preventDefault();const rect=event.currentTarget.getBoundingClientRect();const offset=event.clientY-rect.top;reorderLayer(object.id,Boolean(object.container)&&offset>=rect.height*.25&&offset<=rect.height*.75)}}}>
+        {object.container&&parentLayers.has(object.id)?<button type="button" className="canvas-icon canvas-layer-disclosure" draggable={false}
+         aria-label={`${collapsedLayerIds.has(object.id)?'展开':'收起'} ${object.name}`} aria-expanded={!collapsedLayerIds.has(object.id)}
+         onClick={()=>setCollapsedLayers(current=>collapsedLayerIds.has(object.id)?current.filter(id=>(canvas.objectIdMap[id]??id)!==object.id):[...current,object.id])}>
+         {collapsedLayerIds.has(object.id)?<ChevronRight size={13}/>:<ChevronDown size={13}/>}
+        </button>:null}
+        {renamingLayer?.id===object.id&&renamingLayer.surface==='sidebar'?layerNameInput(object):<button
+         className={`canvas-layer-item ${selected.includes(object.id)?'active':''}${isAssetMarked(object)?' is-asset':''}`}
+         onPointerEnter={event=>{if(event.pointerType==='mouse')setHoveredLayerId(object.id)}}
+         onPointerLeave={()=>setHoveredLayerId(current=>current===object.id?null:current)}
+         onDragStart={()=>setHoveredLayerId(null)}
+         onDoubleClick={()=>startLayerRename(object.id,'sidebar')}
+         onKeyDown={event=>{if(event.key==='F2'){event.preventDefault();startLayerRename(object.id,'sidebar')}}} aria-pressed={selected.includes(object.id)} onClick={event=>{
+         setSelected(current=>event.shiftKey?current.includes(object.id)?current.filter(id=>id!==object.id):[...current,object.id]:[object.id]);openSelectionPanel()
+        }}>
+         {object.container?<Layers3 size={14}/>:object.shape?<Square size={14}/>:object.image?<ImagePlus size={14}/>:<Type size={14}/>}
+         <span>{object.name}</span>
+        </button>}
+        <button className="canvas-icon" disabled={!canEdit} aria-label={`${object.locked?'解锁':'锁定'} ${object.name}`} onClick={()=>patch(object.id,{locked:!object.locked})}>{object.locked?<Lock size={12}/>:<Unlock size={12}/>}</button>
+        <button className="canvas-icon" disabled={!canEdit} aria-label={`${object.hidden?'显示':'隐藏'} ${object.name}`} onClick={()=>patch(object.id,{hidden:!object.hidden})}>{object.hidden?<EyeOff size={12}/>:<Eye size={12}/>}</button>
+       </div>)}
+    </div>
+   </aside>}
+    <CanvasPanelResizeHandle side="left" width={leftPanelWidth} onResize={setLeftPanelWidth}/>
+   </div></ContextMenu.Trigger>
+   <ContextMenu.Portal><ContextMenu.Content className="canvas-context-menu" aria-label={resourcesOpen?'资源操作':'图层操作'} collisionPadding={10}>
+    {resourcesOpen?<>
+     {sidebarTarget&&<ContextMenu.Item disabled={resourceDisabled} onSelect={()=>void addResources([sidebarTarget])}>添加此资源到画布</ContextMenu.Item>}
+     <ContextMenu.Item disabled={resourceDisabled||!resourceSelection.length} onSelect={()=>void addResources(resourceSelection)}>添加已选资源</ContextMenu.Item>
+     {canEdit&&(sidebarTarget||resourceSelection.length>0)&&<ContextMenu.Item className="canvas-resource-danger" disabled={resourceDisabled} onSelect={()=>requestResourceDelete(sidebarTarget)}><Trash2 size={14}/>删除资源</ContextMenu.Item>}
+     <ContextMenu.Item onSelect={showLayers}>切换到图层</ContextMenu.Item>
+     <ContextMenu.Item onSelect={()=>setResourcesOpen(false)}>关闭资源库</ContextMenu.Item>
+    </>:<>
+     {sidebarLayer&&<>
+      <ContextMenu.Item onSelect={()=>openPanel('properties')}>属性</ContextMenu.Item>
+      <ContextMenu.Item disabled={!canEdit} onSelect={()=>patch(sidebarLayer.id,{hidden:!sidebarLayer.hidden})}>{sidebarLayer.hidden?'显示图层':'隐藏图层'}</ContextMenu.Item>
+      <ContextMenu.Item disabled={!canEdit} onSelect={()=>patch(sidebarLayer.id,{locked:!sidebarLayer.locked})}>{sidebarLayer.locked?'解锁图层':'锁定图层'}</ContextMenu.Item>
+      <ContextMenu.Item disabled={!canEdit||!selected.some(id=>!lockedIds.has(id))} onSelect={duplicate}>创建副本</ContextMenu.Item>
+      <ContextMenu.Item disabled={!canEdit||!selected.some(id=>!lockedIds.has(id))} onSelect={deleteSelected}>删除</ContextMenu.Item>
+      <ContextMenu.Separator/>
+     </>}
+     <ContextMenu.Item onSelect={showResources}>切换到资源</ContextMenu.Item>
+     <ContextMenu.Item onSelect={()=>setLayersOpen(false)}>关闭图层栏</ContextMenu.Item>
+    </>}
+   </ContextMenu.Content></ContextMenu.Portal>
+   </ContextMenu.Root>}
+  </div><div className="canvas-ai-dock"><div className="canvas-tools" aria-label="画布工具">
    <div className="canvas-tool-group" role="group" aria-label="选择与视图">
-    <button className={tool==='select'?'active':''} onClick={()=>setTool('select')} title="选择" aria-label="选择"><MousePointer2 size={17}/></button>
-    <button onClick={()=>setRulersOn(v=>!v)} className={rulersOn?'active':''} title="标尺" aria-label="切换标尺"><Ruler size={17}/></button>
-    <button className={tool==='hand'?'active':''} onClick={()=>setTool('hand')} title="平移" aria-label="平移"><Hand size={17}/></button>
+    <button className={tool==='select'?'active':''} onClick={()=>setTool('select')} title="选择 (V)" aria-keyshortcuts="V" aria-label="选择"><MousePointer2 size={17}/></button>
+    <button onClick={()=>setRulersOn(v=>!v)} className={rulersOn?'active':''} title="标尺" aria-label="切换标尺" aria-pressed={rulersOn}><Ruler size={17}/></button>
+    <button className={tool==='hand'?'active':''} onClick={()=>setTool('hand')} title="平移 (H)" aria-keyshortcuts="H" aria-label="平移"><Hand size={17}/></button>
    </div>
    <div className="canvas-tool-group" role="group" aria-label="插入对象">
-    <button onClick={()=>{setImageChoice(canvas.materials[0]?.assetId||'');setImageReplaceObjectId(null);setImageUploadError('');setAddImageOpen(true)}} title="添加图片" aria-label="添加图片"><ImagePlus size={17}/></button>
-    <button className={tool==='rectangle'?'active':''} onClick={()=>setTool(tool==='rectangle'?'select':'rectangle')} title="矩形工具" aria-label="矩形工具"><Square size={17}/></button>
-    <button className={tool==='ellipse'?'active':''} onClick={()=>setTool(tool==='ellipse'?'select':'ellipse')} title="椭圆工具" aria-label="椭圆工具"><Circle size={17}/></button>
-    <button className={tool==='pen'?'active':''} onClick={()=>setTool(tool==='pen'?'select':'pen')} title="钢笔路径" aria-label="钢笔路径"><Pencil size={17}/></button>
-    <button onClick={addCanvasText} title="文本" aria-label="添加画布文本"><Type size={17}/></button>
-    <button onClick={addNote} title="新建便笺" aria-label="新建便笺"><Plus size={17}/></button>
+    <button onClick={event=>openImport(event.currentTarget)} title="添加图片" aria-label="添加图片"><ImagePlus size={17}/></button>
+    <button disabled={!canEdit} className={tool==='frame'?'active':''} onClick={()=>setTool(tool==='frame'?'select':'frame')} title="画框工具 (F)" aria-keyshortcuts="F" aria-label="画框工具"><Expand size={17}/></button>
+    <button disabled={!canEdit} className={tool==='rectangle'?'active':''} onClick={()=>setTool(tool==='rectangle'?'select':'rectangle')} title="矩形工具 (R)" aria-keyshortcuts="R" aria-label="矩形工具"><Square size={17}/></button>
+    <button disabled={!canEdit} className={tool==='ellipse'?'active':''} onClick={()=>setTool(tool==='ellipse'?'select':'ellipse')} title="椭圆工具 (O)" aria-keyshortcuts="O" aria-label="椭圆工具"><Circle size={17}/></button>
+    <button disabled={!canEdit} className={tool==='pen'?'active':''} onClick={()=>setTool(tool==='pen'?'select':'pen')} title="钢笔路径 (P)" aria-keyshortcuts="P" aria-label="钢笔路径"><Pencil size={17}/></button>
+    <button disabled={!canEdit} className={tool==='text'?'active':''} aria-pressed={tool==='text'} onClick={()=>setTool(tool==='text'?'select':'text')} title="文本 (T)" aria-keyshortcuts="T" aria-label="添加画布文本"><Type size={17}/></button>
+    <button disabled={!canEdit} onClick={addNote} title="新建便笺" aria-label="新建便笺"><Plus size={17}/></button>
    </div>
-   <div className="canvas-tool-group" role="group" aria-label="版本">
+   <div className="canvas-tool-group" role="group" aria-label="版本与创作">
     <button onClick={()=>{openPanel('compare');setView(view==='compare'?'canvas':'compare')}} title="版本探索" aria-label="版本探索"><Layers3 size={17}/></button>
-   </div>
-   <div className="canvas-tool-group" role="group" aria-label="撤销与重做">
-    <button onClick={undo} disabled={!past.length||canvas.saveState!=='Saved'} title="撤销" aria-label="撤销"><Undo2 size={17}/></button>
-    <button onClick={redo} disabled={!future.length||canvas.saveState!=='Saved'} title="重做" aria-label="重做"><Redo2 size={17}/></button>
+    <button type="button" title="AI 生成" aria-label="AI 生成" aria-expanded={composerOpen} aria-controls={composerOpen?'canvas-ai-composer':undefined}
+     className={composerOpen?'active':''} onClick={()=>setComposerOpen(open=>!open)}>
+     <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" aria-hidden="true">
+      <path d="M8 2.5 9.5 7 14 8.5 9.5 10 8 14.5 6.5 10 2 8.5 6.5 7Z"/>
+      <path d="M15 10.5 16 13.5 19 14.5 16 15.5 15 18.5 14 15.5 11 14.5 14 13.5Z"/>
+     </svg>
+    </button>
    </div>
   </div>
-  <div className="canvas-composer"><div className="canvas-prompt"><Sparkles size={17}/><textarea aria-label="画布创作指令" placeholder="描述你想创作的内容，或引用画布中的素材…" value={prompt} onChange={e=>setPrompt(e.target.value)} rows={2}/></div><div className="canvas-composer-footer"><div><button className="canvas-chip" onClick={()=>{if(!selected.length){setMessage('请先选择画布对象');return}setReference(selected);setMessage(`已引用 ${selected.length} 个画布对象`)}}><Plus size={13}/> 引用画布{reference.length>0&&` · ${reference.length}`}</button><Select label="生成类型" value={generationType} onValueChange={setGenerationType} options={['角色概念','场景概念','道具概念'].map(value=>({value,label:value}))}/></div><div><span className="canvas-demo">演示生成</span><Button className="ui-button primary" disabled={progress!==null} onClick={()=>void generate()}>{progress!==null?'生成中':'生成'}</Button></div></div></div>
-  <div className="canvas-zoom"><button onClick={()=>zoomBy(-1)} disabled={zoom<=1} aria-label="缩小"><Minus size={15}/></button><label className="canvas-zoom-value"><input aria-label="画布缩放百分比" inputMode="numeric" value={zoomDraft} onChange={e=>setZoomDraft(e.target.value)} onBlur={e=>{const value=Number(e.target.value.trim());if(e.target.value.trim()&&Number.isFinite(value)){const next=Math.min(25600,Math.max(1,Math.round(value*10000)/10000));setZoomDraft(String(next));changeZoom(next)}else setZoomDraft(String(zoom))}} onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();if(e.key==='Escape'){e.currentTarget.value=String(zoom);setZoomDraft(String(zoom));e.currentTarget.blur()}}}/><span aria-hidden="true">%</span></label><button onClick={()=>zoomBy(1)} disabled={zoom>=25600} aria-label="放大"><Plus size={15}/></button><i/><button onClick={resetCanvasView} aria-label="重置缩放"><Expand size={15}/></button></div><span className="canvas-count">{objects.length} 个对象</span></div>
-  <aside id="canvas-inspector" className={`canvas-side ${inspectorOpen?'':'closed'}`} aria-label="画布信息与属性">
-   <div className="canvas-layers-head canvas-side-head"><Move size={16}/><strong>{{info:'画布信息',properties:'属性',generate:'AI 创作',compare:'版本对比',agent:'创作 Agent'}[panel]}</strong><button className="canvas-icon" onClick={()=>setInspectorOpen(false)} aria-label="收起右侧面板"><X size={15}/></button></div><div className="canvas-side-body">
-   {panel==='info'&&<><div className="canvas-side-section"><strong>角色概念画布</strong><p>{project.name} / 世界观探索</p></div><div className="canvas-side-section"><h3>画布内容</h3><div className="canvas-info-row"><span><ImagePlus size={16}/> 图像</span><span>{objects.filter(o=>o.image).length}</span></div><div className="canvas-info-row"><span><Type size={16}/> 文本</span><span>{objects.filter(o=>o.text).length}</span></div><div className="canvas-info-row"><span><Layers3 size={16}/> 分组</span><span>{new Set(objects.map(o=>o.group).filter(x=>x!=='note')).size}</span></div></div><div className="canvas-side-section"><h3>项目上下文</h3><p>{project.genre}</p><p>{project.style||'尚未设置基调'}</p><Button className="ui-button" onClick={()=>onNavigate('context')}>查看项目规范</Button></div></>}
-   {panel==='properties'&&<>{selectedObject?<><div className="canvas-side-section object-summary">{selectedObject.image&&<img src={selectedObject.image} alt=""/>}<div><strong>{selected.length>1?`已选择 ${selected.length} 个对象`:selectedObject.name}</strong><p>{selectedObject.materialStatus==='missing'?'素材缺失':selectedObject.materialStatus==='invalid'?'素材校验失败':selectedObject.shape?'图形':selectedObject.textMode==='canvas'?'画布文本':selectedObject.result?'图像 · 画布结果':selectedObject.text?'便笺':'图像 · 参考素材'}</p></div></div><div className="canvas-side-section"><h3>位置与尺寸</h3><div className="canvas-position">{(['x','y','width','height'] as const).map((field,i)=><label key={field}><span>{['X','Y','W','H'][i]}</span><CanvasNumberField label={['位置 X','位置 Y','宽度','高度'][i]} value={selectedObject[field]} onValueChange={value=>{if(Number.isFinite(value))patch(selectedObject.id,{[field]:field==='width'?Math.max(90,value):field==='height'?Math.max(70,value):value})}}/></label>)}</div></div>{selectedObject.shape&&selectedObject.shape!=='pen'&&<div className="canvas-side-section canvas-shape-properties"><h3>外观</h3><label className="canvas-style-color">填充 <input aria-label="形状填充颜色" type="color" value={selectedObject.shapeFill||'#a6bbc0'} onChange={e=>patch(selectedObject.id,{shapeFill:e.target.value})}/><input aria-label="填充不透明度" type="number" min="0" max="100" value={selectedObject.shapeFillOpacity??10} onChange={e=>patch(selectedObject.id,{shapeFillOpacity:Math.max(0,Math.min(100,Number(e.target.value)))})}/><span>%</span></label><label className="canvas-style-color">描边 <input aria-label="形状描边颜色" type="color" value={selectedObject.shapeStroke||'#abb6bd'} onChange={e=>patch(selectedObject.id,{shapeStroke:e.target.value})}/><input aria-label="描边宽度" type="number" min="0" max="20" step="0.5" value={selectedObject.shapeStrokeWidth??1} onChange={e=>patch(selectedObject.id,{shapeStrokeWidth:Math.max(0,Math.min(20,Number(e.target.value)))})}/><span>px</span></label>{selectedObject.shape==='rectangle'&&<label className="canvas-style-radius">圆角 <input aria-label="圆角半径" type="number" min="0" max="100" value={selectedObject.cornerRadius??0} onChange={e=>patch(selectedObject.id,{cornerRadius:Math.max(0,Math.min(100,Number(e.target.value)))})}/><span>px</span></label>}</div>}<div className="canvas-side-section"><h3>排列</h3><div className="canvas-arrange"><button onClick={duplicate} title="复制" aria-label="复制对象"><Copy size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([...objectsRef.current.filter(o=>o.id!==item.id),item])}} title="置于顶层" aria-label="置于顶层"><ArrowUp size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([item,...objectsRef.current.filter(o=>o.id!==item.id)])}} title="置于底层" aria-label="置于底层"><ArrowDown size={16}/></button><button onClick={deleteSelected} title="删除" aria-label="删除对象"><Trash2 size={16}/></button></div>{selectedObject.group!=='note'&&!selectedObject.shape&&<Button className="ui-button canvas-wide" onClick={()=>{setImageReplaceObjectId(selectedObject.id);setImageUploadError('');setAddImageOpen(true)}}><ImagePlus size={14}/>替换图片</Button>}</div><div className="canvas-side-section"><h3>图层</h3><p>{groups[selectedObject.group]} / {selectedObject.name}</p><label className="canvas-opacity">不透明度 <input aria-label="不透明度" type="range" min="10" max="100" value={selectedObject.opacity} onChange={e=>patch(selectedObject.id,{opacity:Number(e.target.value)})}/><span>{selectedObject.opacity}%</span></label>{selectedObject.text!==undefined&&<label className="canvas-field">文本内容<textarea value={selectedObject.text} onChange={e=>patch(selectedObject.id,{text:e.target.value})}/></label>}</div>{selectedObject.material&&<div className="canvas-side-section"><Button className="ui-button primary canvas-wide" onClick={openSave}><Save size={15}/>保存为资产</Button><button className="canvas-secondary-link" onClick={()=>{setView('compare');openPanel('compare')}}>查看版本探索 <ArrowRight size={14}/></button></div>}</>:<p className="canvas-side-empty">选择画布对象以查看属性</p>}</>}
-   {panel==='generate'&&<><div className="canvas-side-section"><h3>创作指令</h3><p className="canvas-instruction">{prompt||'输入创作指令以运行演示任务。'}</p><h3>参考素材</h3>{referenced.length?referenced.map(o=><p key={o.id}>{o.name} · 来自画布</p>):<p>未引用画布对象</p>}</div><div className="canvas-side-section canvas-form"><h3>生成设置</h3><label>生成类型<Select label="画布生成类型" value={generationType} onValueChange={setGenerationType} options={['角色概念','场景概念','道具概念'].map(value=>({value,label:value}))}/></label><label>模型<Select label="画布模型" defaultValue="演示模型" options={[{value:'演示模型',label:'演示模型'}]}/></label><label>画幅<Select label="画幅" value={frame} onValueChange={setFrame} options={['1024 × 1024','1024 × 768','768 × 1024'].map(value=>({value,label:value}))}/></label></div><div className="canvas-side-section"><h3>任务状态</h3><p>{progress!==null?`生成中 · ${progress}%`:'就绪'}</p>{progress!==null&&<div className="canvas-progress"><span style={{width:`${progress}%`}}/></div>}<p>任务由 Mock Agent 执行，输出关联到正式资产。</p>{progress===null&&selectedObject?.result&&<Button className="ui-button primary canvas-wide" onClick={openSave}>保存为资产</Button>}</div></>}
-   {panel==='compare'&&<><div className="canvas-side-section"><div className="canvas-compare-images">{resultObjects.slice(0,2).map((o,i)=><button key={o.id} onClick={()=>setSelected([o.id])}><small>V0{i+1} {o.name}</small>{o.image&&<img src={o.image} alt=""/>}</button>)}</div><h3>当前选择</h3><p>{selectedObject?.name||'请选择画布结果'}</p>{selectedObject?.result&&<><p>来源：{selectedObject.source||'画布结果'}</p><Button className="ui-button primary canvas-wide" onClick={openSave}>保存为资产</Button></>}</div></>}
-   {panel==='agent'&&<><div className="canvas-side-section"><h3>交给 Game Director</h3><p>{selectedObject?`当前对象：${selectedObject.name}`:'先选择一个画布对象'}</p><Button className="ui-button primary canvas-wide" disabled={!selectedObject||!agentPrompt.trim()||agentSubmitting||canvas.saveState!=='Saved'||selectedObject.id.startsWith('draft:')} onClick={async()=>{if(!selectedObject||agentSubmitting)return;setAgentSubmitting(true);try{const result=await canvas.submitAgentTask({objectId:selectedObject.id,intent:agentPrompt});if(result.ok){setAgentTaskResult(result);const label=result.status==='succeeded'?'已完成':result.status==='failed'?'失败':result.status==='running'?'执行中':'已创建';setMessage(`正式任务${label} · ${result.runId}`)}else setMessage(result.message)}catch{setMessage('任务提交异常，原画布内容已保留。')}finally{setAgentSubmitting(false)}}}>{agentSubmitting?'执行中…':'创建关联任务'}</Button>{canvas.agentTasks.filter(item=>item.task.source.canvasObjectId===selectedObject?.id).map(item=><p key={item.task.id}>正式任务 {item.task.id} · {item.run?.status||'已创建'} · 来源对象 {item.task.source.canvasObjectId}</p>)}{agentTaskResult&&agentTaskResult.sourceObjectId===selectedObject?.id&&<p role="status">正式任务 {agentTaskResult.taskId} · {agentTaskResult.status==='succeeded'?'已完成':agentTaskResult.status} · 来源对象 {agentTaskResult.sourceObjectId}{agentTaskResult.assetId?` · 资产 ${agentTaskResult.assetId}`:''}</p>}<p>结果是所选对象的本地副本，可撤销画布操作。</p></div><div className="canvas-side-section"><label className="canvas-field">你的指令<textarea value={agentPrompt} onChange={e=>{setAgentPrompt(e.target.value);setAgentPreview(false)}} rows={4}/></label><h3>引用的画布上下文</h3><p>{selected.length?`已选择 ${selected.length} 个对象`:`角色概念 · ${agentIds.length} 项`}</p></div><div className="canvas-side-section"><h3>执行步骤</h3><p><Check size={14}/> 读取画布对象</p><p><Check size={14}/> 分析对象与空间关系</p><p><span className="agent-step">3</span> 预览排列建议</p></div><div className="canvas-side-section"><h3>操作预览</h3><p>{agentPreview?`将排列 ${agentIds.length} 个画布对象。`:'演示操作将排列选中对象；先预览，再决定是否应用。'}</p>{agentPreview?<div className="button-row"><Button className="ui-button" onClick={()=>setAgentPreview(false)}>取消</Button><Button className="ui-button primary" onClick={applyAgent}>确认应用</Button></div>:<Button className="ui-button primary canvas-wide" disabled={!agentPrompt.trim()||!agentIds.length} onClick={()=>setAgentPreview(true)}>预览排列建议</Button>}<p>演示仅支持排列对象；应用后可撤销</p></div></>}
+  {composerOpen&&<form id="canvas-ai-composer" className="canvas-composer" aria-label="AI 生成面板"
+   onSubmit={event=>{event.preventDefault();void submitCanvasImage()}}
+   onKeyDown={event=>{if(event.key==='Escape'&&!event.defaultPrevented){event.stopPropagation();setComposerOpen(false);workspaceRef.current?.querySelector<HTMLButtonElement>('[aria-label="AI 生成"]')?.focus()}}}>
+   <div className="canvas-prompt"><Sparkles size={17} aria-hidden="true"/><textarea autoFocus aria-label="画布创作指令" disabled={imageSubmitting}
+    placeholder="描述你想创作的内容，或引用画布中的素材…" value={prompt} onChange={event=>setPrompt(event.target.value)} rows={2}/></div>
+   <div className="canvas-composer-footer">
+    <div><button type="button" className="canvas-chip" disabled={!canEdit||imageSubmitting}
+     onClick={()=>{if(!selected.length){setMessage('请先选择一个图片或文本图层');return}if(server&&selected.length!==1){setMessage('一次可引用一个图层');return}setReference(selected)}}>
+     <Plus size={13}/>引用画布
+    </button>
+    <Select label="生成类型" value={generationType} disabled={imageSubmitting} onValueChange={setGenerationType} options={['角色概念','场景概念','道具概念'].map(value=>({value,label:value}))}/></div>
+    <div>{!server&&<span className="canvas-demo">演示生成</span>}<Button type="submit" className="ui-button primary"
+     disabled={!canEdit||!prompt.trim()||imageSubmitting||progress!==null||(!!server&&canvas.saveState!=='Saved')}>
+     {imageSubmitting||progress!==null?'生成中':'生成'}
+    </Button></div>
+   </div>
+   {referenced.length>0&&<div className="canvas-composer-references">{referenced.map(object=><button key={object.id} type="button" className="canvas-chip"
+    aria-label={`移除引用 ${object.name}`} disabled={imageSubmitting} onClick={()=>setReference(ids=>ids.filter(id=>id!==object.id))}>
+    <span>{object.name}</span><X size={12}/>
+   </button>)}</div>}
+  </form>}
+  </div>
+  <div className="canvas-zoom"><button onClick={()=>zoomBy(-1)} disabled={zoom<=1} aria-label="缩小"><Minus size={15}/></button><label className="canvas-zoom-value"><input aria-label="画布缩放百分比" inputMode="numeric" value={zoomDraft} onChange={e=>setZoomDraft(e.target.value)} onBlur={e=>{const value=Number(e.target.value.trim());if(e.target.value.trim()&&Number.isFinite(value)){const next=Math.min(25600,Math.max(1,Math.round(value*10000)/10000));setZoomDraft(String(next));changeZoom(next)}else setZoomDraft(String(zoom))}} onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();if(e.key==='Escape'){e.currentTarget.value=String(zoom);setZoomDraft(String(zoom));e.currentTarget.blur()}}}/><span aria-hidden="true">%</span></label><button onClick={()=>zoomBy(1)} disabled={zoom>=25600} aria-label="放大"><Plus size={15}/></button><i/><button onClick={resetCanvasView} aria-label="重置缩放"><Expand size={15}/></button></div></div>
+  <ContextMenu.Root modal={false}><ContextMenu.Trigger asChild>
+  <aside id="canvas-inspector" onContextMenu={event=>{
+   const target=event.target as HTMLElement
+   const message=target.closest('.server-director-messages article,.canvas-game-message')
+   setSidebarMessage(message?.querySelector('p')?.textContent??'')
+  }} className={`canvas-side ${inspectorOpen?'':'closed'}`} data-panel={panel} aria-label="画布信息与属性">
+   <button className="canvas-icon canvas-panel-close" onClick={()=>{setInspectorOpen(false);server?.onDirectorToggle?.(false)}} aria-label="关闭右侧面板" title="关闭右侧面板"><X size={15}/></button>
+   <nav className="canvas-inspector-tabs" role="group" aria-label="右侧面板"><button aria-pressed={panel==='properties'} className={panel==='properties'?'active':''} onClick={()=>setPanel('properties')}>属性</button><button aria-pressed={panel==='agent'} className={panel==='agent'?'active':''} onClick={()=>setPanel('agent')}>Agent 对话</button><button aria-pressed={panel==='workflow'} className={panel==='workflow'?'active':''} onClick={()=>openPanel('workflow')}>Workflow</button></nav><div className="canvas-side-body">
+   {panel==='info'&&<div className="canvas-side-section"><h3>画布内容</h3><div className="canvas-info-row"><span><ImagePlus size={16}/> 图像</span><span>{objects.filter(o=>o.image).length}</span></div><div className="canvas-info-row"><span><Type size={16}/> 文本</span><span>{objects.filter(o=>o.text).length}</span></div><div className="canvas-info-row"><span><Layers3 size={16}/> 分组</span><span>{new Set(objects.map(o=>o.group).filter(x=>x!=='note')).size}</span></div></div>}
+   {panel==='workflow'&&view==='canvas'&&canvas.connectionPort&&<div className="canvas-side-section" ref={setFlowList}/>}
+   {panel==='workflow'&&selectedObject&&!multiSelection&&<div className="canvas-side-section canvas-workflow-binding"><h3>Workflow 节点</h3>{canvas.workflowBindingError&&<><p role="alert">{canvas.workflowBindingError}</p><Button className="ui-button canvas-wide" onClick={()=>void canvas.retryWorkflowBindings()}>重新读取节点</Button></>}{selectedBinding?<><p className="canvas-binding-status">{selectedBinding.status==='valid'?'已绑定':selectedBinding.status==='node_removed'?'固定版本中节点缺失':'固定版本不可用'} · {selectedBinding.definitionName||'Workflow'} / {selectedBinding.nodeId} · v{selectedBinding.definitionRevision}</p>{selectedBinding.updateAvailable&&<p className="canvas-binding-status" role="status">新版本 v{selectedBinding.latestDefinitionRevision} 可用，当前绑定保持 v{selectedBinding.definitionRevision}</p>}<Button className="ui-button canvas-wide" disabled={bindingBusy||!canEdit||canvas.saveState!=='Saved'} onClick={()=>void changeWorkflowBinding()}>解除绑定</Button></>:<><label className="canvas-field">Definition<Select label="选择 Workflow Definition" value={bindingDefinitionId} onValueChange={value=>{setBindingDefinitionId(value);setBindingNodeId('')}} placeholder="选择 Definition" options={[...canvas.workflowDefinitions.map(definition=>({value:definition.id,label:`${definition.name} · v${definition.revision}`}))]}/></label>{bindingDefinitionId&&<label className="canvas-field">节点<Select label="选择 Workflow Node" value={bindingNodeId} onValueChange={setBindingNodeId} placeholder="选择节点" options={[...definitionNodes.map(node=>({value:node.id,label:`${node.id} · ${node.type}`}))]}/></label>}<Button className="ui-button primary canvas-wide" disabled={bindingBusy||!canEdit||!selectedDefinition||!definitionNodes.some(node=>node.id===bindingNodeId)||canvas.saveState!=='Saved'} onClick={()=>void changeWorkflowBinding()}>绑定节点</Button></>}</div>}
+   <div className="canvas-side-section canvas-execution-section" hidden={panel!=='workflow'}>
+    {server?server.execution:<LocalExecutionGate bound={canvas.workflowBindings.length>0}/>}
+   </div>
+
+   {panel==='properties'&&multiSelection&&<div className="canvas-side-section">
+    <h3>位置</h3>
+    <div className="canvas-position-caption">对齐</div>
+    <div className="canvas-arrangement-controls canvas-property-alignment">
+     <CanvasAlignmentControls enabled={canEdit&&editableSelectionCount>=2} onArrange={arrange}/>
+     <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>
+       <Button aria-label="整理方式" title="整理方式"><AlignVerticalSpaceBetween size={16} aria-hidden="true"/></Button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+       <DropdownMenu.Content className="canvas-file-menu" align="end" sideOffset={5} collisionPadding={12}>
+        {distributionActions.map(({ action, label, Icon }) =>
+         <DropdownMenu.Item key={action} disabled={!canEdit || editableSelectionCount < 3} onSelect={() => arrange(action)}>
+          <Icon size={16} aria-hidden="true"/>{label}
+         </DropdownMenu.Item>)}
+       </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+     </DropdownMenu.Root>
+    </div>
+   </div>}
+   {panel==='properties'&&canEdit&&assetCandidates.length>0&&<div className="canvas-side-section">
+    <Button className="ui-button canvas-wide" disabled={canvas.saveState!=='Saved'||assetSaving} onClick={event=>{
+     if(!multiSelection){openSave(event.currentTarget);return}
+     modalOpener.current=event.currentTarget
+     setSaveType('角色');setSaveCategory('graphics');setBatchAssets(assetCandidates)
+    }}>添加进资产{multiSelection&&` · ${assetCandidates.length}`}</Button>
+   </div>}
+   {panel==='properties'&&!multiSelection&&<>{selectedObject?<><div className="canvas-side-section object-summary">{selectedObject.image&&<img src={selectedObject.image} alt=""/>}<div><strong>{selected.length>1?`已选择 ${selected.length} 个对象`:selectedObject.name}</strong><p>{selectedObject.materialStatus==='missing'?'素材缺失':selectedObject.materialStatus==='invalid'?'素材校验失败':selectedObject.shape?'图形':isTextLayer(selectedObject)?'画布文本':selectedObject.gameHtml?'可玩游戏原型 · 画布对象':selectedObject.result?'图像 · 画布结果':'图像 · 参考素材'}</p></div></div><div className="canvas-side-section">
+    <h3>位置</h3>
+    <div className="canvas-position-caption">对齐</div>
+    <div className="canvas-arrangement-controls canvas-property-alignment">
+     <CanvasAlignmentControls enabled={false} onArrange={arrange}/>
+    </div>
+    <fieldset className="canvas-position" disabled={!canEdit||lockedIds.has(selectedObject.id)}>
+     {(['x','y'] as const).map(field=><label key={field} className="canvas-inline-field">
+      <span>{field.toUpperCase()}</span><CanvasNumberField label={`位置 ${field.toUpperCase()}`}
+       value={selectedObject[field]} onValueChange={value=>patch(selectedObject.id,{[field]:Math.round(value)})}/>
+     </label>)}
+    </fieldset>
+    <div className="canvas-position-caption">旋转</div>
+    <fieldset className="canvas-position" disabled={transformDisabled}>
+      <label className="canvas-inline-field">
+       <RotateCw size={14} aria-hidden="true"/>
+       <CanvasRotationField key={selectedObject.id} value={-selectedRotation}
+        onCommit={degrees=>transformSelection({rotation:-degrees})}/>
+       <span aria-hidden="true">°</span>
+      </label>
+      <div className="canvas-arrangement-controls">
+       <div className="canvas-alignment-group" role="group" aria-label="旋转与翻转">
+        <Button title="顺时针旋转 90°" aria-label="顺时针旋转 90°"
+         onClick={()=>transformSelection({turn:90})}><RotateCwSquare size={15} aria-hidden="true"/></Button>
+        <Button title="左右翻转" aria-label="左右翻转" disabled={flipDisabled}
+         onClick={()=>transformSelection({flip:'x'})}><FlipHorizontal2 size={15} aria-hidden="true"/></Button>
+        <Button title="上下翻转" aria-label="上下翻转" disabled={flipDisabled}
+         onClick={()=>transformSelection({flip:'y'})}><FlipVertical2 size={15} aria-hidden="true"/></Button>
+       </div>
+      </div>
+    </fieldset>
+    </div><div className="canvas-side-section">
+    <h3>布局</h3>
+    <div className="canvas-position-caption">大小</div>
+    <fieldset disabled={!canEdit||lockedIds.has(selectedObject.id)} className={`canvas-position${isImageLayer(selectedObject)?' canvas-position-with-ratio':''}`}>
+     {(['width','height'] as const).map(field=><label key={field} className="canvas-inline-field">
+      <span>{field==='width'?'宽':'高'}</span><CanvasNumberField label={field==='width'?'宽度':'高度'}
+       value={selectedObject[field]} precision={2} readOnly={field==='height'&&selectedObject.textSizing==='auto-height'} onValueChange={value=>{
+        const normalized=Math.round(value*100)/100
+        if(selectedObject.imageRatioLocked&&selectedObject.width>0&&selectedObject.height>0){
+         const scale=Math.max(normalized/selectedObject[field],1/selectedObject.width,1/selectedObject.height)
+         patch(selectedObject.id,{width:selectedObject.width*scale,height:selectedObject.height*scale})
+        }else patch(selectedObject.id,{[field]:Math.max(isImageLayer(selectedObject)?1:field==='width'?90:isTextLayer(selectedObject)?30:70,normalized)})
+       }}/>
+     </label>)}
+     {isImageLayer(selectedObject)&&<button type="button" className="canvas-paint-icon canvas-ratio-lock" aria-label="锁定宽高比例"
+      title={selectedObject.imageRatioLocked?'解锁宽高比例':'锁定宽高比例'} aria-pressed={!!selectedObject.imageRatioLocked}
+      onClick={()=>patch(selectedObject.id,{imageRatioLocked:!selectedObject.imageRatioLocked})}>
+      {selectedObject.imageRatioLocked?<Lock size={14}/>:<Unlock size={14}/>}
+     </button>}
+    </fieldset>
+    {isTextLayer(selectedObject)&&<div className="canvas-text-sizing">
+     <Select label="文本框尺寸" value={selectedObject.textSizing??'fixed'}
+      disabled={!canEdit||lockedIds.has(selectedObject.id)}
+      options={[{value:'auto-height',label:'自动高度'},{value:'fixed',label:'固定尺寸'}]}
+      onValueChange={value=>patch(selectedObject.id,value==='auto-height'?{textSizing:'auto-height'}:
+       {textSizing:'fixed',height:displayObject(selectedObject).height})}/>
+    </div>}</div>
+    <fieldset className="canvas-side-section canvas-appearance" disabled={!canEdit||lockedIds.has(selectedObject.id)}>
+     <h3>外观</h3>
+     <label className="canvas-opacity">不透明度 <input aria-label="不透明度" type="range" min="10" max="100"
+      value={selectedObject.opacity} onChange={event=>patch(selectedObject.id,{opacity:Number(event.target.value)})}/><span>{selectedObject.opacity}%</span></label>
+     {!selectedObject.container&&!readCanvasOutputDraft(selectedObject.domainContent)&&selectedObject.shape==='rectangle'&&
+      <label className="canvas-inline-field"><span>圆角</span><CanvasNumberField label="圆角半径" value={selectedObject.cornerRadius??0}
+       onValueChange={cornerRadius=>patch(selectedObject.id,{cornerRadius:Math.max(0,Math.min(100,cornerRadius))})}/><span>px</span></label>}
+    </fieldset>
+    {!selectedObject.container&&!readCanvasOutputDraft(selectedObject.domainContent)&&(selectedObject.shape||isTextLayer(selectedObject)||isImageLayer(selectedObject))&&(()=>{
+    const layer=selectedObject
+    const text=isTextLayer(layer), image=isImageLayer(layer)
+    const fill=layer.shape!=='pen'&&!(text?layer.textFillRemoved:layer.fillRemoved)
+    const backgroundFill=text&&!layer.fillRemoved&&layer.textBackground!==null
+    const stroke=hasLayerStroke(layer,text)
+    const update=(changes:Partial<CanvasObject>)=>patch(layer.id,changes)
+    const disabled=!canEdit||lockedIds.has(layer.id)
+    return <>
+     {layer.shape!=='pen'&&<fieldset className="canvas-side-section canvas-paint-section" disabled={disabled}>
+      <div className="canvas-paint-heading"><h3>填充</h3>{!fill&&
+       <button type="button" className="canvas-paint-icon" aria-label="添加填充" onClick={()=>update(text?{textFillRemoved:false,textFillHidden:false}:{fillRemoved:false,fillHidden:false})}><Plus size={16}/></button>}
+      </div>
+      {fill&&<LayerPaintRow label="填充" color={text?layer.textFillColor??defaultTextFill(layer):layer.shapeFill??'#a6bbc0'}
+       fillPicker={image?<ImageFillPicker layer={layer} disabled={disabled} onReplace={canReplace?openReplace:undefined}
+        onChange={imageFillMode=>update({imageFillMode})}/>:undefined} opacity={text?layer.textFillOpacity??100:layer.shapeFillOpacity??(image?100:10)}
+       hidden={text?layer.textFillHidden:layer.fillHidden} onColor={color=>update(text?{textFillColor:color}:{shapeFill:color})}
+       onOpacity={opacity=>update(text?{textFillOpacity:opacity}:{shapeFillOpacity:opacity})}
+       onToggle={()=>update(text?{textFillHidden:!layer.textFillHidden}:{fillHidden:!layer.fillHidden})}
+       onRemove={()=>update(text?{textFillRemoved:true}:{fillRemoved:true})}/>}
+     </fieldset>}
+     {text&&<fieldset className="canvas-side-section canvas-paint-section" disabled={disabled}>
+      <div className="canvas-paint-heading"><h3>背景</h3>{backgroundFill&&(layer.textBackground||layer.shapeFillOpacity!==undefined&&layer.shapeFillOpacity!==100)&&
+       <button type="button" className="canvas-paint-icon" aria-label="恢复默认背景" title="恢复默认背景"
+        onClick={()=>update({textBackground:undefined,shapeFillOpacity:100,fillHidden:false})}><Undo2 size={15}/></button>}
+       {!backgroundFill&&<button type="button" className="canvas-paint-icon" aria-label="添加背景"
+        onClick={()=>update({fillRemoved:false,fillHidden:false,textBackground:layer.textBackground??undefined})}><Plus size={16}/></button>}
+      </div>
+      {backgroundFill&&<LayerPaintRow label="背景" color={layer.textBackground??'#090a09'}
+       opacity={layer.shapeFillOpacity??100} hidden={layer.fillHidden}
+       onColor={textBackground=>update({textBackground})} onOpacity={shapeFillOpacity=>update({shapeFillOpacity})}
+       onToggle={()=>update({fillHidden:!layer.fillHidden})} onRemove={()=>update({fillRemoved:true})}/>}
+     </fieldset>}
+     <fieldset className="canvas-side-section canvas-paint-section" disabled={disabled}>
+      <div className="canvas-paint-heading"><h3>描边</h3>{!stroke&&
+       <button type="button" className="canvas-paint-icon" aria-label="添加描边" onClick={()=>update({strokeRemoved:false,strokeHidden:false})}><Plus size={16}/></button>}
+      </div>
+      {stroke&&<>
+       <LayerPaintRow label="描边" color={layerStrokeColor(layer,text)} opacity={layerStrokeOpacity(layer,text)}
+        hidden={layer.strokeHidden} onColor={shapeStroke=>update({shapeStroke})} onOpacity={strokeOpacity=>update({strokeOpacity})}
+        onToggle={()=>update({strokeHidden:!layer.strokeHidden})} onRemove={()=>update({strokeRemoved:true})}/>
+       <div className="canvas-stroke-options">
+        {layer.shape!=='pen'&&<label>位置<Select label="描边位置" value={layer.strokePosition??'inside'} disabled={disabled}
+         options={[{value:'inside',label:'内部'},{value:'center',label:'居中'},{value:'outside',label:'外部'}]}
+         onValueChange={value=>{if(value==='inside'||value==='center'||value==='outside')update({strokePosition:value})}}/></label>}
+        <label>宽度<CanvasNumberField label="描边宽度" value={layer.shapeStrokeWidth??(layer.shape==='pen'?2:1)} precision={1}
+         onValueChange={value=>update({shapeStrokeWidth:Math.max(0,Math.min(20,value))})}/></label>
+       </div>
+      </>}
+     </fieldset>
+    </>
+   })()}<div className="canvas-side-section"><h3>排列</h3><div className="canvas-arrange"><button onClick={duplicate} title="复制" aria-label="复制对象"><Copy size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([...objectsRef.current.filter(o=>o.id!==item.id),item])}} title="置于顶层" aria-label="置于顶层"><ArrowUp size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([item,...objectsRef.current.filter(o=>o.id!==item.id)])}} title="置于底层" aria-label="置于底层"><ArrowDown size={16}/></button><button onClick={deleteSelected} title="删除" aria-label="删除对象"><Trash2 size={16}/></button></div>{isImageLayer(selectedObject)&&<Button className="ui-button canvas-wide" disabled={!canReplace} onClick={event=>openReplace(event.currentTarget)}><ImagePlus size={14}/>替换图片</Button>}</div><div className="canvas-side-section"><h3>图层</h3><p>{groups[selectedObject.group]} / {selectedObject.name}</p>{isTextLayer(selectedObject)&&<>
+ <label className="canvas-field">文本内容<textarea value={selectedObject.text??''} disabled={!canEdit||lockedIds.has(selectedObject.id)} onChange={e=>patch(selectedObject.id,{text:e.target.value})}/></label>
+ <div className="canvas-note-properties">
+  <label className="canvas-field">用途<Select label="便签用途" options={canvasTextPurposes.map(purpose=>({...purpose}))} value={selectedObject.textPurpose??'none'} disabled={!canEdit||lockedIds.has(selectedObject.id)} onValueChange={value=>{
+   const purpose=canvasTextPurposes.find(option=>option.value===value)
+   if(purpose)patch(selectedObject.id,{textPurpose:purpose.value})
+  }}/></label>
+  {selectedObject.textPurpose&&selectedObject.textPurpose!=='none'&&<Button size="sm" variant="outline" disabled={!selectedObject.text?.trim()} onClick={async()=>{
+   const purpose=canvasTextPurposes.find(option=>option.value===selectedObject.textPurpose)
+   try{
+    await navigator.clipboard.writeText(`[${purpose?.label}] ${selectedObject.name}\n${selectedObject.text}`)
+    setMessage('已复制，可粘贴到 Workflow 的创作指令')
+   }catch{setMessage('无法复制 Workflow 上下文')}
+  }}>复制为 Workflow 上下文</Button>}
+ </div>
+ </>}</div>{selectedObject.material&&<div className="canvas-side-section"><Button className="ui-button primary canvas-wide" onClick={event=>openSave(event.currentTarget)}><Save size={15}/>保存为资产</Button><button className="canvas-secondary-link" onClick={()=>{setView('compare');setPanel('compare');if(window.innerWidth<=800){setInspectorOpen(false);setLayersOpen(false)}else openPanel('compare')}}>查看版本探索 <ArrowRight size={14}/></button></div>}</>:<p className="canvas-side-empty">选择画布对象以查看属性</p>}</>}
+   {panel==='generate'&&<><div className="canvas-side-section"><h3>创作指令</h3><p className="canvas-instruction">{prompt||'输入创作指令以运行演示任务。'}</p><h3>参考素材</h3>{referenced.length?referenced.map(o=><p key={o.id}>{o.name} · 来自画布</p>):<p>未引用画布对象</p>}</div><div className="canvas-side-section canvas-form"><h3>生成设置</h3><label>生成类型<Select label="画布生成类型" value={generationType} onValueChange={setGenerationType} options={['角色概念','场景概念','道具概念'].map(value=>({value,label:value}))}/></label><label>模型<Select label="画布模型" defaultValue="演示模型" options={[{value:'演示模型',label:'演示模型'}]}/></label><label>画幅<Select label="画幅" value={frame} onValueChange={setFrame} options={['1024 × 1024','1024 × 768','768 × 1024'].map(value=>({value,label:value}))}/></label></div><div className="canvas-side-section"><h3>任务状态</h3><p>{progress!==null?`生成中 · ${progress}%`:'就绪'}</p>{progress!==null&&<div className="canvas-progress"><span style={{width:`${progress}%`}}/></div>}<p>任务由 Mock Agent 执行，输出关联到正式资产。</p>{progress===null&&selectedObject?.result&&<Button className="ui-button primary canvas-wide" onClick={event=>openSave(event.currentTarget)}>保存为资产</Button>}</div></>}
+   {panel==='compare'&&<><div className="canvas-side-section"><div className="canvas-compare-images">{resultObjects.slice(0,2).map((o,i)=><button key={o.id} onClick={()=>setSelected([o.id])}><small>V0{i+1} {o.name}</small>{o.image&&<img src={o.image} alt=""/>}</button>)}</div><h3>当前选择</h3><p>{selectedObject?.name||'请选择画布结果'}</p>{selectedObject?.result&&<><p>来源：{selectedObject.source||'画布结果'}</p><Button className="ui-button primary canvas-wide" onClick={event=>openSave(event.currentTarget)}>保存为资产</Button></>}</div></>}
+   {panel==='agent'&&server&&<div className="canvas-server-director">{server.director}</div>}
+   {panel==='agent'&&!server&&<div className="canvas-game-chat">
+    <div className="canvas-game-messages" ref={localMessagesRef} role="log" aria-label="Game Director 对话" tabIndex={0}>
+     {gameConversation.length?gameConversation.map((message,index)=><div key={index} className={`canvas-game-message ${message.role} ${message.state||''}`}>
+      <span>{message.role==='user'?'你':'Game Director'}</span><p>{message.text}</p>
+     </div>):<p className="canvas-agent-empty">{selectedObject?.gameHtml?'想怎么修改这个游戏？':'想做一个什么样的游戏？'}</p>}
+    </div>
+    <details className="canvas-agent-local-tools"><summary>画布对象任务</summary><div className="canvas-side-section"><h3>交给 Game Director</h3><p>{selectedObject?`当前对象：${selectedObject.name}`:'先选择一个画布对象'}</p><Button className="ui-button primary canvas-wide" disabled={!selectedObject||!agentPrompt.trim()||agentSubmitting||canvas.saveState!=='Saved'||selectedObject.id.startsWith('draft:')} onClick={async()=>{if(!selectedObject||agentSubmitting)return;setAgentSubmitting(true);try{const result=await canvas.submitAgentTask({objectId:selectedObject.id,intent:agentPrompt});if(result.ok){setAgentTaskResult(result);const label=result.status==='succeeded'?'已完成':result.status==='failed'?'失败':result.status==='running'?'执行中':'已创建';setMessage(`正式任务${label} · ${result.runId}`)}else setMessage(result.message)}catch{setMessage('任务提交异常，原画布内容已保留。')}finally{setAgentSubmitting(false)}}}>{agentSubmitting?'执行中…':'创建关联任务'}</Button>{canvas.agentTasks.filter(item=>item.task.source.canvasObjectId===selectedObject?.id).map(item=><p key={item.task.id}>正式任务 {item.task.id} · {item.run?.status||'已创建'} · 来源对象 {item.task.source.canvasObjectId}</p>)}{agentTaskResult&&agentTaskResult.sourceObjectId===selectedObject?.id&&<p role="status">正式任务 {agentTaskResult.taskId} · {agentTaskResult.status==='succeeded'?'已完成':agentTaskResult.status} · 来源对象 {agentTaskResult.sourceObjectId}{agentTaskResult.assetId?` · 资产 ${agentTaskResult.assetId}`:''}</p>}<p>结果是所选对象的本地副本，可撤销画布操作。</p></div><div className="canvas-side-section"><label className="canvas-field">你的指令<textarea value={agentPrompt} onChange={e=>{setAgentPrompt(e.target.value);setAgentPreview(false)}} rows={4}/></label><h3>引用的画布上下文</h3><p>{selected.length?`已选择 ${selected.length} 个对象`:`角色概念 · ${agentIds.length} 项`}</p></div><div className="canvas-side-section"><h3>执行步骤</h3><p><Check size={14}/> 读取画布对象</p><p><Check size={14}/> 分析对象与空间关系</p><p><span className="agent-step">3</span> 预览排列建议</p></div><div className="canvas-side-section"><h3>操作预览</h3><p>{agentPreview?`将排列 ${agentIds.length} 个画布对象。`:'演示操作将排列选中对象；先预览，再决定是否应用。'}</p>{agentPreview?<div className="button-row"><Button className="ui-button" onClick={()=>setAgentPreview(false)}>取消</Button><Button className="ui-button primary" onClick={applyAgent}>确认应用</Button></div>:<Button className="ui-button primary canvas-wide" disabled={!agentPrompt.trim()||!agentIds.length} onClick={()=>setAgentPreview(true)}>预览排列建议</Button>}<p>演示仅支持排列对象；应用后可撤销</p></div></details>
+    <AgentComposer label="描述或修改游戏" value={gamePrompt} onChange={setGamePrompt} onSend={()=>void generateGame()}
+      disabled={!gamePrompt.trim()||gameGenerating||canvas.saveState!=='Saved'} sendLabel={gameGenerating?'生成中…':'发送'}/>
+   </div>}
    {saved&&<div className="canvas-saved-callout"><Check size={15}/> 已保存为正式资产</div>}
-  </div></aside></div>
-  {addImageOpen&&<div className="modal-backdrop" onMouseDown={()=>{if(!imageUploading)setAddImageOpen(false)}}><div className="modal" role="dialog" aria-modal="true" aria-labelledby="canvas-add-title" onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><h2 id="canvas-add-title">{imageReplaceObjectId?'替换图片':'添加图片到画布'}</h2><button className="icon-btn" aria-label="关闭" disabled={imageUploading} onClick={()=>setAddImageOpen(false)}><X size={18}/></button></div><div className="form-stack"><label>上传本地图片<input ref={imageFileRef} aria-label="上传本地图片" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" disabled={imageUploading||!!canvas.recoveryWarning||canvas.recovery.phase==='recovering'||canvas.recovery.phase==='failed'||canvas.saveState!=='Saved'} onChange={uploadImage}/></label>{imageUploading&&<p role="status">正在保存图片并关联画布…</p>}{imageUploadError&&<p role="alert">{imageUploadError}</p>}{canvas.recoveryWarning&&<div role="alert"><p>{canvas.recoveryWarning}</p><Button className="ui-button" onClick={()=>{setAddImageOpen(false);canvas.recovery.retry()}}>恢复导入</Button></div>}{!imageReplaceObjectId&&canvas.materials.length>0&&<><label>或添加现有项目素材<Select label="选择项目素材" value={imageChoice} onValueChange={setImageChoice} options={canvas.materials.map(item=>({value:item.assetId,label:item.assetName}))}/></label><div className="modal-actions"><Button className="ui-button primary" disabled={!imageChoice||imageUploading} onClick={addImage}>添加到画布</Button></div></>}{!canvas.materials.length&&!imageReplaceObjectId&&<p className="muted">尚无可复用的图片资产；可以直接上传本地图片。</p>}<div className="modal-actions"><Button className="ui-button" disabled={imageUploading} onClick={()=>setAddImageOpen(false)}>关闭</Button></div></div></div></div>}
-  {saveOpen&&selectedObject&&<div className="modal-backdrop" onMouseDown={()=>setSaveOpen(false)}><div className="modal canvas-save-modal" role="dialog" aria-modal="true" aria-labelledby="canvas-save-title" onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><div><h2 id="canvas-save-title">保存为资产</h2><p>将画布结果采纳为项目资产版本</p></div><button className="icon-btn" aria-label="关闭" onClick={()=>setSaveOpen(false)}><X size={18}/></button></div><div className="canvas-save-content"><div className="canvas-save-preview">{selectedObject.image&&<img src={selectedObject.image} alt=""/>}<strong>{selectedObject.name}</strong><small>来源：角色概念画布</small></div><div className="form-stack"><label>保存方式<Select label="保存方式" value={saveTarget} onValueChange={value=>{setSaveTarget(value);const existing=canvas.materials.find(a=>a.assetId===value);if(existing){setSaveName(existing.assetName)}else setSaveName(selectedObject.name)}} options={[{value:'new',label:'创建新资产'},...canvas.materials.map(a=>({value:a.assetId,label:`添加版本 · ${a.assetName}`}))]}/></label><label>资产名称<input value={saveName} onChange={e=>setSaveName(e.target.value)} readOnly={saveTarget!=='new'}/></label><label>资产类型<Select label="保存资产类型" value={saveType} onValueChange={setSaveType} disabled={saveTarget!=='new'} options={['角色','场景','道具','材质'].map(value=>({value,label:value}))}/></label><label>所属项目<input value={project.name} readOnly/></label><label>Asset Specification<input value={`${saveType}概念 / ${project.genre} / 2D`} readOnly/></label><p className="muted">{saveTarget==='new'?'新资产 · V01':'新版本'} · 来源：{selectedObject.name}</p></div></div><div className="modal-actions"><Button className="ui-button" onClick={()=>setSaveOpen(false)}>取消</Button><Button className="ui-button primary" disabled={!saveName.trim()||assetSaving} onClick={()=>void save()}>保存资产</Button></div></div></div>}
-  {message&&<div className="canvas-toast" role="status">{message}</div>}
+  </div><CanvasPanelResizeHandle side="right" width={rightPanelWidth} onResize={setRightPanelWidth}/></aside></ContextMenu.Trigger>
+  <ContextMenu.Portal><ContextMenu.Content className="canvas-context-menu" aria-label="右侧栏操作" collisionPadding={10}>
+   {panel==='properties'&&selectedBounds&&<ContextMenu.Item onSelect={zoomSelection}>缩放到选区</ContextMenu.Item>}
+   {panel==='agent'&&sidebarMessage&&<ContextMenu.Item onSelect={()=>void navigator.clipboard.writeText(sidebarMessage).catch(()=>setMessage('复制消息失败'))}>复制消息</ContextMenu.Item>}
+   {panel!=='properties'&&<ContextMenu.Item onSelect={()=>openPanel('properties')}>打开属性</ContextMenu.Item>}
+   {panel!=='agent'&&<ContextMenu.Item onSelect={()=>openPanel('agent')}>打开 Agent 对话</ContextMenu.Item>}
+   <ContextMenu.Item onSelect={()=>{setInspectorOpen(false);server?.onDirectorToggle?.(false)}}>关闭右侧栏</ContextMenu.Item>
+  </ContextMenu.Content></ContextMenu.Portal>
+  </ContextMenu.Root></div>
+  <AlertDialog.Root open={resourceDelete?.projectId===project.id} onOpenChange={open=>{if(!open&&!deleteRequest.current)setResourceDelete(null)}}>
+   <AlertDialog.Portal>
+    <AlertDialog.Overlay className="canvas-resource-delete-overlay"/>
+    <AlertDialog.Content className="modal canvas-resource-delete-dialog" onCloseAutoFocus={event=>{event.preventDefault();(resourceDelete?.fromImage?boardRef.current:document.querySelector<HTMLInputElement>('#canvas-resources input')??boardRef.current)?.focus()}} onEscapeKeyDown={event=>{if(deleteRequest.current)event.preventDefault()}}>
+     <AlertDialog.Title>{resourceDelete?.fromImage?'移除资产？':'删除资源？'}</AlertDialog.Title>
+     <AlertDialog.Description>{resourceDelete?.items.length===1?`「${resourceDelete.items[0]?.assetName}」`:`${resourceDelete?.items.length??0} 个资源`}将移入项目垃圾箱。画布中已使用的内容会保留。</AlertDialog.Description>
+     {resourceDeleteError&&<p role="alert">{resourceDeleteError}</p>}
+     <div className="modal-actions">
+      <AlertDialog.Cancel asChild><Button variant="outline" className="ui-button" disabled={deletingResources}>取消</Button></AlertDialog.Cancel>
+      <AlertDialog.Action asChild><Button variant="destructive" className="canvas-resource-delete-confirm" disabled={deletingResources} onClick={event=>{event.preventDefault();void confirmResourceDelete()}}><Trash2 size={15}/>{deletingResources?'正在处理…':resourceDelete?.fromImage?'移除资产':'删除资源'}</Button></AlertDialog.Action>
+     </div>
+    </AlertDialog.Content>
+   </AlertDialog.Portal>
+  </AlertDialog.Root>
+  <Dialog.Root open={addImageOpen} onOpenChange={open=>{if(!open&&!imageUploading)setAddImageOpen(false)}}>
+   <Dialog.Portal>
+    <Dialog.Overlay className="modal-backdrop"/>
+    <Dialog.Content className="modal canvas-radix-dialog" aria-describedby={undefined} onCloseAutoFocus={closeCanvasDialog}>
+     <div className="modal-head"><Dialog.Title asChild><h2>{imageReplaceObjectId?'替换图片':'添加图片到画布'}</h2></Dialog.Title><button className="icon-btn" aria-label="关闭" disabled={imageUploading} onClick={()=>setAddImageOpen(false)}><X size={18}/></button></div><div className="form-stack">{!server&&<label>上传本地图片<input ref={imageFileRef} aria-label="上传本地图片" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" disabled={imageUploading||!!canvas.recoveryWarning||canvas.recovery.phase==='recovering'||canvas.recovery.phase==='failed'||canvas.saveState!=='Saved'} onChange={uploadImage}/></label>}{imageReplaceObjectId&&replaceOptions.length>0&&<>
+   <label>项目图片<Select label="选择替换图片" value={imageChoice} onValueChange={setImageChoice} options={replaceOptions.map(item=>({value:item.assetId,label:item.assetName}))}/></label>
+   <Button className="ui-button primary" disabled={!imageChoice||imageUploading||!canReplace} onClick={()=>void replaceFromResource()}>替换</Button>
+  </>}{server&&imageReplaceObjectId&&!replaceOptions.length&&<p role="status">{serverResources?.error||(!serverResources?'正在读取项目资产…':'项目中暂无可替换的图片。')}</p>}{imageUploading&&<p role="status">正在保存图片并关联画布…</p>}{imageUploadError&&<p role="alert">{imageUploadError}</p>}{canvas.recoveryWarning&&<div role="alert"><p>{canvas.recoveryWarning}</p><Button className="ui-button" onClick={()=>{setAddImageOpen(false);canvas.recovery.retry()}}>恢复导入</Button></div>}{!imageReplaceObjectId&&canvas.materials.length>0&&<><label>或添加现有项目素材<Select label="选择项目素材" value={imageChoice} onValueChange={setImageChoice} options={canvas.materials.map(item=>({value:item.assetId,label:item.assetName}))}/></label><div className="modal-actions"><Button className="ui-button primary" disabled={!imageChoice||imageUploading} onClick={addImage}>添加到画布</Button></div></>}{!canvas.materials.length&&!imageReplaceObjectId&&<p className="muted">尚无可复用的图片资产；可以直接上传本地图片。</p>}<div className="modal-actions"><Button className="ui-button" disabled={imageUploading} onClick={()=>setAddImageOpen(false)}>关闭</Button></div></div>
+    </Dialog.Content>
+   </Dialog.Portal>
+  </Dialog.Root>
+  <Dialog.Root open={batchAssets.length>0} onOpenChange={open=>{if(!open&&!assetSaving)setBatchAssets([])}}>
+   <Dialog.Portal>
+    <Dialog.Overlay className="modal-backdrop"/>
+    <Dialog.Content className="modal canvas-radix-dialog" aria-describedby={undefined} onCloseAutoFocus={closeCanvasDialog}>
+     <div className="modal-head"><Dialog.Title asChild><h2>添加 {batchAssets.length} 张图片进资产</h2></Dialog.Title></div>
+    <div className="form-stack">
+     <ul className="canvas-batch-assets-list">{batchAssets.map(object=><li key={object.id}>{object.name}</li>)}</ul>
+     <label>资产分类<Select label="批量资产分类" value={saveCategory} disabled={assetSaving} onValueChange={setSaveCategory} options={assetCategoryOptions}/></label>
+     <label>资产类型<Select label="批量资产类型" value={saveType} disabled={assetSaving} onValueChange={setSaveType} options={['角色','场景','道具','材质'].map(value=>({value,label:value}))}/></label>
+    </div>
+    <div className="modal-actions"><Button className="ui-button" disabled={assetSaving} onClick={()=>setBatchAssets([])}>取消</Button>
+     <Button className="ui-button primary" disabled={assetSaving} onClick={()=>void saveBatchAssets()}>{assetSaving?'正在添加…':'确认添加'}</Button></div>
+    </Dialog.Content>
+   </Dialog.Portal>
+  </Dialog.Root>
+  {selectedObject&&<Dialog.Root open={saveOpen} onOpenChange={open=>{if(!open&&!assetSaving)setSaveOpen(false)}}>
+   <Dialog.Portal>
+    <Dialog.Overlay className="modal-backdrop"/>
+    <Dialog.Content className="modal canvas-radix-dialog canvas-save-modal" onCloseAutoFocus={closeCanvasDialog}>
+     <div className="modal-head"><div><Dialog.Title asChild><h2>保存为资产</h2></Dialog.Title><Dialog.Description>将画布图层保存到项目资产库</Dialog.Description></div><button className="icon-btn" aria-label="关闭" disabled={assetSaving} onClick={()=>setSaveOpen(false)}><X size={18}/></button></div><div className="canvas-save-content"><div className="canvas-save-preview">{selectedObject.image&&<img src={selectedObject.image} alt=""/>}<strong>{selectedObject.name}</strong>{isTextLayer(selectedObject)&&<p className="canvas-save-text-preview">{selectedObject.text}</p>}</div><div className="form-stack">{!isTextLayer(selectedObject)&&<label>保存方式<Select label="保存方式" value={saveTarget} onValueChange={value=>{setSaveTarget(value);const existing=canvas.materials.find(a=>a.assetId===value);if(existing){setSaveName(existing.assetName)}else setSaveName(selectedObject.name)}} options={[{value:'new',label:'创建新资产'},...canvas.materials.map(a=>({value:a.assetId,label:`添加版本 · ${a.assetName}`}))]}/></label>}<label>资产名称<input value={saveName} onChange={e=>setSaveName(e.target.value)} readOnly={saveTarget!=='new'}/></label>{saveTarget==='new'&&<label>资产分类<Select label="保存资产分类" value={saveCategory} disabled={assetSaving} onValueChange={setSaveCategory} options={assetCategoryOptions}/></label>}{!isTextLayer(selectedObject)&&<label>资产类型<Select label="保存资产类型" value={saveType} onValueChange={setSaveType} disabled={saveTarget!=='new'} options={['角色','场景','道具','材质'].map(value=>({value,label:value}))}/></label>}<label>所属项目<input value={project.name} readOnly/></label><p className="muted">{saveTarget==='new'?'新资产 · V01':'新版本'} · 来源：{selectedObject.name}</p></div></div><div className="modal-actions"><Button className="ui-button" disabled={assetSaving} onClick={()=>setSaveOpen(false)}>取消</Button><Button className="ui-button primary" disabled={!saveName.trim()||assetSaving} onClick={()=>void save()}>保存资产</Button></div>
+    </Dialog.Content>
+   </Dialog.Portal>
+  </Dialog.Root>}
  </div>
 }

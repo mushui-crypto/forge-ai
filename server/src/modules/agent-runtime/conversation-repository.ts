@@ -1,0 +1,163 @@
+import { canvasInputSeparator, collectCanvasInputs } from './canvas-inputs.ts'
+import type { CanvasObject } from '../../../../src/infrastructure/repository/domain.ts'
+import type { CanvasNodeRun } from '../../../../src/infrastructure/repository/canvas-generation.ts'
+import { randomUUID } from 'node:crypto'
+import type { PoolClient } from 'pg'
+
+type Executor = Pick<PoolClient,'query'>
+export type DirectorConversation = {id:string;projectId:string;canvasId:string;title:string;createdBy:string;createdAt:string;lastMessageAt:string}
+export type DirectorMessage = {id:string;role:'user'|'assistant';kind:'prompt'|'clarification'|'reply';content:string;createdAt:string}
+const projection='id,project_id AS "projectId",canvas_id AS "canvasId",title,created_by AS "createdBy",created_at AS "createdAt",last_message_at AS "lastMessageAt"'
+
+export class ConversationRepository {
+  private readonly db:Executor
+  constructor(db:Executor) { this.db=db }
+
+  async list(projectId:string, before?:string) {
+    const rows=await this.db.query<DirectorConversation>(`SELECT ${projection} FROM agent_conversations
+      WHERE project_id=$1 AND ($2::text IS NULL OR id<$2) ORDER BY id DESC LIMIT 51`,[projectId,before??null])
+    return {conversations:rows.rows.slice(0,50),nextCursor:rows.rows.length>50?rows.rows[49]!.id:null}
+  }
+  async get(projectId:string,id:string,lock=false) {
+    const {rows}=await this.db.query<DirectorConversation>(
+      `SELECT ${projection} FROM agent_conversations WHERE project_id=$1 AND id=$2${lock?' FOR UPDATE':''}`,[projectId,id])
+    return rows[0]
+  }
+  async create(projectId:string,actorId:string,canvasId:string,title:string) {
+    const {rows}=await this.db.query<DirectorConversation>(
+      `INSERT INTO agent_conversations(id,project_id,created_by,canvas_id,title) VALUES ($1,$2,$3,$4,$5) RETURNING ${projection}`,
+      [randomUUID(),projectId,actorId,canvasId,title])
+    return rows[0]!
+  }
+  async append(projectId:string,conversationId:string,role:DirectorMessage['role'],kind:DirectorMessage['kind'],content:string) {
+    const id=randomUUID()
+    await this.db.query('INSERT INTO agent_messages(id,project_id,conversation_id,role,kind,content,created_at) VALUES ($1,$2,$3,$4,$5,$6,clock_timestamp())',
+      [id,projectId,conversationId,role,kind,content])
+    await this.db.query('UPDATE agent_conversations SET last_message_at=clock_timestamp() WHERE project_id=$1 AND id=$2',[projectId,conversationId])
+    return id
+  }
+  async appendReply(projectId:string,conversationId:string,runId:string,kind:'reply'|'clarification',content:string) {
+    const marker=await this.db.query(`INSERT INTO agent_conversation_replies(task_run_id)
+      SELECT task_run_id FROM agent_conversation_runs WHERE project_id=$1 AND conversation_id=$2 AND task_run_id=$3
+      ON CONFLICT DO NOTHING RETURNING task_run_id`,[projectId,conversationId,runId])
+    if(marker.rowCount)await this.append(projectId,conversationId,'assistant',kind,content)
+  }
+  async linkRun(projectId:string,conversationId:string,messageId:string,runId:string) {
+    await this.db.query('INSERT INTO agent_conversation_runs(project_id,conversation_id,message_id,task_run_id) VALUES ($1,$2,$3,$4)',
+      [projectId,conversationId,messageId,runId])
+  }
+  async messages(projectId:string,conversationId:string) {
+    const {rows}=await this.db.query<DirectorMessage>(
+      'SELECT id,role,kind,content,created_at AS "createdAt" FROM agent_messages WHERE project_id=$1 AND conversation_id=$2 ORDER BY created_at,id',
+      [projectId,conversationId])
+    return rows
+  }
+  async contextForRun(projectId:string,runId:string) {
+    const {rows}=await this.db.query<{conversationId:string;messages:DirectorMessage[]}>(`
+      SELECT link.conversation_id AS "conversationId",(
+        SELECT jsonb_agg(history ORDER BY history."createdAt",id) FROM (
+          SELECT m.id,m.role,m.kind,m.content,m.created_at AS "createdAt"
+          FROM agent_messages m WHERE m.project_id=link.project_id AND m.conversation_id=link.conversation_id
+            AND (m.created_at,m.id)<=(initial.created_at,initial.id)
+          ORDER BY m.created_at DESC,m.id DESC LIMIT 12
+        ) history
+      ) AS messages FROM agent_conversation_runs link
+      JOIN agent_messages initial ON initial.id=link.message_id
+      WHERE link.project_id=$1 AND link.task_run_id=$2`,[projectId,runId])
+    return rows[0]
+  }
+  async pendingCanvasGenerations(projectId:string,canvasId:string){
+    const {rows}=await this.db.query<import('../../../../src/infrastructure/repository/canvas-generation.ts').CanvasGenerationRun>(`
+      SELECT j.task_run_id AS "runId", d.payload->'director'->'generation' AS generation,
+        i.payload->'output'->'candidates' AS candidates,
+        COALESCE(i.status='succeeded',false) AS ready,
+        COALESCE(i.status IN ('failed','outcome_unknown'),false) AS interrupted
+      FROM server_agent_jobs j JOIN agent_run_details d ON d.project_id=j.project_id AND d.task_run_id=j.task_run_id
+      LEFT JOIN agent_invocations i ON i.project_id=j.project_id AND i.task_run_id=j.task_run_id
+        AND i.payload->'output'->'candidates' IS NOT NULL
+      WHERE j.project_id=$1 AND d.payload->'director'->>'canvasId'=$2
+      AND d.payload->'director'->'generation' IS NOT NULL
+      AND (d.payload->'director'->'generation'->>'targetObjectId' IS NULL OR EXISTS (
+        SELECT 1 FROM canvas_objects target WHERE target.project_id=j.project_id AND target.document_id=$2
+          AND target.id=d.payload->'director'->'generation'->>'targetObjectId'
+          AND target.payload->'content'->>'generationLifetime' IS NOT DISTINCT FROM d.payload->'director'->'generation'->>'targetLifetime'
+      ))
+      AND (i.status='succeeded' OR j.state IN ('queued','running','paused'))
+      AND NOT EXISTS (SELECT 1 FROM canvas_objects o WHERE o.project_id=j.project_id AND o.document_id=$2
+        AND o.payload->'source'->>'taskRunId'=j.task_run_id)
+      AND NOT EXISTS (SELECT 1 FROM command_receipts r WHERE r.project_id=j.project_id AND r.service='CanvasGeneration'
+        AND r.operation_name='accept' AND r.idempotency_key=j.task_run_id)
+      ORDER BY j.created_at,j.id`,[projectId,canvasId])
+    return rows
+  }
+  async canvasNodeRuns(projectId:string,canvasId:string,checkInputs=false){
+    const {rows}=await this.db.query<CanvasNodeRun & {originalPrompt:string|null;originalImage:string|null;nodePrompt:string|null}>(`
+      SELECT DISTINCT ON (target.id) target.id AS "targetId",j.task_run_id AS "runId",
+        CASE WHEN j.state='completed'
+          AND target.payload->'source'->>'taskRunId' IS DISTINCT FROM j.task_run_id THEN 'failed' ELSE j.state END AS state,
+        d.payload->'director'->'generation'->>'referenceSourceId' AS "referenceSourceId",
+        initial.content AS "originalPrompt",
+        applied.payload->'director'->>'referenceMaterialId' AS "originalImage",
+        applied.payload->'director'->'generation'->>'nodePrompt' AS "nodePrompt",
+        CASE WHEN applied.task_run_id IS NOT NULL THEN jsonb_build_object(
+          'runId',applied.task_run_id,'type',applied.payload->'director'->'generation'->>'type',
+          'prompt',COALESCE(applied.payload->'director'->'generation'->>'nodePrompt',
+            split_part(initial.content,E'\\n\\n已连接来源：',1),''),
+          'inputs',applied.payload->'director'->'fixedInputs') END AS applied
+      FROM canvas_objects target JOIN agent_run_details d ON d.project_id=target.project_id
+        AND d.payload->'director'->'generation'->>'targetObjectId'=target.id
+      JOIN server_agent_jobs j ON j.project_id=d.project_id AND j.task_run_id=d.task_run_id
+      LEFT JOIN agent_run_details applied ON applied.project_id=target.project_id
+        AND applied.task_run_id=target.payload->'source'->>'taskRunId'
+        AND applied.payload->'director'->'generation'->>'targetObjectId'=target.id
+      LEFT JOIN agent_conversation_runs original ON original.project_id=applied.project_id AND original.task_run_id=applied.task_run_id
+      LEFT JOIN agent_messages initial ON initial.project_id=original.project_id AND initial.id=original.message_id
+      WHERE target.project_id=$1 AND target.document_id=$2
+        AND d.payload->'director'->>'canvasId'=$2
+        AND (target.payload->'content'->>'generationLifetime' IS NOT DISTINCT FROM d.payload->'director'->'generation'->>'targetLifetime'
+          OR target.payload->'source'->>'taskRunId'=j.task_run_id)
+        AND j.state IN ('queued','running','paused','failed','cancelled','outcome_unknown','completed')
+      ORDER BY target.id,j.created_at DESC,j.id DESC`,[projectId,canvasId])
+    const objects=checkInputs&&rows.some(row=>row.applied?.inputs)
+      ?(await this.db.query<{payload:CanvasObject}>(
+        'SELECT payload FROM canvas_objects WHERE project_id=$1 AND document_id=$2 ORDER BY id',[projectId,canvasId]
+      )).rows.map(row=>row.payload):null
+    return rows.map(({originalPrompt,originalImage,nodePrompt,referenceSourceId,...rest}):CanvasNodeRun=>{
+      const run=referenceSourceId?{...rest,referenceSourceId}:rest
+      const fixed=run.applied?.inputs
+      if(!objects||!fixed||!originalPrompt||!run.applied)return run
+      const prefix=nodePrompt===null?null:(nodePrompt.trim()||'根据已连接的来源生成结果。')+canvasInputSeparator
+      const separatorIndex=originalPrompt.indexOf(canvasInputSeparator)
+      if(!(prefix&&originalPrompt.startsWith(prefix))&&separatorIndex<0)return run
+      const originalContext=originalPrompt.slice(prefix&&originalPrompt.startsWith(prefix)
+        ?prefix.length:separatorIndex+canvasInputSeparator.length)
+      const latest=collectCanvasInputs(objects,run.targetId,run.applied.type)
+      const ids=new Set(fixed.sources.map(source=>source.id))
+      return {...run,sourcesUpdated:latest.missingReference||latest.context!==originalContext||latest.referenceMaterialId!==(originalImage??undefined)||
+        latest.sources.length!==ids.size||latest.sources.some(source=>!ids.has(source.id))}
+    })
+  }
+  async hasActiveRun(projectId:string,conversationId:string) {
+    const result=await this.db.query(`SELECT 1 FROM agent_conversation_runs l
+      JOIN server_agent_jobs j ON j.project_id=l.project_id AND j.task_run_id=l.task_run_id
+      WHERE l.project_id=$1 AND l.conversation_id=$2 AND j.state IN ('queued','running','paused') LIMIT 1`,[projectId,conversationId])
+    return Boolean(result.rowCount)
+  }
+  async runs(projectId:string,conversationId:string) {
+    const {rows}=await this.db.query(`SELECT r.id,r.task_id AS "taskId",r.status,r.payload->'steps' AS steps,l.message_id AS "messageId",
+      j.state AS "jobState",j.control_requested AS "controlRequested",
+      CASE WHEN j.last_error IN ('STORAGE_UNAVAILABLE','MODEL_NOT_CONFIGURED') THEN j.last_error END AS "configurationError",r.completed_at AS "completedAt"
+      FROM agent_conversation_runs l JOIN task_runs r ON r.id=l.task_run_id AND r.project_id=l.project_id
+      LEFT JOIN server_agent_jobs j ON j.project_id=r.project_id AND j.task_run_id=r.id
+      WHERE l.project_id=$1 AND l.conversation_id=$2 ORDER BY r.created_at,r.id`,[projectId,conversationId])
+    return rows
+  }
+  async modelUsage(projectId:string,conversationId:string) {
+    const {rows}=await this.db.query(`SELECT i.id,i.task_run_id AS "runId",i.payload->>'name' AS name,i.status,
+      i.payload->>'model' AS model,i.usage
+      FROM agent_conversation_runs l JOIN agent_invocations i ON i.project_id=l.project_id AND i.task_run_id=l.task_run_id
+      WHERE l.project_id=$1 AND l.conversation_id=$2 AND i.kind='model' AND i.provider='tokenbox'
+      ORDER BY i.started_at,i.id`,[projectId,conversationId])
+    return rows
+  }
+}

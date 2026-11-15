@@ -92,6 +92,25 @@ test('P08.5-E storage routes use PostgreSQL and real S3-compatible object bytes'
   const storedRefs=await pool.query('SELECT count(*)::int count FROM asset_version_materials WHERE project_id=$1 AND material_id=$2',[project.id,material.materialId]);assert.equal(storedRefs.rows[0].count,2)
   assert.equal((await call(owner,projectPath,'DELETE',{})).status,409)
 
+  const specification={usage:'UI',visualStyle:'',target:{width:null,height:null,format:null,engine:null},constraints:[],referenceAssetIds:[]}
+  const originalAsset=await call(owner,`${projectPath}/assets`,'POST',{name:'Material set fixture',materialId:material.materialId,specification})
+  assert.equal(originalAsset.status,201)
+  const original=(await originalAsset.json()).data
+  const savePath=`${projectPath}/assets/${original.asset.id}/versions/material-set`
+  const secondFile=formatMaterials[0].materialId
+  const draft={expectedRevision:original.asset.revision,materialId:secondFile,materialIds:[secondFile,material.materialId],changeNote:'Update linked files'}
+  assert.equal((await call(owner,savePath,'POST',{...draft,materialIds:[secondFile,randomUUID()]})).status,404)
+  const saved=await call(owner,savePath,'POST',draft)
+  assert.equal(saved.status,201)
+  const savedVersion=(await saved.json()).data.version
+  assert.equal(savedVersion.versionNumber,2)
+  const materialIdsFor=async versionId=>(await (await call(owner,`${projectPath}/assets/${original.asset.id}/versions/${versionId}/materials`)).json()).data.materials.map(file=>file.material_id)
+  assert.deepEqual(await materialIdsFor(original.version.id),[material.materialId])
+  assert.deepEqual(new Set(await materialIdsFor(savedVersion.id)),new Set(draft.materialIds))
+  const removed=await call(owner,savePath,'POST',{...draft,expectedRevision:original.asset.revision+1,materialIds:[secondFile]})
+  assert.equal(removed.status,201)
+  assert.deepEqual(await materialIdsFor((await removed.json()).data.version.id),[secondFile])
+
   const adminInvite=await call(owner,`${projectPath}/members/invitations`,'POST',{email:`p085e-admin-${suffix}@forge.example`,role:'admin'}),adminToken=(await adminInvite.json()).data.token,admin=await register(`p085e-admin-${suffix}@forge.example`)
   assert.equal((await call(admin,'/api/v1/invitations/accept','POST',{token:adminToken})).status,200)
   assert.equal((await call(admin,`${projectPath}/storage/materials`)).status,200)
@@ -113,7 +132,7 @@ test('P08.5-E storage routes use PostgreSQL and real S3-compatible object bytes'
   const deleteComplete=await call(owner,`${projectPath}/storage/uploads/${deleteUpload.uploadId}/complete`,'POST',{}),deleteMaterial=(await deleteComplete.json()).data.material
   assert.equal((await call(owner,`${projectPath}/storage/materials/${deleteMaterial.materialId}`,'DELETE',{})).status,200)
   assert.equal((await call(owner,`${projectPath}/storage/materials/${deleteMaterial.materialId}`)).status,404)
-  for(const item of formatMaterials)assert.equal((await call(owner,`${projectPath}/storage/materials/${item.materialId}`,'DELETE',{})).status,200,`${item.originalFileName} cleanup`)
+  for(const item of formatMaterials.filter(file=>file.materialId!==secondFile))assert.equal((await call(owner,`${projectPath}/storage/materials/${item.materialId}`,'DELETE',{})).status,200,`${item.originalFileName} cleanup`)
   const recoveryStart=await call(owner,`${projectPath}/storage/uploads`,'POST',{fileName:'delete-recovery.txt',mediaType:'text/plain',sizeBytes:14}),recoverySession=(await recoveryStart.json()).data,recoveryBytes=Buffer.from('retry deletion')
   assert.equal((await fetch(recoverySession.uploadUrl,{method:'PUT',headers:recoverySession.headers,body:recoveryBytes})).status,200)
   const recoveryComplete=await call(owner,`${projectPath}/storage/uploads/${recoverySession.uploadId}/complete`,'POST',{}),recoveryMaterial=(await recoveryComplete.json()).data.material

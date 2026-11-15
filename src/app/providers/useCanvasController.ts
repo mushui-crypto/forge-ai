@@ -1,9 +1,11 @@
-import {useCallback,useEffect,useRef,useState} from 'react'
+import {localConnectionPort} from '../service-access/connection-ports.ts'
+import {useCallback,useEffect,useMemo,useRef,useState} from 'react'
 import {useServiceAccess} from './ServiceProvider.tsx'
 import {useRecovery} from './RecoveryProvider.tsx'
 import type {CanvasObjectView} from '../../presentation/canvas-mapper.ts'
 import {canvasObjectInput,canvasObjectView} from '../../presentation/canvas-mapper.ts'
-import type {CanvasDocument,CanvasObject,Task} from '../../infrastructure/repository/domain.ts'
+import type {CanvasDocument,CanvasObject,Task,PersistedWorkflowDefinition} from '../../infrastructure/repository/domain.ts'
+import type { WorkflowBinding, WorkflowBindingProjection } from '../../infrastructure/repository/workflow-binding.ts'
 import type {MaterialRef} from '../../infrastructure/material/material-storage.ts'
 import type {AppAccess} from '../bootstrap/runtime.ts'
 import {canvasAgentTaskCommand} from '../../presentation/canvas-agent-task.ts'
@@ -17,9 +19,12 @@ export function useCanvasController(projectId:string){
  const runtime=useServiceAccess(),recovery=useRecovery(),accessRef=useRef<AppAccess|null>(null)
  const [document,setDocument]=useState<CanvasDocument|null>(null),[objects,setObjects]=useState<CanvasObjectView[]>([]),[status,setStatus]=useState<'loading'|'ready'|'error'>('loading'),[error,setError]=useState(''),[saveState,setSaveState]=useState<CanvasSaveState>('Saved')
  const [agentTasks,setAgentTasks]=useState<{task:Task;run:{id:string;status:string;error:string|null}|null}[]>([]),[objectIdMap,setObjectIdMap]=useState<Record<string,string>>({}),[materials,setMaterials]=useState<CanvasMaterialChoice[]>([]),[readyProjectId,setReadyProjectId]=useState<string|null>(null),[recoveryWarning,setRecoveryWarning]=useState('')
+ const [workflowBindingError,setWorkflowBindingError]=useState('')
+ const [workflowDefinitions,setWorkflowDefinitions]=useState<PersistedWorkflowDefinition[]>([]),[workflowBindings,setWorkflowBindings]=useState<WorkflowBindingProjection[]>([])
  const documentRef=useRef<CanvasDocument|null>(null),objectsRef=useRef<CanvasObjectView[]>([]),queue=useRef<Promise<void>>(Promise.resolve()),alive=useRef(true),projectRef=useRef(projectId),objectUrls=useRef(new Map<string,string>())
  const loadingUrls=useRef(new Map<string,Promise<MaterialView>>()),urlGeneration=useRef(0)
  const saveAttempt=useRef<{payload:string;key:string;assetRevision?:number;parentVersionId?:string}|null>(null)
+ const loadGeneration=useRef(0)
  const saveSequence=useRef(0),idAliases=useRef<Record<string,string>>({}),saveBlocked=useRef(false)
 
  const releaseAllUrls=useCallback(()=>{urlGeneration.current++;for(const url of objectUrls.current.values())URL.revokeObjectURL(url);objectUrls.current.clear();loadingUrls.current.clear()},[])
@@ -53,7 +58,9 @@ export function useCanvasController(projectId:string){
  },[])
 
  const load=useCallback(async()=>{
-  setStatus('loading');setError('');setRecoveryWarning('');setReadyProjectId(null)
+  const generation=++loadGeneration.current
+  const stale=()=>generation!==loadGeneration.current||projectRef.current!==projectId
+  setStatus('loading');setError('');setRecoveryWarning('');setReadyProjectId(null);setWorkflowDefinitions([]);setWorkflowBindings([])
   if(!projectId){
    releaseAllUrls();documentRef.current=null;objectsRef.current=[]
    setDocument(null);setObjects([]);setMaterials([]);setAgentTasks([]);setObjectIdMap({})
@@ -61,24 +68,26 @@ export function useCanvasController(projectId:string){
   }
   try{
    const connected=accessRef.current?{ok:true as const,value:accessRef.current}:await runtime.connectExisting()
+   if(stale())return
    if(!connected.ok){setError(connected.error.message);setStatus('error');return}
    accessRef.current=connected.value
-   const list=await connected.value.canvas.list(projectId);if(!list.ok){setError(list.error.message);setStatus('error');return}
+   const list=await connected.value.canvas.list(projectId);if(stale())return;if(!list.ok){setError(list.error.message);setStatus('error');return}
    let docId=list.value[0]?.id
    if(!docId){const created=await connected.value.canvas.create({projectId,actorId:'local-user',idempotencyKey:`canvas-document:${projectId}:initial`});if(!created.ok){setError(created.error.message);setStatus('error');return}docId=created.value.id}
-   const loaded=await connected.value.canvas.getDocument({projectId,documentId:docId});if(!loaded.ok){setError(loaded.error.message);setStatus('error');return}
-   const [mapped,choices]=await Promise.all([mapObjects(connected.value,loaded.value.objects,projectId),loadAssetMaterials(connected.value,projectId)])
-   const linked=await connected.value.task.list({projectId})
-   if(linked.ok){const related=linked.value.items.filter(task=>task.source.kind==='canvas'&&task.source.canvasDocumentId===docId&&!!task.source.canvasObjectId);const withRuns=await Promise.all(related.map(async task=>{if(!task.latestRunId)return{task,run:null};const result=await connected.value.task.run(projectId,task.latestRunId);return{task,run:result.ok?result.value:null}}));setAgentTasks(withRuns)}
-   trimUrls(mapped,choices);saveBlocked.current=false;documentRef.current=loaded.value.document;objectsRef.current=mapped;setDocument(loaded.value.document);setObjects(mapped);setMaterials(choices);setSaveState('Saved');setStatus('ready');setReadyProjectId(projectId)
-  }catch(cause){setError(errorMessage(cause)||'画布读取失败，请重试。');setStatus('error')}
+   const loaded=await connected.value.canvas.getDocument({projectId,documentId:docId});if(stale())return;if(!loaded.ok){setError(loaded.error.message);setStatus('error');return}
+   const [mapped,choices,definitions,bindings]=await Promise.all([mapObjects(connected.value,loaded.value.objects,projectId),loadAssetMaterials(connected.value,projectId),connected.value.workflow.listDefinitions({projectId}),connected.value.canvas.listWorkflowBindings({projectId,documentId:docId})])
+   if(stale())return
+   const linked=await connected.value.task.list({projectId});if(stale())return
+   if(linked.ok){const related=linked.value.items.filter(task=>task.source.kind==='canvas'&&task.source.canvasDocumentId===docId&&!!task.source.canvasObjectId);const withRuns=await Promise.all(related.map(async task=>{if(!task.latestRunId)return{task,run:null};const result=await connected.value.task.run(projectId,task.latestRunId);return{task,run:result.ok?result.value:null}}));if(stale())return;setAgentTasks(withRuns)}
+   trimUrls(mapped,choices);saveBlocked.current=false;documentRef.current=loaded.value.document;objectsRef.current=mapped;setDocument(loaded.value.document);setObjects(mapped);setMaterials(choices);setWorkflowDefinitions(definitions.ok?definitions.value.items:[]);setWorkflowBindings(bindings.ok?bindings.value:[]);setWorkflowBindingError(!definitions.ok?definitions.error.message:!bindings.ok?bindings.error.message:'');setSaveState('Saved');setStatus('ready');setReadyProjectId(projectId)
+  }catch(cause){if(stale())return;setError(errorMessage(cause)||'画布读取失败，请重试。');setStatus('error')}
  },[loadAssetMaterials,mapObjects,projectId,releaseAllUrls,runtime,trimUrls])
 
  useEffect(()=>{
   alive.current=true
   if(projectRef.current!==projectId){releaseAllUrls();projectRef.current=projectId;documentRef.current=null;objectsRef.current=[];setObjects([]);setMaterials([]);setDocument(null);setAgentTasks([]);setObjectIdMap({})}
   void load()
-  return()=>{alive.current=false}
+  return()=>{alive.current=false;loadGeneration.current++}
  },[load,projectId,releaseAllUrls])
  useEffect(()=>()=>releaseAllUrls(),[releaseAllUrls])
  const seenRecoveryRevision=useRef(recovery.revision)
@@ -89,6 +98,7 @@ export function useCanvasController(projectId:string){
   const sequence=++saveSequence.current
   objectsRef.current=next;setObjects(next);setSaveState('Pending')
   queue.current=queue.current.then(async()=>{
+   if(projectRef.current!==projectId||!alive.current)return
    const api=accessRef.current,docRef=documentRef.current;if(!api||!docRef)return
    if(saveBlocked.current){setSaveState('Error');return}
    setSaveState('Saving')
@@ -97,8 +107,31 @@ export function useCanvasController(projectId:string){
     const server=await api.canvas.getDocument({projectId,documentId:doc.id});if(!server.ok)throw server.error
     const canonical=server.value.objects.map(item=>canvasObjectView(item)),byId=new Map(canonical.map(item=>[item.id,item])),domainById=new Map(server.value.objects.map(item=>[item.id,item]))
     const desired=next.map(item=>({...item,id:idAliases.current[item.id]??item.id}))
+    if(desired.some(item=>item.container||item.parentId)||canonical.some(item=>item.container||item.parentId)){
+     const wanted=new Set(desired.map(item=>item.id))
+     const upsert=desired.map(item=>{
+      const old=domainById.get(item.id)
+      const view=old?canvasObjectView(old):undefined
+      const previous=item.domainContent&&typeof item.domainContent==='object'&&!Array.isArray(item.domainContent)?{...item.domainContent}:{}
+      const current=view?.domainContent
+      delete previous.workflowBinding
+      if(current&&typeof current==='object'&&!Array.isArray(current)&&current.workflowBinding)previous.workflowBinding=current.workflowBinding
+      const content=item.domainContent===undefined||item.domainContent&&typeof item.domainContent==='object'&&!Array.isArray(item.domainContent)?previous:item.domainContent
+      return {...canvasObjectInput({...item,parentId:item.parentId?(idAliases.current[item.parentId]??item.parentId):null,domainContent:content}),id:item.id,projectId,documentId:doc.id,revision:old?.revision??1}
+     })
+     const saved=await api.canvas.apply({projectId,documentId:doc.id,expectedRevision:doc.revision,actorId:'local-user',idempotencyKey:`canvas-hierarchy:${crypto.randomUUID()}`,change:{upsert,removeObjectIds:canonical.filter(item=>!wanted.has(item.id)).map(item=>item.id)}})
+     if(!saved.ok)throw saved.error
+     const aliases:Record<string,string>={}
+     desired.forEach((item,index)=>{const id=saved.value.document.objectIds[index];if(item.id!==id){idAliases.current[item.id]=id;aliases[item.id]=id}})
+     const mapped=await mapObjects(api,saved.value.objects,projectId)
+     if(!alive.current||projectRef.current!==projectId)return
+     documentRef.current=saved.value.document;setDocument(saved.value.document)
+     if(Object.keys(aliases).length)setObjectIdMap(current=>({...current,...aliases}))
+     if(sequence===saveSequence.current){trimUrls(mapped,materials);objectsRef.current=mapped;setObjects(mapped);setSaveState('Saved');setError('')}
+     return
+    }
     for(let i=0;i<desired.length;i++){
-     const item=desired[i];if(byId.has(item.id))continue
+     const item=desired[i];if(byId.has(item.id)){const canonical=domainById.get(item.id)!;const content=canonical.content&&typeof canonical.content==='object'&&!Array.isArray(canonical.content)?canonical.content:{};const previous=item.domainContent&&typeof item.domainContent==='object'&&!Array.isArray(item.domainContent)?item.domainContent:{};const rebased={...previous};delete rebased.workflowBinding;if(content.workflowBinding)rebased.workflowBinding=content.workflowBinding;desired[i]={...item,domainContent:rebased};continue}
      const created=await api.canvas.createObject({projectId,documentId:doc.id,expectedRevision:doc.revision,actorId:'local-user',idempotencyKey:`canvas-object:${projectId}:${crypto.randomUUID()}`,object:canvasObjectInput(item)})
      if(!created.ok)throw created.error
      const mapped=canvasObjectView(created.value);desired[i]={...item,id:mapped.id};if(item.id!==mapped.id){idAliases.current[item.id]=mapped.id;setObjectIdMap(current=>({...current,[item.id]:mapped.id}))}doc={...doc,revision:doc.revision+1};byId.set(mapped.id,mapped);domainById.set(mapped.id,created.value)
@@ -109,9 +142,9 @@ export function useCanvasController(projectId:string){
     let savedObjects:CanvasObject[]
     if(upsert.length||removed.length){const saved=await api.canvas.apply({projectId,documentId:doc.id,expectedRevision:doc.revision,actorId:'local-user',idempotencyKey:`canvas-change:${projectId}:${crypto.randomUUID()}`,change:{upsert,removeObjectIds:removed}});if(!saved.ok)throw saved.error;doc=saved.value.document;savedObjects=saved.value.objects}
     else{const refreshed=await api.canvas.getDocument({projectId,documentId:doc.id});if(!refreshed.ok)throw refreshed.error;doc=refreshed.value.document;savedObjects=refreshed.value.objects}
-    const mapped=await mapObjects(api,savedObjects,projectId);if(!alive.current)return
+    const mapped=await mapObjects(api,savedObjects,projectId);if(!alive.current||projectRef.current!==projectId)return
     documentRef.current=doc;setDocument(doc);if(sequence===saveSequence.current){trimUrls(mapped,materials);objectsRef.current=mapped;setObjects(mapped);setSaveState('Saved');setError('')}
-   }catch(cause){if(!alive.current)return;saveBlocked.current=true;const failure=cause as{code?:string;message?:string};setError(failure.message||'画布保存失败，修改仍保留在当前页面。');setSaveState(failure.code==='REVISION_CONFLICT'?'Conflict':'Error')}
+   }catch(cause){if(!alive.current||projectRef.current!==projectId)return;saveBlocked.current=true;const failure=cause as{code?:string;message?:string};setError(failure.message||'画布保存失败，修改仍保留在当前页面。');setSaveState(failure.code==='REVISION_CONFLICT'?'Conflict':'Error')}
   }).catch(()=>{if(alive.current){setSaveState('Error');setError('画布保存失败，修改仍保留在当前页面。')}})
  },[mapObjects,materials,projectId,trimUrls])
 
@@ -132,15 +165,23 @@ export function useCanvasController(projectId:string){
   return id
  },[persist])
 
- const saveAsset=useCallback(async(input:{objectId:string;name:string;type:string;target:string})=>{
+ const saveAsset=useCallback(async(input:{objectId:string;name:string;type:string;target:string;category?:string})=>{
   const api=accessRef.current,doc=documentRef.current,object=objectsRef.current.find(value=>value.id===input.objectId)
   if(!api||!doc||!object||object.id.startsWith('draft:'))return{ok:false as const,message:'对象尚未保存，请等待后重试。'}
-  if(!object.material)return{ok:false as const,message:'当前对象没有可保存的正式图片素材。'}
-  const metadata=await api.asset.getMaterialMetadata({projectId,ref:object.material});if(!metadata.ok)return{ok:false as const,message:metadata.error.message}
-  const payload=JSON.stringify([projectId,doc.id,input,object.material]),attempt=saveAttempt.current?.payload===payload?saveAttempt.current:{payload,key:`canvas-asset:${crypto.randomUUID()}`};saveAttempt.current=attempt
-  const source={kind:'canvas' as const,canvasDocumentId:doc.id,canvasObjectId:object.id},base={projectId,actorId:'local-user',idempotencyKey:attempt.key,material:object.material,actual:metadata.value.actual,source}
+  const text=object.material?undefined:object.text
+  if(!object.material&&(!text?.trim()||input.target!=='new'))return{ok:false as const,message:'请选择带内容的文本或带素材的图片。'}
+  const payload=JSON.stringify([projectId,doc.id,input,object.material,text]),attempt=saveAttempt.current?.payload===payload?saveAttempt.current:{payload,key:`canvas-asset:${crypto.randomUUID()}`};saveAttempt.current=attempt
+  let material=object.material
+  if(!material&&text!==undefined){
+   const saved=await api.asset.saveMaterial({projectId,actorId:'local-user',idempotencyKey:`${attempt.key}:text`,bytes:new Blob([text],{type:'text/plain'}),fileName:'canvas-text.txt',mediaType:'text/plain',mock:false})
+   if(!saved.ok)return{ok:false as const,message:saved.error.message}
+   material=saved.value.ref
+  }
+  if(!material)return{ok:false as const,message:'找不到可保存的素材。'}
+  const metadata=await api.asset.getMaterialMetadata({projectId,ref:material});if(!metadata.ok)return{ok:false as const,message:metadata.error.message}
+  const source={kind:'canvas' as const,canvasDocumentId:doc.id,canvasObjectId:object.id},base={projectId,actorId:'local-user',idempotencyKey:attempt.key,material,actual:metadata.value.actual,source}
   if(input.target==='new'){
-   const saved=await api.asset.create({...base,name:input.name,type:input.type,spec:{usage:'画布素材',visualStyle:'',target:{width:null,height:null,format:null,engine:null},constraints:[],referenceAssetIds:[]},independent:true,existingAssetId:null})
+   const saved=await api.asset.create({...base,name:input.name,type:input.type,tags:input.category?[`category:${input.category}`]:undefined,spec:{usage:'画布素材',visualStyle:'',target:{width:null,height:null,format:null,engine:null},constraints:[],referenceAssetIds:[]},independent:true,existingAssetId:null})
    if(!saved.ok)return{ok:false as const,message:saved.error.message}
    saveAttempt.current=null;return{ok:true as const,assetId:saved.value.asset.id,versionId:saved.value.version.id}
   }
@@ -178,7 +219,45 @@ export function useCanvasController(projectId:string){
   const refreshed=await api.canvas.getDocument({projectId,documentId:documentRef.current!.id});if(refreshed.ok){const mapped=await mapObjects(api,refreshed.value.objects,projectId);documentRef.current=refreshed.value.document;objectsRef.current=mapped;setDocument(refreshed.value.document);setObjects(mapped)}
   return{ok:true as const,taskId:executed.value.task.id,runId:executed.value.run.id,status:executed.value.run.status,assetId:executed.value.assetId,sourceObjectId:object.id}
  },[agentTasks,mapObjects,projectId,recovery])
+ const bindWorkflowNode=useCallback(async(input:{objectId:string;workflowDefinitionId:string;definitionRevision:number;nodeId:string})=>{
+  const api=accessRef.current,doc=documentRef.current;if(!api||!doc)return{ok:false as const,message:'画布服务尚未就绪。'}
+  const binding:WorkflowBinding={workflowDefinitionId:input.workflowDefinitionId,definitionRevision:input.definitionRevision,nodeId:input.nodeId,bindingVersion:1}
+  const result=await api.canvas.bindWorkflowNode({projectId,documentId:doc.id,objectId:input.objectId,binding,expectedRevision:doc.revision,actorId:'local-user',idempotencyKey:`canvas-binding:${projectId}:${input.objectId}:${crypto.randomUUID()}`})
+  if(!result.ok)return{ok:false as const,message:result.error.message}
+  documentRef.current=result.value.document;const mapped=await mapObjects(api,result.value.objects,projectId);objectsRef.current=mapped;setDocument(result.value.document);setObjects(mapped);const bindings=await api.canvas.listWorkflowBindings({projectId,documentId:doc.id});if(bindings.ok)setWorkflowBindings(bindings.value);return{ok:true as const}
+ },[mapObjects,projectId])
+ const unbindWorkflowNode=useCallback(async(objectId:string)=>{
+  const api=accessRef.current,doc=documentRef.current;if(!api||!doc)return{ok:false as const,message:'画布服务尚未就绪。'}
+  const result=await api.canvas.unbindWorkflowNode({projectId,documentId:doc.id,objectId,expectedRevision:doc.revision,actorId:'local-user',idempotencyKey:`canvas-unbinding:${projectId}:${objectId}:${crypto.randomUUID()}`});if(!result.ok)return{ok:false as const,message:result.error.message};documentRef.current=result.value.document;const mapped=await mapObjects(api,result.value.objects,projectId);objectsRef.current=mapped;setDocument(result.value.document);setObjects(mapped);setWorkflowBindings(old=>old.filter(item=>item.objectId!==objectId));return{ok:true as const}
+ },[mapObjects,projectId])
 
- const add=(object:Omit<CanvasObjectView,'id'|'references'>)=>{const id=`draft:${crypto.randomUUID()}`;persist([...objectsRef.current,{...object,id,references:[]}])}
- return{document,objects,status,error,saveState,load,persist,add,submitAgentTask,placeAgentOutput,agentTasks,objectIdMap,materials,importImage,addMaterialReference,saveAsset,readyProjectId,recoveryWarning,recovery}
+ const connectionPort=useMemo(()=>accessRef.current&&document?localConnectionPort(accessRef.current,projectId,document.id):null,[projectId,document?.id])
+ const refreshConnections=useCallback(async()=>{
+  await queue.current
+  const api=accessRef.current,doc=documentRef.current,scope=projectId
+  if(!api||!doc)return
+  const result=await api.canvas.getDocument({projectId:scope,documentId:doc.id});if(!result.ok)throw result.error
+  const [mapped,bindings,definitions]=await Promise.all([mapObjects(api,result.value.objects,scope),api.canvas.listWorkflowBindings({projectId:scope,documentId:doc.id}),api.workflow.listDefinitions({projectId:scope})])
+  if(!alive.current||projectRef.current!==scope)return
+  documentRef.current=result.value.document;objectsRef.current=mapped;setDocument(result.value.document);setObjects(mapped)
+  if(bindings.ok)setWorkflowBindings(bindings.value);if(definitions.ok)setWorkflowDefinitions(definitions.value.items)
+ },[projectId,mapObjects])
+ const add=(object:Omit<CanvasObjectView,'id'|'references'>)=>{const id=`draft:${crypto.randomUUID()}`;persist([...objectsRef.current,{...object,id,references:[]}]);return id}
+ const generateGame=useCallback(async(input:{projectId:string;prompt:string;context?:string})=>{
+  let api=accessRef.current
+  if(!api){const connected=await runtime.connectExisting();if(!connected.ok)return connected;api=connected.value;accessRef.current=api}
+  return api.prototype.generateGame(input)
+ },[runtime])
+ const trashResource=async(assetId:string)=>{
+  const api=accessRef.current
+  if(!api)throw new Error('资源服务尚未就绪。')
+  const detail=await api.asset.details({projectId,assetId})
+  if(!detail.ok)throw new Error(detail.error.message)
+  if(!detail.value.asset.deletedAt){
+   const result=await api.asset.changeMetadata({projectId,assetId,expectedRevision:detail.value.asset.revision,action:'trash',actorId:'local-user',idempotencyKey:crypto.randomUUID()})
+   if(!result.ok)throw new Error(result.error.message)
+  }
+  if(alive.current&&projectRef.current===projectId)setMaterials(items=>items.filter(item=>item.assetId!==assetId))
+ }
+ return{document,objects,status,error,saveState,load,persist,connectionPort,refreshConnections,add,generateGame,submitAgentTask,placeAgentOutput,bindWorkflowNode,unbindWorkflowNode,workflowDefinitions,workflowBindings,workflowBindingError,retryWorkflowBindings:()=>{void load()},agentTasks,objectIdMap,materials,trashResource,importImage,addMaterialReference,saveAsset,readyProjectId,recoveryWarning,recovery}
 }

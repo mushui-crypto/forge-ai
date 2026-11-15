@@ -162,11 +162,17 @@ test('D1 fixes real PostgreSQL, HTTP and private object-store evidence',{timeout
    const forged=await call(actors.owner,canvas.path,'POST',{...f.body(d,canvas),simulation:false,source:{kind:'invocation',invocationId:'forged'}})
    assert.equal(forged.status,400,JSON.stringify(forged.error))
  })
- await t.test('FIX-01 frozen real object survives injected GET timeout; cancellation does not execute again',async()=>{
+ await t.test('FIX-01 frozen real object survives injected GET timeout; cancellation does not execute again',async t=>{
    const m={...f.manifest,typeId:'test.d1.frozen-image@1',outputs:[{id:'image',name:'image',direction:'output',dataType:'material.image@1',required:true}]},c=await custom([m]),job=await worker.queue.claim('fix-old',projectId),node=c.created.result.execution.nodeRuns[0],binding=(await worker.queue.getSnapshot(projectId,job.execution_id)).snapshot.executionPlan.bindings[0]
    await worker.state.begin(job,'fix-old',node.id,binding,{})
    const sharp=(await import('sharp')).default,bytes=await sharp({create:{width:2,height:3,channels:3,background:'red'}}).png().toBuffer(),materialId=randomUUID(),key=`projects/${projectId}/${materialId}`,outputs={image:{kind:'material',materialId,sha256:mediaSha(bytes)}},manifest=createOutputManifest(m.outputs,outputs)
-   const provider=new S3StorageAdapter({endpoint:'http://127.0.0.1:9000',region:'us-east-1',bucket:`forge-frozen-${randomUUID()}`,accessKeyId:'forge-local-s3',secretAccessKey:'forge-local-only-secret',forcePathStyle:true,allowedOrigins:['http://localhost']});t.after(()=>provider.close());await provider.putObject(key,bytes,'image/png')
+   const provider=new S3StorageAdapter({endpoint:'http://127.0.0.1:9000',region:'us-east-1',bucket:`forge-frozen-${randomUUID()}`,accessKeyId:'forge-local-s3',secretAccessKey:'forge-local-only-secret',forcePathStyle:true,allowedOrigins:['http://localhost']})
+   t.after(async()=>{
+     try{await provider.delete(key)}
+     catch(error){if(error.name!=='NoSuchBucket')throw error}
+     finally{provider.close()}
+   })
+   await provider.putObject(key,bytes,'image/png')
    await pool.query("UPDATE workflow_output_operations SET state='frozen',manifest_state='frozen',manifest=$2,manifest_digest=$3,staging_payload=$4 WHERE node_run_id=$1",[node.id,manifest,outputDigest(manifest),{outputs,media:[{materialId,key,sha256:mediaSha(bytes),byteLength:bytes.length,mediaType:'image/png',portId:'image',itemIndex:0,width:0,height:0}]}])
    let invoked=0;const injected={...createFakeExecutor(m).executor,execute:async()=>{invoked++;throw Error('Executor replay is forbidden')}}
    await expire(job)
@@ -181,7 +187,6 @@ test('D1 fixes real PostgreSQL, HTTP and private object-store evidence',{timeout
    const claim=await recovery.state.claimOutputRecovery(cancelling,'cancel-after-repair',node.id);assert.equal(claim.cancelled,true)
    await recovery.state.commit(cancelling,'cancel-after-repair',node.id,null,'cancelled',true);await recovery.state.finalize(cancelling,'cancel-after-repair','cancelled')
    assert.equal((await recovery.state.read(job)).attempts[0].state,'cancelled');assert.equal(invoked,0)
-   await provider.delete(key)
  })
  await t.test('DP-05 concurrent membership revocation linearizes with HTTP read',async()=>{
    const p=await staged();await worker.state.commit(p.job,'fix-old',p.run.id,p.outputs,null);await worker.state.finalize(p.job,'fix-old','succeeded')
