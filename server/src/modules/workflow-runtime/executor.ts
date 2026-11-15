@@ -10,7 +10,7 @@ export class NodeExecutionError extends Error {
 export type PortValues = Record<string, Json>
 export type ExecutorBinding = { nodeId: string; type: string; nodeSchemaVersion: number; registryVersion: string; executorId: string; executorVersion: string; manifest: NodeManifest }
 export type WorkflowModelResult = {model:string;requestId:string|null;usage:Record<string,number|null>}
-export type NodeExecutionContext = { projectId: string; executionId: string; nodeRunId: string; attempt: number; operationId: string; fencingToken: string; parameters: DeepReadonly<Json>; inputs: PortValues; signal: AbortSignal; reserveModelDispatch?:(limit:number|null,provider?:'stub'|'tokenbox')=>Promise<void>; recordModelResult?:(result:WorkflowModelResult)=>void }
+export type NodeExecutionContext = { projectId: string; executionId: string; nodeRunId: string; attempt: number; operationId: string; fencingToken: string; parameters: DeepReadonly<Json>; inputs: PortValues; signal: AbortSignal; reserveModelDispatch?:(limit:number|null,provider?:'stub'|'tokenbox',kind?:'text'|'image')=>Promise<void>; recordModelResult?:(result:WorkflowModelResult)=>void }
 export interface NodeExecutor {
   type: string; nodeSchemaVersion: number; registryVersion: string; executorId: string; executorVersion: string
   inputSchema: readonly WorkflowPort[]; outputSchema: readonly WorkflowPort[]

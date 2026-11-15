@@ -175,7 +175,7 @@ export type WorkflowPostgresRepository = {
   getDefinition(projectId: string, id: string, revision?: number): Promise<WorkflowDefinition | null>
   listDefinitions(projectId: string, cursor?: string): Promise<WorkflowDefinition[]>
   archiveDefinition(projectId: string, id: string, expectedArchiveRevision: number): Promise<QueryResultRow>
-  saveExecution(projectId: string, execution: WorkflowExecution, expectedRevision: number | null): Promise<QueryResultRow>
+  saveExecution(projectId: string, execution: WorkflowExecution, expectedRevision: number | null, hasCanvasInputs?: boolean): Promise<QueryResultRow>
   getExecution(projectId: string, id: string): Promise<QueryResultRow | null>
   listExecutions(projectId: string, cursor?: string): Promise<WorkflowExecution[]>
   listNodeRuns(projectId: string, executionId: string): Promise<WorkflowNodeRun[]>
@@ -257,7 +257,7 @@ export function createWorkflowReviewExportRepositories(config: Config): Workflow
       if (current.rows[0].archived_at && current.rows[0].archive_revision === expectedArchiveRevision + 1) return current.rows[0]!
       raise('CONFLICT', 'Workflow archive revision conflict.')
     }),
-    saveExecution: (projectId, execution, expectedRevision) => atomic(async tx => {
+    saveExecution: (projectId, execution, expectedRevision, hasCanvasInputs) => atomic(async tx => {
       assertScope(projectId, execution.projectId, execution.id, raise)
       if (!Number.isInteger(execution.workflowRevision) || execution.workflowRevision < 1 || !workflowTransitions[execution.status]) raise('VALIDATION', 'Workflow execution is invalid.')
       const oldResult = await tx.query('SELECT revision,payload FROM workflow_executions WHERE project_id=$1 AND id=$2 FOR UPDATE', [projectId, execution.id])
@@ -276,7 +276,9 @@ export function createWorkflowReviewExportRepositories(config: Config): Workflow
       const definitionResult = await tx.query('SELECT payload FROM workflow_definition_revisions WHERE project_id=$1 AND definition_id=$2 AND revision=$3', [projectId, execution.workflowDefinitionId, execution.workflowRevision])
       const formalDefinition = definitionResult.rows[0]?.payload as WorkflowDefinition | undefined
       if (!formalDefinition || !same(formalDefinition, execution.definitionSnapshot)) raise('VALIDATION', 'Workflow execution snapshot does not match its persisted definition revision.')
-      validateWorkflowGraph(formalDefinition!, raise)
+      if ('schemaVersion' in formalDefinition! && formalDefinition.schemaVersion===2 && (old||hasCanvasInputs)) {
+        if(!validateVersionedGraph(formalDefinition).structurallyValid)raise('VALIDATION','Invalid versioned graph.')
+      } else validateWorkflowGraph(formalDefinition!, raise)
       const taskRun = await validateTaskRun(tx, projectId, execution.taskRunId, raise)
       if (!same(taskRun.contextSnapshot, execution.contextSnapshot)) raise('VALIDATION', 'Workflow execution context does not match its TaskRun snapshot.')
       if (!old) {

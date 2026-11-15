@@ -1,0 +1,89 @@
+.output-card-panel { display:grid; gap:var(--space-2); margin-block:var(--space-3); min-width:0; }
+.output-card-toolbar { display:flex; flex-wrap:wrap; gap:var(--space-2); align-items:center; }
+.output-card-toolbar select,.output-card-toolbar input { min-width:0; max-width:100%; }
+.output-card-items { list-style:none; display:grid; gap:var(--space-2); padding:0; margin:0; }
+.output-card-items:empty { display:none; }
+.output-card-item { display:flex; align-items:center; gap:var(--space-2); padding:var(--space-2); border:1px solid var(--color-border-subtle); border-radius:6px; }
+.output-card-preview { display:flex; flex:1; min-width:0; min-height:44px; align-items:center; gap:var(--space-2); padding:4px; color:inherit; text-align:left; background:transparent; border:0; border-radius:4px; cursor:pointer; }
+.output-card-preview:hover { background:var(--color-border-subtle); }
+.output-card-preview:focus-visible,.output-card-panel :is(select,input):focus-visible,.output-card-pick input:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+.output-card-preview img { width:72px; height:54px; object-fit:contain; border-radius:4px; }
+.output-card-excerpt { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; white-space:pre-wrap; }
+.output-card-dialog { width:min(760px, calc(100vw - 24px)); max-height:85dvh; overflow:auto; }
+.output-card-dialog .output-card-toolbar { justify-content:space-between; }
+.output-card-dialog img { display:block; max-width:100%; max-height:68dvh; object-fit:contain; margin:12px auto 0; }
+.output-card-full-text { white-space:pre-wrap; overflow-wrap:anywhere; margin-top:12px; }
+.output-card-pick { display:inline-flex; align-items:center; gap:var(--space-2); margin-bottom:var(--space-2); min-height:28px; }
+@media (max-width:480px) { .output-card-item { flex-wrap:wrap; } .output-card-preview { flex-basis:100%; } }
+.output-card-asset-form { display:grid; gap:var(--space-3); margin-top:var(--space-3); }
+.output-card-asset-form label { display:grid; gap:var(--space-2); }
+.output-card-export-choice { display:inline-flex; gap:var(--space-1); align-items:center; min-height:32px; }
+.output-card-visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+
+.output-card-dialog.output-card-scroll-dialog {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 0;
+  width: min(760px, calc(100% - 24px));
+  max-height: min(85dvh, calc(100dvh - 24px));
+  padding: 0;
+  overflow: hidden;
+}
+.output-card-scroll-dialog.output-card-promotion-dialog {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.output-card-dialog-header,
+.output-card-dialog-footer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+}
+.output-card-dialog-header {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+.output-card-dialog-header h2 { margin: 0; overflow-wrap: anywhere; }
+.output-card-dialog-footer {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--color-border-subtle);
+}
+.output-card-dialog-footer [role="alert"] {
+  flex-basis: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.output-card-dialog-body {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: var(--space-4);
+}
+.output-card-dialog-body:focus-visible { outline-offset: -2px; }
+.output-card-dialog-body img {
+  width: auto;
+  height: auto;
+  max-height: none;
+  margin: 0 auto;
+}
+.output-card-dialog-body .output-card-full-text { margin: 0; }
+.output-card-asset-options {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.output-card-asset-options legend { margin-bottom: var(--space-2); }
+.output-card-asset-form .output-card-asset-option {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  min-height: 40px;
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--color-border-subtle);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.output-card-asset-option input { margin: 0; accent-color: var(--forge-orange); }

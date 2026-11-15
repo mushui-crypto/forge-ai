@@ -73,11 +73,11 @@ export function createAssetService(deps:ServiceDependencies){
   const saved=await runtime.repos.asset!.commit({projectId:c.projectId,aggregateId:asset.id,expectedRevision:unwrap(await runtime.repos.asset!.getRevision({projectId:c.projectId,aggregateId:asset.id})),receipt:receiptFor(op,asset,at) as Extract<import('../../infrastructure/repository/contract.ts').CommandReceipt,{commandScope:{kind:'project'}}>,assetReceipt:receipt,records:[asset]});if(!saved.ok)throw serviceError(saved.error.code,saved.error.message,saved.error.retryable,{recoveryId:op.id})
   await finishJournal(runtime,op,asset);return asset
  })
- const create=(c:{projectId:string;actorId:string;idempotencyKey:string;name:string;type:string;spec:SpecInput;material:MaterialRef;actual:ActualMetadata;source:SourceInput;independent:boolean;existingAssetId:string|null}):AsyncResult<AssetCreated>=>{
+ const create=(c:{projectId:string;actorId:string;idempotencyKey:string;name:string;type:string;tags?:string[];spec:SpecInput;material:MaterialRef;actual:ActualMetadata;source:SourceInput;independent:boolean;existingAssetId:string|null}):AsyncResult<AssetCreated>=>{
   if(!valid(c.projectId)||!valid(c.actorId)||!valid(c.idempotencyKey)||!valid(c.name)||!valid(c.type)||!c.material||!c.actual||typeof c.independent!=='boolean'||!(c.existingAssetId===null||valid(c.existingAssetId)))return Promise.resolve(fail(contractError('VALIDATION_ERROR','资产创建参数无效。',false)))
   try{specValid(c.spec);validateSource(c.source)}catch(e){return Promise.resolve(fail(e instanceof Error?contractError('VALIDATION_ERROR',e.message,false):contractError('VALIDATION_ERROR','资产输入无效。',false)))}
   return runProject(deps,c.projectId,async runtime=>{
-   const semantic={name:c.name.trim(),type:c.type,spec:c.spec,material:c.material,actual:c.actual,source:c.source,independent:c.independent,existingAssetId:c.existingAssetId}
+   const semantic={name:c.name.trim(),type:c.type,...(c.tags?.length?{tags:c.tags}:{}),spec:c.spec,material:c.material,actual:c.actual,source:c.source,independent:c.independent,existingAssetId:c.existingAssetId}
    const rootArgs={scope:projectScope(c.projectId),targetProjectId:c.projectId,service:'AssetService',operationName:'create',actorId:c.actorId,idempotencyKey:c.idempotencyKey,semanticInput:semantic}
    const prior=await findExistingRoot(runtime,rootArgs)
    if(prior){const done=operationResult<AssetCreated>(prior.operation);if(done)return done;return recoverCreate(runtime,prior.operation)}
@@ -93,17 +93,17 @@ export function createAssetService(deps:ServiceDependencies){
    const versionId=reuse?.versions.find(v=>v.id===reuse!.asset.currentVersionId)?.id??await allocateId(runtime,projectScope(c.projectId),'asset_version',c.actorId,`AssetService:create:${c.idempotencyKey}:version`,payloadHash)
    const at=currentTime(runtime),specification:AssetSpecification=reuse?.specification??{id:specId,projectId:c.projectId,assetId,revision:1,...c.spec,createdAt:at,updatedAt:at}
    const version:AssetVersion=reuse?.versions.find(v=>v.id===reuse!.asset.currentVersionId)??{id:versionId,projectId:c.projectId,assetId,versionNumber:1,parentVersionId:null,restoredFromVersionId:null,specificationSnapshot:specification,material:c.material,actualMetadata:c.actual,source:c.source,changeNote:'初始版本',createdAt:at}
-   const asset:Asset=reuse?.asset??{id:assetId,projectId:c.projectId,name:c.name.trim(),type:c.type,specificationId:specId,currentVersionId:versionId,source:c.source,revision:1,createdAt:at,updatedAt:at}
+   const asset:Asset=reuse?.asset??{id:assetId,projectId:c.projectId,name:c.name.trim(),type:c.type,...(semantic.tags?{tags:semantic.tags}:{}),specificationId:specId,currentVersionId:versionId,source:c.source,revision:1,createdAt:at,updatedAt:at}
    const output={asset,specification,version}
    const prepared=await prepareRoot(runtime,{...rootArgs,storedInput:{kind:'asset.create',...semantic,assetId,specificationId:specId,versionId,createdAt:at},targets:[{repository:'asset',aggregateId:assetId},{repository:'material',aggregateId:c.material.id}]})
    return commitCreate(runtime,prepared.operation,output,reuse!==null)
   })
  }
  async function recoverCreate(runtime:ServiceRuntime,op:ProjectCommandOperation):Promise<AssetCreated>{
-  const saved=operationPayload<{assetId:string;specificationId:string;versionId:string;createdAt:string;material:MaterialRef;actual:ActualMetadata;source:SourceInput;spec:SpecInput;name:string;type:string}>(op)
+  const saved=operationPayload<{assetId:string;specificationId:string;versionId:string;createdAt:string;material:MaterialRef;actual:ActualMetadata;source:SourceInput;spec:SpecInput;name:string;type:string;tags?:string[]}>(op)
   const existing=await runtime.repos.asset!.get({projectId:op.targetProjectId,assetId:saved.assetId})
   if(existing.ok){const receipt=unwrap(await runtime.repos.asset!.findReceipt({projectId:op.targetProjectId,operationName:'create',idempotencyKey:op.idempotencyKey}));if(receipt?.operationId===op.id)return receipt.resultSnapshot as unknown as AssetCreated}
-  const asset:Asset={id:saved.assetId,projectId:op.targetProjectId,name:saved.name,type:saved.type,specificationId:saved.specificationId,currentVersionId:saved.versionId,source:saved.source,revision:1,createdAt:saved.createdAt,updatedAt:saved.createdAt}
+  const asset:Asset={id:saved.assetId,projectId:op.targetProjectId,name:saved.name,type:saved.type,...(saved.tags?{tags:saved.tags}:{}),specificationId:saved.specificationId,currentVersionId:saved.versionId,source:saved.source,revision:1,createdAt:saved.createdAt,updatedAt:saved.createdAt}
   const specification:AssetSpecification={id:saved.specificationId,projectId:op.targetProjectId,assetId:asset.id,revision:1,...saved.spec,createdAt:saved.createdAt,updatedAt:saved.createdAt}
   const version:AssetVersion={id:saved.versionId,projectId:op.targetProjectId,assetId:asset.id,versionNumber:1,parentVersionId:null,restoredFromVersionId:null,specificationSnapshot:specification,material:saved.material,actualMetadata:saved.actual,source:saved.source,changeNote:'初始版本',createdAt:saved.createdAt}
   return commitCreate(runtime,op,{asset,specification,version},false)

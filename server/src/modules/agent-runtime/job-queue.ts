@@ -40,8 +40,11 @@ export class AgentJobQueue {
       const completedSteps=steps.filter(step=>step?.status==='succeeded').length
       const stepsAtSafeCheckpoint=steps.every(step=>step?.status==='pending'||step?.status==='succeeded')
       const toolRows=invocations.rows.filter(row=>row.kind==='tool'&&row.status==='succeeded'),toolSuccesses=toolRows.length
-      const modelRows=invocations.rows.filter(row=>row.kind==='model'),decisionCalls=modelRows.filter(row=>row.payload?.name==='agent.next_step').length,imageCalls=modelRows.filter(row=>row.payload?.name==='image.generate').length,assetToolSuccesses=toolRows.filter(row=>row.payload?.name==='asset_specification.create').length
-      const invocationsAtSafeCheckpoint=invocations.rows.every(row=>row.status==='succeeded')&&toolSuccesses===completedSteps&&decisionCalls<=completedSteps&&imageCalls===assetToolSuccesses&&modelRows.length===decisionCalls+imageCalls
+      const modelRows=invocations.rows.filter(row=>row.kind==='model'),decisionCalls=modelRows.filter(row=>row.payload?.name==='agent.next_step').length,imageCalls=modelRows.filter(row=>row.payload?.name==='image.generate').length,assetToolSuccesses=toolRows.filter(row=>row.payload?.name==='asset_specification.create'||row.payload?.name==='canvas_object.generate_image').length
+      const directorCalls=modelRows.filter(row=>['director.plan','director.reply'].includes(row.payload?.name??''))
+      const directorLink=directorCalls.length?await client.query('SELECT 1 FROM agent_conversation_runs WHERE project_id=$1 AND task_run_id=$2',[job.project_id,job.task_run_id]):null
+      const committedDirectorCalls=directorLink?.rowCount&&new Set(directorCalls.map(row=>row.payload.name)).size===directorCalls.length?directorCalls.length:0
+      const invocationsAtSafeCheckpoint=invocations.rows.every(row=>row.status==='succeeded')&&toolSuccesses===completedSteps&&decisionCalls<=completedSteps&&imageCalls===assetToolSuccesses&&modelRows.length===decisionCalls+imageCalls+committedDirectorCalls
       const safeCheckpoint=stepsAtSafeCheckpoint&&invocationsAtSafeCheckpoint
       if(safeCheckpoint){
         const reason=completedSteps?'lease_expired_after_committed_steps':'lease_expired_before_execution'
@@ -52,7 +55,7 @@ export class AgentJobQueue {
         continue
       }
       await client.query(`UPDATE server_agent_jobs SET state='outcome_unknown',lease_owner=NULL,lease_expires_at=NULL,last_error='Worker lease expired; execution was not replayed.',updated_at=now() WHERE id=$1`,[job.id])
-      await client.query(`UPDATE task_runs SET status='paused',payload=jsonb_set(payload,'{status}','"paused"'::jsonb,true),completed_at=NULL WHERE project_id=$1 AND id=$2 AND status='running'`,[job.project_id,job.task_run_id])
+      await client.query(`UPDATE task_runs SET status='paused',payload=jsonb_set(payload,'{status}','"paused"'::jsonb,true),completed_at=NULL WHERE project_id=$1 AND id=$2 AND status IN ('pending','running')`,[job.project_id,job.task_run_id])
       await client.query(`UPDATE agent_invocations SET status='outcome_unknown',completed_at=now(),payload=jsonb_set(payload,'{status}','"outcome_unknown"'::jsonb,true) WHERE project_id=$1 AND task_run_id=$2 AND status='pending'`,[job.project_id,job.task_run_id])
       await client.query(`INSERT INTO server_agent_recovery_records(id,project_id,job_id,reason,previous_state,recovered_state,payload) VALUES($1,$2,$3,'lease_expired','running','outcome_unknown',$4)`,[randomUUID(),job.project_id,job.id,{taskRunId:job.task_run_id,attempt:job.attempts,automaticReplay:false}])
       await this.event(client,job.project_id,job.id,'outcome_unknown',null,{reason:'lease_expired',taskRunId:job.task_run_id})

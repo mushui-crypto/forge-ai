@@ -1,0 +1,34 @@
+[Unit]
+Description=FORGE single controlled qualification decoder
+[Service]
+Type=exec
+Slice=forgemedia.slice
+Restart=no
+MemoryAccounting=yes
+MemorySwapMax=0
+OOMPolicy=kill
+KillMode=control-group
+TimeoutStopSec=2s
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+User=forge-media-decoder
+Group=forge-media-decoder
+ExecStart=/usr/bin/node /opt/forge-media-worker/qualification/decoder.mjs
+MemoryMax=256M
+TasksMax=32
+RuntimeMaxSec=30s
+Environment=FORGE_C02_04B_EXTERNAL_DEADLINE=1
+KillSignal=SIGKILL
+SendSIGKILL=yes
+ProtectSystem=strict
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+InaccessiblePaths=/var/lib/forge-media-worker /var/log/forge-media-worker /var/lib/forge-media-qualification/other-task /run/forge-media-broker /run/forge-media-worker /var/run/docker.sock /etc/forge-media-worker
+StandardOutput=append:/var/lib/forge-media-qualification/current/result.jsonl

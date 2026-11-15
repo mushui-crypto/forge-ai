@@ -1,3 +1,6 @@
+import type {CanvasObject} from '../../../../src/infrastructure/repository/domain.ts'
+import {canvasNodeLifetime,readCanvasOutputDraft} from '../../../../src/infrastructure/repository/canvas-generation.ts'
+import { reserveCanvasGeneration, type CanvasGeneration, type CanvasGenerationCandidate } from '../../../../src/infrastructure/repository/canvas-generation.ts'
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import type { ServerToolName } from './server-tool-contract.ts'
@@ -13,17 +16,27 @@ export class ServerToolError extends Error{readonly code:string;constructor(code
 /** Server counterpart to the frozen P08 Tool Registry. It accepts only registered names and never SQL from model output. */
 export class ServerToolRegistry{
   readonly schemaVersion=1
-  readonly names:readonly ServerToolName[]=['project_context.get','canvas.list','asset.list','canvas_object.create_text','asset_specification.create','workflow.query','material.query','canvas_object.update','asset.create','asset_version.create','material_reference.create']
+  readonly names:readonly ServerToolName[]=['project_context.get','canvas.list','asset.list','canvas_object.create_text','canvas_object.generate_image','asset_specification.create','workflow.query','material.query','canvas_object.update','asset.create','asset_version.create','material_reference.create']
   private readonly authorization:AuthorizationService
   private readonly storage?:StorageService
   constructor(authorization:AuthorizationService,storage?:StorageService){this.authorization=authorization;this.storage=storage}
   get canStoreGeneratedAsset():boolean{return Boolean(this.storage)}
   async markGeneratedCommitted(projectId:string,materialId:string):Promise<void>{await this.storage?.markGeneratedCommitted(projectId,materialId)}
 
-  async execute(input:{tool:ServerToolName;parameters:unknown;scope:ServerToolScope;client:PoolClient;service:ServerModeService;generatedImage?:{bytes:Uint8Array;revisedPrompt:string|null}}):Promise<unknown>{
+  readImage(client:PoolClient,projectId:string,materialId:string){
+    if(!this.storage)throw new ServerToolError('STORAGE_UNAVAILABLE','Server object storage is not configured.')
+    return this.storage.readImage(client,projectId,materialId)
+  }
+
+  saveCanvasImage(client:PoolClient,scope:ServerToolScope,bytes:Uint8Array){
+    if(!this.storage)throw new ServerToolError('STORAGE_UNAVAILABLE','Server object storage is not configured.')
+    return this.storage.saveGenerated(client,{projectId:scope.projectId,fileName:'canvas-image.png',mediaType:'image/png',bytes,source:{taskId:scope.taskId,taskRunId:scope.taskRunId,tool:'canvas_object.generate_image'}})
+  }
+
+  async execute(input:{tool:ServerToolName;parameters:unknown;scope:ServerToolScope;client:PoolClient;service:ServerModeService;generation?:CanvasGeneration;generatedImage?:{bytes:Uint8Array;revisedPrompt:string|null};canvasCandidates?:CanvasGenerationCandidate[]}):Promise<unknown>{
     const {tool,parameters,scope,client,service}=input
     if(!this.names.includes(tool)||!validateServerToolInput(tool,parameters))throw new ServerToolError('TOOL_INPUT','Tool name or parameters do not match Server Tool Registry schema version 1.')
-    const action:ProjectAction=['canvas_object.create_text','asset_specification.create','canvas_object.update','asset.create','asset_version.create','material_reference.create'].includes(tool)?'agent.execute':'agent.read'
+    const action:ProjectAction=['canvas_object.create_text','canvas_object.generate_image','asset_specification.create','canvas_object.update','asset.create','asset_version.create','material_reference.create'].includes(tool)?'agent.execute':'agent.read'
     await this.authorization.authorizeProject(client,scope.actorId,scope.projectId,action,true)
     if(tool==='project_context.get'){
       const result=await service.project(scope.projectId)
@@ -50,9 +63,32 @@ export class ServerToolRegistry{
       return(await this.storage.listMaterials(client,scope.projectId,query.materialId??undefined)).map(material=>({projectId:material.projectId,materialId:material.materialId,originalFileName:material.originalFileName,mediaType:material.mediaType,sizeBytes:material.sizeBytes,sha256:material.sha256,storageState:material.storageState,createdAt:material.createdAt}))
     }
     const args=parameters as Record<string,unknown>
+    const targetId=input.generation?.targetObjectId
     if(tool==='canvas_object.create_text'){
-      const documentId=String(args.documentId),canvas=await service.canvas(scope.projectId,documentId),object={id:randomUUID(),projectId:scope.projectId,documentId,kind:'text' as const,position:{x:Number(args.x),y:Number(args.y)},size:{width:Number(args.width),height:Number(args.height)},content:{text:String(args.text).trim()},references:[],source:{kind:'task' as const,taskId:scope.taskId,taskRunId:scope.taskRunId},revision:1}
-      const saved=await service.applyCanvas(scope.projectId,documentId,canvas.document.revision,{upsert:[...canvas.objects,object],deleteIds:[]})
+      const slot=input.generation?.type==='text'?input.generation.slots[0]:undefined
+      const documentId=String(args.documentId)
+      if(targetId)await client.query('SELECT id FROM canvas_documents WHERE project_id=$1 AND id=$2 FOR UPDATE',[scope.projectId,documentId])
+      const canvas=await service.canvas(scope.projectId,documentId)
+      const object:CanvasObject={id:randomUUID(),projectId:scope.projectId,documentId,kind:'text' as const,position:{x:slot?.x??Number(args.x),y:slot?.y??Number(args.y)},size:{width:slot?.width??Number(args.width),height:slot?.height??Number(args.height)},content:{...(targetId?{name:'生成节点',result:true,generationNode:true}:{}),text:String(args.text).trim()},references:[],source:{kind:'task' as const,taskId:scope.taskId,taskRunId:scope.taskRunId},revision:1}
+      const source=canvas.objects.find(item=>item.id===input.generation?.sourceObjectId)
+      if(!targetId&&input.generation?.sourceObjectId&&!source)throw new ServerToolError('NOT_FOUND','来源图层已不存在。')
+      const target=targetId?canvas.objects.find(item=>item.id===targetId):undefined
+      if(targetId&&(!target||canvasNodeLifetime(target.content)!==input.generation?.targetLifetime||(input.generation?.replaceRunId?target.source.taskRunId!==input.generation.replaceRunId:readCanvasOutputDraft(target.content)?.type!=='text')))
+        throw new ServerToolError('NOT_FOUND','生成节点已移除、恢复或已有结果，本次结果未写入。')
+      if(target){
+        object.id=target.id
+        object.position=target.position
+        object.size=target.size
+        object.references=target.references
+        if(target.content&&typeof target.content==='object'&&!Array.isArray(target.content)&&object.content&&typeof object.content==='object'&&!Array.isArray(object.content)){
+          const {outputDraft:_,...previous}=target.content
+          void _
+          object.content={...previous,...object.content,name:previous.name??'生成节点'}
+        }
+      }
+      const saved=await service.applyCanvas(scope.projectId,documentId,canvas.document.revision,{
+        upsert:target||!source?[object]:[object,{...source,references:[...source.references,{objectId:object.id}]}],deleteIds:[],
+      })
       return{kind:'canvas_object',id:object.id,documentId:saved.document.id,revision:saved.document.revision}
     }
     if(tool==='canvas_object.update'){
@@ -82,7 +118,43 @@ export class ServerToolRegistry{
       const args=parameters as {assetId:string;versionId:string;materialId:string},linked=await this.storage.linkVersion(client,scope.projectId,args.assetId,args.versionId,args.materialId)
       return{kind:'material_reference',id:linked.id,assetId:args.assetId,versionId:linked.versionId,materialId:linked.material.materialId}
     }
+    if(tool==='canvas_object.generate_image'&&input.canvasCandidates){
+      const candidates=input.canvasCandidates
+      if(input.generation?.type!=='image'||candidates.length!==input.generation.slots.length)throw new ServerToolError('IMAGE_RESULT_REQUIRED','The image batch is incomplete.')
+      return {kind:'canvas_image_candidates',candidates,materialId:candidates[0]?.materialId,materialIds:candidates.map(candidate=>candidate.materialId)}
+    }
     if(!input.generatedImage)throw new ServerToolError('IMAGE_RESULT_REQUIRED','Asset creation requires a verified server generated image.')
+    if(tool==='canvas_object.generate_image'){
+      const documentId=String(args.documentId)
+      if(targetId)await client.query('SELECT id FROM canvas_documents WHERE project_id=$1 AND id=$2 FOR UPDATE',[scope.projectId,documentId])
+      const canvas=await service.canvas(scope.projectId,documentId)
+      const [slot]=input.generation?.type==='image'?input.generation.slots:reserveCanvasGeneration('image',1,canvas.objects.map(object=>({...object.position,...object.size}))).slots
+      const source=canvas.objects.find(item=>item.id===input.generation?.sourceObjectId)
+      if(!targetId&&input.generation?.sourceObjectId&&!source)throw new ServerToolError('NOT_FOUND','来源图层已不存在。')
+      const target=targetId?canvas.objects.find(item=>item.id===targetId):undefined
+      if(targetId&&(!target||canvasNodeLifetime(target.content)!==input.generation?.targetLifetime||(input.generation?.replaceRunId?target.source.taskRunId!==input.generation.replaceRunId:readCanvasOutputDraft(target.content)?.type!=='image')))
+        throw new ServerToolError('NOT_FOUND','生成节点已移除、恢复或已有结果，本次结果未写入。')
+      const material=await this.saveCanvasImage(client,scope,input.generatedImage.bytes)
+      const object:CanvasObject={id:randomUUID(),projectId:scope.projectId,documentId,kind:'image' as const,
+        position:{x:slot!.x,y:slot!.y},size:{width:slot!.width,height:slot!.height},
+        content:{name:targetId?'生成节点':String(args.name).trim(),material:{id:material.materialId,uri:material.uri,mediaType:material.mediaType,mock:false},result:true,...(targetId?{generationNode:true}:{})},
+        references:[],source:{kind:'task' as const,taskId:scope.taskId,taskRunId:scope.taskRunId},revision:1}
+      if(target){
+        object.id=target.id
+        object.position=target.position
+        object.size=target.size
+        object.references=target.references
+        if(target.content&&typeof target.content==='object'&&!Array.isArray(target.content)&&object.content&&typeof object.content==='object'&&!Array.isArray(object.content)){
+          const {outputDraft:_,...previous}=target.content
+          void _
+          object.content={...previous,...object.content,name:previous.name??'生成节点'}
+        }
+      }
+      const saved=await service.applyCanvas(scope.projectId,documentId,canvas.document.revision,{
+        upsert:target||!source?[object]:[object,{...source,references:[...source.references,{objectId:object.id}]}],deleteIds:[],
+      })
+      return {kind:'canvas_object',id:object.id,objectIds:[object.id],documentId,revision:saved.document.revision,materialId:material.materialId,materialIds:[material.materialId]}
+    }
     const name=String(args.name).trim(),specification={usage:String(args.usage),visualStyle:String(args.visualStyle),target:{width:null,height:null,format:'json',engine:args.engine as string|null},constraints:args.constraints as string[],referenceAssetIds:[]}
     specification.target.format='png'
     const material=await this.storage.saveGenerated(client,{projectId:scope.projectId,fileName:`${name.replace(/[^a-zA-Z0-9_-]+/g,'-').slice(0,80)||'generated-asset'}.png`,mediaType:'image/png',bytes:input.generatedImage.bytes,source:{taskId:scope.taskId,taskRunId:scope.taskRunId,tool:'asset_specification.create',schemaVersion:this.schemaVersion,revisedPrompt:input.generatedImage.revisedPrompt}})

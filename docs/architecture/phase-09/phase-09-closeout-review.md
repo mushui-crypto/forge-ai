@@ -1,5 +1,7 @@
 # Phase 09 阶段收口与下一阶段建议｜2026-11-13
 
+> **2026-11-14 更新：** P0-02A **Passed**，L1 Personal 当前必验已完成；P0-02B **Deferred**，生产图片 Promotion **Blocked**。D3 正常 Server 真实 Provider 已通过。下方保留前次评审结论，当前执行范围见 [实施计划](implementation-plan.md)和 [L1 验收](p0-02-l1-personal-acceptance.md)。
+
 核心开发切片已关闭，包括 D2 首个真实 Text 节点。Phase 09 **生产发布 Blocked**。面向普通用户的真实画布创作仍缺正常 Server 装配、Prompt 入口和结果导航。以下按现行决定与实测范围归并工作项，历史阶段名称和证据原样保留。 [验收矩阵](acceptance-matrix.md) · [风险与决策](risks-and-decisions.md) · [D2 最终验收](d2-final-development-acceptance.md)
 
 ## 工作项矩阵

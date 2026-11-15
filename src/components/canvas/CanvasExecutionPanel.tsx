@@ -6,12 +6,12 @@ import { serverExecutionPort } from '../../app/service-access/execution-port'
 import { CanvasExecutionController, type RunCommand, type RunDetail } from '../../services/workflow/canvas-execution'
 import './canvas-execution.css'
 
-export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revision,onProjection}:{projectId:string;canvasId:string;actorId:string;authEpoch:number;revision:number;onProjection:(detail:RunDetail|null)=>void}) {
+export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revision,canvasSaved=true,onProjection}:{projectId:string;canvasId:string;actorId:string;authEpoch:number;revision:number;canvasSaved?:boolean;onProjection:(detail:RunDetail|null)=>void}) {
   const controller=useMemo(()=>new CanvasExecutionController(serverExecutionPort(projectId,canvasId,actorId,authEpoch),localStorage),[projectId,canvasId,actorId,authEpoch])
   const state=useSyncExternalStore(controller.subscribe,controller.snapshot)
   const [scope,setScope]=useState<RunCommand['scope']['kind']>('all'),[target,setTarget]=useState(''),[expanded,setExpanded]=useState<string|null>(null)
   useEffect(()=>{void controller.open();return()=>controller.close()},[controller])
-  useEffect(()=>{controller.invalidate();void controller.refresh()},[controller,revision])
+  useEffect(()=>{controller.invalidate();void controller.refresh()},[controller,revision,canvasSaved])
   useEffect(()=>{onProjection(state.detail);return()=>onProjection(null)},[state.detail,onProjection])
   const group=state.groups.find(g=>g.id===state.definitionId)
   const nodeId=group?.nodes.includes(target)?target:group?.nodes[0]??''
@@ -32,7 +32,8 @@ export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revis
         <p>固定 Definition Revision <strong>v{group.revision}</strong>{group.updateAvailable?' · 有新版本，当前绑定保持有效。':''}</p>
         {!group.valid&&<p role="alert">绑定异常：请先处理固定版本、缺失节点或整组版本冲突。</p>}
         {!state.canExecute&&<p>当前无法执行：请检查账号权限或浏览器存储状态。</p>}
-        <div className="execution-actions"><Button className="ui-button" disabled={state.busy||!state.canExecute||!group.valid||!!state.pending} onClick={()=>void controller.check(command)}>检查执行条件</Button><Button className="ui-button primary" disabled={state.busy||!state.canExecute||!group.valid||!state.check||!!state.pending} onClick={()=>void controller.start(command)}><Play size={14}/>确认启动</Button></div>
+        {!canvasSaved&&<p role="status">等待画布保存后再检查执行条件。</p>}
+        <div className="execution-actions"><Button className="ui-button" disabled={!canvasSaved||state.busy||!state.canExecute||!group.valid||!!state.pending} onClick={()=>void controller.check(command)}>检查执行条件</Button><Button className="ui-button primary" disabled={!canvasSaved||state.busy||!state.canExecute||!group.valid||!state.check||!!state.pending} onClick={()=>void controller.start(command)}><Play size={14}/>确认启动</Button></div>
         {state.check&&<p role="status">检查通过 · v{state.check.definitionRevision} · 将执行 {state.check.selectedNodeIds.length} 个节点：{state.check.selectedNodeIds.join('、')}</p>}
       </>}
       {state.pending&&<div className="execution-recovery"><p>启动结果尚未确认。使用原命令键查询或恢复，不创建第二个任务。</p><Button className="ui-button" disabled={state.busy||!state.canExecute} onClick={()=>void controller.recover()}>恢复启动命令</Button></div>}

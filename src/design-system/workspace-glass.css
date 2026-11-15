@@ -1,0 +1,1436 @@
+/* Materials shared by the workspace shell and floating canvas controls. */
+:root {
+  --workspace-rail-width: 224px;
+  --workspace-glass-border: rgb(218 229 255 / 17%);
+  --workspace-glass-highlight: rgb(241 246 255 / 9%);
+  --workspace-glass-panel: linear-gradient(155deg, #272c38, #1b202a 72%);
+  --workspace-glass-floating: linear-gradient(155deg, #303642, #20242e 72%);
+  --workspace-glass-shadow: inset 0 1px 0 var(--workspace-glass-highlight), 0 4px 8px #080a1040;
+}
+
+.app-shell, .canvas-workspace, .server-auth-shell {
+  background-color: #141821;
+  background-image:
+    radial-gradient(ellipse at 9% 0%, #333951 0, transparent 46%),
+    radial-gradient(ellipse at 96% 5%, #343044 0, transparent 42%);
+}
+
+.app-shell > .sidebar {
+  inset: var(--workspace-inset) auto var(--workspace-inset) var(--workspace-inset);
+  width: var(--workspace-rail-width);
+  border: 1px solid var(--workspace-glass-border);
+  border-radius: 20px;
+  background: var(--workspace-glass-floating);
+  box-shadow: var(--workspace-glass-shadow);
+  overflow: hidden;
+}
+
+.app-shell > .main-area {
+  margin-left: calc(var(--workspace-rail-width) + 2 * var(--workspace-inset));
+}
+
+.app-shell .sidebar .nav-item.active {
+  border-color: transparent;
+  background: linear-gradient(115deg, #ffffff20, #ffffff0c);
+  box-shadow: none;
+}
+
+.app-shell .sidebar .nav-item.active svg { color: inherit; }
+
+.app-shell .sidebar-bottom {
+  flex: none;
+  border-top-color: var(--workspace-glass-border);
+}
+
+.app-shell :is(.home-composer,.home-mode-switch,.home-project-card,.home-tool-grid > button,.panel,.asset-card,
+  .server-card,.server-record,.server-creation-item,.server-material-preview,
+  .server-storage-head,.server-upload-row,.server-tabbar,.membership-form,.membership-card) {
+  background: var(--workspace-glass-panel);
+  border-color: var(--workspace-glass-border);
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 var(--workspace-glass-highlight);
+}
+
+.app-shell :is(.home-composer,.home-mode-switch) { border-radius: var(--radius-xl); }
+.app-shell .home-composer:focus-within { border-color: var(--color-accent-orange); }
+.app-shell .home-section-heading > div { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+
+.canvas-workspace :is(.canvas-left-panel,.canvas-side,.canvas-topbar,.canvas-tools,.canvas-zoom,.canvas-composer),
+.server-auth-shell .server-auth-card {
+  background: var(--workspace-glass-floating);
+  border-color: var(--workspace-glass-border);
+  border-radius: 14px;
+  box-shadow: var(--workspace-glass-shadow);
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .app-shell > .sidebar,
+  .canvas-workspace :is(.canvas-left-panel,.canvas-side,.canvas-topbar,.canvas-tools,.canvas-zoom,.canvas-composer) {
+    background: linear-gradient(150deg, rgb(47 53 68 / 91%), rgb(26 31 41 / 86%));
+    -webkit-backdrop-filter: blur(20px) saturate(145%);
+    backdrop-filter: blur(20px) saturate(145%);
+  }
+}
+
+@media (max-width: 800px) {
+  .app-shell > .main-area { margin-left: 0; }
+  .app-shell > .sidebar {
+    transform: translateX(calc(-100% - var(--workspace-inset)));
+    visibility: hidden;
+  }
+  .app-shell > .sidebar.open { transform: none; visibility: visible; }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .app-shell > .sidebar,
+  .canvas-workspace :is(.canvas-left-panel,.canvas-side,.canvas-topbar,.canvas-tools,.canvas-zoom,.canvas-composer) {
+    background: var(--workspace-glass-floating);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* Use the existing 8px, 16px, 24px and 32px spacing tokens across page layouts. */
+:root {
+  --workspace-inset: var(--space-4);
+  --workspace-page-width: 1280px;
+}
+
+.app-shell .sidebar .brand-row {
+  height: auto;
+  flex: none;
+  padding: var(--space-4) var(--space-4) 0;
+  border-bottom: 0;
+}
+.app-shell .sidebar .brand { gap: var(--space-2); }
+.app-shell .sidebar .home-nav {
+  margin-block-start: 0;
+  display: grid;
+  padding: var(--space-4) var(--space-2) var(--space-4);
+  gap: var(--space-2);
+}
+.app-shell .sidebar .nav-group {
+  display: grid;
+  margin: 0;
+  gap: var(--space-2);
+}
+.app-shell .sidebar .nav-item {
+  min-height: 40px;
+  padding-inline: var(--space-2);
+  gap: var(--space-2);
+}
+.app-shell .sidebar-bottom {
+  margin: auto var(--space-4) var(--space-4);
+  padding: var(--space-4) 0 0;
+  gap: var(--space-2);
+}
+.app-shell .page-content { padding: var(--space-4) var(--space-8) 64px; }
+.app-shell .workspace-project-page {
+  width: min(100%, var(--workspace-page-width));
+  margin-inline: auto;
+  min-width: 0;
+}
+.app-shell .workspace-page-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  min-height: calc(2 * var(--space-10));
+  margin: 0 0 var(--space-2);
+  padding-block: var(--space-2);
+}
+.app-shell .workspace-page-heading h1,
+.app-shell .workspace-project-page > .server-section-head.workspace-page-heading h2 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.app-shell :is(.server-creation-grid,.server-global-assets,.server-overview,.server-project-content,.server-storage,
+  .home-project-grid,.home-tool-grid,.home-asset-grid,.p4-studio,.export-layout) {
+  gap: var(--space-4);
+}
+.app-shell .server-project-content { display: grid; min-width: 0; }
+.app-shell .server-project-content > * { min-width: 0; }
+.app-shell .server-storage { margin-block: var(--space-2) var(--space-4); }
+.app-shell .server-section-head:not(.workspace-page-heading) { gap: var(--space-2); margin-block: var(--space-4); }
+.app-shell .server-tabbar {
+  margin: 0 0 var(--space-4);
+  padding: var(--space-2);
+  gap: var(--space-2);
+  border: 1px solid var(--workspace-glass-border);
+  scrollbar-width: thin;
+}
+.app-shell .server-tabbar button {
+  flex: none;
+  min-height: 40px;
+  padding: var(--space-2) var(--space-4);
+  border: 0;
+  border-radius: var(--space-2);
+  color: var(--color-text-secondary);
+}
+.app-shell .server-tabbar button:hover { background: #ffffff0c; }
+.app-shell .server-tabbar button[aria-selected="true"] {
+  background: #ffffff1c;
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+@media (max-width: 600px) {
+  .app-shell .server-tabbar button { min-height: 48px; }
+}
+.app-shell :is(.panel-head,.panel-body,.server-card,.server-creation-item,.server-material-row) {
+  padding-inline: var(--space-4);
+}
+.app-shell .home-hero { padding-block: 56px 48px; }
+.app-shell .home-section { margin-block-start: var(--space-6); }
+.app-shell :is(.nav-item,.home-project-card,.server-tabbar button,.server-creation-item):focus-visible {
+  outline: 2px solid var(--color-accent-orange);
+  outline-offset: -2px;
+}
+
+@media (max-width: 800px) {
+  .app-shell .page-content { padding: var(--space-4) var(--space-4) 48px; }
+  .app-shell .home-hero { padding-block: var(--space-8); }
+}
+
+.app-shell .home-hero { grid-template-columns: minmax(0, 1fr); }
+.app-shell .home-composer-footer { flex-wrap: wrap; }
+.app-shell .home-composer-footer .home-submit { margin-inline-start: auto; }
+
+/* Detail surfaces use a quieter finish than the floating navigation. */
+.app-shell :is(.server-output-row,.server-agent-invocation,
+  .export-detail-source,.export-file-meta),
+.canvas-workspace .canvas-execution {
+  background: var(--workspace-glass-panel);
+  border: 1px solid var(--workspace-glass-border);
+  border-radius: var(--space-2);
+  overflow-wrap: anywhere;
+}
+.app-shell :is(.server-agent-tasks,.server-agent-task-detail,
+  .export-detail-source,.export-file-meta,
+  .server-material-list) {
+  gap: var(--space-2);
+}
+.app-shell :is(.server-agent-task-detail,.server-agent-invocation,
+  .export-detail-source,.export-file-meta) {
+  padding: var(--space-2) var(--space-4);
+}
+.app-shell :is(.server-record > summary,
+  .server-output-promotion details > summary,.server-agent-task-detail details > summary) {
+  padding-block: var(--space-2);
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+.app-shell :is(.server-record > summary,
+  .server-output-promotion details > summary,.server-agent-task-detail details > summary):focus-visible,
+.canvas-workspace .canvas-execution summary:focus-visible {
+  outline: 2px solid var(--color-accent-orange);
+  outline-offset: -2px;
+}
+.app-shell .server-asset-detail {
+  margin-top: 0;
+  gap: var(--space-2);
+  padding: var(--space-4);
+}
+.app-shell .server-asset-detail form {
+  gap: var(--space-2);
+}
+.app-shell :is(.server-agent-task-detail ol,.server-agent-task-detail code) { overflow-wrap: anywhere; }
+.app-shell .server-agent-task-detail ol { margin: 0; padding-inline-start: var(--space-6); }
+.app-shell .server-output-list { margin-top: var(--space-2); }
+.app-shell .server-output-row > * { min-width: 0; max-width: 100%; }
+.app-shell .export-detail .panel-body { gap: var(--space-4); }
+.app-shell .export-detail-sources { grid-template-columns: repeat(auto-fit,minmax(min(100%, 224px),1fr)); }
+.app-shell .export-file-meta { gap: var(--space-2) var(--space-4); }
+.canvas-workspace .canvas-execution { margin-block: var(--space-2); }
+.canvas-workspace .canvas-execution summary { padding: var(--space-2); gap: var(--space-2); }
+.canvas-workspace .canvas-execution-body { padding: 0 var(--space-2) var(--space-2); }
+.canvas-workspace :is(.execution-actions,.execution-fields,.execution-nodes,.execution-history) {
+  margin-block: var(--space-2);
+  gap: var(--space-2);
+}
+.canvas-workspace .execution-current { padding-top: var(--space-2); }
+
+@media (max-width: 800px) {
+  .app-shell .sidebar .brand-row { align-items: end; }
+  .app-shell .sidebar .brand-row .mobile-only {
+    align-self: center;
+    width: 32px;
+    height: 32px;
+  }
+}
+
+.app-shell .server-storage {
+  margin: 0;
+  gap: var(--space-2);
+}
+.app-shell .server-storage-head {
+  padding: var(--space-2) var(--space-4);
+  gap: var(--space-2);
+}
+.app-shell .server-file-picker {
+  gap: var(--space-2);
+  padding-inline: var(--space-2);
+}
+.app-shell .server-material-row {
+  padding: var(--space-2) var(--space-4);
+  gap: var(--space-2);
+}
+.app-shell .server-material-meta { gap: var(--space-2); }
+.app-shell .server-asset-list { gap: var(--space-2); }
+.app-shell .server-asset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  min-height: var(--space-10);
+  width: 100%;
+  color: var(--color-text-primary);
+  text-align: start;
+  background: transparent;
+  border: 0;
+  border-radius: var(--space-2);
+}
+.app-shell .server-asset-row strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-shell .server-asset-row span { flex: none; color: var(--color-text-secondary); }
+.app-shell .server-asset-row:hover { background: #ffffff0c; }
+.app-shell .server-asset-row[aria-pressed="true"] {
+  background: #ffffff1c;
+}
+.app-shell .server-asset-row:focus-visible {
+  outline: 2px solid var(--color-accent-orange);
+  outline-offset: -2px;
+}
+
+.app-shell .server-asset-detail form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--space-4);
+}
+.app-shell .server-asset-detail form > label {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-2);
+}
+.app-shell .server-asset-detail form > label:has(textarea),
+.app-shell .server-asset-detail form > .server-actions {
+  grid-column: 1 / -1;
+}
+.app-shell .server-asset-detail form > label:has(textarea) { grid-row: 2; }
+.app-shell .server-asset-detail :is(input,textarea) {
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-2);
+}
+.app-shell .server-asset-detail input { min-height: 40px; }
+.app-shell .server-asset-detail textarea { min-height: 72px; resize: vertical; }
+.app-shell .server-asset-detail .server-actions { gap: var(--space-2); }
+
+@media (max-width: 600px) {
+  .app-shell .server-asset-detail form { grid-template-columns: minmax(0, 1fr); }
+  .app-shell .server-asset-detail form > label:has(textarea) { grid-row: auto; }
+}
+
+.app-shell .page-content.workspace-full-width,
+.app-shell .workspace-project-index {
+  max-width: none;
+  margin-inline: 0;
+}
+
+.workspace-project-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 208px), 1fr));
+  gap: var(--space-4);
+}
+
+.workspace-project-tile {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  text-align: start;
+  color: var(--color-text-primary);
+  background: var(--workspace-glass-panel);
+  border: 1px solid var(--workspace-glass-border);
+  border-radius: var(--space-2);
+}
+
+.workspace-project-tile:hover {
+  border-color: var(--color-text-secondary);
+}
+
+.workspace-project-tile:focus-visible {
+  outline: 2px solid var(--color-accent-orange);
+  outline-offset: 2px;
+}
+
+.workspace-project-preview {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  background: var(--color-background);
+  color: var(--color-text-secondary);
+}
+
+.workspace-project-preview img {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  object-fit: cover;
+}
+
+.workspace-project-meta {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--workspace-glass-border);
+}
+
+.workspace-project-meta svg { color: var(--color-accent-orange); }
+
+.workspace-project-meta strong,
+.workspace-project-meta time {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-project-meta strong { font-size: var(--font-size-sm); }
+.workspace-project-meta time {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+
+/* Project tabs share a single rhythm for section headings, panels and records. */
+.app-shell .workspace-project-page {
+  container-type: inline-size;
+}
+.app-shell .workspace-project-page > .server-tabbar {
+  margin-bottom: var(--space-6);
+}
+.app-shell .workspace-project-page > .server-section-head:not(.workspace-page-heading) {
+  margin: 0 0 var(--space-4);
+}
+.app-shell .workspace-project-page .server-section-head:not(.workspace-page-heading) h2 {
+  margin: 0;
+  font-size: var(--font-size-lg);
+  color: var(--color-text-primary);
+}
+.app-shell .workspace-project-page :is(.server-context-form,.server-text-export,.membership-section) {
+  padding: var(--space-4);
+  border-color: var(--workspace-glass-border);
+  background: var(--workspace-glass-panel);
+}
+.app-shell .workspace-project-page .server-context-form {
+  min-width: 0;
+  gap: var(--space-4);
+}
+.app-shell .workspace-project-page .server-context-form > button {
+  justify-self: start;
+}
+.app-shell .workspace-project-page .server-project-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.app-shell .workspace-project-page :is(.server-context-form,.membership-workspace) label {
+  gap: var(--space-2);
+  color: var(--color-text-secondary);
+}
+.app-shell .workspace-project-page :is(.server-context-form,.membership-workspace) :is(input,select,textarea) {
+  min-height: 40px;
+  padding: var(--space-2);
+  background: var(--color-background);
+  border-color: var(--color-border);
+  color: var(--color-text-primary);
+}
+.app-shell .workspace-project-page .server-storage {
+  margin: 0;
+}
+.app-shell .workspace-project-page .server-storage-head {
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
+}
+.app-shell .workspace-project-page .server-record > pre {
+  margin: 0 var(--space-4) var(--space-4);
+  padding: var(--space-2);
+  border-radius: var(--space-2);
+  background: var(--color-background);
+  color: var(--color-text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.app-shell .workspace-project-page :is(.p4-heading,.export-workspace .page-title,.membership-toolbar) {
+  margin: 0 0 var(--space-4);
+  gap: var(--space-4);
+}
+.app-shell .workspace-project-page :is(.panel-head,.panel-body) {
+  padding: var(--space-4);
+}
+.app-shell .workspace-project-page :is(.membership-section-head,.export-history-list) {
+  margin-bottom: var(--space-2);
+}
+.app-shell .workspace-project-page .membership-workspace {
+  max-width: none;
+}
+.app-shell .workspace-project-page :is(.membership-table-wrap td,.membership-table-wrap th) {
+  padding: var(--space-2);
+}
+
+.app-shell :is(.workspace-wide-page,.community) {
+  width: 100%;
+  max-width: none;
+  margin-inline: 0;
+}
+.app-shell .community > .community-flow-heading {
+  min-height: calc(2 * var(--space-10));
+  margin-block: 0 var(--space-2);
+  padding-block: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.app-shell .community > .community-nav {
+  margin: 0 0 var(--space-2);
+  gap: var(--space-4);
+}
+.app-shell .workspace-wide-page > .server-global-assets {
+  margin-top: 0;
+}
+.app-shell .server-director-view.workspace-wide-page {
+  margin-top: 0;
+  justify-items: stretch;
+  gap: var(--space-4);
+}
+.app-shell .server-director-view.workspace-wide-page > :is(.workspace-page-heading,.server-director-history) {
+  width: 100%;
+  margin: 0;
+}
+
+@container (max-width: 800px) {
+  .workspace-project-page :is(.server-overview,.membership-grid,.export-layout,.p4-studio) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.app-shell .server-asset-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.app-shell .server-asset-filters .ui-button {
+  min-height: 40px;
+  padding: var(--space-2) var(--space-4);
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+
+.app-shell .server-asset-filters .ui-button:hover {
+  background: #ffffff0c;
+}
+
+.app-shell .server-asset-filters .ui-button[aria-pressed="true"] {
+  background: #ffffff1c;
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.app-shell .workspace-project-page .p4-heading[data-embedded="true"] {
+  min-height: 0;
+  justify-content: flex-end;
+}
+
+.app-shell .server-material-list {
+  gap: 0;
+}
+
+.app-shell .server-material-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.app-shell .server-material-view {
+  display: inline-flex;
+  flex: none;
+  border-radius: var(--space-2);
+  background: #ffffff0c;
+}
+
+.app-shell .server-material-view .ui-button {
+  width: var(--space-10);
+  min-width: var(--space-10);
+  height: var(--space-10);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--space-2);
+  background: transparent;
+  box-shadow: none;
+  color: var(--color-text-secondary);
+}
+
+.app-shell .server-material-view .ui-button:hover {
+  color: var(--color-text-primary);
+}
+
+.app-shell .server-material-view .ui-button[aria-pressed="true"] {
+  border-color: var(--workspace-glass-border);
+  background: var(--color-background);
+  color: var(--color-text-primary);
+}
+
+.app-shell .server-material-list[data-view="grid"] {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 224px), 1fr));
+  grid-auto-rows: 1fr;
+  gap: var(--space-2) var(--space-4);
+}
+
+.app-shell .server-material-list[data-view="grid"] .server-material-row {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  align-items: start;
+  gap: var(--space-4);
+}
+
+.app-shell .server-material-icon {
+  color: var(--color-text-secondary);
+}
+
+.app-shell .server-linked-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.app-shell .server-linked-files li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--space-10);
+  overflow-wrap: anywhere;
+  border-radius: var(--space-2);
+}
+
+.app-shell .server-asset-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1fr);
+  align-items: stretch;
+  gap: var(--space-4);
+}
+
+.app-shell .server-asset-columns > section {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  background: var(--workspace-glass-panel);
+  border: 1px solid var(--workspace-glass-border);
+  border-radius: var(--radius-xl);
+}
+
+.app-shell .server-asset-column-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--space-10);
+  padding-inline: var(--space-2);
+  gap: var(--space-2);
+}
+
+.app-shell .server-asset-column-body {
+  display: grid;
+  align-content: start;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-2) 0;
+  min-width: 0;
+}
+
+.app-shell .server-asset-column-body > .server-note {
+  margin: 0;
+}
+
+.app-shell .server-asset-columns h3 {
+  margin: 0;
+  font-size: var(--font-size-sm);
+}
+
+.app-shell :is(.server-asset-columns .server-asset-detail form,.server-asset-metadata) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  margin: 0;
+}
+
+.app-shell .server-asset-columns .server-asset-detail form > label:has(textarea) {
+  grid-row: auto;
+}
+
+.app-shell .server-asset-metadata dt {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.app-shell .server-asset-metadata dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.app-shell .server-asset-detail .server-asset-column-body > button {
+  justify-self: start;
+}
+
+@container (max-width: 800px) {
+  .app-shell .server-asset-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.app-shell .server-asset-metadata > div {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.app-shell .server-asset-detail .server-actions {
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.app-shell .server-asset-metadata dt,
+.app-shell .server-asset-detail form > label,
+.app-shell .server-asset-row {
+  line-height: var(--space-6);
+}
+
+.app-shell .server-linked-heading {
+  flex-wrap: wrap;
+  row-gap: var(--space-2);
+}
+
+.app-shell .server-linked-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.app-shell .server-linked-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.app-shell .server-linked-files li:hover,
+.app-shell .server-linked-files li:focus-within {
+  background: #ffffff0c;
+}
+
+.app-shell .server-linked-preview {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2);
+  color: inherit;
+  text-align: start;
+  background: transparent;
+  border: 0;
+  border-radius: var(--space-2);
+}
+
+.app-shell .server-linked-preview span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-shell .server-linked-preview svg {
+  flex: none;
+}
+
+@media (hover: hover) {
+  .app-shell .server-linked-remove {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .app-shell .server-linked-files li:hover .server-linked-remove,
+  .app-shell .server-linked-files li:focus-within .server-linked-remove {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.server-linked-picker {
+  display: grid;
+  gap: var(--space-2);
+  max-height: 50vh;
+  overflow: auto;
+}
+
+.server-linked-picker .ui-button {
+  justify-content: flex-start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.server-material-preview pre {
+  max-height: 50vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.app-shell .server-asset-columns .ui-button.server-linked-remove {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--color-danger);
+}
+
+.app-shell .server-linked-version-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.app-shell .server-linked-version-bar .select-trigger {
+  width: calc(2 * var(--space-10));
+  min-width: 0;
+}
+
+.app-shell .server-linked-version-bar > span {
+  text-align: end;
+}
+
+.app-shell .server-material-row {
+  position: relative;
+  isolation: isolate;
+  border-radius: var(--space-2);
+}
+
+.app-shell .server-material-link {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.app-shell .server-material-row:has(.server-material-link:hover) {
+  background: #ffffff0c;
+}
+
+.app-shell .server-material-link:focus-visible {
+  outline: 2px solid var(--color-accent-orange);
+  outline-offset: -2px;
+}
+
+.app-shell .server-material-row {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  padding: var(--space-4);
+}
+
+.app-shell .server-material-top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--space-8);
+  padding-inline-end: var(--space-8);
+}
+
+.app-shell .server-material-linked-tag {
+  flex: none;
+  padding-inline: var(--space-2);
+  border-radius: var(--space-2);
+  background: #ffffff1c;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-xs);
+  line-height: var(--space-6);
+}
+
+.app-shell .server-material-row:not(:has(.server-material-top)) .server-material-meta {
+  padding-inline-end: var(--space-8);
+}
+
+.app-shell .server-material-more.ui-button {
+  position: absolute;
+  inset: var(--space-4) var(--space-4) auto auto;
+  min-width: var(--space-8);
+  min-height: var(--space-8);
+  width: var(--space-8);
+  height: var(--space-8);
+  padding: 0;
+  border-color: transparent;
+  border-radius: var(--space-2);
+  background: transparent;
+}
+
+.app-shell .server-material-more.ui-button:is(:hover,[data-state="open"]) {
+  background: #ffffff1c;
+}
+
+.server-material-menu {
+  min-width: 120px;
+  padding: var(--space-2);
+}
+
+.server-material-menu .select-item {
+  gap: var(--space-2);
+  padding: var(--space-2);
+}
+
+.app-shell .server-danger-icon,
+.server-material-menu .select-item.server-danger-icon {
+  color: var(--color-danger);
+}
+
+.server-project-dialog.server-link-info {
+  background: var(--workspace-glass-panel);
+  border-color: var(--workspace-glass-border);
+  padding: var(--space-6);
+  gap: var(--space-4);
+}
+
+.server-link-info :is(h2,p,dl,dd,ul) {
+  margin: 0;
+}
+
+.server-link-info-file {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-2);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-lg);
+  overflow-wrap: anywhere;
+}
+
+.server-link-info-file svg {
+  color: var(--color-text-secondary);
+}
+
+.server-link-info-details,
+.server-link-info-details > div {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.server-link-info-details {
+  gap: var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.server-link-info-details dt {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.server-link-info-details ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+
+.server-link-info-details li {
+  padding-inline: var(--space-2);
+  border-radius: var(--space-2);
+  background: #ffffff1c;
+  font-size: var(--font-size-xs);
+  line-height: var(--space-6);
+}
+
+.server-link-info-draft {
+  display: grid;
+  gap: var(--space-2);
+  padding-block-start: var(--space-2);
+  color: var(--color-accent-orange);
+}
+
+.app-shell :is(.server-project-management,.server-game-overview,.server-game-gallery) {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.app-shell .server-project-management {
+  gap: var(--space-6);
+}
+
+.app-shell .server-game-overview[data-demo="true"] {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2.5fr);
+}
+
+.app-shell .server-game-hero {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  align-self: start;
+  overflow: hidden;
+  border: 1px solid var(--workspace-glass-border);
+  border-radius: var(--radius-xl);
+  background: var(--workspace-glass-panel);
+}
+
+.app-shell .server-game-cover {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.app-shell .server-game-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding-inline: var(--space-2);
+}
+
+.app-shell .workspace-project-page .server-game-info .server-project-actions {
+  justify-content: space-between;
+  margin-top: auto;
+}
+
+.app-shell .server-game-info .server-project-actions .danger {
+  margin-inline-start: auto;
+}
+
+.app-shell .server-game-intro {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.app-shell .server-game-intro :is(h2,h3,p),
+.app-shell .server-game-gallery h2,
+.server-game-lightbox h2 {
+  margin: 0;
+}
+
+.app-shell .server-game-intro p {
+  max-width: 56ch;
+  overflow-wrap: anywhere;
+}
+
+.app-shell .server-game-wordmark {
+  font-family: var(--font-display);
+  font-size: var(--font-size-xl);
+  font-weight: 650;
+  line-height: var(--line-height-tight);
+  overflow-wrap: anywhere;
+}
+
+.app-shell :is(.server-game-info-heading,.server-game-gallery) h2 {
+  font-size: var(--font-size-md);
+  font-weight: 600;
+  line-height: var(--line-height-tight);
+}
+
+.app-shell .server-game-description {
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-normal);
+}
+
+.app-shell :is(.server-game-demo,.server-game-genre,.server-game-screenshots button > span) {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-normal);
+}
+
+.app-shell .server-game-screenshots {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: min(24%, 240px);
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: var(--space-2);
+  gap: var(--space-4);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding: var(--space-2);
+}
+
+.app-shell .server-game-gallery {
+  grid-column: 1 / -1;
+  gap: var(--space-2);
+}
+
+@container (max-width: 800px) {
+  .app-shell .server-game-overview[data-demo="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app-shell .server-game-screenshots {
+    grid-auto-columns: min(65%, 240px);
+  }
+}
+
+.app-shell .server-game-screenshots button {
+  display: grid;
+  scroll-snap-align: start;
+  gap: var(--space-2);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: var(--space-2);
+  color: var(--color-text-primary);
+  text-align: start;
+}
+
+.app-shell .server-game-screenshots img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: var(--space-2);
+}
+
+.app-shell .server-game-screenshots button:focus-visible {
+  outline: 2px solid var(--color-accent-orange);
+  outline-offset: 2px;
+}
+
+.server-project-dialog.server-game-lightbox {
+  display: grid;
+  gap: var(--space-4);
+  width: min(960px, calc(100vw - 32px));
+  padding: var(--space-4);
+  background: var(--workspace-glass-panel);
+  border-color: var(--workspace-glass-border);
+}
+
+.server-game-lightbox img {
+  width: 100%;
+  max-height: 75vh;
+  object-fit: contain;
+}
+
+
+.app-shell .server-game-info-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  width: 100%;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.server-project-dialog.server-project-editor {
+  display: grid;
+  gap: var(--space-4);
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  padding: var(--space-6);
+  border-color: var(--workspace-glass-border);
+  background: var(--workspace-glass-panel);
+}
+
+.server-project-editor h2,
+.server-game-lightbox h2 {
+  font-size: var(--font-size-lg);
+  line-height: var(--line-height-tight);
+  margin: 0;
+}
+
+.server-project-editor form,
+.server-project-editor label {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.server-project-editor form {
+  gap: var(--space-4);
+}
+
+.server-project-editor label {
+  color: var(--color-text-secondary);
+}
+
+.server-project-editor :is(input,textarea) {
+  width: 100%;
+  min-height: var(--space-10);
+  padding: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--space-2);
+  background: var(--color-background);
+  color: var(--color-text-primary);
+}
+
+.server-project-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.app-shell :is(.project-dashboard-stats,.project-dashboard) {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.app-shell .project-dashboard-stats {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr));
+}
+
+.app-shell .project-dashboard-stats > * {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-4);
+  background: var(--workspace-glass-panel);
+  border: 1px solid var(--workspace-glass-border);
+  border-radius: var(--radius-xl);
+  text-align: start;
+  color: var(--color-text-primary);
+}
+
+.app-shell .project-dashboard-stats > button:hover {
+  border-color: var(--color-text-secondary);
+}
+
+.app-shell .project-dashboard-stats strong {
+  font-size: var(--font-size-xl);
+  line-height: var(--line-height-tight);
+}
+
+.app-shell .project-dashboard-stats time {
+  font-size: var(--font-size-lg);
+}
+
+.app-shell .project-dashboard {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.app-shell .project-dashboard .server-card {
+  min-width: 0;
+  align-content: start;
+  gap: var(--space-4);
+  padding: var(--space-4);
+}
+
+.app-shell .project-dashboard :is(h2,ul,dl,dd,p) {
+  margin: 0;
+}
+
+.app-shell .project-dashboard h2 {
+  font-size: var(--font-size-md);
+}
+
+.app-shell .project-dashboard header,
+.app-shell .project-dashboard-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.app-shell .project-dashboard ul {
+  list-style: none;
+  padding: 0;
+}
+
+.app-shell .project-dashboard :is(dt,small,p),
+.app-shell .project-dashboard-stats span {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.app-shell .project-dashboard-row {
+  width: 100%;
+  padding: var(--space-2);
+  min-height: var(--space-10);
+  border: 0;
+  border-radius: var(--space-2);
+  background: transparent;
+  color: var(--color-text-primary);
+  text-align: start;
+}
+
+.app-shell .project-dashboard-row:hover {
+  background: #ffffff0c;
+}
+
+.app-shell .project-dashboard-row > span:first-child {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.app-shell .project-dashboard-row strong,
+.app-shell .project-dashboard dd {
+  overflow-wrap: anywhere;
+}
+
+.app-shell .project-dashboard-status {
+  flex: none;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.app-shell .project-dashboard-status[data-status="failed"] {
+  color: var(--color-danger);
+}
+
+.app-shell .project-dashboard-categories {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr));
+  gap: var(--space-2);
+}
+
+.app-shell .project-dashboard-categories > div,
+.app-shell .project-dashboard dl {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.app-shell .project-dashboard-categories > div {
+  padding: var(--space-2);
+  border-radius: var(--space-2);
+  background: #ffffff0c;
+  font-size: var(--font-size-sm);
+}
+
+.app-shell :is(.project-dashboard-row,.project-dashboard-stats button):focus-visible {
+  outline: 2px solid var(--color-accent-orange);
+  outline-offset: -2px;
+}
+
+@container (max-width: 680px) {
+  .app-shell .project-dashboard {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (min-width: 1040px) {
+  .app-shell .server-game-overview[data-demo="true"] {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 3fr) minmax(0, 4fr);
+  }
+
+  .app-shell .server-game-overview[data-demo="true"] .project-dashboard-stats {
+    grid-column: auto;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2);
+  }
+
+  .app-shell .server-game-overview[data-demo="true"] .project-dashboard-stats > * {
+    padding: var(--space-2) var(--space-4);
+  }
+}
+
+.app-shell .server-global-assets {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 208px), 1fr));
+}
+
+.app-shell .server-library-card {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  justify-items: stretch;
+}
+
+.app-shell .server-library-cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: var(--color-background);
+}
+
+.app-shell .server-library-meta {
+  display: grid;
+  align-content: start;
+  grid-template-rows: 24px 16px 16px;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-4);
+  line-height: var(--space-4);
+}
+
+.app-shell .server-library-meta :is(strong,small,time) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-shell .server-library-meta strong {
+  font-size: var(--font-size-sm);
+  line-height: var(--space-6);
+}
+
+.app-shell .server-material-thumbnail {
+  display: grid;
+  place-items: center;
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--space-2);
+  background: var(--color-background);
+  color: var(--color-text-secondary);
+}
+
+.app-shell .server-material-thumbnail img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.app-shell .server-material-list[data-view="grid"] .server-material-row:has(.server-material-thumbnail) {
+  grid-template-rows: auto;
+  gap: var(--space-2);
+}
+
+.app-shell .server-material-list[data-view="grid"] .server-material-thumbnail {
+  aspect-ratio: 4 / 3;
+}
+
+.app-shell .server-material-list[data-view="grid"] .server-material-row:has(.server-material-thumbnail) .server-material-meta {
+  padding-inline-end: 0;
+}
+
+.app-shell .server-material-list[data-view="grid"] .server-material-row:has(.server-material-thumbnail) .server-material-more.ui-button {
+  background: var(--color-background);
+}
+
+.app-shell .server-material-list[data-view="list"] .server-material-row:has(.server-material-thumbnail) {
+  grid-template-columns: 48px minmax(0, 1fr);
+  align-items: center;
+}
+
+.app-shell .server-material-list[data-view="list"] .server-material-thumbnail {
+  grid-row: 1 / span 2;
+  height: 48px;
+}
+
+.app-shell .server-material-list[data-view="list"] .server-material-row:has(.server-material-thumbnail) .server-material-meta {
+  grid-column: 2;
+}

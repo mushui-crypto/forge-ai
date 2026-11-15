@@ -1,0 +1,32 @@
+[Unit]
+Description=FORGE fixed-task privileged qualification supervisor
+[Service]
+Type=exec
+Slice=forgemedia.slice
+Restart=no
+MemoryAccounting=yes
+MemorySwapMax=0
+OOMPolicy=kill
+KillMode=control-group
+TimeoutStopSec=2s
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+User=root
+Group=forge-media-worker
+ExecStart=/usr/bin/python3 /opt/forge-media-worker/qualification/runtime.py broker
+MemoryMax=64M
+TasksMax=16
+RuntimeDirectory=forge-media-broker
+RuntimeDirectoryMode=0750
+ProtectSystem=strict
+ProtectControlGroups=no
+CapabilityBoundingSet=CAP_CHOWN
+ReadWritePaths=/run/forge-media-broker /var/lib/forge-media-qualification/current /sys/fs/cgroup/forgemedia.slice
+InaccessiblePaths=/var/run/docker.sock

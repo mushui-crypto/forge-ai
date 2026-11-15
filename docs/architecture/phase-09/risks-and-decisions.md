@@ -1,5 +1,11 @@
 # P09｜风险与待确认决策
 
+## 2026-11-14｜产品决策：L1 Personal
+
+决策来源为《Phase 09｜P0-02 可靠性验收标准调整》。个人与 1–5 人内部测试采用 P0-02A 必验、P0-02B **Deferred**。共享 Vultr 可承载隔离测试，保留 decoder 与 API 进程隔离、cgroup 限制、数据事务和版本不可变。高风险处理遇资源不足应停止，人工恢复须先核对旧任务和待对账用量。
+
+P0-02A **Passed**。本地专项补齐数据与状态对照、应用侧派发与写入防重和 HTTP 错误至 Worker taskId 的日志关联。供应商账单对照 **Not Verified**，按人工流程处理。历史共享主机资源中止和短窗口采样不足留在 P0-02B，生产图片发布 **Blocked**。Private Beta 准备及 Production 复验要求见 [可靠性升级计划](p0-02-l1-personal-acceptance.md#p0-02b-与可靠性升级)。下方为历史决策。
+
 > **2026-11-13 复审：** D2 首个真实 Text 开发范围 **Accepted / Closed**，真实 Provider 已验证。正常 Server 创作入口仍开放，生产发布 **Blocked**。现行范围和依赖见 [D2 最终验收](d2-final-development-acceptance.md)及[阶段收口](phase-09-closeout-review.md)。下方冲突的旧状态及旧事后审核门槛为历史，事后 Approved 前置已 Superseded。
 
 > **C03 复审（2026-11-13）：** C03-ENG 以固定版本 Text 非审核导出为当前交付范围。E1-B / Review **Deferred**，事后审核、Approved 和 Review ID 作为交付前置均 **Superseded**。Text API/PG 闭环通过，C03 保持开放，待确认 v2 入口并补同 Run Chrome 串联。 见 [C03 最终开发验收复审](c03-final-development-review.md)。下文相关旧门禁保留为历史。

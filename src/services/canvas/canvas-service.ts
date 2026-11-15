@@ -1,3 +1,4 @@
+import { remapCanvasParent, validCanvasHierarchy } from '../../infrastructure/repository/canvas-hierarchy.ts'
 import { contractError, fail, type AsyncResult } from '../../infrastructure/result/result.ts'
 import type { CanvasDocument, CanvasObject } from '../../infrastructure/repository/domain.ts'
 import type { CommandReceipt, ProjectCommandOperation } from '../../infrastructure/repository/contract.ts'
@@ -50,8 +51,15 @@ async function applyChange(runtime: ServiceRuntime, c: { projectId: string; docu
   if (old) return applyPersisted(runtime, old.operation)
   const current = unwrap(await runtime.repos.canvas!.get({ projectId: c.projectId, id: c.documentId }))
   if (current.document.revision !== c.expectedRevision) throw serviceError('REVISION_CONFLICT', '画布文档已变化。')
+  const aliases:Record<string,string>={}
+  const drafts=new Set(c.change.upsert.filter(object=>object.id.startsWith('draft:')).map(object=>object.id))
+  if(drafts.size){
+    const payloadHash=await hashPayload(semanticInput)
+    for(const draft of drafts)aliases[draft]=await allocateId(runtime,projectScope(c.projectId),'canvas_object',c.actorId,`CanvasService:apply:${c.idempotencyKey}:${draft}`,payloadHash)
+  }
+  const changes=c.change.upsert.map(object=>remapCanvasParent({...object,id:aliases[object.id]??object.id},aliases))
   const removed = new Set(c.change.removeObjectIds)
-  if (removed.size !== c.change.removeObjectIds.length || c.change.upsert.some(object => removed.has(object.id)) || new Set(c.change.upsert.map(object => object.id)).size !== c.change.upsert.length) throw serviceError('VALIDATION_ERROR', '画布对象不能重复保存或同时删除。')
+  if (removed.size !== c.change.removeObjectIds.length || changes.some(object => removed.has(object.id)) || new Set(changes.map(object => object.id)).size !== changes.length) throw serviceError('VALIDATION_ERROR', '画布对象不能重复保存或同时删除。')
   if(removed.size){
     const tasks=[] as import('../../infrastructure/repository/domain.ts').Task[];let cursor:string|undefined
     do{const page=unwrap(await runtime.repos.task.list({projectId:c.projectId,cursor}));tasks.push(...page.items);cursor=page.nextCursor??undefined}while(cursor)
@@ -65,7 +73,7 @@ async function applyChange(runtime: ServiceRuntime, c: { projectId: string; docu
   const objectMap = new Map(current.objects.map(object => [object.id, object]))
   for (const id of removed) if (!objectMap.has(id)) throw serviceError('NOT_FOUND', '待删除画布对象不存在。')
   removed.forEach(id => objectMap.delete(id))
-  for (const object of c.change.upsert) {
+  for (const object of changes) {
     const previous = objectMap.get(object.id) ?? current.objects.find(candidate => candidate.id === object.id)
     if (!previous) {
       const allocated = unwrap(await runtime.ids.isAllocated({ scope: projectScope(c.projectId), namespace: 'canvas_object', id: object.id }))
@@ -78,9 +86,10 @@ async function applyChange(runtime: ServiceRuntime, c: { projectId: string; docu
     const references=object.references.flatMap(reference=>{if(!reference.objectId||!removed.has(reference.objectId))return[reference];const {objectId:discarded,...remaining}=reference;void discarded;return remaining.assetId||remaining.versionId?[remaining]:[]})
     const before=current.objects.find(item=>item.id===id);objectMap.set(id,{...object,references,revision:before?before.revision+1:object.revision})
   }
-  const objects = c.change.upsert.length===objectMap.size&&c.change.upsert.every(object=>objectMap.has(object.id))
-    ? c.change.upsert.map(object=>objectMap.get(object.id)!)
+  const objects = changes.length===objectMap.size&&changes.every(object=>objectMap.has(object.id))
+    ? changes.map(object=>objectMap.get(object.id)!)
     : [...objectMap.values()]
+  if(!validCanvasHierarchy(objects))throw serviceError('VALIDATION_ERROR','画布层级包含无效父级或循环。')
   const document: CanvasDocument = { ...current.document, revision: current.document.revision + 1, objectIds: objects.map(object => object.id), updatedAt: nowIso(runtime.deps) }
   const result = { document, objects }
   const storedInput: ApplyInput = { kind: 'canvas.apply', projectId: c.projectId, documentId: c.documentId, document, objects, deleteIds: [...removed], result }

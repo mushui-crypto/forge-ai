@@ -8,7 +8,7 @@ export async function textExportFixture(options={}){
  const f=await executionFixture(options)
  try{
   const produce=async({terminal='succeeded',name='叙事文本',text=originalText}={})=>{
-   const ids=terminal==='succeeded'?['A']:['A','B'],d=await f.graph(ids,ids.length===1?[]:[['A','B','dependency']],{A:{label:text},B:terminal==='failed'?{fail:true}:{delayMs:3000}}),canvas=await f.canvas(d)
+   const ids=terminal==='succeeded'?['A']:['A','B'],d=await f.graph(ids,ids.length===1?[]:[['A','B','dependency']],{A:{label:text},B:terminal==='failed'?{fail:true}:{delayMs:3000}}),canvas=await f.canvas(d,undefined,{reuse:true})
    const start=await f.call(f.actors.owner,canvas.path,'POST',f.body(d,canvas));assert.equal(start.status,202,JSON.stringify(start.error))
    const executionId=start.data.executionId,worker=await f.launch('worker')
    try{

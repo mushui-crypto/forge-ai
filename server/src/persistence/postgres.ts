@@ -130,8 +130,8 @@ export interface PostgresRepositorySet {
   projects: { save(record: JsonRecord, expectedRevision?: number | null): Promise<QueryResultRow>; get(id: string): Promise<QueryResultRow | null>; getScoped(projectId: string, id: string): Promise<QueryResultRow | null> }
   gameSpecifications: { get(projectId:string,id:string):Promise<QueryResultRow|null> }
   contexts: { save(projectId: string, record: JsonRecord): Promise<QueryResultRow>; get(projectId: string, id: string): Promise<QueryResultRow | null> }
-  canvases: { saveDocument(projectId: string, record: JsonRecord): Promise<QueryResultRow>; apply(projectId: string, document: JsonRecord, objects: JsonRecord[], deleteIds: string[], expectedRevision: number): Promise<QueryResultRow>; listDocuments(projectId: string): Promise<QueryResultRow[]>; saveObject(projectId: string, record: JsonRecord): Promise<QueryResultRow>; getDocument(projectId: string, id: string): Promise<QueryResultRow | null>; listObjects(projectId: string, documentId: string): Promise<QueryResultRow[]> }
-  assets: { save(projectId: string, record: JsonRecord, expectedRevision?: number | null): Promise<QueryResultRow>; saveVersion(projectId: string, record: JsonRecord): Promise<QueryResultRow>; get(projectId: string, id: string): Promise<QueryResultRow | null>; list(projectId: string): Promise<QueryResultRow[]>; listVersions(projectId: string, assetId: string): Promise<QueryResultRow[]>; preservePermanentDelete(projectId: string, assetId: string, tombstoneId: string): Promise<QueryResultRow> }
+  canvases: { getOrCreateDocument(projectId: string, record: JsonRecord): Promise<QueryResultRow>; apply(projectId: string, document: JsonRecord, objects: JsonRecord[], deleteIds: string[], expectedRevision: number): Promise<QueryResultRow>; listDocuments(projectId: string): Promise<QueryResultRow[]>; saveObject(projectId: string, record: JsonRecord): Promise<QueryResultRow>; getDocument(projectId: string, id: string): Promise<QueryResultRow | null>; listObjects(projectId: string, documentId: string): Promise<QueryResultRow[]> }
+  assets: { save(projectId: string, record: JsonRecord, expectedRevision?: number | null): Promise<QueryResultRow>; saveVersion(projectId: string, record: JsonRecord): Promise<QueryResultRow>; get(projectId: string, id: string): Promise<QueryResultRow | null>; list(projectId: string): Promise<QueryResultRow[]>; listVersions(projectId: string, assetId: string): Promise<QueryResultRow[]>; listActivePage(projectId: string, after: string | null): Promise<QueryResultRow[]>; preservePermanentDelete(projectId: string, assetId: string, tombstoneId: string): Promise<QueryResultRow> }
   assetSpecifications: { save(projectId:string,record:JsonRecord):Promise<QueryResultRow>; get(projectId:string,assetId:string):Promise<QueryResultRow|null> }
   tasks: { save(projectId: string, record: JsonRecord): Promise<QueryResultRow>; saveRun(projectId: string, record: JsonRecord): Promise<QueryResultRow>; list(projectId: string): Promise<QueryResultRow[]>; get(projectId: string, id: string): Promise<QueryResultRow | null>; getRun(projectId: string, id: string): Promise<QueryResultRow | null>; listRuns(projectId: string, taskId: string): Promise<QueryResultRow[]> }
   agentPlans: { save(projectId:string,record:JsonRecord):Promise<QueryResultRow>; get(projectId:string,taskId:string):Promise<QueryResultRow|null> }
@@ -178,7 +178,13 @@ export function createPostgresRepositories(pool: Pool, transaction?: Transaction
       get: (projectId: string, id: string) => scoped('project_contexts', projectId, id),
     },
     canvases: {
-      saveDocument: (projectId: string, record: JsonRecord) => executor.query('INSERT INTO canvas_documents(id,project_id,revision,created_at,updated_at,payload) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO UPDATE SET revision=EXCLUDED.revision,updated_at=EXCLUDED.updated_at,payload=EXCLUDED.payload WHERE canvas_documents.project_id=EXCLUDED.project_id RETURNING *', [record.id, projectId, record.revision ?? 0, record.createdAt, record.updatedAt, record]).then(r => r.rows[0]),
+      getOrCreateDocument: (projectId, record) => atomic(async tx => {
+        await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('project-canvas:' || $1::text, 0))", [projectId])
+        const existing = await tx.query('SELECT * FROM canvas_documents WHERE project_id=$1 ORDER BY created_at,id LIMIT 1', [projectId])
+        if (existing.rows[0]) return existing.rows[0]
+        const created = await tx.query('INSERT INTO canvas_documents(id,project_id,revision,created_at,updated_at,payload) VALUES($1,$2,$3,$4,$5,$6) RETURNING *', [record.id, projectId, record.revision, record.createdAt, record.updatedAt, record])
+        return created.rows[0]!
+      }),
       apply: (projectId, document, objects, deleteIds, expectedRevision) => atomic(async tx => {
         const current = await tx.query<{ revision: number; payload: JsonRecord }>('SELECT revision,payload FROM canvas_documents WHERE project_id=$1 AND id=$2 FOR UPDATE', [projectId, document.id])
         if (!current.rowCount) throw new PersistenceError('NOT_FOUND', 'Canvas document not found in this project.')
@@ -205,7 +211,7 @@ export function createPostgresRepositories(pool: Pool, transaction?: Transaction
         if (!saved.rowCount) throw new PersistenceError('CONFLICT', 'Canvas revision conflict.')
         return saved.rows[0]!
       }),
-      listDocuments: projectId => executor.query('SELECT * FROM canvas_documents WHERE project_id=$1 ORDER BY updated_at DESC,id LIMIT 50', [projectId]).then(r => r.rows),
+      listDocuments: projectId => executor.query('SELECT * FROM canvas_documents WHERE project_id=$1 ORDER BY created_at,id LIMIT 1', [projectId]).then(r => r.rows),
       saveObject: (projectId: string, record: JsonRecord) => executor.query('INSERT INTO canvas_objects(id,project_id,document_id,revision,source_snapshot,payload) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO UPDATE SET revision=EXCLUDED.revision,source_snapshot=EXCLUDED.source_snapshot,payload=EXCLUDED.payload WHERE canvas_objects.project_id=EXCLUDED.project_id RETURNING *', [record.id, projectId, record.documentId, record.revision ?? 0, record.source ?? {}, record]).then(r => r.rows[0]),
       getDocument: (projectId: string, id: string) => scoped('canvas_documents', projectId, id),
       listObjects: (projectId: string, documentId: string) => executor.query('SELECT * FROM canvas_objects WHERE project_id=$1 AND document_id=$2 ORDER BY id', [projectId, documentId]).then(r => r.rows),
@@ -215,6 +221,10 @@ export function createPostgresRepositories(pool: Pool, transaction?: Transaction
       saveVersion: (projectId: string, record: JsonRecord) => executor.query('INSERT INTO asset_versions(id,project_id,asset_id,version_number,parent_version_id,restored_from_version_id,created_at,specification_snapshot,material_ref,actual_metadata,source_snapshot,payload) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(id) DO NOTHING RETURNING *', [record.id, projectId, record.assetId, record.versionNumber, record.parentVersionId ?? null, record.restoredFromVersionId ?? null, record.createdAt, record.specificationSnapshot, record.material, record.actualMetadata, record.source ?? {}, record]).then(r => { if (!r.rowCount) throw new PersistenceError('CONFLICT', 'Asset version already exists.'); return r.rows[0] }),
       get: (projectId: string, id: string) => scoped('assets', projectId, id),
       list: projectId => executor.query('SELECT * FROM assets WHERE project_id=$1 ORDER BY updated_at DESC,id LIMIT 50', [projectId]).then(r => r.rows),
+      listActivePage: (projectId, after) => executor.query(
+        `SELECT a.payload, v.material_ref->>'id' AS material_id FROM assets a LEFT JOIN asset_versions v ON v.project_id=a.project_id AND v.asset_id=a.id AND v.id=a.current_version_id WHERE a.project_id=$1 AND a.deleted_at IS NULL AND ($2::text IS NULL OR a.id>$2) ORDER BY a.id LIMIT 51`,
+        [projectId, after],
+      ).then(result => result.rows),
       listVersions: (projectId: string, assetId: string) => executor.query('SELECT * FROM asset_versions WHERE project_id=$1 AND asset_id=$2 ORDER BY version_number', [projectId, assetId]).then(r => r.rows),
       preservePermanentDelete: async (projectId: string, assetId: string, tombstoneId: string) => {
         const result = await executor.query('INSERT INTO asset_history_tombstones(id,project_id,asset_id,deleted_at,version_snapshots,payload) SELECT $3::text,$1::text,$2::text,now(),coalesce(jsonb_agg(payload ORDER BY version_number),\'[]\'::jsonb),jsonb_build_object(\'assetId\',$2::text) FROM asset_versions WHERE project_id=$1::text AND asset_id=$2::text RETURNING *', [projectId, assetId, tombstoneId])

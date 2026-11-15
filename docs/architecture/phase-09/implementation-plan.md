@@ -1,5 +1,15 @@
 # P09-B 至 P09-F｜实施计划
 
+[2026-11-15｜PR #5 后集成验证](post-pr5-integration.md)记录本地提交、隔离验证及仍生效的发布门禁。
+
+## 2026-11-14｜现行实施优先级
+
+- P0-02A **Passed**。本地专项验证了 Worker 故障日志关联、数据与状态完整性、重启回读及应用侧重放防重。真实账单对照 **Not Verified**。
+- C02-04B、D1、C03、D2、E1-A、G03 已有开发关闭结论继续适用。D3 正常 Server 真实 Provider 已通过；D4 继续按交互方案推进。E1-B / Review **Deferred**，媒体导出和图内 save-asset 各按既有范围和审批。
+- P0-02B **Deferred**，不作为个人开发前置。P09-F 非生产准备可推进，生产图片 Promotion 仍 **Blocked**，待正式安全验收与发布批准。 [L1 验收和升级](p0-02-l1-personal-acceptance.md)
+
+下方 2026-11-13 的顺序和状态为历史。
+
 > **2026-11-13 复审：** D2 首个真实 Text 开发范围 **Accepted / Closed**，真实 Provider 已验证。正常 Server 创作入口仍开放，生产发布 **Blocked**。现行范围和依赖见 [D2 最终验收](d2-final-development-acceptance.md)及[阶段收口](phase-09-closeout-review.md)。下方冲突的旧状态及旧事后审核门槛为历史，事后 Approved 前置已 Superseded。
 
 ## 2026-11-13｜现行开发依赖与生产门禁
@@ -424,3 +434,7 @@ D1 的代码事实、输出槽位/操作日志、媒体存储/校验、权限、
 | C02-04-2 | 仅当同事务不可行时实现 durable Promotion Operation | `prepared→version_committed→output_published` 故障注入与运维查询 |
 
 D1 可实施范围仅为 D1-1～D1-5：复用现有 Runtime/Worker、PostgreSQL、Storage、Journal 和权限；不创建 AssetVersion、不实现 promotion UI/Canvas 结果对象、Review/Export、真实 Provider、第二调度器或通用清理平台。C02-04-1/2 是后续资产能力计划，必须在 D1 门禁通过后另获开发授权。
+
+### P09 D4-R2 · Game Director 核心创作链路
+
+Server Mode 已接入首页发送、项目内持久对话、Canvas 右栏、无强制计划确认的执行及真实 Token 展示。兼容旧 TaskRun 和恢复记录。迁移、作用域、执行授权及最低安全边界见 [D4-R2 交付记录](d4-r2-director.md)。归档、D4-03、D4-04 与积分不计入本次技术验收。

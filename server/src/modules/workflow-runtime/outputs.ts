@@ -53,7 +53,12 @@ export async function prepareOutputOperation(tx: DbExecutor, input: { projectId:
       AND captured->'asset'->>'id'=fixed_input->>'assetId'
       AND captured->'version'->>'id'=fixed_input->>'versionId'
       AND captured->'version'->'material'->'mock'='true'::jsonb LIMIT 1`,[input.projectId,input.executionId,input.nodeRunId,input.inputs])
-  const simulation=inheritedSimulation||Boolean(fixedInherited?.rowCount)
+  const canvasInherited=inheritedSimulation||fixedInherited?.rowCount?null:await tx.query(`SELECT 1 FROM workflow_execution_snapshots snap
+    JOIN workflow_node_runs target ON target.project_id=snap.project_id AND target.execution_id=snap.execution_id AND target.id=$3
+    CROSS JOIN LATERAL jsonb_array_elements(snap.payload->'canvasInputs') fixed_input
+    WHERE snap.project_id=$1 AND snap.execution_id=$2 AND fixed_input->>'nodeId'=target.node_id
+      AND fixed_input->'value'->'simulation'='true'::jsonb LIMIT 1`,[input.projectId,input.executionId,input.nodeRunId])
+  const simulation=inheritedSimulation||Boolean(fixedInherited?.rowCount)||Boolean(canvasInherited?.rowCount)
   await tx.query('UPDATE workflow_output_operations SET simulation=$2 WHERE operation_id=$1',[operationId,simulation])
   return operationId
 }

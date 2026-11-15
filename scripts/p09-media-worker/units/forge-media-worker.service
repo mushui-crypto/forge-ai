@@ -1,0 +1,34 @@
+[Unit]
+Description=FORGE local qualification Worker
+Requires=forge-media-broker.service
+After=forge-media-broker.service
+[Service]
+Type=exec
+Slice=forgemedia.slice
+Restart=no
+MemoryAccounting=yes
+MemorySwapMax=0
+OOMPolicy=kill
+KillMode=control-group
+TimeoutStopSec=2s
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+User=forge-media-worker
+Group=forge-media-worker
+ExecStart=/usr/bin/python3 /opt/forge-media-worker/qualification/runtime.py worker
+MemoryMax=64M
+TasksMax=16
+RuntimeDirectory=forge-media-worker
+RuntimeDirectoryMode=0700
+ProtectSystem=strict
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+ReadWritePaths=/run/forge-media-worker
+InaccessiblePaths=/var/lib/forge-media-qualification /var/run/docker.sock

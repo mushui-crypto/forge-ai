@@ -1,29 +1,49 @@
+import { restoreDialogFocus } from '@/components/ui/dialog-focus'
+import { DangerConfirmation, type DangerAction } from '@/components/ui/danger-confirmation'
+import { canvasObjectView } from '@/presentation/canvas-mapper'
+import { CanvasOutputCardDialog } from './CanvasOutputCardDialog'
+import { WorkflowOutputCards } from './WorkflowOutputCards'
+import { MaterialThumbnail } from './MaterialThumbnail'
+import { AgentOptionButton } from '@/components/canvas/AgentOptionButton'
+import { AgentComposer, type GenerationType } from '@/components/canvas/AgentComposer'
+import { ProjectDashboard } from './ProjectDashboard'
+import { Dialog, DropdownMenu } from 'radix-ui'
+import { ProjectGameOverview } from './ProjectGameOverview'
+import { demoCover } from './demo-covers'
+import { CloudWorkflowStudio } from './CloudWorkflowStudio'
+import { CloudExportWorkspace } from './CloudExportWorkspace'
+import { TextWorkflowForm } from './TextWorkflowForm'
+import { DirectorHistory, DirectorThread, submitDirector, readDirectorSubmission, resumeDirectorTarget, clearDirectorTarget, clearDirectorSubmission, type DirectorTarget } from './Director'
+import { CreationHome, GlobalAssetLibrary, NewProjectDialog, ProjectPicker, useLibraryAssets, type LibraryAsset, type WorkspaceProject } from './CreationHome'
 import { readTextPromotionIntent, textPromotionStorageKey, writeTextPromotionIntent } from './promotion-intent'
 import { TextExportPanel, type TextExportRecord } from './TextExportPanel'
-import {ServerConnectionCanvas} from './ServerConnectionCanvas'
-import { CanvasBindings } from './CanvasBindings'
-import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, Boxes, Check, Cloud, Download, Eye, FolderKanban, LoaderCircle, LogOut, Plus, RefreshCw, Shield, Trash2, Upload, Workflow } from 'lucide-react'
+import { CanvasWorkspaceView } from '@/components/canvas/CanvasWorkspace'
+import { CanvasExecutionPanel } from '@/components/canvas/CanvasExecutionPanel'
+import { useServerCanvasController } from './useServerCanvasController'
+import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
+import type { CanvasDocument } from '@/infrastructure/repository/domain'
+import { lazy, useCallback, useEffect, useMemo, useRef, useState, Suspense, type ComponentProps, type ReactNode } from 'react'
+import { ArrowDownToLine, ArrowLeft, Box, Boxes, Cloud, Download, Ellipsis, Eye, File, FolderKanban, LayoutDashboard, LayoutGrid, Layers3, Link2, List, LoaderCircle, LogOut, Plus, Menu, Unlink, X, Sparkles, Trash2, Upload, Workflow } from 'lucide-react'
 import { apiClient, ApiClientError } from '@/api/client'
 import { Button } from '@/components/ui/button'
+import { Select } from '@/components/ui/select'
+import { classifyProjectAsset, projectAssetCategories, type ProjectAssetCategory } from '@/presentation/project-asset-categories'
 import './server-mode.css'
 import './storage.css'
+const Community=lazy(()=>import('@/community/Community'))
 const MembershipWorkspace=lazy(()=>import('@/membership/MembershipWorkspace'))
 
 type User = { id: string; email: string; displayName: string }
-type Project = { id: string; name: string; revision: number; role: 'owner'|'admin'|'editor'|'viewer' }
-type CanvasDocument={id:string;projectId:string;revision:number;objectIds:string[];createdAt:string;updatedAt:string}
-type CanvasObject={id:string;projectId:string;documentId:string;kind:'text';position:{x:number;y:number};size:{width:number;height:number};content:{text:string};references:never[];source:{kind:'manual'};revision:number}
-type AssetRecord={id:string;name:string;revision:number;currentVersionId?:string;description?:string;tags?:string[];deletedAt?:string|null}
+type Project = WorkspaceProject
+type AssetRecord={id:string;name:string;type?:string;revision:number;currentVersionId?:string;description?:string;tags?:string[];deletedAt?:string|null}
 type AssetVersionRecord={id:string;versionNumber:number}
 type ServerMaterial={projectId:string;materialId:string;uri:string;originalFileName:string;mediaType:string;sizeBytes:number;sha256:string;storageState:string;createdAt:string}
 type UploadSession={id:string;original_file_name:string;declared_media_type:string;declared_size_bytes:string;status:string;expires_at:string}
-type Tab = 'overview'|'canvas'|'assets'|'tasks'|'workflows'|'reviews'|'exports'|'members'
+type Tab = 'agent'|'projects'|'community'|'home'|'library'|'overview'|'canvas'|'assets'|'workflows'|'output'|'reviews'|'exports'|'members'
 const tabs: {id:Tab;label:string;icon:typeof Boxes}[] = [
-  {id:'overview',label:'概览',icon:FolderKanban},{id:'canvas',label:'画布',icon:Boxes},{id:'assets',label:'资产',icon:Boxes},
-  {id:'tasks',label:'任务',icon:Workflow},{id:'workflows',label:'Workflow',icon:Workflow},{id:'reviews',label:'审核',icon:Check},{id:'exports',label:'导出',icon:Cloud},{id:'members',label:'成员',icon:Shield},
+  {id:'overview',label:'项目管理',icon:FolderKanban},{id:'canvas',label:'画布',icon:Boxes},{id:'assets',label:'资产',icon:Boxes},
+  {id:'workflows',label:'Workflow',icon:Workflow},{id:'output',label:'Output',icon:Box},{id:'exports',label:'导出',icon:Cloud},
 ]
-const labelRole = (role:string) => ({owner:'Owner',admin:'Admin',editor:'Editor',viewer:'Viewer'}[role] ?? role)
 const formatRunElapsed = (run:Record<string,unknown>) => {
   const start=Date.parse(String(run.startedAt??''))
   if(!Number.isFinite(start))return null
@@ -55,9 +75,9 @@ const promotionFailureMessages:Record<string,string>={
   IDEMPOTENCY_CONFLICT:'此输出已用其他参数保存，请刷新页面查看。',
 }
 
-type OutputRow = {outputId:string;dataType:string;mediaType?:string;simulation:boolean;promotedAssetId?:string|null}
+type OutputRow = {outputId:string; promotionHidden?:boolean;dataType:string;mediaType?:string;simulation:boolean;promotedAssetId?:string|null}
 
-type OutputPage = {items:{slots?:OutputRow[]}[];nextCursor:string|null}
+type OutputPage = {items:{nodeRunId:string;slots?:OutputRow[]}[];nextCursor:string|null}
 
 function workflowOutputsPath(path:string,executionId:string,cursor:string|null){
   const query=cursor? `?cursor=${encodeURIComponent(cursor)}` : ''
@@ -134,8 +154,13 @@ function TextPromotionControls({row,route,userId,onOpenAsset}:{
   </>
 }
 
-function WorkflowOutputRows({executionId,path,userId,names,setNames,states,onPromote,onConfirm,onOpenAsset}:{
-  executionId:string;path:string;userId:string;names:Record<string,string>
+type WorkflowOutputRef={executionId:string;outputId:string}
+
+function WorkflowOutputRows({executionId,outputNodeRunId,path,userId,names,setNames,states,onPromote,onConfirm,onOpenAsset,onAddToOutput,checkedOutputs,onToggleOutput}:{
+  checkedOutputs?:ReadonlySet<string>
+  onToggleOutput?:(item:WorkflowOutputRef)=>void
+  onAddToOutput?:(item:{executionId:string;outputId:string},opener:HTMLElement)=>void
+  executionId:string;outputNodeRunId?:string;path:string;userId:string;names:Record<string,string>
   setNames:React.Dispatch<React.SetStateAction<Record<string,string>>>
   states:Record<string,PromotionState>
   onPromote:(executionId:string,outputId:string)=>void
@@ -156,7 +181,7 @@ function WorkflowOutputRows({executionId,path,userId,names,setNames,states,onPro
       if(controller.signal.aborted)return
       if(value.nextCursor&&(value.nextCursor===cursor||seenCursors.current.has(value.nextCursor)))throw new Error('Repeated output cursor')
       if(cursor)seenCursors.current.add(cursor)
-      const additions=value.items.flatMap(item=>item.slots??[]).filter(row=>row.dataType==='text@1'||row.dataType==='material.image@1'&&(row.mediaType==='image/png'||row.mediaType==='image/jpeg'))
+      const additions=value.items.flatMap(item=>(item.slots??[]).map(row=>({...row,promotionHidden:Boolean(outputNodeRunId&&item.nodeRunId!==outputNodeRunId)}))).filter(row=>row.dataType==='text@1'||row.dataType==='material.image@1'&&(row.mediaType==='image/png'||row.mediaType==='image/jpeg'))
       setRows(previous=>[...new Map([...previous,...additions].map(row=>[row.outputId,row])).values()])
       setPage({cursor:value.nextCursor,loading:false,error:''})
     }catch{
@@ -164,22 +189,28 @@ function WorkflowOutputRows({executionId,path,userId,names,setNames,states,onPro
     }finally{
       if(request.current===controller)request.current=null
     }
-  },[executionId,path])
+  },[executionId,path,outputNodeRunId])
   useEffect(()=>{
     void loadPage(null)
     return ()=>{request.current?.abort();request.current=null}
   },[loadPage])
   return <div className="server-output-list">{rows.map(row=>{
     const id=row.outputId,image=row.dataType==='material.image@1',state=states[id]
+    const choice=onAddToOutput&&<>
+      <label className="output-card-pick"><input type="checkbox" checked={checkedOutputs?.has(id)??false}
+        onChange={()=>onToggleOutput?.({executionId,outputId:id})}/>选择{image?'图片':'文本'}</label>
+      <Button variant="outline" size="sm" onClick={event=>onAddToOutput({executionId,outputId:id},event.currentTarget)}>添加到 Output</Button>
+    </>
+    if(row.promotionHidden)return choice?<div className="server-output-row" key={id}><strong>{image?'图片':'文本'}</strong>{choice}</div>:null
     if(!image)return <div className="server-output-row" key={id}>
       <div><strong>Text</strong><small>{id.slice(0,12)}{row.simulation?' · Simulation':''}</small></div>
-      <TextPromotionControls row={row} route={outputPromotionPath(path,executionId,id)} userId={userId} onOpenAsset={onOpenAsset}/>
+      {choice}<TextPromotionControls row={row} route={outputPromotionPath(path,executionId,id)} userId={userId} onOpenAsset={onOpenAsset}/>
     </div>
     const assetId=state?.status==='succeeded'?state.assetId:row.promotedAssetId
     const pending=state?.status==='submitting'||state?.status==='confirming'
     return <div className="server-output-row" key={id} aria-busy={!assetId&&(state?.status==='submitting'||state?.status==='confirming'&&state.checking)}>
       <div><strong>{row.mediaType==='image/png'?'PNG':row.mediaType==='image/jpeg'?'JPEG':'Text'}</strong><small>{id.slice(0,12)}{row.simulation?' · Simulation':''}</small></div>
-      {assetId?<><span role="status">已保存</span><Button className="ui-button" onClick={()=>onOpenAsset(assetId)}>查看资产</Button></>:<>
+      {choice}{assetId?<><span role="status">已保存</span><Button className="ui-button" onClick={()=>onOpenAsset(assetId)}>查看资产</Button></>:<>
         <input aria-label="资产名称" placeholder="资产名称" disabled={pending} value={names[id]??''}
           onChange={event=>setNames(current=>({...current,[id]:event.target.value}))}/>
         {state?.status==='confirming'
@@ -195,19 +226,60 @@ function WorkflowOutputRows({executionId,path,userId,names,setNames,states,onPro
     {page.loading&&<p className="server-note" role="status">正在加载输出…</p>}
     {page.error&&<div><p className="server-note" role="alert">{page.error}</p><Button className="ui-button" onClick={()=>void loadPage(page.cursor)}>重试读取</Button></div>}
     {!page.loading&&!page.error&&page.cursor&&<div><Button className="ui-button" onClick={()=>void loadPage(page.cursor)}>加载更多输出</Button></div>}
-    {!rows.length&&!page.loading&&!page.error&&!page.cursor&&<p className="server-note">暂无可资产化输出。</p>}
+    {!rows.some(row=>onAddToOutput||!row.promotionHidden)&&!page.loading&&!page.error&&!page.cursor&&<p className="server-note">暂无可资产化输出。</p>}
   </div>
 }
 
+function savedProject(userId: string) {
+  try { return sessionStorage.getItem(`forge-server-current-project:${userId}`) ?? '' }
+  catch { return '' }
+}
+
 export default function ServerModeWorkspace() {
-  const [user,setUser]=useState<User|null>(null),[projects,setProjects]=useState<Project[]>([]),[projectId,setProjectId]=useState(''),[tab,setTab]=useState<Tab>(()=>new URLSearchParams(location.search).has('invite')?'members':'overview')
+  const [sidebarOpen,setSidebarOpen]=useState(false),[signingOut,setSigningOut]=useState(false)
+  const [activeOutputCard,setActiveOutputCard]=useState<{projectId:string;id:string}|null>(null)
+  const [danger,setDanger]=useState<DangerAction|null>(null)
+  const materialDangerMenu=useRef<string|null>(null)
+  const workflowOutputOpener=useRef<HTMLElement|null>(null)
+  const newProjectOpener=useRef<HTMLElement|null>(null)
+  const [workflowOutputTarget,setWorkflowOutputTarget]=useState<WorkflowOutputRef[]|null>(null)
+  const [selectedWorkflowOutputs,setSelectedWorkflowOutputs]=useState(new Map<string,WorkflowOutputRef>())
+  const [user,setUser]=useState<User|null>(null),[projects,setProjects]=useState<Project[]>([]),[projectId,setProjectId]=useState(''),[tab,setTab]=useState<Tab>(()=>new URLSearchParams(location.search).has('invite')?'members':'projects')
   const [data,setData]=useState<unknown>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[authMode,setAuthMode]=useState<'login'|'register'>('login')
-  const [taskIntent,setTaskIntent]=useState(''),[taskMode,setTaskMode]=useState<'mock'|'tokenbox'>('mock'),[taskSelection,setTaskSelection]=useState(''),[taskDetails,setTaskDetails]=useState<Record<string,{task:Record<string,unknown>;plan:Record<string,unknown>|null;runs:Record<string,unknown>[];invocations:Record<string,unknown>[];planDetail?:{goal:string;steps:{id:string;title:string;tool:string}[];runtimeMode:string}|null}>>({})
+  const [taskSelection,setTaskSelection]=useState(''),[taskDetails,setTaskDetails]=useState<Record<string,{task:Record<string,unknown>;plan:Record<string,unknown>|null;runs:Record<string,unknown>[];invocations:Record<string,unknown>[];planDetail?:{goal:string;steps:{id:string;title:string;tool:string}[];runtimeMode:string}|null}>>({})
   const [email,setEmail]=useState(''),[password,setPassword]=useState(''),[displayName,setDisplayName]=useState(''),[newName,setNewName]=useState('')
-  const [canvas,setCanvas]=useState<{document:CanvasDocument;objects:CanvasObject[]}|null>(null),[canvasText,setCanvasText]=useState('')
+  const [newProjectOpen,setNewProjectOpen]=useState(false)
+  const [agentModels,setAgentModels]=useState<{projectId:string;text:string|null;image:string|null}|null>(null)
+  const [modelChoice,setModelChoice]=useState<string>('auto')
+  const [aspectRatio,setAspectRatio]=useState('1:1')
+  const [referenceImage,setReferenceImage]=useState<{id:string;name:string;canvasId:string}|null>(null)
+  const [generationType,setGenerationType]=useState<GenerationType>('image')
+  const [imageCount,setImageCount]=useState(1)
+  const [homePrompt,setHomePrompt]=useState('')
+  const [directorTarget,setDirectorTarget]=useState<DirectorTarget|null>(null)
+  const [directorOpen,setDirectorOpen]=useState(false)
+  const [directorRevision,setDirectorRevision]=useState(0)
+  const [sending,setSending]=useState(false)
+  const submittingDirector=useRef(false)
+  const [directorCanvas,setDirectorCanvas]=useState<{projectId:string;canvasId:string}|null>(null)
+  const [contextDraft,setContextDraft]=useState<{description:string;visualStyle:string;constraints:string}|null>(null)
+  const [assetTarget,setAssetTarget]=useState<{projectId:string;id:string}|null>(null)
+  const [canvas,setCanvas]=useState<ConnectionCanvas|null>(null)
   const [materials,setMaterials]=useState<ServerMaterial[]>([]),[uploads,setUploads]=useState<UploadSession[]>([]),[uploadFile,setUploadFile]=useState<File|null>(null),[uploadId,setUploadId]=useState(''),[uploadProgress,setUploadProgress]=useState<number|null>(null),[preview,setPreview]=useState<{url:string;material:ServerMaterial}|null>(null)
   const uploadRequest=useRef<XMLHttpRequest|null>(null)
-  const [assetData,setAssetData]=useState<{asset:AssetRecord;versions:AssetVersionRecord[]}|null>(null),[assetVersionMaterials,setAssetVersionMaterials]=useState<Record<string,ServerMaterial[]>>({}),[selectedVersionMaterial,setSelectedVersionMaterial]=useState<Record<string,string>>({}),[assetName,setAssetName]=useState(''),[assetDescription,setAssetDescription]=useState(''),[assetTags,setAssetTags]=useState('')
+  const [sidebarExport,setSidebarExport]=useState(false)
+  const [materialView,setMaterialView]=useState<'list'|'grid'>('list')
+  const [viewVersion,setViewVersion]=useState('')
+  const [materialDraft,setMaterialDraft]=useState<{assetId:string;versionId:string;files:ServerMaterial[]}|null>(null)
+  const [materialLinkInfo,setMaterialLinkInfo]=useState<ServerMaterial|null>(null)
+  const [materialPicker,setMaterialPicker]=useState(false)
+  const materialPickerTrigger=useRef<HTMLButtonElement>(null)
+  const materialVersionBar=useRef<HTMLDivElement>(null)
+  const [linkedPreview,setLinkedPreview]=useState<{material:ServerMaterial;url?:string;text?:string;error?:string}|null>(null)
+  const [editingProject,setEditingProject]=useState(false)
+  const [editingAsset,setEditingAsset]=useState(false)
+  const [assetCategory,setAssetCategory]=useState<ProjectAssetCategory>('all')
+  const [assetData,setAssetData]=useState<{asset:AssetRecord;versions:AssetVersionRecord[]}|null>(null),[assetVersionMaterials,setAssetVersionMaterials]=useState<Record<string,ServerMaterial[]>>({}),[assetName,setAssetName]=useState(''),[assetDescription,setAssetDescription]=useState(''),[assetTags,setAssetTags]=useState('')
   const [workflowNames,setWorkflowNames]=useState<Record<string,string>>({}),[promotionNames,setPromotionNames]=useState<Record<string,string>>({})
   const [promotionStates,setPromotionStates]=useState<Record<string,PromotionState>>({})
   const promotionStateRef=useRef<Record<string,PromotionState>>({})
@@ -218,23 +290,76 @@ export default function ServerModeWorkspace() {
   const requestEpoch=useRef(0),[authEpoch,setAuthEpoch]=useState(0)
   const project=projects.find(item=>item.id===projectId) ?? null
   const path=useMemo(()=>projectId?`/api/v1/projects/${encodeURIComponent(projectId)}` as const:'', [projectId])
+  const directorProjectScope=useMemo(()=>projects.filter(item=>item.id===projectId),[projects,projectId])
+  const pendingDirector=user?readDirectorSubmission(user.id):null
+  const pendingHome=pendingDirector&&!pendingDirector.conversationId&&!pendingDirector.output?.targetId?pendingDirector:null
+  const canDirect=project?.role==='owner'||project?.role==='editor'
+  const globalView=['home','agent','library','projects','community'].includes(tab)
+  const fullWidthProjectView=!globalView&&tab!=='canvas'
+  const library=useLibraryAssets(projects,Boolean(user)&&(tab==='home'||tab==='library'||tab==='community'),authEpoch)
   const refresh=useCallback(async()=>{
-    requestEpoch.current++;setData(null);setCanvas(null);setTaskDetails({});setWorkflowNames({});setBusy(true);setError('')
+    const epoch=++requestEpoch.current
+    setData(null);setCanvas(null);setAssetData(null);setTaskDetails({});setWorkflowNames({});setBusy(true);setError('')
     try {
-      const result=await apiClient.get<{user:User}>('/api/v1/auth/me');setUser(result.user)
-      const list=await apiClient.get<{projects:Project[]}>('/api/v1/projects');setProjects(list.projects)
-      setProjectId(current=>list.projects.some(item=>item.id===current)?current:list.projects[0]?.id??'')
+      const result=await apiClient.get<{user:User}>('/api/v1/auth/me')
+      if(epoch!==requestEpoch.current)return
+      setUser(result.user)
+      const list=await apiClient.get<{projects:Project[]}>('/api/v1/projects')
+      const available=list.projects.length?list:await apiClient.post<{projects:Project[]}>('/api/v1/projects/default',{})
+      if(epoch!==requestEpoch.current)return
+      setProjects(available.projects)
+      const storedSubmission=readDirectorSubmission(result.user.id)
+      const pending=storedSubmission&&available.projects.some(item=>item.id===storedSubmission.projectId)?storedSubmission:null
+      if(storedSubmission&&!pending)clearDirectorSubmission(result.user.id)
+      const recovered=resumeDirectorTarget(result.user.id)
+      if(pending&&!pending.conversationId&&!pending.output?.targetId)setHomePrompt(pending.prompt)
+      const canRecover=recovered&&available.projects.some(project=>project.id===recovered.projectId)
+      if(recovered&&!canRecover)clearDirectorTarget(result.user.id)
+      if(pending?.output?.targetId&&pending.canvasId&&!new URLSearchParams(location.search).has('invite')){
+        setDirectorCanvas({projectId:pending.projectId,canvasId:pending.canvasId})
+        setTab('canvas')
+      }else if(canRecover&&!new URLSearchParams(location.search).has('invite')){
+        setDirectorTarget(recovered);setDirectorOpen(true);setDirectorCanvas(recovered);setTab('canvas')
+      }
+      const saved=pending?.output?.targetId?pending.projectId:canRecover?recovered.projectId:pending&&!pending.conversationId?pending.projectId:savedProject(result.user.id)
+      const selected=available.projects.find(item=>item.id===saved)??available.projects[0]
+      setProjectId(selected?.id??'')
+      if(saved&&saved!==selected?.id&&!new URLSearchParams(location.search).has('invite'))setTab('projects')
+      if(selected){
+        try { sessionStorage.setItem(`forge-server-current-project:${result.user.id}`,selected.id) }
+        catch { /* the account's most recently updated project is the fallback */ }
+      }
     } catch(reason) {
-      setUser(null);setProjects([]);setProjectId('')
-      setError(reason instanceof ApiClientError && reason.status!==401 ? reason.message : '')
-    } finally {setAuthEpoch(value=>value+1);setBusy(false)}
+      if(epoch!==requestEpoch.current)return
+      if(reason instanceof ApiClientError && reason.status===401){
+        setUser(null);setProjects([]);setProjectId('');setTab(new URLSearchParams(location.search).has('invite')?'members':'projects');setHomePrompt('');setDirectorTarget(null);setDirectorOpen(false);setDirectorCanvas(null);setNewProjectOpen(false);setAssetTarget(null)
+      }else{
+        setError(reason instanceof Error ? reason.message : '读取项目失败。')
+      }
+    } finally {if(epoch===requestEpoch.current){setAuthEpoch(value=>value+1);setBusy(false)}}
   },[])
   useEffect(()=>{void refresh();const hide=()=>{if(document.hidden){requestEpoch.current++;setData(null);setCanvas(null);setTaskDetails({});setWorkflowNames({})}else void refresh()};document.addEventListener('visibilitychange',hide);return()=>document.removeEventListener('visibilitychange',hide)},[refresh])
+  const [workflowOutputRefresh,setWorkflowOutputRefresh]=useState(0)
+  const refreshWorkflowExecutions=useCallback(async()=>{
+    if(!path||tab!=='workflows')return
+    const epoch=++requestEpoch.current
+    setBusy(true);setError('')
+    try{
+      const {executions}=await apiClient.get<{executions:Record<string,unknown>[]}>(`${path}/workflows/executions`,undefined,integrationTimeout)
+      if(epoch!==requestEpoch.current)return
+      setData((current:unknown)=>({...current as Record<string,unknown>|null,executions}))
+      setWorkflowOutputRefresh(value=>value+1)
+    }catch(reason){
+      if(epoch===requestEpoch.current)setError(reason instanceof Error?reason.message:'读取 Workflow 执行失败。')
+    }finally{
+      if(epoch===requestEpoch.current)setBusy(false)
+    }
+  },[path,tab])
   const loadTab=useCallback(async()=>{
+    if(!path||tab==='home'||tab==='members'||tab==='output'||tab==='library'||tab==='projects'||tab==='community')return
     const epoch=++requestEpoch.current
     const acceptData=(value:unknown)=>{if(epoch===requestEpoch.current)setData(value)}
     setData(null);setTaskDetails({});setWorkflowNames({});setCanvas(null)
-    if(!path||tab==='members'){setData(null);return}
     setBusy(true);setError('')
     if(tab==='overview'){
       try{acceptData(await apiClient.get(`${path}` as `/api/v1/${string}`))}
@@ -242,34 +367,169 @@ export default function ServerModeWorkspace() {
       finally{if(epoch===requestEpoch.current)setBusy(false)}
       return
     }
-    const routes:Record<Exclude<Tab,'overview'|'members'>,string>={canvas:'/canvases',assets:'/assets',tasks:'/tasks',workflows:'/workflows/definitions',reviews:'/reviews',exports:'/exports'}
-    try {const loaded=await apiClient.get(`${path}${routes[tab]}` as `/api/v1/${string}`,undefined,tab==='workflows'?integrationTimeout:undefined);if(tab==='workflows'){const executions=await apiClient.get<{executions:Record<string,unknown>[]}>(`${path}/workflows/executions` as `/api/v1/${string}`,undefined,integrationTimeout);acceptData({...loaded as Record<string,unknown>,executions:executions.executions})}else acceptData(loaded);if(tab==='assets'){try{const files=await apiClient.get<{materials:ServerMaterial[]}>(`${path}/storage/materials` as `/api/v1/${string}`);setMaterials(files.materials);if(['owner','editor'].includes(project?.role??'')){const pending=await apiClient.get<{uploads:UploadSession[]}>(`${path}/storage/uploads` as `/api/v1/${string}`);setUploads(pending.uploads)}else setUploads([])}catch(reason){setMaterials([]);setUploads([]);setError(reason instanceof Error?reason.message:'服务端对象存储尚未配置。')}}}
+    const routes:Record<Exclude<Tab,'home'|'library'|'overview'|'members'|'projects'|'community'|'output'>,string>={agent:'/tasks',canvas:'/canvases',assets:'/assets',workflows:'/workflows/definitions',reviews:'/reviews',exports:'/exports'}
+    try {const loaded=await apiClient.get(`${path}${routes[tab]}` as `/api/v1/${string}`,undefined,tab==='workflows'?integrationTimeout:undefined);if(tab==='workflows'){const executions=await apiClient.get<{executions:Record<string,unknown>[]}>(`${path}/workflows/executions` as `/api/v1/${string}`,undefined,integrationTimeout);acceptData({...loaded as Record<string,unknown>,executions:executions.executions})}else acceptData(loaded);if(tab==='assets'&&epoch===requestEpoch.current){try{const files=await apiClient.get<{materials:ServerMaterial[]}>(`${path}/storage/materials` as `/api/v1/${string}`);if(epoch!==requestEpoch.current)return;setMaterials(files.materials);if(['owner','editor'].includes(project?.role??'')){const pending=await apiClient.get<{uploads:UploadSession[]}>(`${path}/storage/uploads` as `/api/v1/${string}`);if(epoch===requestEpoch.current)setUploads(pending.uploads)}else setUploads([])}catch(reason){if(epoch!==requestEpoch.current)return;setMaterials([]);setUploads([]);setError(reason instanceof Error?reason.message:'服务端对象存储尚未配置。')}}}
     catch(reason){if(epoch===requestEpoch.current){setData(null);setError(reason instanceof Error?reason.message:'请求失败。')}}
     finally{if(epoch===requestEpoch.current)setBusy(false)}
   },[path,tab,project?.role,authEpoch])
   useEffect(()=>{void loadTab()},[loadTab])
-  const mutate=async(operation:()=>Promise<unknown>)=>{setBusy(true);setError('');try{await operation();await loadTab();if(tab==='overview')await refresh()}catch(reason){setError(reason instanceof Error?reason.message:'请求失败。')}finally{setBusy(false)}}
-  const submitAuth=async(event:React.FormEvent)=>{event.preventDefault();setBusy(true);setError('');try{const body=authMode==='register'?{email,password,displayName}:{email,password};await apiClient.post(`/api/v1/auth/${authMode}` as `/api/v1/${string}`,body);await refresh()}catch(reason){setError(reason instanceof Error?reason.message:'身份验证失败。')}finally{setBusy(false)}}
-  const createProject=()=>mutate(async()=>{await apiClient.post('/api/v1/projects',{name:newName});setNewName('')})
-  const createCanvas=()=>mutate(async()=>{await apiClient.post(`${path}/canvases` as `/api/v1/${string}`,{})})
-  const createWorkflow=()=>mutate(async()=>{await apiClient.post(`${path}/workflows/definitions` as `/api/v1/${string}`,{name:'New workflow',nodes:[],edges:[]})})
-  const createAgentTask=()=>{const intent=taskIntent.trim();if(!intent)return;void mutate(async()=>{const result=await apiClient.post<{task:{id:string}}>(`${path}/tasks` as `/api/v1/${string}`,{intent});setTaskSelection(result.task.id);setTaskIntent('')})}
+  const mutate=async(operation:()=>Promise<unknown>)=>{
+    let epoch=requestEpoch.current
+    setBusy(true);setError('')
+    try{
+      await operation()
+      if(epoch!==requestEpoch.current)return
+      if(tab==='overview')await refresh()
+      else {
+        const reload=loadTab()
+        epoch=requestEpoch.current
+        await reload
+      }
+    }catch(reason){if(epoch===requestEpoch.current)setError(reason instanceof Error?reason.message:'请求失败。')}
+    finally{if(epoch===requestEpoch.current)setBusy(false)}
+  }
+  const localLogin=authMode==='login'&&['localhost','127.0.0.1','[::1]'].includes(location.hostname)
+  useEffect(()=>{
+    if(!user||!path||!directorOpen)return
+    const controller=new AbortController()
+    void apiClient.get<{text:string|null;image:string|null}>(`${path}/agent-models`,controller.signal).then(models=>{
+      if(!controller.signal.aborted)setAgentModels({...models,projectId})
+    }).catch(()=>{if(!controller.signal.aborted)setAgentModels(null)})
+    return ()=>controller.abort()
+  },[user,path,projectId,directorOpen])
+  const configuredModel=agentModels?.projectId===projectId?agentModels[generationType]:null
+  const selectedModel=modelChoice===configuredModel?configuredModel??undefined:undefined
+  const submitAuth=async(event:React.FormEvent)=>{event.preventDefault();setBusy(true);setError('');try{const body=authMode==='register'?{email,password,displayName}:{email:localLogin&&email.trim().toLowerCase()==='admin'?'admin@forge.example':email,password};await apiClient.post(`/api/v1/auth/${authMode}` as `/api/v1/${string}`,body);setTab(new URLSearchParams(location.search).has('invite')?'members':'projects');await refresh()}catch(reason){setError(reason instanceof Error?reason.message:'身份验证失败。')}finally{setBusy(false)}}
+  const createProject=async(name:string)=>{
+    const {project}=await apiClient.post<{project:Omit<Project,'role'>}>('/api/v1/projects',{name})
+    setProjects(current=>[{...project,role:'owner'},...current.filter(item=>item.id!==project.id)])
+    selectProject(project.id)
+    try{
+      const epoch=requestEpoch.current
+      const list=await apiClient.get<{projects:Project[]}>('/api/v1/projects')
+      if(epoch===requestEpoch.current)setProjects(list.projects)
+    }catch{
+      // The committed project is already available in the local list.
+    }
+  }
+  function selectProject(id:string) {
+    if(user&&id){
+      try { sessionStorage.setItem(`forge-server-current-project:${user.id}`,id) }
+      catch { /* selection remains available during this session */ }
+    }
+    requestEpoch.current++
+    setAssetCategory('all');setProjectId(id);setData(null);setCanvas(null);setAssetData(null);setAssetVersionMaterials({});setMaterialDraft(null)
+    setDirectorTarget(null);setDirectorCanvas(null);setDirectorOpen(false);setAssetTarget(null);setMaterials([]);setUploads([]);setPreview(null);setUploadFile(null);setUploadId('')
+    setNewName('');setContextDraft(null);setBusy(false);setTaskSelection('');setTaskDetails({});setError('')
+  }
+  function showTab(next:Tab, fromSidebar=false) {
+    setEditingProject(false)
+    setWorkflowOutputTarget(null)
+    setSelectedWorkflowOutputs(new Map())
+    setSidebarExport(next==='exports'&&fromSidebar)
+    if(next==='assets')setAssetCategory('all')
+    setSidebarOpen(false)
+    requestEpoch.current++
+    if(user&&next!=='canvas'){clearDirectorTarget(user.id);setDirectorTarget(null);setDirectorOpen(false);setDirectorCanvas(null)}
+    setTab(next);setError('');setBusy(false);setData(null);setCanvas(null);setAssetData(null);setAssetTarget(null);setNewName('');setContextDraft(null)
+  }
+  function enterProject(id:string) {
+    selectProject(id)
+    showTab('canvas')
+  }
+  function enterAsset(asset:LibraryAsset) {
+    selectProject(asset.projectId)
+    showTab('assets')
+    setAssetTarget({projectId:asset.projectId,id:asset.id})
+  }
+  function openDirector(next:DirectorTarget){
+    if(!projects.some(item=>item.id===next.projectId))return
+    if(projectId!==next.projectId)selectProject(next.projectId)
+    if(tab!=='canvas')showTab('canvas')
+    if(user){
+      try{sessionStorage.setItem(`forge-director-target:${user.id}`,JSON.stringify(next))}catch{/* still open in the current session */}
+    }
+    setDirectorTarget(next);setDirectorOpen(true);setDirectorCanvas(next)
+  }
+  async function sendDirectorPrompt(prompt:string,canvasId?:string){
+    if(submittingDirector.current||!user||!canDirect||!prompt.trim())return
+    submittingDirector.current=true;setSending(true);setError('')
+    try{
+      const retry=pendingHome&&pendingHome.projectId===projectId
+      const next=await submitDirector(user.id,{projectId,prompt:retry?pendingHome.prompt:prompt.trim(),canvasId:retry?pendingHome.canvasId:canvasId,imageCount:retry?pendingHome.imageCount:canvasId&&generationType==='image'?imageCount:undefined,generationType:retry?pendingHome.generationType:canvasId?generationType:undefined,modelId:retry?pendingHome.modelId:canvasId?selectedModel:undefined,aspectRatio:retry?pendingHome.aspectRatio:canvasId&&generationType==='image'?aspectRatio:undefined,output:retry?pendingHome.output:undefined,referenceObjectId:retry?pendingHome.referenceObjectId:generationType==='image'&&referenceImage?.canvasId===canvasId?referenceImage?.id:undefined})
+      setHomePrompt('');setReferenceImage(null);openDirector(next);setDirectorRevision(value=>value+1)
+    }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。')}
+    finally{submittingDirector.current=false;setSending(false)}
+  }
+  const deleteProject=(opener:HTMLElement)=>{
+    if(!project||project.role!=='owner')return
+    setDanger({title:'永久删除项目？',description:`「${project.name}」及其项目数据将被永久删除。此操作不可撤销。`,confirmLabel:'删除项目',opener,
+      run:async()=>{
+        await apiClient.delete(`/api/v1/projects/${encodeURIComponent(project.id)}`)
+        setProjects(current=>current.filter(item=>item.id!==project.id))
+        selectProject('')
+        showTab('home')
+        await refresh()
+      }})
+  }
+
   const confirmAgentTask=async(taskId:string,revision:number)=>{try{await apiClient.post(`${path}/tasks/${encodeURIComponent(taskId)}/confirm` as `/api/v1/${string}`,{expectedRevision:revision});await loadTab();await loadAgentTask(taskId)}catch(reason){setError(reason instanceof Error?reason.message:'提交执行失败。')}}
   const controlAgentRun=(taskId:string,runId:string,action:'pause'|'resume'|'cancel')=>void mutate(async()=>{await apiClient.post(`${path}/runs/${encodeURIComponent(runId)}/control` as `/api/v1/${string}`,{action});await loadAgentTask(taskId)})
-  const loadAgentTask=useCallback(async(taskId:string)=>{const epoch=requestEpoch.current;try{const [detail,invocations]=await Promise.all([apiClient.get<{task:Record<string,unknown>;plan:Record<string,unknown>|null;runs:Record<string,unknown>[];planDetail?:{goal:string;steps:{id:string;title:string;tool:string}[];runtimeMode:string}|null}>(`${path}/tasks/${encodeURIComponent(taskId)}` as `/api/v1/${string}`),apiClient.get<{invocations:Record<string,unknown>[]}>(`${path}/tasks/${encodeURIComponent(taskId)}/invocations` as `/api/v1/${string}`)]);if(epoch===requestEpoch.current)setTaskDetails(current=>({...current,[taskId]:{...detail,invocations:invocations.invocations}}))}catch(reason){setError(reason instanceof Error?reason.message:'读取任务失败。')}},[path])
-  useEffect(()=>{if(tab!=='tasks'||!taskSelection)return;const timer=setInterval(()=>void loadAgentTask(taskSelection),1500);return()=>clearInterval(timer)},[tab,taskSelection,loadAgentTask])
+  const loadAgentTask=useCallback(async(taskId:string)=>{const epoch=requestEpoch.current;try{const [detail,invocations]=await Promise.all([apiClient.get<{task:Record<string,unknown>;plan:Record<string,unknown>|null;runs:Record<string,unknown>[];planDetail?:{goal:string;steps:{id:string;title:string;tool:string}[];runtimeMode:string}|null}>(`${path}/tasks/${encodeURIComponent(taskId)}` as `/api/v1/${string}`),apiClient.get<{invocations:Record<string,unknown>[]}>(`${path}/tasks/${encodeURIComponent(taskId)}/invocations` as `/api/v1/${string}`)]);if(epoch===requestEpoch.current)setTaskDetails(current=>({...current,[taskId]:{...detail,invocations:invocations.invocations}}))}catch(reason){if(epoch===requestEpoch.current)setError(reason instanceof Error?reason.message:'读取任务失败。')}},[path])
+  useEffect(()=>{if(tab!=='agent'||!taskSelection)return;const timer=setInterval(()=>void loadAgentTask(taskSelection),1500);return()=>clearInterval(timer)},[tab,taskSelection,loadAgentTask])
   const saveWorkflow=(row:Record<string,unknown>)=>{if(row.kind!=='detail'||!['owner','editor'].includes(project?.role??''))return;const name=workflowNames[String(row.id)]?.trim();if(!name)return;void mutate(()=>apiClient.patch(`${path}/workflows/definitions/${encodeURIComponent(String(row.id))}` as `/api/v1/${string}`,{expectedRevision:row.revision,name}))}
 
+  const overview=data as {project?:Project;context?:{description:string;visualStyle:string;constraints:string[]}}|null
+  const context=tab==='overview'?overview?.context:null
+  const fields=contextDraft??{description:context?.description??'',visualStyle:context?.visualStyle??'',constraints:context?.constraints.join('\n')??''}
+  const canManageProject=project?.role==='owner'||project?.role==='admin'
   const updateProject=()=>{
-    if(!project)return
-    const current=data as {project?:Project;context?:{description:string;visualStyle:string;constraints:string[]}}|null
-    if(!current?.context||!current.project)return
-    const payload={expectedRevision:current.project.revision,name:newName.trim()||current.project.name,description:current.context.description,visualStyle:current.context.visualStyle,constraints:current.context.constraints}
-    void mutate(()=>apiClient.patch(`${path}` as `/api/v1/${string}`,payload))
+    if(!overview?.project||!context||!canManageProject)return
+    const payload={
+      expectedRevision:overview.project.revision,name:newName.trim()||overview.project.name,
+      description:fields.description,visualStyle:fields.visualStyle,
+      constraints:fields.constraints.split('\n').map(line=>line.trim()).filter(Boolean),
+    }
+    void mutate(async()=>{
+      await apiClient.patch(`${path}` as `/api/v1/${string}`,payload)
+      setNewName('');setContextDraft(null);setEditingProject(false)
+    })
   }
-  const openCanvas=async(id:string)=>{const epoch=requestEpoch.current;setBusy(true);setError('');try{const value=await apiClient.get<{document:CanvasDocument;objects:CanvasObject[]}>(`${path}/canvases/${encodeURIComponent(id)}` as `/api/v1/${string}`);if(epoch===requestEpoch.current)setCanvas(value)}catch(reason){if(epoch===requestEpoch.current)setError(reason instanceof Error?reason.message:'读取画布失败。')}finally{if(epoch===requestEpoch.current)setBusy(false)}}
-  const addCanvasText=()=>{if(!canvas||!canvasText.trim())return;const object:CanvasObject={id:crypto.randomUUID(),projectId,documentId:canvas.document.id,kind:'text',position:{x:80+canvas.objects.length*28,y:80+canvas.objects.length*28},size:{width:320,height:120},content:{text:canvasText.trim()},references:[],source:{kind:'manual'},revision:1};void mutate(async()=>{await apiClient.patch(`${path}/canvases/${encodeURIComponent(canvas.document.id)}` as `/api/v1/${string}`,{expectedRevision:canvas.document.revision,upsert:[...canvas.objects,object],deleteIds:[]});const updated=await apiClient.get(`${path}/canvases/${encodeURIComponent(canvas.document.id)}` as `/api/v1/${string}`) as {document:CanvasDocument;objects:CanvasObject[]};setCanvas(updated);setCanvasText('')})}
-  const openAsset=async(id:string)=>{setBusy(true);setError('');try{const value=await apiClient.get(`${path}/assets/${encodeURIComponent(id)}` as `/api/v1/${string}`) as {asset:AssetRecord;versions:AssetVersionRecord[]};setAssetData(value);setAssetName(value.asset.name);setAssetDescription(value.asset.description??'');setAssetTags((value.asset.tags??[]).join(', '));const linked=await Promise.all(value.versions.map(async version=>{const result=await apiClient.get<{materials:{snapshot:ServerMaterial}[]}>(`${path}/assets/${encodeURIComponent(id)}/versions/${encodeURIComponent(version.id)}/materials` as `/api/v1/${string}`);return [version.id,result.materials.map(item=>item.snapshot)] as const}));setAssetVersionMaterials(Object.fromEntries(linked))}catch(reason){setError(reason instanceof Error?reason.message:'读取资产失败。')}finally{setBusy(false)}}
+  const openCanvas=useCallback(async(id:string)=>{const epoch=requestEpoch.current;setBusy(true);setError('');try{const value=await apiClient.get<ConnectionCanvas>(`${path}/canvases/${encodeURIComponent(id)}` as `/api/v1/${string}`);if(epoch===requestEpoch.current)setCanvas(current=>current?.document.id===value.document.id&&current.document.revision>value.document.revision?current:value)}catch(reason){if(epoch===requestEpoch.current)setError(reason instanceof Error?reason.message:'读取画布失败。')}finally{if(epoch===requestEpoch.current)setBusy(false)}},[path])
+  useEffect(()=>{
+    if(tab!=='canvas'||directorCanvas?.projectId!==projectId)return
+    const canvasId=directorCanvas.canvasId
+    const epoch=requestEpoch.current
+    const controller=new AbortController()
+    apiClient.get<ConnectionCanvas>(`${path}/canvases/${encodeURIComponent(canvasId)}` as `/api/v1/${string}`,controller.signal)
+      .then(value=>{if(epoch===requestEpoch.current)setCanvas(current=>current?.document.id===value.document.id&&current.document.revision>value.document.revision?current:value)})
+      .catch(reason=>{if(!controller.signal.aborted&&epoch===requestEpoch.current)setError(reason.message)})
+    return ()=>controller.abort()
+  },[tab,directorCanvas?.projectId,directorCanvas?.canvasId,projectId,path,authEpoch])
+  const availableCanvases=tab==='canvas'?(data as {canvases?:CanvasDocument[]}|null)?.canvases:undefined
+  const firstCanvasId=availableCanvases?.[0]?.id
+  const provisionCanvas=useCallback(async()=>{
+    const epoch=requestEpoch.current
+    try{
+      const created=await apiClient.post<CanvasDocument>(`${path}/canvases` as `/api/v1/${string}`,{},`canvas-entry:${projectId}`)
+      if(epoch===requestEpoch.current)await openCanvas(created.id)
+    }catch(reason){if(epoch===requestEpoch.current)setError(reason instanceof Error?reason.message:'创建画布失败。')}
+  },[path,projectId,openCanvas])
+  useEffect(()=>{
+    if(directorCanvas||canvas||error||!availableCanvases)return
+    if(firstCanvasId)void openCanvas(firstCanvasId)
+    else if(canDirect)void provisionCanvas()
+  },[availableCanvases,firstCanvasId,directorCanvas,canvas,error,openCanvas,canDirect,provisionCanvas])
+  const displayedCanvasId=canvas?.document.id
+  const updateCanvas=useCallback(async(next?:ConnectionCanvas)=>{
+    if(next)setCanvas(current=>current?.document.id===next.document.id&&current.document.revision<=next.document.revision?next:current)
+    else if(displayedCanvasId)await openCanvas(displayedCanvasId)
+  },[displayedCanvasId,openCanvas])
+  const refreshDirectorCanvas=useCallback(()=>{
+    if(directorCanvas?.projectId===projectId)void openCanvas(directorCanvas.canvasId)
+  },[directorCanvas,projectId,openCanvas])
+  const openAsset=useCallback(async(id:string,readOnly=false)=>{const epoch=requestEpoch.current;setBusy(true);setError('');try{const value=await apiClient.get(`${path}/assets/${encodeURIComponent(id)}` as `/api/v1/${string}`) as {asset:AssetRecord;versions:AssetVersionRecord[]};if(epoch!==requestEpoch.current)return;if(readOnly&&value.asset.deletedAt)throw new Error('资产已移入垃圾箱。');setEditingAsset(false);setViewVersion('');setMaterialDraft(null);setAssetData(value);setAssetName(value.asset.name);setAssetDescription(value.asset.description??'');setAssetTags((value.asset.tags??[]).join(', '));const linked=await Promise.all(value.versions.map(async version=>{const result=await apiClient.get<{materials:{snapshot:ServerMaterial}[]}>(`${path}/assets/${encodeURIComponent(id)}/versions/${encodeURIComponent(version.id)}/materials` as `/api/v1/${string}`);return [version.id,result.materials.map(item=>item.snapshot)] as const}));if(epoch===requestEpoch.current)setAssetVersionMaterials(Object.fromEntries(linked))}catch(reason){if(epoch===requestEpoch.current)setError(reason instanceof Error?reason.message:'读取资产失败。')}finally{if(epoch===requestEpoch.current)setBusy(false)}},[path])
+  useEffect(()=>{if(tab==='assets'&&assetTarget?.projectId===projectId)void openAsset(assetTarget.id,true)},[tab,assetTarget,projectId,authEpoch,openAsset])
   const saveAsset=()=>{if(!assetData)return;void mutate(async()=>{await apiClient.patch(`${path}/assets/${encodeURIComponent(assetData.asset.id)}` as `/api/v1/${string}`,{expectedRevision:assetData.asset.revision,name:assetName,description:assetDescription,tags:assetTags.split(',').map(tag=>tag.trim()).filter(Boolean)});await openAsset(assetData.asset.id)})}
   const toggleAssetTrash=()=>{if(!assetData)return;void mutate(async()=>{const route=`${path}/assets/${encodeURIComponent(assetData.asset.id)}${assetData.asset.deletedAt?'/restore':''}` as `/api/v1/${string}`;if(assetData.asset.deletedAt)await apiClient.post(route,{expectedRevision:assetData.asset.revision});else await apiClient.delete(route,{expectedRevision:assetData.asset.revision});await openAsset(assetData.asset.id)})}
   const sendFile=(url:string,file:File,headers:Record<string,string>)=>new Promise<void>((resolve,reject)=>{const request=new XMLHttpRequest();uploadRequest.current=request;request.open('PUT',url);for(const [key,value] of Object.entries(headers))request.setRequestHeader(key,value);request.upload.onprogress=event=>{if(event.lengthComputable)setUploadProgress(Math.round(event.loaded/event.total*100))};request.onload=()=>request.status>=200&&request.status<300?resolve():reject(new Error(`对象存储上传失败 (${request.status})`));request.onerror=()=>reject(new Error('网络中断，上传未完成。'));request.onabort=()=>reject(new Error('上传已取消。'));request.onloadend=()=>{uploadRequest.current=null};request.send(file)})
@@ -278,8 +538,15 @@ export default function ServerModeWorkspace() {
   const cleanupUpload=(id:string)=>void mutate(()=>apiClient.post(`${path}/storage/uploads/${encodeURIComponent(id)}/cleanup` as `/api/v1/${string}`,{}))
   const openMaterial=(material:ServerMaterial)=>{void (async()=>{setError('');try{const result=await apiClient.get<{url:string}>(`${path}/storage/materials/${encodeURIComponent(material.materialId)}/preview` as `/api/v1/${string}`);setPreview({url:result.url,material})}catch(reason){setError(reason instanceof Error?reason.message:'无法预览此文件。')}})()}
   const downloadMaterial=(material:ServerMaterial)=>{void (async()=>{setError('');try{const result=await apiClient.get<{url:string}>(`${path}/storage/materials/${encodeURIComponent(material.materialId)}/download` as `/api/v1/${string}`);window.open(result.url,'_blank','noopener,noreferrer')}catch(reason){setError(reason instanceof Error?reason.message:'下载链接获取失败。')}})()}
-  const deleteMaterial=(material:ServerMaterial)=>{if(!window.confirm(`删除「${material.originalFileName}」？已关联到 AssetVersion 的文件不能删除。`))return;void mutate(()=>apiClient.delete(`${path}/storage/materials/${encodeURIComponent(material.materialId)}` as `/api/v1/${string}`,{}))}
-  const linkMaterialToVersion=(versionId:string)=>{if(!assetData)return;const materialId=selectedVersionMaterial[versionId];if(!materialId)return;void mutate(async()=>{await apiClient.post(`${path}/assets/${encodeURIComponent(assetData.asset.id)}/versions/${encodeURIComponent(versionId)}/materials` as `/api/v1/${string}`,{materialId});await openAsset(assetData.asset.id)})}
+  const deleteMaterial=(material:ServerMaterial)=>{
+    materialDangerMenu.current=material.materialId
+    const opener=document.getElementById(`server-material-menu-${material.materialId}`)
+    setDanger({title:'删除素材？',description:`将删除「${material.originalFileName}」。已关联到资产版本的文件不能删除。`,confirmLabel:'删除素材',opener,
+      run:async()=>{
+        await apiClient.delete(`${path}/storage/materials/${encodeURIComponent(material.materialId)}` as `/api/v1/${string}`,{})
+        await loadTab()
+      }})
+  }
   const confirmPromotion=async(executionId:string,outputId:string)=>{
     const state=promotionStateRef.current[outputId]
     if(state?.status!=='confirming'||state.checking)return
@@ -309,26 +576,567 @@ export default function ServerModeWorkspace() {
       }
     }
   }
-  const renderWorkflowPromotions=()=>{const executions=((data as {executions?:Record<string,unknown>[]}|null)?.executions??[]);return <section className="server-card server-output-promotion"><div className="server-card-head"><h3>已提交的 Workflow 输出</h3></div>{executions.length===0?<p className="server-note">暂无 Workflow Run。</p>:executions.map(execution=><details key={JSON.stringify([user?.id,path,execution.id])}><summary><strong>{String(execution.id).slice(0,12)}</strong><span>{String(execution.status)}</span></summary><WorkflowOutputRows executionId={String(execution.id)} path={path} userId={user?.id??''} names={promotionNames} setNames={setPromotionNames} states={promotionStates} onPromote={promoteOutput} onConfirm={confirmPromotion} onOpenAsset={id=>{setTab('assets');void openAsset(id)}}/></details>)}</section>}
+  const [latestTextRun,setLatestTextRun]=useState<{id:string;projectId:string;outputNodeRunId?:string}|null>(null)
+  const finishTextRun=useCallback((id:string,status:string,outputNodeRunId?:string)=>{
+    setLatestTextRun({id,projectId,outputNodeRunId})
+    setData((current:unknown)=>{
+      const previous=current as {executions?:Record<string,unknown>[]}|null
+      return {...previous,executions:[{id,status},...(previous?.executions??[]).filter(item=>item.id!==id)]}
+    })
+  },[projectId])
+  function openProjectAsset(id:string){
+    showTab('assets')
+    setAssetTarget({projectId,id})
+  }
+  function openOutputCard(id:string){
+    setWorkflowOutputTarget(null)
+    setActiveOutputCard({projectId,id})
+    showTab('output')
+  }
+  const renderWorkflowPromotions=()=>{
+    const executions=(data as {executions?:Record<string,unknown>[]} | null)?.executions??[]
+    const renderRuns=()=>executions.length===0?<p className="server-note">暂无 Workflow Run。</p>:executions.map(execution=>{
+      const executionId=String(execution.id)
+      const latest=latestTextRun?.projectId===projectId&&latestTextRun.id===executionId
+      return <details open={latest||undefined} key={JSON.stringify([user?.id,path,executionId])}>
+        <summary><strong>{executionId.slice(0,12)}</strong><span>{String(execution.status)}</span></summary>
+        <WorkflowOutputRows key={workflowOutputRefresh} executionId={executionId} outputNodeRunId={latest?latestTextRun.outputNodeRunId:undefined}
+          path={path} userId={user?.id??''} names={promotionNames} setNames={setPromotionNames} states={promotionStates}
+          onPromote={promoteOutput} onConfirm={confirmPromotion} onOpenAsset={openProjectAsset} onAddToOutput={canDirect?(item,opener)=>{workflowOutputOpener.current=opener;setWorkflowOutputTarget([item])}:undefined}
+          checkedOutputs={new Set(selectedWorkflowOutputs.keys())} onToggleOutput={item=>setSelectedWorkflowOutputs(current=>{
+            const next=new Map(current)
+            if(next.has(item.outputId))next.delete(item.outputId)
+            else if(next.size<100)next.set(item.outputId,item)
+            return next
+          })}/>
+      </details>
+    })
+    return <section className="server-card server-output-promotion">
+      <div className="server-card-head"><h3>已提交的 Workflow 输出</h3>{canDirect&&selectedWorkflowOutputs.size>0&&<Button variant="outline" size="sm"
+        onClick={event=>{workflowOutputOpener.current=event.currentTarget;setWorkflowOutputTarget([...selectedWorkflowOutputs.values()])}}>添加所选到 Output（{selectedWorkflowOutputs.size}）</Button>}<Button variant="outline" size="sm" disabled={busy} onClick={()=>void refreshWorkflowExecutions()}>刷新执行</Button></div>
+      {renderRuns()}
+    </section>
+  }
+  const matchesAssetCategory=(asset:AssetRecord)=>assetCategory==='all'||classifyProjectAsset(asset)===assetCategory
+  const projectAssets=(data as {assets?:AssetRecord[]}|null)?.assets
+  const visibleAssets=tab==='assets'?projectAssets?.filter(matchesAssetCategory):undefined
+  const filteredMaterials=assetCategory==='all'?materials:materials.filter(material=>classifyProjectAsset({
+    name:material.originalFileName,mediaType:material.mediaType,
+  })===assetCategory)
+  const selectedAsset=tab==='assets'&&assetData&&matchesAssetCategory(assetData.asset)?assetData:null
+  const activeVersion=selectedAsset?.versions.find(version=>version.id===(viewVersion||selectedAsset.asset.currentVersionId))??selectedAsset?.versions.at(-1)
+  const savedFiles=activeVersion?assetVersionMaterials[activeVersion.id]:undefined
+  const activeDraft=materialDraft?.assetId===selectedAsset?.asset.id&&materialDraft?.versionId===activeVersion?.id?materialDraft:null
+  const linkedFiles=activeDraft?.files??savedFiles??[]
+  const linkedMaterialIds=new Set(linkedFiles.map(file=>file.materialId))
+  const visibleMaterials=linkedMaterialIds.size>0?[
+    ...filteredMaterials.filter(material=>linkedMaterialIds.has(material.materialId)),
+    ...filteredMaterials.filter(material=>!linkedMaterialIds.has(material.materialId)),
+  ]:filteredMaterials
+  const linksChanged=!!activeDraft&&(linkedFiles.length!==savedFiles?.length||linkedFiles.some(file=>!savedFiles?.some(saved=>saved.materialId===file.materialId)))
+  const canEditLinks=!!selectedAsset&&!selectedAsset.asset.deletedAt&&['owner','editor'].includes(project?.role??'')
+  const updateLinkedFiles=(files:ServerMaterial[])=>{
+    if(selectedAsset&&activeVersion)setMaterialDraft({assetId:selectedAsset.asset.id,versionId:activeVersion.id,files})
+  }
+  const saveLinkedFiles=()=>{
+    if(!path||!selectedAsset||!activeVersion||!linksChanged||!linkedFiles.length)return
+    const asset=selectedAsset.asset
+    void mutate(async()=>{
+      await apiClient.post(`${path}/assets/${encodeURIComponent(asset.id)}/versions/material-set`,{
+        expectedRevision:asset.revision,materialId:linkedFiles[0].materialId,materialIds:linkedFiles.map(file=>file.materialId),
+        changeNote:`基于 v${activeVersion.versionNumber} 更新关联素材`,source:{kind:'manual'},
+      })
+      await openAsset(asset.id)
+    })
+  }
+  const previewLinkedFile=async(material:ServerMaterial)=>{
+    if(!path)return
+    const pending={material}
+    setLinkedPreview(pending)
+    try{
+      const {url}=await apiClient.get<{url:string}>(`${path}/storage/materials/${encodeURIComponent(material.materialId)}/preview`)
+      let text:string|undefined
+      if(material.mediaType==='text/plain'&&material.sizeBytes<=1024*1024){
+        const response=await fetch(url)
+        if(!response.ok)throw Error('读取文本预览失败')
+        text=await response.text()
+      }
+      setLinkedPreview(current=>current===pending?{material,url,text}:current)
+    }catch(reason){
+      setLinkedPreview(current=>current===pending?{material,error:reason instanceof Error?reason.message:'无法预览此文件'}:current)
+    }
+  }
+  const materialVersions=new Map<string,number[]>()
+  for(const version of selectedAsset?.versions??[]){
+    for(const material of assetVersionMaterials[version.id]??[]){
+      const versions=materialVersions.get(material.materialId)??[]
+      versions.push(version.versionNumber)
+      materialVersions.set(material.materialId,versions)
+    }
+  }
+  const infoVersions=materialLinkInfo?materialVersions.get(materialLinkInfo.materialId)??[]:[]
+  const infoIsLinked=!!materialLinkInfo&&linkedMaterialIds.has(materialLinkInfo.materialId)
+  const infoHasDraft=!!(materialLinkInfo&&activeVersion&&activeDraft&&
+    infoIsLinked!==!!savedFiles?.some(file=>file.materialId===materialLinkInfo.materialId))
+  const visiblePreview=preview&&visibleMaterials.some(material=>material.materialId===preview.material.materialId)?preview:null
+
+  const switchWithLinkConfirmation = (
+    destination: '资产' | '版本',
+    opener: HTMLElement | null,
+    change: () => void | Promise<void>,
+  ) => {
+    if (!linksChanged) {
+      void change()
+      return
+    }
+    setDanger({
+      title: '放弃未保存的关联调整？',
+      description: `切换${destination}后，当前的关联调整将丢失。`,
+      confirmLabel: '放弃并切换',
+      opener,
+      run: async () => { await change() },
+    })
+  }
+
   const renderData=()=>{
     if(tab==='exports')return null
-    if(busy)return <div className="server-empty" role="status">正在读取服务端数据…</div>
-    if(!data)return <div className="server-empty">此项目暂无记录。</div>
+    if(busy&&!(tab==='assets'&&visibleAssets))return <div className="server-empty" role="status">正在读取服务端数据…</div>
+    if(tab==='assets')return visibleAssets?.length?<div className="server-records server-asset-list" aria-label="项目资产">
+      {visibleAssets.map(asset=><button key={asset.id} type="button"
+        className="server-asset-row" disabled={busy} aria-pressed={assetData?.asset.id===asset.id}
+        onClick={event=>{
+          if(assetData?.asset.id===asset.id)return
+          switchWithLinkConfirmation('资产', event.currentTarget, () => openAsset(asset.id))
+        }}>
+        <strong title={asset.name}>{asset.name}</strong><span>版本 {asset.revision}</span>
+      </button>)}
+    </div>:null
+    if(!data)return <div className="server-empty">{tab==='reviews'?'暂无审核记录':'此项目暂无记录。'}</div>
     const collection=(data as Record<string,unknown>)[({canvas:'canvases',assets:'assets',tasks:'tasks',workflows:'definitions',reviews:'reviews',exports:'exports'} as Record<string,string>)[tab]]
     if(!Array.isArray(collection))return <pre className="server-json">{JSON.stringify(data,null,2)}</pre>
-    if(!collection.length)return <div className="server-empty">此项目暂无记录。</div>
-    return <div className="server-records">{collection.map((item,index)=>{const row=item as Record<string,unknown>;const title=String(row.name??row.id??row.status??`记录 ${index+1}`);return <details className="server-record" key={String(row.id??index)}><summary><strong>{title}</strong><span>{String(row.status??row.role??`rev ${row.revision??'—'}`)}</span></summary>{tab==='canvas'?<div className="server-canvas-actions"><p>revision {String(row.revision??'—')} · {Array.isArray(row.objectIds)?row.objectIds.length:0} objects</p><Button className="ui-button" onClick={()=>void openCanvas(String(row.id))}>打开画布</Button></div>:tab==='assets'?<div className="server-canvas-actions"><p>{String(row.type??'Asset')} · revision {String(row.revision??'—')}</p><Button className="ui-button" onClick={()=>void openAsset(String(row.id))}>查看资产</Button></div>:tab==='workflows'?row.kind!=='detail'?<p className="server-workflow-summary">只读摘要 · Revision {String(row.revision)}</p>:<div className="server-workflow-edit"><label>Definition 名称<input value={workflowNames[String(row.id)]??String(row.name??'')} onChange={event=>setWorkflowNames(current=>({...current,[String(row.id)]:event.target.value}))} disabled={!['owner','editor'].includes(project?.role??'')}/></label>{['owner','editor'].includes(project?.role??'')&&<Button className="ui-button" onClick={()=>saveWorkflow(row)}>保存名称</Button>}<pre>{JSON.stringify({revision:row.revision,nodes:row.nodes,edges:row.edges},null,2)}</pre></div>:<pre>{JSON.stringify(row,null,2)}</pre>}</details>})}</div>
+    if(!collection.length)return <div className="server-empty">{tab==='reviews'?'暂无审核记录':'此项目暂无记录。'}</div>
+    return <div className="server-records">{collection.map((item,index)=>{const row=item as Record<string,unknown>;const title=String(row.name??row.id??row.status??`记录 ${index+1}`);return <details className="server-record" key={String(row.id??index)}><summary><strong>{title}</strong><span>{String(row.status??row.role??`rev ${row.revision??'—'}`)}</span></summary>{tab==='canvas'?<div className="server-canvas-actions"><p>revision {String(row.revision??'—')} · {Array.isArray(row.objectIds)?row.objectIds.length:0} objects</p><Button className="ui-button" onClick={()=>{
+      if(directorCanvas?.canvasId!==row.id){setDirectorCanvas(null);setDirectorTarget(null);clearDirectorTarget(user!.id)}
+      void openCanvas(String(row.id))
+    }}>打开画布</Button></div>:tab==='workflows'?row.kind!=='detail'?<p className="server-workflow-summary">只读摘要 · Revision {String(row.revision)}</p>:<div className="server-workflow-edit"><label>Definition 名称<input value={workflowNames[String(row.id)]??String(row.name??'')} onChange={event=>setWorkflowNames(current=>({...current,[String(row.id)]:event.target.value}))} disabled={!['owner','editor'].includes(project?.role??'')}/></label>{['owner','editor'].includes(project?.role??'')&&<Button className="ui-button" onClick={()=>saveWorkflow(row)}>保存名称</Button>}<pre>{JSON.stringify({revision:row.revision,nodes:row.nodes,edges:row.edges},null,2)}</pre></div>:<pre>{JSON.stringify(row,null,2)}</pre>}</details>})}</div>
   }
   const renderAgentTasks=()=>{
     const rows=((data as {tasks?:Record<string,unknown>[]} | null)?.tasks??[])
     return <div className="server-agent-tasks">
-      {['owner','editor'].includes(project?.role??'')&&<form className="server-card server-task-create" onSubmit={event=>{event.preventDefault();createAgentTask()}}><label>任务目标<textarea aria-label="任务目标" value={taskIntent} onChange={event=>setTaskIntent(event.target.value)} maxLength={12000} required placeholder="描述要完成的项目工作"/></label><div className="server-task-actions"><label>规划模式<select aria-label="规划模式" value={taskMode} onChange={event=>setTaskMode(event.target.value as 'mock'|'tokenbox')}><option value="mock">Mock</option><option value="tokenbox">TokenBox</option></select></label><Button className="ui-button primary" disabled={busy||!taskIntent.trim()}>创建任务</Button></div></form>}
-      {!rows.length?<div className="server-empty">暂无任务</div>:rows.map((row,index)=>{const id=String(row.id),detail=taskDetails[id],plan=detail?.plan,revision=Number(plan?.revision??0),status=String(plan?.status??'draft'),latestRunId=String((detail?.task.latestRunId as string|undefined)??''),latestRun=detail?.runs.find(run=>run.id===latestRunId),runState=String(latestRun?.status??''),elapsed=latestRun?formatRunElapsed(latestRun):null,unresolved=detail?.invocations.some(invocation=>['pending','outcome_unknown'].includes(String(invocation.status)))??false;return <details className="server-record" key={id} open={taskSelection===id} onToggle={event=>{if((event.currentTarget as HTMLDetailsElement).open){setTaskSelection(id);if(!taskDetails[id])void loadAgentTask(id)}}}><summary><strong>{String(row.intent??`任务 ${index+1}`)}</strong><span>{unresolved?'outcome_unknown':runState||status}</span></summary><div className="server-agent-task-detail"><p>{id}</p>{unresolved&&<p role="status">模型或工具调用结果待核对，系统不会自动重放。</p>}{detail?.planDetail&&<><p>{detail.planDetail.goal} · {detail.planDetail.runtimeMode}</p><ol>{detail.planDetail.steps.map(step=><li key={step.id}>{step.title} <code>{step.tool}</code></li>)}</ol></>}{detail?.plan?.status==='draft'&&!unresolved&&['owner','editor'].includes(project?.role??'')&&<Button className="ui-button" disabled={busy} onClick={()=>void mutate(async()=>{await apiClient.post(`${path}/tasks/${encodeURIComponent(id)}/plan` as `/api/v1/${string}`,{runtimeMode:taskMode});await loadAgentTask(id)})}>生成计划</Button>}{detail?.plan?.status==='awaiting_confirmation'&&!unresolved&&['owner','editor'].includes(project?.role??'')&&<Button className="ui-button primary" disabled={busy} onClick={()=>void confirmAgentTask(id,revision)}>确认并执行</Button>}{latestRun&&<Button className="ui-button" onClick={()=>void loadAgentTask(id)}>刷新执行状态</Button>}{latestRun&&['owner','editor'].includes(project?.role??'')&&['pending','running'].includes(runState)&&<><Button className="ui-button" onClick={()=>controlAgentRun(id,latestRunId,'pause')}>暂停</Button><Button className="ui-button danger" onClick={()=>controlAgentRun(id,latestRunId,'cancel')}>取消</Button></>}{latestRun&&['owner','editor'].includes(project?.role??'')&&runState==='paused'&&!unresolved&&<Button className="ui-button" onClick={()=>controlAgentRun(id,latestRunId,'resume')}>继续</Button>}{elapsed&&<p className="server-agent-elapsed">执行耗时 · {elapsed}</p>}{latestRun&&Array.isArray(latestRun.steps)&&<ol>{(latestRun.steps as {id:string;title:string;status:string}[]).map(step=><li key={step.id}>{step.title} · {step.status}</li>)}</ol>}{detail?.invocations.length>0&&<details><summary>Invocation ({detail.invocations.length})</summary>{detail.invocations.map(invocation=>{const output=invocation.output as {kind?:string;assetId?:string}|undefined;return <div className="server-agent-invocation" key={String(invocation.id)}><p>{String(invocation.name)} · {String(invocation.status)}{invocation.provider?` · ${String(invocation.provider)}`:''}</p>{invocation.status==='succeeded'&&output?.kind==='asset_version'&&output.assetId&&<Button className="ui-button" onClick={()=>{setTab('assets');void openAsset(output.assetId!)}}>查看生成资产</Button>}</div>})}</details>}</div></details>})}
+      {!rows.length?<div className="server-empty">暂无任务</div>:rows.map((row,index)=>{const id=String(row.id),detail=taskDetails[id],plan=detail?.plan,revision=Number(plan?.revision??0),status=String(plan?.status??'draft'),latestRunId=String((detail?.task.latestRunId as string|undefined)??''),latestRun=detail?.runs.find(run=>run.id===latestRunId),runState=String(latestRun?.status??''),elapsed=latestRun?formatRunElapsed(latestRun):null,unresolved=detail?.invocations.some(invocation=>['pending','outcome_unknown'].includes(String(invocation.status)))??false;return <details className="server-record" key={id} open={taskSelection===id} onToggle={event=>{if((event.currentTarget as HTMLDetailsElement).open){setTaskSelection(id);if(!taskDetails[id])void loadAgentTask(id)}}}><summary><strong>{String(row.intent??`任务 ${index+1}`)}</strong><span>{unresolved?'outcome_unknown':runState||status}</span></summary><div className="server-agent-task-detail"><p>{id}</p>{unresolved&&<p role="status">模型或工具调用结果待核对，系统不会自动重放。</p>}{detail?.planDetail&&<><p>{detail.planDetail.goal} · {detail.planDetail.runtimeMode}</p><ol>{detail.planDetail.steps.map(step=><li key={step.id}>{step.title} <code>{step.tool}</code></li>)}</ol></>}{detail?.plan?.status==='draft'&&!unresolved&&['owner','editor'].includes(project?.role??'')&&<Button className="ui-button" disabled={busy} onClick={()=>void mutate(async()=>{await apiClient.post(`${path}/tasks/${encodeURIComponent(id)}/plan` as `/api/v1/${string}`,{runtimeMode:'tokenbox'});await loadAgentTask(id)})}>恢复历史计划</Button>}{detail?.plan?.status==='awaiting_confirmation'&&!unresolved&&['owner','editor'].includes(project?.role??'')&&<Button className="ui-button primary" disabled={busy} onClick={()=>void confirmAgentTask(id,revision)}>继续历史执行</Button>}{latestRun&&<Button className="ui-button" onClick={()=>void loadAgentTask(id)}>刷新执行状态</Button>}{latestRun&&['owner','editor'].includes(project?.role??'')&&['pending','running'].includes(runState)&&<><Button className="ui-button" onClick={()=>controlAgentRun(id,latestRunId,'pause')}>暂停</Button><Button className="ui-button danger" onClick={()=>controlAgentRun(id,latestRunId,'cancel')}>取消</Button></>}{latestRun&&['owner','editor'].includes(project?.role??'')&&runState==='paused'&&!unresolved&&<Button className="ui-button" onClick={()=>controlAgentRun(id,latestRunId,'resume')}>继续</Button>}{elapsed&&<p className="server-agent-elapsed">执行耗时 · {elapsed}</p>}{latestRun&&Array.isArray(latestRun.steps)&&<ol>{(latestRun.steps as {id:string;title:string;status:string}[]).map(step=><li key={step.id}>{step.title} · {step.status}</li>)}</ol>}{detail?.invocations.length>0&&<details><summary>Invocation ({detail.invocations.length})</summary>{detail.invocations.map(invocation=>{const output=invocation.output as {kind?:string;assetId?:string}|undefined;return <div className="server-agent-invocation" key={String(invocation.id)}><p>{String(invocation.name)} · {String(invocation.status)}{invocation.provider?` · ${String(invocation.provider)}`:''}</p>{invocation.status==='succeeded'&&output?.kind==='asset_version'&&output.assetId&&<Button className="ui-button" onClick={()=>openProjectAsset(output.assetId!)}>查看生成资产</Button>}</div>})}</details>}</div></details>})}
     </div>
   }
-  if(user&&tab==='members')return <><div className="server-members-back"><Button className="ui-button" onClick={()=>{setTab('overview');void refresh()}}><ArrowLeft size={15}/>项目</Button><Button className="ui-button" onClick={()=>location.href='/?mode=local'}>Local Mode</Button></div><MembershipWorkspace/></>
-  if(!user)return <main className="server-auth-shell"><section className="server-auth-card"><a className="server-brand" href="/?mode=local"><img src="/assets/forge-mark.svg" alt=""/>FORGE AI <span>SERVER</span></a><h1>{authMode==='login'?'登录云端工作区':'创建账号'}</h1><form onSubmit={submitAuth} className="server-form"><label>邮箱<input type="email" autoComplete="email" value={email} onChange={event=>setEmail(event.target.value)} required/></label>{authMode==='register'&&<label>显示名称<input autoComplete="name" value={displayName} onChange={event=>setDisplayName(event.target.value)} required/></label>}<label>密码<input type="password" autoComplete={authMode==='login'?'current-password':'new-password'} value={password} onChange={event=>setPassword(event.target.value)} minLength={authMode==='register'?12:1} required/></label>{error&&<p className="server-error" role="alert">{error}</p>}<Button disabled={busy} className="ui-button primary">{busy?'请稍候…':authMode==='login'?'登录':'注册'}</Button></form><button className="server-text-button" onClick={()=>{setError('');setAuthMode(authMode==='login'?'register':'login')}}>{authMode==='login'?'创建新账号':'已有账号？登录'}</button><a className="server-local-link" href="/?mode=local"><ArrowLeft size={14}/>返回 Local Mode</a></section></main>
-  return <main className="server-shell"><aside className="server-sidebar"><a className="server-brand" href="/?mode=local"><img src="/assets/forge-mark.svg" alt=""/>FORGE AI <span>SERVER</span></a><div className="server-mode-indicator"><Cloud size={15}/>Server Mode</div><label className="server-project-picker">项目<select aria-label="选择项目" value={projectId} onChange={event=>{setProjectId(event.target.value);setTab('overview');setData(null);setCanvas(null);setAssetData(null);setWorkflowNames({})}}>{projects.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>{project&&<div className="server-role">{labelRole(project.role)}</div>}<nav className="server-nav" aria-label="项目模块">{tabs.filter(item=>item.id!=='members').map(({id,label,icon:Icon})=><button key={id} className={tab===id?'active':''} onClick={()=>setTab(id)}><Icon size={16}/>{label}</button>)}</nav><button className="server-switch" onClick={()=>location.href='/?mode=local'}><ArrowLeft size={15}/>Local Mode</button></aside>
-    <section className="server-main"><header className="server-top"><div><h1>{project?.name??'项目'}</h1><span>{user.email}</span></div><div className="server-actions"><Button className="ui-button" onClick={()=>void refresh()} aria-label="刷新"><RefreshCw size={15}/></Button><Button className="ui-button" onClick={()=>{requestEpoch.current++;setData(null);setCanvas(null);setTaskDetails({});setWorkflowNames({});void apiClient.post('/api/v1/auth/logout',{}).then(()=>refresh())}}><LogOut size={15}/>退出</Button></div></header>
-    {!projects.length?<div className="server-card server-create-project"><h2>创建云端项目</h2><form onSubmit={event=>{event.preventDefault();void createProject()}}><input aria-label="项目名称" placeholder="项目名称" value={newName} onChange={event=>setNewName(event.target.value)} required/><Button className="ui-button primary" disabled={busy}><Plus size={15}/>创建</Button></form></div>:<><div className="server-tabbar" role="tablist">{tabs.map(item=><button role="tab" aria-selected={tab===item.id} className={tab===item.id?'active':''} key={item.id} onClick={()=>{setTab(item.id);if(item.id!=='canvas')setCanvas(null);if(item.id!=='assets')setAssetData(null)}}>{item.label}</button>)}</div>{error&&<div className="server-error" role="alert">{error}</div>}{tab==='overview'?<div className="server-overview"><div className="server-card"><div className="server-card-head"><h2>项目设置</h2><span>rev {String((data as {project?:Project}|null)?.project?.revision??project?.revision??'—')}</span></div><label>名称<input value={newName||project?.name||''} onChange={event=>setNewName(event.target.value)} disabled={!['owner','admin'].includes(project?.role??'')}/></label>{['owner','admin'].includes(project?.role??'')&&<Button className="ui-button primary" onClick={updateProject} disabled={busy||!data}>保存设置</Button>}</div><div className="server-card"><h2>Server Mode</h2><p>当前项目、成员与资源由 PostgreSQL 服务端提供。</p><Button className="ui-button" onClick={()=>setTab('canvas')}><Boxes size={15}/>打开画布</Button></div></div>:tab==='members'?<div className="server-card"><h2>项目成员</h2><p>成员管理由 C2 Session 与 Membership API 提供。</p></div>:<><div className="server-section-head"><h2>{tabs.find(item=>item.id===tab)?.label}</h2><div>{tab==='canvas'&&['owner','editor'].includes(project?.role??'')&&<Button className="ui-button primary" onClick={createCanvas}><Plus size={15}/>新建画布</Button>}{tab==='workflows'&&['owner','editor'].includes(project?.role??'')&&<Button className="ui-button primary" onClick={createWorkflow}><Plus size={15}/>新建 Definition</Button>}</div></div>{tab==='tasks'?renderAgentTasks():renderData()}{tab==='workflows'&&renderWorkflowPromotions()}{tab==='assets'&&<section className="server-storage"><div className="server-storage-head"><h3>项目素材</h3>{['owner','editor'].includes(project?.role??'')&&<label className="server-file-picker"><Upload size={15}/>选择文件<input type="file" accept=".png,.jpg,.jpeg,.webp,.svg,.psd,.glb,.gltf,.fbx,.obj,.mp3,.wav,.ogg,.mp4,.mov,.zip,.json,.txt" onChange={event=>{const file=event.target.files?.[0]??null;setUploadFile(file);setUploadId(file?uploads.find(item=>item.original_file_name===file.name&&Number(item.declared_size_bytes)===file.size)?.id??'':'')}}/></label>}</div>{uploadFile&&<div className="server-upload-row"><span>{uploadFile.name} · {(uploadFile.size/1024/1024).toFixed(2)} MB</span>{uploadProgress!==null&&<progress value={uploadProgress} max={100} aria-label="上传进度"/>}<Button className="ui-button primary" disabled={busy} onClick={()=>void uploadMaterial()}>{uploadId?'继续上传':'上传'}</Button><Button className="ui-button" disabled={busy} onClick={()=>void cancelUpload()}>取消</Button></div>}{uploads.length>0&&<div className="server-pending-uploads" aria-live="polite"><strong>未完成上传</strong>{uploads.map(item=><div key={item.id}><span>{item.original_file_name} · {item.status}</span>{['completed','cancelled','expired'].includes(item.status)?<Button className="ui-button" disabled={busy} onClick={()=>cleanupUpload(item.id)}>清理临时对象</Button>:<><Button className="ui-button" disabled={busy} onClick={()=>{setUploadId(item.id);setUploadFile(null);void apiClient.post(`${path}/storage/uploads/${encodeURIComponent(item.id)}/complete` as `/api/v1/${string}`,{}).then(()=>loadTab()).catch(reason=>setError(reason instanceof Error?reason.message:'请重新选择原文件后重试。'))}}>检查并完成</Button><Button className="ui-button" disabled={busy} onClick={()=>{setUploadId(item.id);void cancelUpload()}}>取消</Button></>}</div>)}</div>}{materials.length===0?<div className="server-empty">暂无云端素材</div>:<div className="server-material-list">{materials.map(material=><article className="server-material-row" key={material.materialId}><div className="server-material-meta"><strong title={material.originalFileName}>{material.originalFileName}</strong><span>{material.mediaType} · {(material.sizeBytes/1024/1024).toFixed(2)} MB · {new Date(material.createdAt).toLocaleDateString()}</span></div><div className="server-material-actions"><Button className="ui-button" aria-label={`预览 ${material.originalFileName}`} onClick={()=>openMaterial(material)}><Eye size={14}/></Button><Button className="ui-button" aria-label={`下载 ${material.originalFileName}`} onClick={()=>downloadMaterial(material)}><Download size={14}/></Button>{['owner','editor'].includes(project?.role??'')&&<Button className="ui-button danger" aria-label={`删除 ${material.originalFileName}`} onClick={()=>deleteMaterial(material)}><Trash2 size={14}/></Button>}</div></article>)}</div>}{preview&&<div className="server-material-preview"><div className="server-card-head"><strong>{preview.material.originalFileName}</strong><Button className="ui-button" onClick={()=>setPreview(null)}>关闭</Button></div>{preview.material.mediaType.startsWith('image/')&&preview.material.mediaType!=='image/svg+xml'?<img src={preview.url} alt={preview.material.originalFileName}/>:preview.material.mediaType.startsWith('audio/')?<audio controls src={preview.url}/>:preview.material.mediaType.startsWith('video/')?<video controls src={preview.url}/>:<p>此文件类型通过短时链接下载。</p>}</div>}</section>}{tab==='canvas'&&canvas&&<div className="server-card server-canvas-editor"><div className="server-card-head"><h3>画布文本对象</h3><span>revision {canvas.document.revision}</span></div><ServerConnectionCanvas key={`${user.id}:${projectId}:${canvas.document.id}:${authEpoch}`} data={canvas} actorId={user.id} authEpoch={authEpoch} canEdit={['owner','editor'].includes(project?.role??'')} onSaved={()=>openCanvas(canvas.document.id)}/><CanvasBindings key={`${projectId}:${canvas.document.id}:${authEpoch}`} projectId={projectId} canvasId={canvas.document.id} revision={canvas.document.revision} objects={canvas.objects} canEdit={['owner','editor'].includes(project?.role??'')} onSaved={()=>openCanvas(canvas.document.id)}/>{['owner','editor'].includes(project?.role??'')&&<form onSubmit={event=>{event.preventDefault();addCanvasText()}}><textarea aria-label="文本对象内容" value={canvasText} onChange={event=>setCanvasText(event.target.value)} required/><Button className="ui-button primary" disabled={busy||!canvasText.trim()}><Plus size={15}/>添加文本</Button></form>}</div>}{tab==='assets'&&assetData&&<div className="server-card server-canvas-editor"><div className="server-card-head"><h3>{assetData.asset.name}</h3><span>revision {assetData.asset.revision}{assetData.asset.deletedAt?' · 已删除':''}</span></div><form onSubmit={event=>{event.preventDefault();saveAsset()}}><label>名称<input value={assetName} onChange={event=>setAssetName(event.target.value)} disabled={!['owner','editor'].includes(project?.role??'')||!!assetData.asset.deletedAt}/></label><label>描述<textarea value={assetDescription} onChange={event=>setAssetDescription(event.target.value)} disabled={!['owner','editor'].includes(project?.role??'')||!!assetData.asset.deletedAt}/></label><label>标签<input value={assetTags} onChange={event=>setAssetTags(event.target.value)} disabled={!['owner','editor'].includes(project?.role??'')||!!assetData.asset.deletedAt}/></label>{['owner','editor'].includes(project?.role??'')&&<div className="server-actions"><Button className="ui-button primary" disabled={busy||!!assetData.asset.deletedAt}>保存元数据</Button><Button type="button" className="ui-button" disabled={busy} onClick={toggleAssetTrash}>{assetData.asset.deletedAt?'恢复':'移入垃圾箱'}</Button></div>}</form><details className="server-version-materials"><summary>版本与素材 ({assetData.versions.length})</summary>{assetData.versions.map(version=><section key={version.id}><div><strong>v{version.versionNumber}</strong><span>{version.id}</span></div>{assetVersionMaterials[version.id]?.map(material=><p key={material.materialId}>{material.originalFileName} · {material.mediaType}</p>)}{['owner','editor'].includes(project?.role??'')&&<div className="server-version-link"><select aria-label={`为版本 v${version.versionNumber} 选择素材`} value={selectedVersionMaterial[version.id]??''} onChange={event=>setSelectedVersionMaterial(current=>({...current,[version.id]:event.target.value}))}><option value="">选择项目素材</option>{materials.filter(material=>material.storageState==='verified'||material.storageState==='referenced').map(material=><option key={material.materialId} value={material.materialId}>{material.originalFileName}</option>)}</select><Button className="ui-button" disabled={busy||!selectedVersionMaterial[version.id]} onClick={()=>linkMaterialToVersion(version.id)}>关联</Button></div>}</section>)}</details></div>}{tab==='exports'&&<TextExportPanel key={`${user.id}:${projectId}:${authEpoch}`} path={path} canExport={['owner','editor'].includes(project?.role??'')} records={(data as {exports?:TextExportRecord[]}|null)?.exports??[]} onSaved={loadTab}/>}{tab==='workflows'&&<p className="server-note">服务端 Workflow 执行 Runtime 尚未开放。</p>}</>}</>}</section></main>
+  if(!user)return <main className="server-auth-shell"><section className="server-auth-card"><a className="server-brand" href="/"><img src="/assets/forge-mark.svg" alt=""/>FORGE AI</a><h1>{authMode==='login'?'登录工作区':'创建账号'}</h1><form onSubmit={submitAuth} className="server-form"><label>{localLogin?'账号或邮箱':'邮箱'}<input type={localLogin?'text':'email'} autoComplete={localLogin?'username':'email'} value={email} onChange={event=>setEmail(event.target.value)} required/></label>{authMode==='register'&&<label>显示名称<input autoComplete="name" value={displayName} onChange={event=>setDisplayName(event.target.value)} required/></label>}<label>密码<input type="password" autoComplete={authMode==='login'?'current-password':'new-password'} value={password} onChange={event=>setPassword(event.target.value)} minLength={authMode==='register'?12:1} required/></label>{error&&<p className="server-error" role="alert">{error}</p>}<Button disabled={busy} className="ui-button primary">{busy?'请稍候…':authMode==='login'?'登录':'注册'}</Button></form><button className="server-text-button" onClick={()=>{setError('');setAuthMode(authMode==='login'?'register':'login')}}>{authMode==='login'?'创建新账号':'已有账号？登录'}</button><a className="server-local-link" href="/"><ArrowLeft size={14}/>返回首页</a></section></main>
+  if(tab==='canvas'&&canvas&&project&&canvas.document.projectId===project.id){
+    const retryCanvasChat=pendingHome?.projectId===projectId
+    const history=<DirectorHistory compact projects={directorProjectScope} activeId={directorTarget?.conversationId}
+      onOpen={openDirector} refreshKey={directorRevision+authEpoch}/>
+    const currentReference=referenceImage?.canvasId===canvas.document.id?referenceImage:null
+    const modelControl=<AgentOptionButton label="Agent 模型" value={selectedModel??'auto'} onValueChange={setModelChoice} disabled={!canDirect||retryCanvasChat}
+      options={[{value:'auto',label:'自动'},...(configuredModel?[{value:configuredModel,label:configuredModel}]:[])]}/>
+    const composerOptions={modelControl,aspectRatio,onAspectRatioChange:setAspectRatio,referenceImage:currentReference,onClearReference:()=>setReferenceImage(null)}
+    const director=<div className="server-director-panel" aria-label="Game Director">
+          {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} compact modelId={selectedModel} generationType={generationType} onGenerationTypeChange={setGenerationType} imageCount={imageCount} onImageCountChange={setImageCount} composerActions={history} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect}
+            onSubmitted={()=>{setReferenceImage(null);setDirectorRevision(value=>value+1)}} onCompleted={refreshDirectorCanvas}/>
+            :<div className="canvas-agent-new">
+              <p>{canDirect?'想在这个项目里做什么？':'当前项目为只读。'}</p>
+              {canDirect?<AgentComposer {...composerOptions} generationType={retryCanvasChat?pendingHome.generationType:generationType} onGenerationTypeChange={setGenerationType} imageCount={retryCanvasChat?pendingHome.imageCount:imageCount} onImageCountChange={setImageCount} actions={history} label="新对话需求" value={retryCanvasChat?pendingHome.prompt:homePrompt} onChange={setHomePrompt} readOnly={retryCanvasChat}
+                onSend={()=>void sendDirectorPrompt(retryCanvasChat?pendingHome.prompt:homePrompt,canvas.document.id)} disabled={sending||(!retryCanvasChat&&!homePrompt.trim())}
+                sendLabel={sending?'发送中…':retryCanvasChat?'重试发送':'发送'}/>:history}
+            </div>}
+    </div>
+    const imageModel=agentModels?.projectId===projectId?agentModels.image:null
+    const imageModelControl=<AgentOptionButton label="图像模型" value={modelChoice===imageModel&&imageModel?imageModel:'auto'} onValueChange={setModelChoice}
+      options={[{value:imageModel||'auto',label:imageModel||'自动'}]}/>
+    const onImageAction:NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onImageAction']=async(image,_action,prompt,includeReference=true)=>{
+      if(submittingDirector.current||!canDirect)throw new Error('当前无法发送，请稍后重试。')
+      submittingDirector.current=true
+      try{
+        const message=prompt??''
+        const canvasId=canvas.document.id
+        const next=await submitDirector(user.id,{projectId,canvasId,
+          conversationId:directorTarget?.projectId===projectId&&directorTarget.canvasId===canvasId?directorTarget.conversationId:undefined,
+          prompt:message,generationType:'image',imageCount:1,modelId:modelChoice===imageModel?imageModel??undefined:undefined,
+          referenceObjectId:includeReference?image.id:undefined})
+        openDirector(next);setDirectorRevision(value=>value+1)
+        setReferenceImage(null)
+      }finally{submittingDirector.current=false}
+    }
+    const onGenerateImage=async(prompt:string,referenceObjectId?:string)=>{
+      if(submittingDirector.current||!canDirect)throw new Error('当前无法发送，请稍后重试。')
+      submittingDirector.current=true
+      try{
+        const next=await submitDirector(user.id,{projectId,canvasId:canvas.document.id,prompt,generationType:'image',imageCount:1,modelId:imageModel??undefined,referenceObjectId})
+        openDirector(next)
+      }finally{
+        submittingDirector.current=false
+        setDirectorRevision(value=>value+1)
+      }
+    }
+    const pendingGeneration=pendingDirector?.projectId===projectId&&pendingDirector.canvasId===canvas.document.id
+      ?pendingDirector.output?.targetId:undefined
+    const recoverGeneration=async()=>{
+      const pending=readDirectorSubmission(user.id)
+      if(!pending?.output?.targetId||pending.projectId!==projectId||pending.canvasId!==canvas.document.id)
+        throw new Error('没有待确认的生成任务。')
+      if(submittingDirector.current)throw new Error('正在确认提交结果。')
+      submittingDirector.current=true
+      try{
+        const next=await submitDirector(user.id,pending)
+        openDirector(next)
+        return next.runId
+      }finally{
+        submittingDirector.current=false
+        setDirectorRevision(value=>value+1)
+      }
+    }
+    const onGenerateOutput:NonNullable<NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onGenerateOutput']>=async(output,type,prompt)=>{
+      if(submittingDirector.current||!canDirect)throw new Error('当前无法发送，请稍后重试。')
+      const source=canvas.objects.find(object=>object.id===output.sourceId)
+      if(!source&&!output.retryRunId)throw new Error('来源图层已不存在。')
+      const view=source?canvasObjectView(source):undefined
+      const context=view?.text?.trim().slice(0,2000)
+      const input=output.targetId?(prompt||'根据已连接的来源生成结果。'):context?`${prompt.slice(0,9900)}\n\n来源图层内容：\n${context}`:prompt
+      const referenceObjectId=!output.targetId&&type==='image'&&['image/png','image/jpeg','image/webp'].includes(view?.material?.mediaType??'')?source?.id:undefined
+      submittingDirector.current=true
+      try{
+        const next=await submitDirector(user.id,{projectId,canvasId:canvas.document.id,prompt:input,generationType:type,output,referenceObjectId})
+        openDirector(next)
+        return next.runId
+      }finally{submittingDirector.current=false;setDirectorRevision(value=>value+1)}
+    }
+    const navigate:ComponentProps<typeof CanvasWorkspaceView>['onNavigate']=page=>{
+      const routes={dashboard:'home',projects:'projects',context:'overview',creative:'agent',assets:'assets',workflow:'workflows',export:'exports',review:'reviews'} as const
+      showTab(routes[page])
+    }
+    return <CloudCanvas key={canvas.document.id} data={canvas} project={project} actorId={user.id} authEpoch={authEpoch}
+      canEdit={canDirect} onSaved={updateCanvas} onRefreshGenerationSources={async()=>{
+        const fresh=await apiClient.get<ConnectionCanvas>(`/api/v1/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.document.id)}`)
+        await updateCanvas(fresh)
+      }} onNavigate={navigate} onOutputAdded={openOutputCard} error={error} director={director}
+      onImageAction={onImageAction} onRemoveBackground={(objectId,expectedRevision)=>apiClient.post<ConnectionCanvas>(
+        `/api/v1/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.document.id)}/objects/${encodeURIComponent(objectId)}/remove-background`,{expectedRevision},undefined,{timeoutMs:195_000})} onGenerateImage={onGenerateImage} onGenerateOutput={onGenerateOutput} pendingGeneration={pendingGeneration} onRecoverGeneration={recoverGeneration} imageModelControl={imageModelControl} openDirector={directorOpen} directorKey={directorTarget?.conversationId} onDirectorToggle={setDirectorOpen}/>
+  }
+  async function signOut(){
+    setSigningOut(true)
+    try {
+      await apiClient.post('/api/v1/auth/logout',{})
+      await refresh()
+    } catch (reason) {
+      setError(reason instanceof Error?reason.message:'退出失败，请重试。')
+    } finally {setSigningOut(false)}
+  }
+  return <div className="app-shell">
+    <aside className={`sidebar ${sidebarOpen?'open':''}`} onKeyDown={event=>{if(event.key==='Escape')setSidebarOpen(false)}}>
+      <div className="brand-row">
+        <button className="brand" onClick={()=>showTab('home')} aria-label="FORGE AI 首页"><img src="/assets/forge-mark.svg" alt=""/><img src="/assets/forge-wordmark.svg" alt="FORGE AI"/></button>
+        <button className="icon-btn mobile-only" onClick={()=>setSidebarOpen(false)} aria-label="关闭导航"><X size={18}/></button>
+      </div>
+      <nav className="nav-list home-nav server-global-nav" aria-label="全局导航">
+        <div className="nav-group"><button className={`nav-item ${tab==='home'?'active':''}`} onClick={()=>{if(tab!=='home')showTab('home')}}><LayoutDashboard size={17}/><span>首页</span></button></div>
+        <div className="nav-group"><h2>AGENTS</h2>
+          <button className={`nav-item ${tab==='agent'?'active':''}`} aria-current={tab==='agent'?'page':undefined} onClick={()=>{if(tab!=='agent')showTab('agent')}}><Sparkles size={17}/><span>Game Agent</span></button>
+        </div>
+        <div className="nav-group"><h2>ASSETS</h2>
+          <button className={`nav-item ${tab==='projects'||!globalView?'active':''}`} onClick={()=>showTab('projects')}><FolderKanban size={17}/><span>项目</span></button>
+          <button className={`nav-item ${tab==='library'?'active':''}`} onClick={()=>showTab('library')}><Box size={17}/><span>资产库</span></button>
+          <button className={`nav-item ${tab==='exports'?'active':''}`} onClick={()=>showTab('exports',true)}><ArrowDownToLine size={17}/><span>导出</span></button>
+        </div>
+        <div className="nav-group"><h2>INSPIRE</h2>
+          <button className={`nav-item ${tab==='community'?'active':''}`} onClick={()=>showTab('community')}><Layers3 size={17}/><span>创作者社区</span></button>
+        </div>
+      </nav>
+      <div className="sidebar-bottom">
+        <div className="user-avatar" aria-hidden="true">{Array.from(user.displayName||user.email)[0]?.toUpperCase()}</div>
+        <div className="workspace-account" title={user.email}><strong>{user.displayName||user.email}</strong><small>{user.email}</small></div>
+        <button className="icon-btn" type="button" disabled={signingOut} onClick={()=>void signOut()} aria-label="退出登录" title="退出登录"><LogOut size={16}/></button>
+      </div>
+    </aside>
+    {sidebarOpen&&<button className="scrim" onClick={()=>setSidebarOpen(false)} aria-label="关闭导航"/>}
+    <main className="main-area">
+      <button className="icon-btn mobile-only mobile-nav-trigger" onClick={()=>setSidebarOpen(true)} aria-label="打开导航" aria-expanded={sidebarOpen}><Menu size={20}/></button>
+      <div className={tab==='projects'?'page-content workspace-project-index':(fullWidthProjectView||tab==='library'||tab==='community')?'page-content workspace-full-width':'page-content'}>
+      {error&&<div className="server-error" role="alert">{error}</div>}
+      {(tab==='home'||tab==='library')&&library.error&&<p className="server-error" role="status">{library.error}</p>}
+      {tab==='home'&&pendingHome&&pendingHome.projectId!==projectId&&<p role="status" className="server-note">请切换回待确认消息所属的项目后重试。</p>}
+      {tab==='home'&&<CreationHome projects={projects} projectId={projectId} assets={library.assets} prompt={pendingHome?.projectId===projectId?pendingHome.prompt:homePrompt}
+        onTools={showTab} onPrompt={setHomePrompt} onSelect={id=>{if(id!==projectId)selectProject(id)}} onCreate={opener=>{newProjectOpener.current=opener;setNewProjectOpen(true)}} onProject={enterProject} onAsset={enterAsset} sending={sending} sendDisabled={!canDirect||!!pendingHome&&pendingHome.projectId!==projectId} retrying={pendingHome?.projectId===projectId} onSend={()=>void sendDirectorPrompt(homePrompt)}/>}
+      <NewProjectDialog opener={newProjectOpener.current} open={newProjectOpen} onOpenChange={setNewProjectOpen} onCreate={createProject}/>
+      {tab==='library'&&<GlobalAssetLibrary assets={library.assets} projects={projects} loaded={library.loaded} onAsset={enterAsset}/>}
+      {tab==='projects'&&<section aria-labelledby="workspace-projects-title">
+        <div className="workspace-page-heading">
+          <h1 id="workspace-projects-title">项目</h1>
+          <Button className="ui-button primary" onClick={event=>{newProjectOpener.current=event.currentTarget;setNewProjectOpen(true)}}><Plus size={16}/>新建项目</Button>
+        </div>
+        <div className="workspace-project-grid">
+          {projects.map(item=>{
+            const cover=demoCover(item.id)
+            return <button className="workspace-project-tile" key={item.id} type="button" onClick={()=>enterProject(item.id)}>
+              <div className="workspace-project-preview">
+                {cover?<img src={cover} alt="" loading="lazy"/>:<FolderKanban size={32} aria-hidden="true"/>}
+              </div>
+              <div className="workspace-project-meta">
+                <FolderKanban size={16} aria-hidden="true"/>
+                <div>
+                  <strong>{item.name}</strong>
+                  <time dateTime={item.updatedAt}>更新于 {new Date(item.updatedAt).toLocaleDateString('zh-CN')}</time>
+                </div>
+              </div>
+            </button>
+          })}
+        </div>
+      </section>}
+      {tab==='community'&&<Suspense fallback={<p role="status">正在载入创作者社区…</p>}><Community projects={projects} assets={library.assets.map(asset=>({...asset,project:asset.projectId}))}/></Suspense>}
+      {tab==='agent'&&<section className="server-director-view workspace-wide-page" aria-labelledby="game-agent-title">
+        <header className="workspace-page-heading"><h1 id="game-agent-title">Game Agent</h1></header>
+        <DirectorHistory projects={projects} onOpen={openDirector} onNew={()=>{showTab('home');requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.home-composer textarea')?.focus())}} refreshKey={directorRevision+authEpoch}/>
+        <section aria-labelledby="server-task-records-title">
+          <div className="server-section-head"><h2 id="server-task-records-title">任务记录</h2>
+            <ProjectPicker projects={projects} projectId={projectId} onSelect={id=>{if(id!==projectId)selectProject(id)}}/>
+          </div>
+          {project&&renderAgentTasks()}
+        </section>
+      </section>}
+      {!globalView&&(project||tab==='members')&&<section className={`workspace-project-page ${fullWidthProjectView?'workspace-wide-page':''}`}>
+        <div className="workspace-page-heading">
+          <h1>{project?.name??'成员'}</h1>
+          <Button className="ui-button" onClick={()=>showTab('projects')}><ArrowLeft size={16}/>项目列表</Button>
+        </div>
+        <div className="server-tabbar" role="tablist" aria-label="项目导航">{tabs.filter(item=>item.id!=='output'||canDirect).map(item=><button role="tab" aria-selected={tab===item.id}
+          className={tab===item.id?'active':''} key={item.id} onClick={()=>{if(tab!==item.id||sidebarExport)showTab(item.id)}}>{item.label}</button>)}</div>
+        {tab==='members'?<Suspense fallback={<p role="status">正在载入成员…</p>}><MembershipWorkspace key={projectId} embedded initialProjectId={projectId}/></Suspense>:project&&(tab==='overview'?<div className="server-project-management">
+          <Dialog.Root open={editingProject} onOpenChange={open=>{
+            if(busy)return
+            setEditingProject(open)
+            if(!open){setNewName('');setContextDraft(null)}
+          }}>
+            <ProjectGameOverview key={project.id} projectId={project.id} name={project.name}
+              description={context?.description} visualStyle={context?.visualStyle}
+              dashboard={<ProjectDashboard key={`${project.id}:${authEpoch}`} projectId={project.id}
+                updatedAt={overview?.project?.updatedAt??project.updatedAt} context={context}
+                onEdit={canManageProject&&context&&!busy?()=>setEditingProject(true):undefined}
+                onNavigate={(destination,id)=>{
+                  showTab(destination)
+                  if(destination==='assets'&&id)setAssetTarget({projectId:project.id,id})
+                  if(destination==='agent'&&id)setTaskSelection(id)
+                }}/>}
+              actions={<div className="server-project-actions">
+                {project.role==='owner'&&<Button className="ui-button danger" disabled={busy||!context} onClick={event=>deleteProject(event.currentTarget)}>删除项目</Button>}
+              </div>}
+              editAction={canManageProject&&<Dialog.Trigger asChild>
+                <Button variant="outline" className="ui-button" disabled={busy||!context}>编辑信息</Button>
+              </Dialog.Trigger>}/>
+            <Dialog.Portal>
+              <Dialog.Overlay className="server-project-overlay"/>
+              <Dialog.Content className="server-card server-project-dialog server-project-editor" aria-describedby={undefined}>
+                <Dialog.Title>编辑项目信息</Dialog.Title>
+                <form className="server-context-form" onSubmit={event=>{event.preventDefault();updateProject()}}>
+                  <label>项目名称<input value={newName||project.name} maxLength={120} onChange={event=>setNewName(event.target.value)} disabled={busy}/></label>
+                  <label>项目描述<textarea value={fields.description} onChange={event=>setContextDraft({...fields,description:event.target.value})} disabled={busy}/></label>
+                  <label>视觉风格<input value={fields.visualStyle} onChange={event=>setContextDraft({...fields,visualStyle:event.target.value})} disabled={busy}/></label>
+                  <label>创作约束<textarea value={fields.constraints} onChange={event=>setContextDraft({...fields,constraints:event.target.value})} disabled={busy}/></label>
+                  {error&&<p className="server-error" role="alert">{error}</p>}
+                  <div className="server-project-editor-actions">
+                    <Dialog.Close asChild><Button type="button" variant="outline" className="ui-button" disabled={busy}>取消</Button></Dialog.Close>
+                    <Button className="ui-button primary" disabled={busy||!context}>保存</Button>
+                  </div>
+                </form>
+              </Dialog.Content>
+            </Dialog.Portal>
+          </Dialog.Root>
+        </div>:<>{(tab==='canvas'||tab==='exports'&&sidebarExport)&&<div className={tab==='exports'?'server-section-head workspace-page-heading':'server-section-head'}><h2>{tabs.find(item=>item.id===tab)?.label}</h2>{tab==='canvas'&&<div><ProjectPicker projects={projects} projectId={projectId} onSelect={id=>{if(id!==projectId){clearDirectorTarget(user.id);selectProject(id);setDirectorOpen(directorOpen)}}}/></div>}</div>}
+        <div className="server-project-content">
+          {tab==='assets'&&<div className="server-asset-filters" role="group" aria-label="资产分类">
+            {projectAssetCategories.map(([id,label])=><Button key={id} type="button" className="ui-button"
+              aria-pressed={assetCategory===id} onClick={()=>setAssetCategory(id)}>{label}</Button>)}
+          </div>}
+          {tab==='workflows'&&canDirect&&<TextWorkflowForm key={JSON.stringify([user.id,projectId,authEpoch])} path={path as `/api/v1/${string}`} onRun={finishTextRun}/>}
+          {tab==='workflows'&&canDirect?<CloudWorkflowStudio key={projectId} project={project} refreshExecutions={refreshWorkflowExecutions}/>:tab!=='assets'&&tab!=='output'&&renderData()}
+          {tab==='workflows'&&renderWorkflowPromotions()}
+          {tab==='workflows'&&canDirect&&workflowOutputTarget&&<CanvasOutputCardDialog projectId={projectId}
+            source={{items:workflowOutputTarget}} opener={workflowOutputOpener.current} onClose={()=>setWorkflowOutputTarget(null)} onAdded={openOutputCard}/>}
+          {tab==='output'&&canDirect&&<section className="server-card">
+            <WorkflowOutputCards projectPath={path} initialCardId={activeOutputCard?.projectId===projectId?activeOutputCard.id:undefined}
+              key={JSON.stringify([user.id,projectId,authEpoch])}/>
+          </section>}
+          {tab==='assets'&&<div className="server-asset-columns">
+            <section aria-labelledby="project-assets-list-title">
+              <header className="server-asset-column-heading"><h3 id="project-assets-list-title">资产列表</h3></header>
+              <div className="server-asset-column-body">{renderData()}</div>
+            </section>
+            <section aria-label="关联素材">
+              <header className="server-asset-column-heading server-linked-heading">
+                <div className="server-linked-title">
+                  <h3>关联素材</h3>
+                  {activeVersion&&selectedAsset&&<div ref={materialVersionBar} className="server-linked-version-bar">
+                    <Select label="素材版本" value={activeVersion.id} onValueChange={versionId=>{
+                      switchWithLinkConfirmation('版本', materialVersionBar.current?.querySelector('button') ?? null, () => {
+                        setMaterialDraft(null)
+                        setViewVersion(versionId)
+                      })
+                    }} disabled={busy} options={selectedAsset.versions.map(version=>({value:version.id,label:`v${version.versionNumber}`}))}/>
+                    {savedFiles&&<span role="status">{linkedFiles.length} 个文件</span>}
+                  </div>}
+                </div>
+                {canEditLinks&&activeVersion&&<div className="server-linked-actions">
+                  <Button ref={materialPickerTrigger} variant="outline" className="ui-button" disabled={busy||!savedFiles} onClick={()=>setMaterialPicker(true)}>新增关联</Button>
+                  <Button className="ui-button primary" disabled={busy||!linksChanged||!linkedFiles.length} onClick={saveLinkedFiles}>保存</Button>
+                </div>}
+              </header>
+              <div className="server-asset-column-body">
+                {activeVersion&&selectedAsset?<>
+                {linkedFiles.length?<ul className="server-linked-files">{linkedFiles.map(material=>
+                  <li key={material.materialId}>
+                    <button type="button" className="server-linked-preview" onClick={()=>void previewLinkedFile(material)}>
+                      <File size={16} aria-hidden="true"/><span>{material.originalFileName}</span>
+                    </button>
+                    {canEditLinks&&<Button type="button" variant="ghost" className="ui-button server-linked-remove" disabled={busy}
+                      aria-label={`移除关联 ${material.originalFileName}`} title="移除关联"
+                      onClick={()=>updateLinkedFiles(linkedFiles.filter(file=>file.materialId!==material.materialId))}><Unlink size={16} aria-hidden="true"/></Button>}
+                  </li>)}</ul>:<p className="server-note">{busy?'正在读取关联素材':linksChanged?'新版本至少需要一个素材文件。':'此版本暂无关联素材'}</p>}
+                </>:<p className="server-note">选择资产后查看关联素材</p>}
+              </div>
+              <Dialog.Root open={materialPicker} onOpenChange={setMaterialPicker}>
+                <Dialog.Portal><Dialog.Overlay className="server-project-overlay"/>
+                  <Dialog.Content className="server-card server-project-dialog" aria-describedby={undefined}
+                    onCloseAutoFocus={event=>restoreDialogFocus(event,materialPickerTrigger.current,materialVersionBar.current?.querySelector('button'))}>
+                    <div className="server-card-head"><Dialog.Title>新增关联</Dialog.Title><Dialog.Close asChild><Button variant="outline" className="ui-button" aria-label="关闭"><X size={16}/></Button></Dialog.Close></div>
+                    <div className="server-linked-picker">
+                      {materials.filter(file=>['verified','referenced'].includes(file.storageState)&&!linkedFiles.some(existing=>existing.materialId===file.materialId)).map(file=>
+                        <Button key={file.materialId} variant="outline" className="ui-button" onClick={()=>updateLinkedFiles([...linkedFiles,file])}><Plus size={16}/>{file.originalFileName}</Button>)}
+                    </div>
+                    <Dialog.Close asChild><Button variant="outline" className="ui-button">完成</Button></Dialog.Close>
+                  </Dialog.Content>
+                </Dialog.Portal>
+              </Dialog.Root>
+              <Dialog.Root open={!!linkedPreview} onOpenChange={open=>{if(!open)setLinkedPreview(null)}}>
+                <Dialog.Portal><Dialog.Overlay className="server-project-overlay"/>
+                  <Dialog.Content className="server-card server-project-dialog server-material-preview" aria-describedby={undefined}>
+                    <div className="server-card-head"><Dialog.Title>{linkedPreview?.material.originalFileName}</Dialog.Title><Dialog.Close asChild><Button variant="outline" className="ui-button" aria-label="关闭"><X size={16}/></Button></Dialog.Close></div>
+                    {linkedPreview?.error?<p role="alert">{linkedPreview.error}</p>:linkedPreview?.text!==undefined?<pre>{linkedPreview.text}</pre>:linkedPreview?.url?
+                      linkedPreview.material.mediaType.startsWith('image/')&&linkedPreview.material.mediaType!=='image/svg+xml'?<img src={linkedPreview.url} alt={linkedPreview.material.originalFileName}/>:
+                      linkedPreview.material.mediaType.startsWith('audio/')?<audio controls src={linkedPreview.url}/>:
+                      linkedPreview.material.mediaType.startsWith('video/')?<video controls src={linkedPreview.url}/>:
+                      <Button variant="outline" className="ui-button" onClick={()=>downloadMaterial(linkedPreview.material)}>下载文件</Button>:<p role="status">正在加载预览…</p>}
+                  </Dialog.Content>
+                </Dialog.Portal>
+              </Dialog.Root>
+            </section>
+            <section className="server-asset-detail" aria-label="资产信息">
+              <header className="server-asset-column-heading">
+                <h3>资产信息</h3>
+                {selectedAsset&&!editingAsset&&!selectedAsset.asset.deletedAt&&['owner','editor'].includes(project?.role??'')&&
+                  <Button variant="outline" className="ui-button" onClick={()=>setEditingAsset(true)} disabled={busy}>编辑</Button>}
+              </header>
+              <div className="server-asset-column-body">
+              {selectedAsset?(editingAsset?<form onSubmit={event=>{event.preventDefault();saveAsset()}}>
+                <label>名称<input value={assetName} onChange={event=>setAssetName(event.target.value)} required/></label>
+                <label>标签<input value={assetTags} onChange={event=>setAssetTags(event.target.value)}/></label>
+                <label>描述<textarea value={assetDescription} onChange={event=>setAssetDescription(event.target.value)}/></label>
+                <div className="server-actions">
+                  <Button className="ui-button primary" disabled={busy}>保存</Button>
+                  <Button type="button" variant="outline" className="ui-button" disabled={busy} onClick={()=>{
+                    setAssetName(selectedAsset.asset.name)
+                    setAssetTags((selectedAsset.asset.tags??[]).join(', '))
+                    setAssetDescription(selectedAsset.asset.description??'')
+                    setEditingAsset(false)
+                  }}>取消</Button>
+                </div>
+              </form>:<>
+                <dl className="server-asset-metadata">
+                  <div><dt>名称</dt><dd>{selectedAsset.asset.name}</dd></div>
+                  <div><dt>修订</dt><dd>{selectedAsset.asset.revision}{selectedAsset.asset.deletedAt?' · 已删除':''}</dd></div>
+                  <div><dt>标签</dt><dd>{selectedAsset.asset.tags?.join('、')||'—'}</dd></div>
+                  <div><dt>描述</dt><dd>{selectedAsset.asset.description||'—'}</dd></div>
+                </dl>
+                {['owner','editor'].includes(project?.role??'')&&<Button variant="outline" className="ui-button" disabled={busy} onClick={toggleAssetTrash}>{!selectedAsset.asset.deletedAt&&<Trash2 className="server-danger-icon" size={16} aria-hidden="true"/>}{selectedAsset.asset.deletedAt?'恢复':'移入垃圾箱'}</Button>}
+              </>):<p className="server-note">选择资产后查看信息</p>}
+              </div>
+            </section>
+          </div>}
+          {tab==='assets'&&<section className="server-storage"><div className="server-storage-head"><h3>项目素材</h3><div className="server-material-toolbar"><div className="server-material-view" role="group" aria-label="素材视图">
+            <Button type="button" variant="ghost" className="ui-button" aria-label="网格视图" title="网格视图" aria-pressed={materialView==='grid'} onClick={()=>setMaterialView('grid')}><LayoutGrid size={16}/></Button>
+            <Button type="button" variant="ghost" className="ui-button" aria-label="列表视图" title="列表视图" aria-pressed={materialView==='list'} onClick={()=>setMaterialView('list')}><List size={16}/></Button>
+          </div>{['owner','editor'].includes(project?.role??'')&&<label className="server-file-picker ui-button"><Upload size={15}/>选择文件<input type="file" accept=".png,.jpg,.jpeg,.webp,.svg,.psd,.glb,.gltf,.fbx,.obj,.mp3,.wav,.ogg,.mp4,.mov,.zip,.json,.txt" onChange={event=>{const file=event.target.files?.[0]??null;setUploadFile(file);setUploadId(file?uploads.find(item=>item.original_file_name===file.name&&Number(item.declared_size_bytes)===file.size)?.id??'':'')}}/></label>}</div></div>{uploadFile&&<div className="server-upload-row"><span>{uploadFile.name} · {(uploadFile.size/1024/1024).toFixed(2)} MB</span>{uploadProgress!==null&&<progress value={uploadProgress} max={100} aria-label="上传进度"/>}<Button className="ui-button primary" disabled={busy} onClick={()=>void uploadMaterial()}>{uploadId?'继续上传':'上传'}</Button><Button variant="outline" className="ui-button" disabled={busy} onClick={()=>void cancelUpload()}>取消</Button></div>}{uploads.length>0&&<div className="server-pending-uploads" aria-live="polite"><strong>未完成上传</strong>{uploads.map(item=><div key={item.id}><span>{item.original_file_name} · {item.status}</span>{['completed','cancelled','expired'].includes(item.status)?<Button variant="outline" className="ui-button" disabled={busy} onClick={()=>cleanupUpload(item.id)}>清理临时对象</Button>:<><Button variant="outline" className="ui-button" disabled={busy} onClick={()=>{setUploadId(item.id);setUploadFile(null);void apiClient.post(`${path}/storage/uploads/${encodeURIComponent(item.id)}/complete` as `/api/v1/${string}`,{}).then(()=>loadTab()).catch(reason=>setError(reason instanceof Error?reason.message:'请重新选择原文件后重试。'))}}>检查并完成</Button><Button variant="outline" className="ui-button" disabled={busy} onClick={()=>{setUploadId(item.id);void cancelUpload()}}>取消</Button></>}</div>)}</div>}{!busy&&!error&&visibleAssets?.length===0&&visibleMaterials.length===0&&<p className="server-empty" role="status">此分类暂无内容</p>}{visibleMaterials.length>0&&<div className="server-material-list" data-view={materialView}>{visibleMaterials.map(material=>{
+            const canPreviewImage=material.mediaType.startsWith('image/')&&material.mediaType!=='image/svg+xml'&&
+              ['verified','referenced'].includes(material.storageState)
+            const isLinked=linkedMaterialIds.has(material.materialId)
+            const canLink=canEditLinks&&activeVersion&&savedFiles&&(isLinked||['verified','referenced'].includes(material.storageState))
+            return <article className="server-material-row" data-previewing={preview?.material.materialId===material.materialId} key={material.materialId}>
+              {canPreviewImage&&<MaterialThumbnail key={`${material.projectId}:${material.materialId}`} projectId={material.projectId} materialId={material.materialId}/>}
+              {((materialView==='grid'&&!canPreviewImage)||isLinked)&&<div className="server-material-top">
+                {materialView==='grid'&&!canPreviewImage&&<File className="server-material-icon" size={24} aria-hidden="true"/>}
+                {isLinked&&<span className="server-material-linked-tag">已关联</span>}
+              </div>}
+              <div className="server-material-meta">
+                <strong title={material.originalFileName}>{material.originalFileName}</strong>
+                <span>{material.mediaType} · {(material.sizeBytes/1024/1024).toFixed(2)} MB · {new Date(material.createdAt).toLocaleDateString()}</span>
+              </div>{canLink&&<button type="button" className="server-material-link" disabled={busy}
+              aria-label={`切换 ${material.originalFileName} 在 v${activeVersion.versionNumber} 的关联`} aria-pressed={isLinked}
+              title={isLinked?`移除 v${activeVersion.versionNumber} 的关联`:`关联到 v${activeVersion.versionNumber}`}
+              onClick={()=>updateLinkedFiles(isLinked?linkedFiles.filter(file=>file.materialId!==material.materialId):[...linkedFiles,material])}/>}
+            <DropdownMenu.Root>
+              <DropdownMenu.Trigger asChild>
+                <Button type="button" variant="ghost" id={`server-material-menu-${material.materialId}`} className="ui-button server-material-more" aria-label={`${material.originalFileName} 的更多操作`}>
+                  <Ellipsis size={16} aria-hidden="true"/>
+                </Button>
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content className="select-content server-material-menu" align="end" sideOffset={8} collisionPadding={8}
+                  onCloseAutoFocus={event=>{if(materialDangerMenu.current===material.materialId){event.preventDefault();materialDangerMenu.current=null}}}>
+                  {selectedAsset&&(isLinked||materialVersions.has(material.materialId))&&
+                    <DropdownMenu.Item className="select-item" onSelect={()=>setMaterialLinkInfo(material)}><Link2 size={16}/>查看关联信息</DropdownMenu.Item>}
+                  <DropdownMenu.Item className="select-item" onSelect={()=>openMaterial(material)}><Eye size={16}/>预览</DropdownMenu.Item>
+                  <DropdownMenu.Item className="select-item" onSelect={()=>downloadMaterial(material)}><Download size={16}/>下载</DropdownMenu.Item>
+                  {['owner','editor'].includes(project?.role??'')&&<DropdownMenu.Item className="select-item server-danger-icon" onSelect={()=>deleteMaterial(material)}>
+                    <Trash2 size={16}/>删除
+                  </DropdownMenu.Item>}
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root></article>})}</div>}{visiblePreview&&<div className="server-material-preview"><div className="server-card-head"><strong>{visiblePreview.material.originalFileName}</strong><Button variant="outline" className="ui-button" onClick={()=>setPreview(null)}>关闭</Button></div>{visiblePreview.material.mediaType.startsWith('image/')&&visiblePreview.material.mediaType!=='image/svg+xml'?<img src={visiblePreview.url} alt={visiblePreview.material.originalFileName}/>:visiblePreview.material.mediaType.startsWith('audio/')?<audio controls src={visiblePreview.url}/>:visiblePreview.material.mediaType.startsWith('video/')?<video controls src={visiblePreview.url}/>:<p>此文件类型通过短时链接下载。</p>}</div>}</section>}{tab==='assets'&&<Dialog.Root open={!!materialLinkInfo} onOpenChange={open=>{if(!open)setMaterialLinkInfo(null)}}>
+            <Dialog.Portal>
+              <Dialog.Overlay className="server-project-overlay"/>
+              <Dialog.Content className="server-card server-project-dialog server-link-info" aria-describedby={undefined}>
+                <div className="server-card-head">
+                  <Dialog.Title>关联信息</Dialog.Title>
+                  <Dialog.Close asChild><Button variant="outline" className="ui-button" aria-label="关闭"><X size={16}/></Button></Dialog.Close>
+                </div>
+                {materialLinkInfo&&selectedAsset&&<>
+                  <div className="server-link-info-file"><File size={20} aria-hidden="true"/><strong>{materialLinkInfo.originalFileName}</strong></div>
+                  <dl className="server-link-info-details">
+                    <div><dt>资产</dt><dd>{selectedAsset.asset.name}</dd></div>
+                    <div><dt>已保存的关联版本</dt><dd>
+                      {infoVersions.length?<ul aria-label="已保存的关联版本">{infoVersions.map(version=><li key={version}>v{version}</li>)}</ul>:'暂无已保存关联'}
+                    </dd></div>
+                  </dl>
+                  {infoHasDraft&&activeVersion&&<p className="server-link-info-draft">
+                    <strong>未保存的调整</strong>
+                    <span>v{activeVersion.versionNumber} · {infoIsLinked?'新增关联':'移除关联'}</span>
+                  </p>}
+                </>}
+              </Dialog.Content>
+            </Dialog.Portal>
+          </Dialog.Root>}{tab==='exports'&&canDirect&&<CloudExportWorkspace key={projectId} projectId={projectId}/>}{tab==='exports'&&!canDirect&&<TextExportPanel key={`${user.id}:${projectId}:${authEpoch}`} path={path} canExport={['owner','editor'].includes(project?.role??'')} records={(data as {exports?:TextExportRecord[]}|null)?.exports??[]} onSaved={loadTab}/>}</div>
+        </>)}</section>}</div></main>
+    {danger&&<DangerConfirmation action={danger} onClose={()=>setDanger(null)} fallbackFocus={()=>document.querySelector<HTMLElement>('.server-tabbar [aria-selected="true"]')??document.querySelector<HTMLElement>('.server-global-nav button')}/>}
+  </div>
+}
+
+
+function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,onOutputAdded,error,...director}:{
+  data:ConnectionCanvas;project:Project;actorId:string;authEpoch:number;canEdit:boolean;
+  onSaved:(data?:ConnectionCanvas)=>Promise<void>;onOutputAdded:(id:string)=>void;onNavigate:ComponentProps<typeof CanvasWorkspaceView>['onNavigate'];error:string;
+  onRemoveBackground:NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onRemoveBackground'];onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration:()=>Promise<string>;director:ReactNode;onGenerateOutput:NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onGenerateOutput'];onImageAction:NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onImageAction'];imageModelControl:ReactNode;openDirector:boolean;directorKey?:string;onDirectorToggle:(open:boolean)=>void
+}){
+  const canvas=useServerCanvasController({data,actorId,canEdit,onSaved})
+  const [projection,setProjection]=useState<import('@/services/workflow/canvas-execution').RunDetail|null>(null)
+  const [outputSelection,setOutputSelection]=useState<{ids:string[];revision:number;opener:HTMLElement|null}|null>(null)
+  return <><CanvasWorkspaceView project={{...project,genre:'',style:''}} onNavigate={onNavigate} canvas={canvas}
+    server={{...director,onGeneratedCanvasSaved:onSaved,canEdit,projection,error,
+      onAddToOutput:(ids,opener)=>setOutputSelection({ids,revision:data.document.revision,opener}),
+      execution:
+      <CanvasExecutionPanel projectId={project.id} canvasId={data.document.id} actorId={actorId} authEpoch={authEpoch} revision={data.document.revision} canvasSaved={canvas.saveState==='Saved'} onProjection={setProjection}/>
+    }}/>
+    {outputSelection&&<CanvasOutputCardDialog projectId={project.id} source={{canvasId:data.document.id,ids:outputSelection.ids,revision:outputSelection.revision}} opener={outputSelection.opener} fallbackFocus={()=>document.querySelector<HTMLElement>('.canvas-stage-scroll')} onClose={()=>setOutputSelection(null)} onAdded={onOutputAdded}/>}
+  </>
 }

@@ -30,8 +30,13 @@ test('P08.5-C4 business APIs use C1 sessions, C3 scopes and PostgreSQL repositor
   assert.equal((await call(owner,projectPath)).status,200)
   assert.equal((await call(owner,`${projectPath}/members`)).status,200)
   assert.equal((await call(owner,`/api/v1/projects/${otherProject.id}/canvases`)).status,404)
-  const created=await call(owner,`${projectPath}/canvases`,'POST',{},`canvas-create-${suffix}`);assert.equal(created.status,201)
-  const canvas=(await created.json()).data
+  const creations=await Promise.all(['first','second','first'].map(key=>call(owner,`${projectPath}/canvases`,'POST',{},`canvas-${key}-${suffix}`)))
+  assert.ok(creations.every(response=>response.status===201))
+  const documents=await Promise.all(creations.map(async response=>(await response.json()).data))
+  const canvas=documents[0]
+  assert.ok(documents.every(document=>document.id===canvas.id))
+  const canvasList=await call(owner,`${projectPath}/canvases`)
+  assert.deepEqual((await canvasList.json()).data.canvases.map(document=>document.id),[canvas.id])
   const canvasPath=`${projectPath}/canvases/${canvas.id}`
   const detail=await call(owner,canvasPath);assert.equal(detail.status,200);assert.equal((await detail.json()).data.document.revision,1)
   const object={id:randomUUID(),projectId,documentId:canvas.id,kind:'text',position:{x:16,y:24},size:{width:240,height:80},content:{text:'Server canvas object'},references:[],source:{kind:'manual'},revision:1}

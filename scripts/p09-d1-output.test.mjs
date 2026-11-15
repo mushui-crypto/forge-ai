@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {randomUUID} from 'node:crypto'
+import {DeleteBucketCommand,ListObjectsV2Command,S3Client} from '@aws-sdk/client-s3'
 import {assertMediaIsolation} from '../server/src/modules/workflow-runtime/media-isolation.ts'
 import {outputCanonical,outputDigest} from '../server/src/modules/workflow-runtime/outputs.ts'
 import {createPostgresPool,migratePostgres} from '../server/src/persistence/postgres.ts'
@@ -56,8 +57,27 @@ test('D1 additive migration and existing scheduler real PG regression',{timeout:
     await repos.workflows.saveDefinition(projectId,definition,null,{schemaVersion:2,registry})
     const bytes=await Promise.all(['png','jpeg'].map(f=>sharp({create:{width:2,height:3,channels:3,background:'red'}})[f]().toBuffer()))
     const bucket=`forge-d1-${randomUUID()}`
-    const provider=new S3StorageAdapter({endpoint:'http://127.0.0.1:9000',region:'us-east-1',bucket,accessKeyId:'forge-local-s3',secretAccessKey:'forge-local-only-secret',forcePathStyle:true,allowedOrigins:['http://localhost']})
-    t.after(()=>provider.close())
+    const storage={endpoint:'http://127.0.0.1:9000',region:'us-east-1',bucket,accessKeyId:'forge-local-s3',secretAccessKey:'forge-local-only-secret',forcePathStyle:true,allowedOrigins:['http://localhost']}
+    const provider=new S3StorageAdapter(storage)
+    t.after(async()=>{
+      const s3=new S3Client({endpoint:storage.endpoint,region:storage.region,forcePathStyle:storage.forcePathStyle,
+        credentials:{accessKeyId:storage.accessKeyId,secretAccessKey:storage.secretAccessKey}})
+      try{
+        // Include staged bytes that never made it into PostgreSQL on a failed run.
+        let token
+        do{
+          const page=await s3.send(new ListObjectsV2Command({Bucket:bucket,ContinuationToken:token}))
+          for(const {Key} of page.Contents??[])await provider.delete(Key)
+          token=page.NextContinuationToken
+        }while(token)
+        await s3.send(new DeleteBucketCommand({Bucket:bucket}))
+      }catch(error){
+        if(error.name!=='NoSuchBucket')throw error
+      }finally{
+        s3.destroy()
+        provider.close()
+      }
+    })
     process.env.FORGE_OUTPUT_RUN_MEDIA_BYTES=String(500*1024*1024);process.env.FORGE_OUTPUT_PROJECT_MEDIA_BYTES=String(5*1024**3);process.env.FORGE_OUTPUT_PROJECT_STAGING_BYTES=String(500*1024*1024)
     let calls=0
     const executor={type:manifest.typeId,nodeSchemaVersion:1,registryVersion:manifest.registryVersion,executorId:manifest.executorId,executorVersion:manifest.adapterVersion,inputSchema:[],outputSchema:ports,execute:async()=>{calls++;return{outputs:{png:null,jpeg:null},media:bytes.map((b,i)=>({portId:i?'jpeg':'png',itemIndex:0,bytes:b,mediaType:i?'image/jpeg':'image/png'}))}}}

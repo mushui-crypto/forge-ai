@@ -1,0 +1,22 @@
+/* The shared outline treatment also covers legacy action buttons and file pickers. */
+:is(
+  [data-slot="button"]:is([data-variant="outline"],[data-variant="secondary"]),
+  .ui-button:not(.primary,[data-variant="ghost"],[data-variant="link"],[data-variant="destructive"])
+) {
+  border: 1px solid var(--workspace-glass-border, var(--color-border));
+  border-radius: var(--space-2);
+  background: transparent;
+  color: var(--color-text-primary);
+  box-shadow: none;
+}
+
+:is(
+  [data-slot="button"]:is([data-variant="outline"],[data-variant="secondary"]),
+  .ui-button:not(.primary,[data-variant="ghost"],[data-variant="link"],[data-variant="destructive"])
+):hover:not(:disabled) {
+  border-color: var(--color-text-secondary);
+}
+
+.ui-button.danger:not(.primary) {
+  color: var(--color-danger);
+}

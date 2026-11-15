@@ -1,0 +1,37 @@
+[Unit]
+Description=FORGE local media Promotion ingress
+Requires=forge-media-broker.service
+After=forge-media-broker.service
+
+[Service]
+Type=exec
+Slice=forgemedia.slice
+Restart=no
+MemoryAccounting=yes
+MemoryMax=64M
+MemorySwapMax=0
+TasksMax=16
+OOMPolicy=kill
+KillMode=control-group
+TimeoutStopSec=2s
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+User=forge-media-worker
+Group=forge-media-promotion
+SupplementaryGroups=forge-media-worker
+RuntimeDirectory=forge-media-promotion
+RuntimeDirectoryMode=0750
+EnvironmentFile=/etc/forge-media-worker/promotion.env
+ExecStart=/usr/bin/python3 /opt/forge-media-worker/qualification/runtime.py promotion
+ProtectSystem=strict
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+ReadWritePaths=/run/forge-media-promotion
+InaccessiblePaths=/var/lib/forge-media-qualification /var/run/docker.sock

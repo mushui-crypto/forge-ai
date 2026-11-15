@@ -14,7 +14,7 @@ import { StorageError } from '../storage/service.ts'
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const now=()=>new Date().toISOString()
 
-type PromotionInput={projectId:string;executionId:string;outputId:string;actorId:string;idempotencyKey:string;requestId:string;name:string;description?:string;tags?:string[]}
+type PromotionInput={projectId:string;executionId:string;outputId:string;actorId:string;idempotencyKey:string;requestId:string;name:string;description?:string;tags?:string[];card?:{id:string;version:number};target?:{assetId:string;expectedRevision:number}}
 
 const admission=new MediaAdmission(1)
 type PromotionTransaction=<T>(fn:(client:PoolClient,service:ServerModeService)=>Promise<T>)=>Promise<T>
@@ -32,7 +32,7 @@ export async function promoteOutput(input:PromotionInput,transaction:PromotionTr
   const prepared=await transaction(async(client,service)=>{
     const row=await readOutput(client,input)
     if(row?.data_type!=='material.image@1')return {result:await commitPromotion(client,input,service,row)}
-    const command=mediaCommand(input)
+    const command=promotionCommand(input,true)
     const prior=await receipt(client,input,command.service,command.operation,command.key,command.hash)
     if(prior!==undefined){await auditPromotion(client,input);return {result:prior}}
     const source=await readImageSource(client,input,row)
@@ -45,8 +45,16 @@ export async function promoteOutput(input:PromotionInput,transaction:PromotionTr
   try{
     const bytes=await storage.readObject(source.key,PROMOTION_MEDIA_MAX_BYTES).catch(()=>{throw invalidMedia()})
     if(bytes.byteLength!==source.byteLength||mediaSha(bytes)!==source.sha256)throw invalidMedia()
-    const decoded=await verifyPromotionMedia({taskId:randomUUID(),sourceDigest:source.digest,sha256:source.sha256,
-      byteLength:source.byteLength,mediaType:source.mediaType},bytes)
+    const taskId=randomUUID()
+    const correlation={requestId:input.requestId,taskId}
+    console.info(JSON.stringify({event:'media.promotion.worker.dispatch',...correlation,
+      status:'dispatching',errorType:null,timestamp:now()}))
+    const decoded=await verifyPromotionMedia({taskId,sourceDigest:source.digest,sha256:source.sha256,
+      byteLength:source.byteLength,mediaType:source.mediaType},bytes).catch((error:unknown)=>{
+      console.warn(JSON.stringify({event:'media.promotion.worker.failure',...correlation,
+        status:'failed',errorType:error instanceof StorageError?error.code:'UNKNOWN',timestamp:now()}))
+      throw error
+    })
     if(decoded.width!==source.material.actual.width||decoded.height!==source.material.actual.height)throw invalidMedia()
     return await transaction(async(client,service)=>{
       const row=await readOutput(client,input)
@@ -60,6 +68,17 @@ function mediaCommand(input:PromotionInput){
   const semantic={projectId:input.projectId,executionId:input.executionId,outputId:input.outputId,
     name:input.name.trim(),description:input.description??'',tags:input.tags??[]}
   return {service:'C02-04B-Promotion',operation:'image-output',key:input.outputId,hash:digest(semantic),semantic}
+}
+
+function promotionCommand(input:PromotionInput,image:boolean){
+  if(!input.card&&image)return mediaCommand(input)
+  const semantic={projectId:input.projectId,executionId:input.executionId,outputId:input.outputId,
+    name:input.name.trim(),description:input.description??'',tags:input.tags??[],card:input.card,target:input.target}
+  return {
+    service:input.card&&image?'OutputCards':'C02-04A-Promotion',
+    operation:input.card&&image?'image-output':'text-output',
+    key:input.idempotencyKey,hash:digest(semantic),semantic,
+  }
 }
 
 async function receipt(client:PoolClient,input:PromotionInput,service:string,operation:string,key:string,hash:string){
@@ -92,13 +111,16 @@ const invalidMedia=()=>new StorageError(409,'OUTPUT_UNAVAILABLE','Output media c
 async function readImageSource(client:PoolClient,input:PromotionInput,row:OutputRow){
   const persisted=(await client.query<{storage_key:string;uri:string;sha256:string;size_bytes:string;snapshot_digest:string;payload:ImageMaterial}>(`
     SELECT m.storage_key,m.uri,m.sha256,m.size_bytes,m.payload,b.snapshot_digest
-    FROM material_metadata m JOIN material_references r ON r.project_id=m.project_id AND r.material_id=m.material_id
-    JOIN workflow_output_batches b ON b.project_id=r.project_id AND b.operation_id=r.owner_id
+    FROM material_metadata m
+    JOIN workflow_output_batches b ON b.project_id=m.project_id
     JOIN workflow_execution_snapshots x ON x.project_id=b.project_id AND x.execution_id=b.execution_id AND x.content_hash=b.snapshot_digest
     JOIN workflow_output_operations o ON o.project_id=b.project_id AND o.operation_id=b.operation_id AND o.state='published'
-    WHERE m.project_id=$1 AND m.material_id=$2 AND r.owner_type='workflow_output' AND b.batch_id=$3 AND b.operation_id=$4
+    WHERE m.project_id=$1 AND m.material_id=$2 AND EXISTS (SELECT 1 FROM material_references r WHERE r.project_id=m.project_id AND r.material_id=m.material_id
+      AND ((r.owner_type='workflow_output' AND r.owner_id=b.operation_id)
+        OR ($9::text IS NOT NULL AND r.owner_type='output_card_version' AND r.owner_id=$9)))
+      AND b.batch_id=$3 AND b.operation_id=$4
       AND b.execution_id=$5 AND b.node_run_id=$6 AND b.attempt=$7 AND b.simulation=$8 AND b.output_contract_version=1
-    FOR SHARE OF m`,[input.projectId,row.material_id,row.batch_id,row.operation_id,input.executionId,row.node_run_id,row.attempt,row.simulation])).rows[0]
+    FOR SHARE OF m`,[input.projectId,row.material_id,row.batch_id,row.operation_id,input.executionId,row.node_run_id,row.attempt,row.simulation,input.card?`${input.card.id}:${input.card.version}`:null])).rows[0]
   const port=row.binding?.manifest?.outputs?.find(item=>item.id===row.port_id)
   const raw=row.outputs?.[row.port_id],value=port?.multiple&&Array.isArray(raw)?raw[row.item_index]:raw
   const ref=value as {kind?:string;materialId?:string;sha256?:string}|undefined
@@ -121,14 +143,20 @@ async function readImageSource(client:PoolClient,input:PromotionInput,row:Output
 
 async function commitPromotion(client:PoolClient,input:PromotionInput,service:ServerModeService,row:Awaited<ReturnType<typeof readOutput>>,
   verified?:Awaited<ReturnType<typeof readImageSource>>){
-  if(!input.name.trim()||input.name.length>160)throw new StorageError(422,'VALIDATION','Asset name is invalid.')
+  if(!input.target&&(!input.name.trim()||input.name.length>160))throw new StorageError(422,'VALIDATION','Asset name is invalid.')
   const image=row?.data_type==='material.image@1'
-  const semantic={projectId:input.projectId,executionId:input.executionId,outputId:input.outputId,name:input.name.trim(),description:input.description??'',tags:input.tags??[]}
-  const command=image?mediaCommand(input):{service:'C02-04A-Promotion',operation:'text-output',key:input.idempotencyKey,hash:digest(semantic)}
+  const command=promotionCommand(input,image)
   await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[image?`${input.projectId}:image-promotion:${command.key}`:`${input.projectId}:promotion:${command.key}`])
   const prior=await receipt(client,input,command.service,command.operation,command.key,command.hash)
   if(prior!==undefined){await auditPromotion(client,input);return prior}
   if(!row)throw new StorageError(404,'NOT_FOUND','Committed Output was not found in this project.')
+  if(input.target){
+    const {rows:[target]}=await client.query<{revision:number;payload:{type:string;deletedAt?:string|null}}>(
+      'SELECT revision,payload FROM assets WHERE project_id=$1 AND id=$2 FOR UPDATE',[input.projectId,input.target.assetId])
+    if(!target||target.payload.deletedAt)throw new StorageError(404,'NOT_FOUND','The asset is unavailable.')
+    if(target.payload.type!==(image?'image':'text'))throw new StorageError(422,'ASSET_TYPE_MISMATCH','Choose an asset of the same type.')
+    if(target.revision!==input.target.expectedRevision)throw new StorageError(409,'ASSET_REVISION_CONFLICT','The target asset has changed.')
+  }
   const at=now()
   let material
   if(image){
@@ -146,17 +174,28 @@ async function commitPromotion(client:PoolClient,input:PromotionInput,service:Se
     if(row.data_type!=='text@1')throw new StorageError(422,'UNSUPPORTED_TYPE','Only Text and PNG/JPEG Outputs can be promoted.')
     const port=row.binding?.manifest?.outputs?.find(item=>item.id===row.port_id)
     const raw=row.outputs?.[row.port_id],value=port?.multiple&&Array.isArray(raw)?raw[row.item_index]:raw
-    if(typeof value!=='string')throw new StorageError(422,'INVALID_OUTPUT','Text Output content is unavailable.')
+    if(typeof value!=='string'||input.card&&outputDigest(value)!==row.value_digest)throw new StorageError(422,'INVALID_OUTPUT','Text Output content is unavailable.')
     const bytes=Buffer.from(value,'utf8'),materialId=randomUUID(),sha256=createHash('sha256').update(bytes).digest('hex')
     material={projectId:input.projectId,materialId,uri:`forge-material:///p/${Buffer.from(input.projectId).toString('base64url')}/${materialId}`,originalFileName:`${input.name.trim().replace(/[^\p{L}\p{N}_-]+/gu,'-').slice(0,80)||'material'}.txt`,mediaType:'text/plain',sizeBytes:bytes.byteLength,sha256,actual:{width:null,height:null,format:'txt',sizeBytes:bytes.byteLength},mock:row.simulation,state:'pinned',storageState:'referenced',createdAt:at,content:value}
     await client.query('INSERT INTO material_metadata(id,project_id,material_id,uri,sha256,size_bytes,payload) VALUES($1,$2,$1,$3,$4,$5,$6)',[materialId,input.projectId,material.uri,sha256,bytes.byteLength,material])
   }
   const materialId=material.materialId
-  const created=await service.createAsset(input.projectId,{name:input.name.trim(),type:image?'image':'text',description:input.description??'',tags:input.tags??[],material:{id:materialId,uri:material.uri,mediaType:material.mediaType,mock:row.simulation},actual:material.actual,source:{kind:'workflow',workflowExecutionId:input.executionId,taskRunId:row.task_run_id},specification:{usage:image?'Workflow Image':'Narrative Text',visualStyle:image?'':'Plain UTF-8 text',target:{width:material.actual.width,height:material.actual.height,format:material.actual.format,engine:null},constraints:[],referenceAssetIds:[]},changeNote:image?'Promoted from verified Workflow Image Output':'Promoted from committed Workflow Text Output'})
+  const versionInput={
+    material:{id:materialId,uri:material.uri,mediaType:material.mediaType,mock:row.simulation},actual:material.actual,
+    source:{kind:'workflow' as const,workflowExecutionId:input.executionId,taskRunId:row.task_run_id},
+    changeNote:image?'Promoted from verified Workflow Image Output':'Promoted from committed Workflow Text Output',
+  }
+  const created=input.target
+    ?await service.appendAssetVersion(input.projectId,input.target.assetId,input.target.expectedRevision,versionInput)
+    :await service.createAsset(input.projectId,{...versionInput,name:input.name.trim(),type:image?'image':'text',
+      description:input.description??'',tags:input.tags??[],specification:{usage:image?'Workflow Image':'Narrative Text',
+        visualStyle:image?'':'Plain UTF-8 text',target:{width:material.actual.width,height:material.actual.height,format:material.actual.format,engine:null},
+        constraints:[],referenceAssetIds:[]}})
+
   await client.query('INSERT INTO asset_version_materials(id,project_id,version_id,material_id,snapshot,created_at) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),input.projectId,created.version.id,materialId,material,at])
   await client.query("INSERT INTO material_references(id,project_id,material_id,owner_type,owner_id,payload) VALUES($1,$2,$3,'asset_version',$4,$5)",[randomUUID(),input.projectId,materialId,created.version.id,{versionId:created.version.id,outputId:input.outputId,batchId:row.batch_id,executionId:input.executionId,nodeRunId:row.node_run_id,attempt:row.attempt,simulation:row.simulation}])
   const result={...created,material,sourceOutput:{executionId:input.executionId,batchId:row.batch_id,outputId:input.outputId,nodeRunId:row.node_run_id,attempt:row.attempt,portId:row.port_id,itemIndex:row.item_index,simulation:row.simulation}}
-  await client.query(`INSERT INTO command_receipts(id,project_id,scope_kind,service,operation_name,idempotency_key,payload_hash,result_snapshot,committed_at,payload) VALUES($1,$2,'project',$3,$4,$5,$6,$7,$8,$9)`,[randomUUID(),input.projectId,command.service,command.operation,command.key,command.hash,result,at,{semantic,actorId:input.actorId,...(verified?{sourceDigest:verified.digest}: {})}])
+  await client.query(`INSERT INTO command_receipts(id,project_id,scope_kind,service,operation_name,idempotency_key,payload_hash,result_snapshot,committed_at,payload) VALUES($1,$2,'project',$3,$4,$5,$6,$7,$8,$9)`,[randomUUID(),input.projectId,command.service,command.operation,command.key,command.hash,result,at,{semantic:command.semantic,actorId:input.actorId,...(verified?{sourceDigest:verified.digest}: {})}])
   await auditPromotion(client,input)
   return result
 }

@@ -98,11 +98,21 @@ export class TokenBoxAdapter {
     try{const result=JSON.parse(content) as unknown;if(!result||typeof result!=='object'||Array.isArray(result))throw new Error('invalid structured object');return{result:result as Record<string,unknown>,requestId:response.headers.get('x-request-id')||response.headers.get('request-id')||upstreamId,usage:{...usageFromResponse(usage),modelId:config.llm.modelId}}}catch{throw new ModelProviderError('invalid_response',false,{requestId:response.headers.get('x-request-id')||response.headers.get('request-id')||upstreamId,modelId:config.llm.modelId,usage:usageFromResponse(usage)})}
   }
 
-  async image(input:{projectId:string;taskId:string;prompt:string;size?:string;signal?:AbortSignal}){
+  async image(input:{projectId:string;taskId:string;prompt:string;size?:string;reference?:{bytes:Uint8Array;mediaType:string};signal?:AbortSignal}){
     const config=getTokenBoxConfig(this.env)
     if(!config.image.configured)throw new ModelProviderError('not_configured')
+    const fields={model:config.image.modelId,prompt:input.prompt,n:1,size:input.size??'1024x1024',response_format:'b64_json'}
+    const headers:Record<string,string>={authorization:`Bearer ${config.image.key}`,accept:'application/json'}
+    let body:BodyInit
+    if(input.reference){
+      const form=new FormData()
+      for(const [key,value] of Object.entries(fields))form.set(key,String(value))
+      const extension=input.reference.mediaType.split('/')[1]
+      form.set('image',new Blob([Uint8Array.from(input.reference.bytes)],{type:input.reference.mediaType}),`reference.${extension}`)
+      body=form
+    }else{headers['content-type']='application/json';body=JSON.stringify(fields)}
     let response:Response
-    try{response=await this.fetchImpl(`${config.baseUrl}/v1/images/generations`,{method:'POST',headers:{authorization:`Bearer ${config.image.key}`,'content-type':'application/json',accept:'application/json'},body:JSON.stringify({model:config.image.modelId,prompt:input.prompt,n:1,size:input.size??'1024x1024',response_format:'b64_json'}),signal:input.signal?AbortSignal.any([input.signal,AbortSignal.timeout(180000)]):AbortSignal.timeout(180000)})}
+    try{response=await this.fetchImpl(`${config.baseUrl}/v1/images/${input.reference?'edits':'generations'}`,{method:'POST',headers,body,signal:input.signal?AbortSignal.any([input.signal,AbortSignal.timeout(180000)]):AbortSignal.timeout(180000)})}
     catch(error){throw new ModelProviderError(error instanceof Error&&error.name==='TimeoutError'?'timeout':'unavailable',true)}
     if(!response.ok)throw new ModelProviderError(response.status===429?'rate_limited':response.status>=500?'unavailable':'rejected',response.status===429||response.status>=500)
     try{const data=await response.json() as {data?:{b64_json?:unknown;revised_prompt?:unknown}[];usage?:unknown};const base64=data.data?.[0]?.b64_json;if(typeof base64!=='string'||base64.length>24*1024*1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(base64))throw new Error('invalid image payload');return{bytes:Buffer.from(base64,'base64'),revisedPrompt:typeof data.data?.[0]?.revised_prompt==='string'?data.data[0].revised_prompt:null,requestId:response.headers.get('x-request-id')||response.headers.get('request-id'),usage:usageFromResponse(data.usage),modelId:config.image.modelId}}

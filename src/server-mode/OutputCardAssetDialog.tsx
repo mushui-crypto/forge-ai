@@ -1,0 +1,112 @@
+import { useEffect, useId, useState } from 'react'
+import { Dialog } from 'radix-ui'
+import { apiClient, ApiClientError } from '@/api/client'
+import { Button } from '@/components/ui/button'
+import { Select } from '@/components/ui/select'
+
+type ApiPath = `/api/v1/${string}`
+type Asset = { id: string; name: string; type: string; revision: number }
+type Promotion = { assetId: string; versionId: string; versionNumber: number }
+
+export function OutputCardAssetDialog({ path, projectPath, image, disabled, onSaved }: {
+  path: ApiPath; projectPath: string; image: boolean; disabled: boolean; onSaved: (version: number) => void
+}) {
+  const formId = useId()
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState('')
+  const [destination, setDestination] = useState('new')
+  const [assetId, setAssetId] = useState('')
+  const [assets, setAssets] = useState<Asset[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [retry, setRetry] = useState(0)
+  useEffect(() => {
+    if (!open || destination !== 'existing') return
+    const controller = new AbortController()
+    void apiClient.get<{ assets: Asset[] }>(`${projectPath}/assets` as ApiPath, controller.signal).then(result => {
+      if (!controller.signal.aborted) setAssets(result.assets.filter(asset => asset.type === (image ? 'image' : 'text')))
+    }).catch(() => {
+      if (!controller.signal.aborted) setError('无法读取资产。')
+    })
+    return () => controller.abort()
+  }, [open, destination, projectPath, image, retry])
+
+  const target = assets?.find(asset => asset.id === assetId)
+  return <Dialog.Root open={open} onOpenChange={value => {
+    if (busy) return
+    setOpen(value)
+    if (!value) {
+      setName('')
+      setDestination('new')
+      setAssetId('')
+      setAssets(null)
+      setError('')
+    }
+  }}>
+    <Dialog.Trigger asChild><Button className="ui-button" disabled={disabled}>保存为资产</Button></Dialog.Trigger>
+    <Dialog.Portal>
+      <Dialog.Overlay className="server-project-overlay" />
+      <Dialog.Content className="server-card server-project-dialog output-card-dialog output-card-scroll-dialog output-card-promotion-dialog" aria-describedby={undefined}>
+        <header className="output-card-dialog-header">
+          <Dialog.Title>保存为资产</Dialog.Title>
+          <Dialog.Close asChild><Button className="ui-button" disabled={busy}>关闭</Button></Dialog.Close>
+        </header>
+        <form id={formId} className="output-card-asset-form output-card-dialog-body" onSubmit={async event => {
+          event.preventDefault()
+          if (busy || (destination === 'new' ? !name.trim() : !target)) return
+          setBusy(true)
+          setError('')
+          try {
+            const result = await apiClient.post<Promotion>(path, destination === 'new'
+              ? { name: name.trim() }
+              : { assetId: target!.id, expectedRevision: target!.revision }, undefined, { timeoutMs: 90000 })
+            setOpen(false)
+            setName('')
+            setAssetId('')
+            setAssets(null)
+            setDestination('new')
+            onSaved(result.versionNumber)
+          } catch (cause) {
+            setError(cause instanceof ApiClientError && cause.code === 'ASSET_REVISION_CONFLICT'
+              ? '目标资产已更新，请刷新资产列表后重新选择。'
+              : '保存失败，请重试。')
+            if (cause instanceof ApiClientError && cause.code === 'ASSET_REVISION_CONFLICT') setAssetId('')
+          } finally { setBusy(false) }
+        }}>
+          <label>保存到
+            <Select label="保存到" value={destination} disabled={busy}
+              options={[{ value: 'new', label: '新建资产' }, { value: 'existing', label: '已有资产的新版本' }]}
+              onValueChange={value => {
+                setDestination(value)
+                setError('')
+                setAssets(null)
+                setAssetId('')
+              }} />
+          </label>
+          {destination === 'new' ? <label>资产名称<input value={name} maxLength={160} disabled={busy} onChange={event => setName(event.target.value)} /></label>
+            : <fieldset className="output-card-asset-options" disabled={busy}>
+              <legend>目标资产</legend>
+              {!assets?.length && !error && <p role="status">{assets ? '暂无同类型资产' : '正在读取资产…'}</p>}
+              {assets?.map(asset => <label className="output-card-asset-option" key={asset.id}>
+                <input type="radio" name="target-asset" value={asset.id} checked={assetId === asset.id}
+                  onChange={() => setAssetId(asset.id)} />
+                <span>{asset.name}</span>
+              </label>)}
+            </fieldset>}
+        </form>
+        <footer className="output-card-dialog-footer">
+          {error && <p role="alert">{error}</p>}
+          {error && destination === 'existing' && <Button type="button" className="ui-button" disabled={busy} onClick={() => {
+            setError('')
+            setAssetId('')
+            setAssets(null)
+            setRetry(value => value + 1)
+          }}>刷新资产列表</Button>}
+          <Button type="submit" form={formId} className="ui-button primary" disabled={busy || (destination === 'new' ? !name.trim() : !target)}>
+            {busy ? '正在保存…' : '保存'}
+          </Button>
+        </footer>
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>
+}

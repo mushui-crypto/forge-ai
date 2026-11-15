@@ -1,3 +1,4 @@
+import { captureCanvasInputs } from './canvas-inputs.ts'
 import { checkCanvasExecution, CanvasExecutionGuardError, type CanvasExecutionGuard } from './canvas-binding.ts'
 import { definitionProjection, withoutCredentials } from '../workflow-projection/response.ts'
 import { createHash, randomUUID } from 'node:crypto'
@@ -38,8 +39,8 @@ function parseRequest(value:unknown):CreateRequest{if(!record(value)||!exact(val
 
 /** Project-scoped Workflow execution controls. This service never invokes a node executor or provider. */
 export class WorkflowExecutionApi {
-  private readonly pool:Pool;private readonly identity:IdentityService;private readonly authorization=new AuthorizationService();private readonly persistence:WorkflowPersistence;private readonly registry:NodeRegistry;private readonly d2ProjectId:string|undefined;private readonly windowMs:number;private readonly maxStarts:number;private readonly simulation:boolean;private readonly attempts=new Map<string,number[]>()
-  constructor(pool:Pool,identity:IdentityService,options:{registry?:NodeRegistry;d2ProjectId?:string;windowMs?:number;maxStarts?:number;simulation?:boolean}={}){this.pool=pool;this.identity=identity;this.simulation=options.simulation===true;this.persistence=new WorkflowPersistence(pool);this.registry=options.registry??workflowNodeRegistry;this.d2ProjectId=options.d2ProjectId;this.windowMs=options.windowMs??60_000;this.maxStarts=options.maxStarts??30}
+  private readonly pool:Pool;private readonly identity:IdentityService;private readonly authorization=new AuthorizationService();private readonly persistence:WorkflowPersistence;private readonly registry:NodeRegistry;private readonly d2ProjectId:string|null|undefined;private readonly windowMs:number;private readonly maxStarts:number;private readonly simulation:boolean;private readonly attempts=new Map<string,number[]>()
+  constructor(pool:Pool,identity:IdentityService,options:{registry?:NodeRegistry;d2ProjectId?:string|null;windowMs?:number;maxStarts?:number;simulation?:boolean}={}){this.pool=pool;this.identity=identity;this.simulation=options.simulation===true;this.persistence=new WorkflowPersistence(pool);this.registry=options.registry??workflowNodeRegistry;this.d2ProjectId=options.d2ProjectId;this.windowMs=options.windowMs??60_000;this.maxStarts=options.maxStarts??30}
   private async authorize(projectId:string,actorId:string,action:'workflow.read'|'workflow.execute',client?:PoolClient):Promise<ProjectRole>{try{return await this.authorization.authorizeProject(client??this.pool,actorId,projectId,action,Boolean(client))}catch(error){if(error&&typeof error==='object'&&'status'in error)throw new WorkflowExecutionApiError(Number((error as {status:number}).status),String((error as {code?:string}).code??'NOT_FOUND'),'Project resource is not available.');throw error}}
   private checkStartLimit(projectId:string,actorId:string):void{const key=`${projectId}:${actorId}`,now=Date.now(),live=(this.attempts.get(key)??[]).filter(at=>now-at<this.windowMs);if(live.length>=this.maxStarts){this.attempts.set(key,live);const wait=Math.max(1,Math.ceil((live[0]!+this.windowMs-now)/1000));throw new WorkflowExecutionApiError(429,'RATE_LIMITED','Workflow execution requests are temporarily rate limited.',true,wait)}live.push(now);this.attempts.set(key,live);if(this.attempts.size>5000)for(const [id,times] of this.attempts)if(!times.some(at=>now-at<this.windowMs))this.attempts.delete(id)}
   async create(projectId:string,actorId:string,session:AuthenticatedSession,key:string,raw:unknown,requestId:string,canvas?:CanvasExecutionGuard):Promise<{result:CreatedWorkflowJob;status:number}>{
@@ -74,19 +75,25 @@ export class WorkflowExecutionApi {
     const definition=await repos.workflows.getDefinition(projectId,request.definitionId,request.definitionRevision);if(!definition){if(head.rows[0]!.revision!==request.definitionRevision)fail(409,'REVISION_CONFLICT','Requested Workflow revision is unavailable.');fail(404,'NOT_FOUND','Workflow definition not found in this project.')}
     if((definition as unknown as {schemaVersion?:number}).schemaVersion!==undefined&&![1,2].includes((definition as unknown as {schemaVersion:number}).schemaVersion))fail(422,'UNSUPPORTED_DEFINITION_VERSION','This Server Workflow API supports Definition v1 and v2.')
     const parsed=readWorkflowDefinition(definition,this.registry);if(!parsed.ok)fail(422,parsed.error.code==='UNSUPPORTED_SCHEMA'?'UNSUPPORTED_DEFINITION_VERSION':'INVALID_WORKFLOW_GRAPH','Workflow definition is invalid or unsupported.')
-    const report=validateWorkflowGraph(definition,this.registry);if(!report.structurallyValid)fail(422,'INVALID_WORKFLOW_GRAPH','Workflow graph validation failed.')
+    const report=validateWorkflowGraph(definition,this.registry);if(report.issues.some(issue=>issue.severity==='error'&&issue.errorCode!=='REQUIRED_INPUT'))fail(422,'INVALID_WORKFLOW_GRAPH','Workflow graph validation failed.')
     const dependencies=resolveWorkflowDependencies(definition,this.registry);if(!dependencies.ok)fail(422,'INVALID_WORKFLOW_GRAPH','Workflow dependency graph is invalid.')
     const graph=parsed.value.definition,nodeIds=graph.nodes.map(node=>node.id),selected=request.scope.kind==='all'?[...dependencies.value.order]:request.scope.kind==='single'?[...request.scope.nodeIds]:[...new Set(request.scope.nodeIds.flatMap(id=>[id,...(dependencies.value.upstream[id]??[])]))].sort((a,b)=>dependencies.value.order.indexOf(a)-dependencies.value.order.indexOf(b))
     if(selected.some(id=>!nodeIds.includes(id)))fail(422,'INVALID_EXECUTION_SCOPE','Execution scope references a node outside this Definition.')
     const selectedSet=new Set(selected),bindings=await this.validateInputs(projectId,request.inputs,selectedSet,graph,dependencies.value.order)
-    const missing=graph.nodes.filter(node=>selectedSet.has(node.id)).flatMap(node=>node.inputs.filter(port=>port.required&&!graph.edges.some(edge=>edge.relationType==='data'&&edge.to.nodeId===node.id&&selectedSet.has(edge.from.nodeId)&&edge.to.portId===port.id)&&!bindings.some(binding=>binding.nodeId===node.id&&binding.portId===port.id)).map(port=>`${node.id}:${port.id}`))
+    let canvasInputs:Awaited<ReturnType<typeof captureCanvasInputs>>=[]
+    if(canvas)try{
+      await checkCanvasExecution(this.pool,projectId,canvas,definition)
+      canvasInputs=await captureCanvasInputs(this.pool,projectId,canvas.canvasId,graph,selected)
+    }catch(error){mapPersistence(error)}
+    if(canvasInputs.some(input=>bindings.some(binding=>binding.nodeId===input.nodeId&&binding.portId===input.portId)))
+      fail(422,'INVALID_CANVAS_INPUT','An input port already has an AssetVersion binding.')
+    const missing=graph.nodes.filter(node=>selectedSet.has(node.id)).flatMap(node=>node.inputs.filter(port=>port.required&&!graph.edges.some(edge=>edge.relationType==='data'&&edge.to.nodeId===node.id&&selectedSet.has(edge.from.nodeId)&&edge.to.portId===port.id)&&![...bindings,...canvasInputs].some(binding=>binding.nodeId===node.id&&binding.portId===port.id)).map(port=>`${node.id}:${port.id}`))
     if(missing.length)fail(422,'INPUT_UNAVAILABLE','Required Workflow inputs are unavailable.')
-    const manifests=graph.nodes.filter(node=>selectedSet.has(node.id)).map(node=>this.registry.resolve(node.type,node.nodeSchemaVersion,node.registryVersion));if(manifests.some(manifest=>!manifest||!manifest.executable||manifest.availability!=='available'||!manifest.executorId||!manifest.adapterVersion)||!report.executable)fail(503,'UNSUPPORTED_NODE_CAPABILITY','One or more selected Workflow nodes have no enabled server executor.')
-    if(this.d2ProjectId&&manifests.some(manifest=>manifest?.registryVersion.startsWith('forge-workflow-d2-'))){
-      if(projectId!==this.d2ProjectId)fail(503,'UNSUPPORTED_NODE_CAPABILITY','Text generation is not enabled for this project.')
-      if(manifests.filter(manifest=>manifest?.typeId==='ai.text.generate@1').length>1)fail(422,'INVALID_EXECUTION_SCOPE','Only one Text generation node can execute per Run.')
+    const manifests=graph.nodes.filter(node=>selectedSet.has(node.id)).map(node=>this.registry.resolve(node.type,node.nodeSchemaVersion,node.registryVersion));if(manifests.some(manifest=>!manifest||!manifest.executable||manifest.availability!=='available'||!manifest.executorId||!manifest.adapterVersion)||report.issues.some(issue=>issue.errorCode!=='REQUIRED_INPUT'))fail(503,'UNSUPPORTED_NODE_CAPABILITY','One or more selected Workflow nodes have no enabled server executor.')
+    if(this.d2ProjectId!==undefined&&manifests.some(manifest=>manifest?.registryVersion.startsWith('forge-workflow-d2-'))){
+      if(this.d2ProjectId!==null&&projectId!==this.d2ProjectId)fail(503,'UNSUPPORTED_NODE_CAPABILITY','Model generation is not enabled for this project.')
+      for(const type of ['ai.text.generate@1','ai.image.generate@1'])if(manifests.filter(manifest=>manifest?.typeId===type).length>1)fail(422,'INVALID_EXECUTION_SCOPE','Only one generation node of each media type can execute per Run.')
     }
-    if(canvas)try{await checkCanvasExecution(this.pool,projectId,canvas,definition)}catch(error){mapPersistence(error)}
     return {definition,selected,bindings}
   }
   async preflight(projectId:string,actorId:string,raw:unknown,canvas:CanvasExecutionGuard) {

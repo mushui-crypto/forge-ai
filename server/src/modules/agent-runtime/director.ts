@@ -1,0 +1,189 @@
+import { canvasInputSeparator, collectCanvasInputs } from './canvas-inputs.ts'
+import { canvasNodeLifetime, readCanvasReferenceSelection, isCanvasGenerationNode, parseCanvasRatio, readCanvasOutputDraft, reserveCanvasGeneration } from '../../../../src/infrastructure/repository/canvas-generation.ts'
+import { getTokenBoxConfig } from '../../../tokenbox-gateway.mjs'
+import { createHash, randomUUID } from 'node:crypto'
+import type { Pool } from 'pg'
+import { createPostgresRepositories, withTransaction } from '../../persistence/postgres.ts'
+import { AuthorizationService } from '../authorization/service.ts'
+import { SecurityAuditService } from '../authorization/security-audit.ts'
+import type { AuthenticatedSession, IdentityService } from '../identity/service.ts'
+import { ServerModeService } from '../server-mode/service.ts'
+import { AgentJobQueue } from './job-queue.ts'
+import { AgentRuntimeError } from './orchestrator.ts'
+import { ConversationRepository } from './conversation-repository.ts'
+
+export class DirectorService {
+  private readonly pool:Pool
+  private readonly identity:IdentityService
+  constructor(pool:Pool,identity:IdentityService) { this.pool=pool;this.identity=identity }
+
+  async submit(input:{projectId:string;conversationId?:string;canvasId?:unknown;prompt:unknown;imageCount?:unknown;generationType?:unknown;modelId?:unknown;referenceObjectId?:unknown;aspectRatio?:unknown;output?:unknown;actorId:string;session:AuthenticatedSession;key:string;requestId:string}) {
+    const {projectId,actorId}=input
+    const prompt=typeof input.prompt==='string'?input.prompt.trim():''
+    if(!prompt||prompt.length>12000||input.canvasId!==undefined&&(typeof input.canvasId!=='string'||!input.canvasId||input.canvasId.length>160))
+      throw new AgentRuntimeError(422,'VALIDATION','A valid prompt and Canvas are required.')
+    const imageCount=input.imageCount??1
+    if(typeof imageCount!=='number'||!Number.isInteger(imageCount)||imageCount<1||imageCount>4)
+      throw new AgentRuntimeError(422,'VALIDATION','图片数量必须为 1 至 4。')
+    const generationType=input.generationType
+    if(generationType!==undefined&&generationType!=='image'&&generationType!=='text')
+      throw new AgentRuntimeError(422,'VALIDATION','生成类型必须为图片或文本。')
+    const modelId=input.modelId
+    if(modelId!==undefined){
+      const config=getTokenBoxConfig()
+      const model=generationType==='image'?config.image:config.llm
+      if(!model.configured||modelId!==model.modelId)
+        throw new AgentRuntimeError(422,'VALIDATION','所选模型当前不可用，请重新选择。')
+    }
+    const referenceObjectId=input.referenceObjectId
+    if(referenceObjectId!==undefined&&(generationType!=='image'||typeof referenceObjectId!=='string'||!referenceObjectId||referenceObjectId.length>160))
+      throw new AgentRuntimeError(422,'VALIDATION','请选择当前画布上的图片。')
+    const aspectRatio=input.aspectRatio
+    const ratio=aspectRatio===undefined?1:parseCanvasRatio(aspectRatio)
+    if(ratio===null)throw new AgentRuntimeError(422,'VALIDATION','图片比例需在 1:4 至 4:1 之间。')
+    const output=input.output as {sourceId?:unknown;targetId?:unknown;retryRunId?:unknown;replaceRunId?:unknown;expectedCanvasRevision?:unknown;x?:unknown;y?:unknown}|undefined
+    if(output!==undefined&&(!output||typeof output!=='object'||typeof output.sourceId!=='string'||!output.sourceId||
+      output.sourceId.length>160||output.targetId!==undefined&&(typeof output.targetId!=='string'||!output.targetId||output.targetId.length>160)||typeof output.x!=='number'||!Number.isFinite(output.x)||
+      output.retryRunId!==undefined&&(!output.targetId||typeof output.retryRunId!=='string'||!output.retryRunId||output.retryRunId.length>160)||output.replaceRunId!==undefined&&(!output.targetId||typeof output.replaceRunId!=='string'||!output.replaceRunId||output.replaceRunId.length>160||!Number.isSafeInteger(output.expectedCanvasRevision))||output.expectedCanvasRevision!==undefined&&(!output.targetId||!Number.isSafeInteger(output.expectedCanvasRevision))||typeof output.y!=='number'||!Number.isFinite(output.y)||!generationType||imageCount!==1))
+      throw new AgentRuntimeError(422,'VALIDATION','生成输出需要来源图层、有效位置和生成类型。')
+    const digest=createHash('sha256').update(JSON.stringify([input.conversationId??null,input.canvasId??null,prompt,...(imageCount===1?[]:[imageCount]),...(generationType?[generationType]:[]),...(modelId?[modelId]:[]),...(referenceObjectId?[referenceObjectId]:[]),...(aspectRatio?[aspectRatio]:[]),...(output?[[output.sourceId,output.x,output.y,...(output.targetId?[output.targetId]:[]),...(output.retryRunId?[output.retryRunId]:[]),...(output.replaceRunId?[output.replaceRunId]:[]),...(output.expectedCanvasRevision!==undefined?[output.expectedCanvasRevision]:[])]]:[])])).digest('hex')
+    const serviceKey=`GameDirector:${actorId}`,operation='conversation.submit'
+    return withTransaction(this.pool,async({client})=>{
+      await this.identity.lockActiveSession(client,input.session)
+      const permissions=new AuthorizationService()
+      await permissions.authorizeProject(client,actorId,projectId,'agent.execute')
+      // Serialize same-key submissions and Canvas provisioning across sessions.
+      const project=await client.query('SELECT id FROM projects WHERE id=$1 FOR NO KEY UPDATE',[projectId])
+      if(!project.rowCount)throw new AgentRuntimeError(404,'NOT_FOUND','Project not found.')
+      await permissions.authorizeProject(client,actorId,projectId,'agent.execute',true)
+      const repos=createPostgresRepositories(this.pool,{client}),service=new ServerModeService(repos)
+      const previous=await repos.journal.findReceipt(projectId,serviceKey,operation,input.key)
+      if(previous){
+        if(previous.payload_hash!==digest)throw new AgentRuntimeError(409,'IDEMPOTENCY_CONFLICT','The submission key belongs to a different message.')
+        return previous.result_snapshot
+      }
+      const conversations=new ConversationRepository(client)
+      let conversation=input.conversationId?await conversations.get(projectId,input.conversationId,true):undefined
+      if(input.conversationId&&!conversation)throw new AgentRuntimeError(404,'NOT_FOUND','Conversation not found in this project.')
+      if(conversation){
+        if(input.canvasId!==undefined&&input.canvasId!==conversation.canvasId)throw new AgentRuntimeError(409,'CANVAS_MISMATCH','This conversation belongs to another Canvas.')
+        if(await conversations.hasActiveRun(projectId,conversation.id))throw new AgentRuntimeError(409,'TURN_ACTIVE','Wait for the current turn or cancel it before sending another message.')
+      }else{
+        const canvasId=typeof input.canvasId==='string'
+          ?(await service.canvas(projectId,input.canvasId)).document.id
+          :(await service.listCanvases(projectId))[0]?.id??(await service.createCanvas(projectId)).id
+        conversation=await conversations.create(projectId,actorId,canvasId,prompt.slice(0,80))
+      }
+      let referenceMaterialId:string|undefined
+      let selectedModelId=modelId
+      let request=prompt
+      let fixedInputs:{canvasRevision:number;sources:{id:string;revision:number}[]}|undefined
+      if(referenceObjectId){
+        const canvas=await service.canvas(projectId,conversation.canvasId)
+        const object=canvas.objects.find(item=>item.id===referenceObjectId)
+        const content=object?.content
+        const material=content&&typeof content==='object'&&!Array.isArray(content)?content.material:null
+        if(!material||typeof material!=='object'||Array.isArray(material)||typeof material.id!=='string'||
+          typeof material.mediaType!=='string'||!['image/png','image/jpeg','image/webp'].includes(material.mediaType))
+          throw new AgentRuntimeError(422,'VALIDATION','请选择 PNG、JPEG 或 WebP 图片。')
+        referenceMaterialId=material.id
+      }
+      const reservationType=generationType??(imageCount>1?'image':undefined)
+      const generation=reservationType?await (async()=>{
+        const canvas=await service.canvas(projectId,conversation.canvasId)
+        const pending=await conversations.pendingCanvasGenerations(projectId,conversation.canvasId)
+        const generation=reserveCanvasGeneration(reservationType,reservationType==='image'?imageCount:1,[
+          ...canvas.objects.map(object=>({...object.position,...object.size})),
+          ...pending.flatMap(({generation})=>generation.emptySlot?[...generation.slots,generation.emptySlot]:generation.slots),
+        ],ratio)
+        if(!output)return generation
+        if(!output.targetId&&!canvas.objects.some(object=>object.id===output.sourceId))
+          throw new AgentRuntimeError(422,'VALIDATION','来源图层已不存在。')
+        if(typeof output.targetId==='string'){
+          await permissions.authorizeProject(client,actorId,projectId,'canvas.write',true)
+          await client.query('SELECT id FROM canvas_documents WHERE project_id=$1 AND id=$2 FOR SHARE',[projectId,conversation.canvasId])
+          const fixed=await service.canvas(projectId,conversation.canvasId)
+          const target=fixed.objects.find(object=>object.id===output.targetId)
+          const latest=(await conversations.canvasNodeRuns(projectId,conversation.canvasId)).find(run=>run.targetId===output.targetId)
+          const replacing=typeof output.replaceRunId==='string'&&latest?.applied?.runId===output.replaceRunId
+          if(output.expectedCanvasRevision!==undefined&&fixed.document.revision!==output.expectedCanvasRevision)
+            throw new AgentRuntimeError(409,'CANVAS_REVISION_CONFLICT','画布已更新，请重新核对来源。')
+          const draft=replacing?latest?.applied:readCanvasOutputDraft(target?.content)
+          if(!target||!draft||draft.type!==reservationType||(output.replaceRunId&&!replacing)||latest?.state==='outcome_unknown'||pending.some(run=>run.generation.targetObjectId===target.id))
+            throw new AgentRuntimeError(409,'OUTPUT_UNAVAILABLE','生成节点已在运行或已生成。')
+          const referenceSourceId=reservationType==='image'?readCanvasReferenceSelection(target.content):undefined
+          const inputs=collectCanvasInputs(fixed.objects,target.id,reservationType)
+          if(inputs.missingReference)throw new AgentRuntimeError(422,'REFERENCE_MISSING','所选参考图已不可用，请重新选择。')
+          if(typeof output.retryRunId==='string'){
+            if(latest?.runId!==output.retryRunId||!['failed','cancelled'].includes(latest.state)||
+              (latest.referenceSourceId??undefined)!==referenceSourceId)
+              throw new AgentRuntimeError(409,'RETRY_UNAVAILABLE','该任务无法安全重试。')
+            const previous=await client.query<{prompt:string;referenceMaterialId?:string;modelId?:string;fixedInputs?:typeof fixedInputs}>(`
+              SELECT m.content AS prompt,d.payload->'director'->>'referenceMaterialId' AS "referenceMaterialId",
+                d.payload->'director'->>'modelId' AS "modelId",d.payload->'director'->'fixedInputs' AS "fixedInputs"
+              FROM server_agent_jobs j JOIN agent_run_details d ON d.project_id=j.project_id AND d.task_run_id=j.task_run_id
+              JOIN agent_conversation_runs l ON l.project_id=j.project_id AND l.task_run_id=j.task_run_id
+              JOIN agent_messages m ON m.id=l.message_id AND m.project_id=j.project_id
+              WHERE j.project_id=$1 AND j.task_run_id=$2 AND j.state IN ('failed','cancelled','completed')
+                AND d.payload->'director'->>'canvasId'=$3
+                AND d.payload->'director'->'generation'->>'targetObjectId'=$4
+                AND d.payload->'director'->'generation'->>'type'=$5`,[projectId,output.retryRunId,conversation.canvasId,target.id,reservationType])
+            const snapshot=previous.rows[0]
+            if(!snapshot)throw new AgentRuntimeError(409,'RETRY_UNAVAILABLE','该任务无法安全重试。')
+            request=snapshot.prompt
+            referenceMaterialId=snapshot.referenceMaterialId??undefined
+            selectedModelId=snapshot.modelId??undefined
+            fixedInputs=snapshot.fixedInputs??undefined
+          }else{
+            const sources=fixed.objects.filter(object=>object.id!==target.id&&object.references.some(ref=>ref.objectId===target.id))
+            if(sources.some(source=>readCanvasOutputDraft(source.content)))
+              throw new AgentRuntimeError(422,'SOURCE_PENDING','等待来源结果。')
+            const generationSources=new Set((await conversations.canvasNodeRuns(projectId,conversation.canvasId))
+              .flatMap(run=>run.applied?[run.targetId]:[]))
+            const hasGenerationInput=inputs.sources.some(source=>isCanvasGenerationNode(source.content)||generationSources.has(source.id))
+            fixedInputs={canvasRevision:fixed.document.revision,sources:inputs.sources.map(({id,revision})=>({id,revision}))}
+            referenceMaterialId=inputs.referenceMaterialId
+            if((!hasGenerationInput&&fixedInputs.sources.length<2)||!fixedInputs.sources.some(source=>source.id===output.sourceId))
+              throw new AgentRuntimeError(422,'VALIDATION','请先连接两个可用来源。')
+            request=`${draft.prompt.trim()||'根据已连接的来源生成结果。'}${canvasInputSeparator}${inputs.context}`
+          }
+          return {...generation,sourceObjectId:output.sourceId as string,targetObjectId:target.id,targetLifetime:canvasNodeLifetime(target.content),referenceSourceId,nodePrompt:draft.prompt,
+            ...(replacing?{replaceRunId:output.replaceRunId as string}:{}),
+            slots:[{...target.position,...target.size}]}
+        }
+        return {...generation,sourceObjectId:output.sourceId as string,
+          slots:[{...generation.slots[0]!,x:Number(output.x),y:Number(output.y)}]}
+      })():undefined
+      const messageId=await conversations.append(projectId,conversation.id,'user','prompt',request)
+      const {task,plan}=await service.createAgentTask(projectId,{intent:request})
+      const at=new Date().toISOString(),runId=randomUUID()
+      const authorization={kind:'director_message',actorId,messageId,at}
+      const snapshot={...plan,status:'confirmed',confirmation:null,executionAuthorization:authorization}
+      const run={id:runId,taskId:task.id,projectId,runNumber:1,status:'pending',planSnapshot:snapshot,
+        contextSnapshot:task.creationContextSnapshot,steps:[],logs:[],workflowExecutionIds:[],budgetSnapshot:{},artifactRefs:[],
+        createdAt:at,startedAt:null,completedAt:null,error:null}
+      await repos.agentPlans.save(projectId,snapshot)
+      await repos.tasks.save(projectId,{...task,runIds:[runId],latestRunId:runId})
+      await repos.tasks.saveRun(projectId,run)
+      await repos.agentRunDetails.save(projectId,task.id,runId,{
+        schemaVersion:1,projectId,taskId:task.id,taskRunId:runId,createdAt:at,runtimeMode:'tokenbox',
+        director:{conversationId:conversation.id,canvasId:conversation.canvasId,imageCount,generationType,modelId:selectedModelId,...(aspectRatio?{aspectRatio}:{}),...(referenceMaterialId?{referenceMaterialId}:{}),...(generation?{generation}:{}),...(fixedInputs?{fixedInputs}:{})},
+      })
+      if(generation?.targetObjectId&&referenceMaterialId){
+        const available=await client.query(`SELECT 1 FROM material_metadata WHERE project_id=$1 AND material_id=$2
+          AND storage_key IS NOT NULL AND payload->>'storageState' IN ('verified','referenced') FOR UPDATE`,[projectId,referenceMaterialId])
+        if(!available.rowCount)throw new AgentRuntimeError(422,'VALIDATION','参考图片已不可用，请检查来源。')
+        await client.query(`INSERT INTO material_references(id,project_id,material_id,owner_type,owner_id,payload)
+          VALUES($1,$2,$3,'agent_run',$4,$5)`,[randomUUID(),projectId,referenceMaterialId,runId,{role:'generation_input',targetObjectId:generation.targetObjectId}])
+      }
+      await conversations.linkRun(projectId,conversation.id,messageId,runId)
+      await new AgentJobQueue(this.pool).enqueue(client,{id:randomUUID(),projectId,taskId:task.id,taskRunId:runId,
+        sessionId:input.session.id,actorId,idempotencyKey:`director:${serviceKey}:${input.key}`,payloadHash:digest})
+      const result={projectId,conversationId:conversation.id,canvasId:conversation.canvasId,messageId,taskId:task.id,runId}
+      await repos.journal.recordReceipt(projectId,{id:randomUUID(),service:serviceKey,operationName:operation,actorId,
+        idempotencyKey:input.key,payloadHash:digest,resultSnapshot:result,committedAt:at})
+      await new SecurityAuditService(client).record({actorId,projectId,action:'post.director-turn',resourceType:'task-run',resourceId:runId,result:'success',requestId:input.requestId})
+      return result
+    })
+  }
+}

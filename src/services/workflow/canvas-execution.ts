@@ -74,7 +74,7 @@ export class CanvasExecutionController {
     this.reading=work;return work
   }
   async more(){if(!this.state.nextCursor||this.state.busy)return;this.historyDepth++;await this.refresh()}
-  async check(command:RunCommand){if(this.state.busy||this.state.pending)return;const epoch=this.epoch;this.patch({busy:true,error:'',check:null});try{const check=await this.port.check(command);if(this.alive&&epoch===this.epoch){this.checkedCommand=JSON.stringify(command);this.patch({check})}}catch(error){if(epoch===this.epoch)this.patch({error:message(error)})}finally{if(epoch===this.epoch)this.patch({busy:false})}}
+  async check(command:RunCommand){if(this.state.busy||this.state.pending)return;const epoch=this.epoch;this.patch({busy:true,error:'',check:null});try{const check=await this.port.check(command);if(this.alive&&epoch===this.epoch){this.checkedCommand=JSON.stringify(command);this.patch({check})}}catch(error){if(epoch===this.epoch)this.patch({error:message(error)})}finally{this.patch({busy:false})}}
   async start(command:RunCommand){if(this.state.busy||!this.state.check||this.checkedCommand!==JSON.stringify(command)||!this.state.canExecute||this.storageError||this.state.pending)return
     const intent={key:crypto.randomUUID(),command};try{this.storage.setItem(this.intentKey,JSON.stringify(intent))}catch{this.storageError=true;this.patch({error:'无法持久化命令键，未启动运行。'});return}
     this.patch({pending:intent});await this.recover()
@@ -87,5 +87,5 @@ export class CanvasExecutionController {
     finally{this.patch({busy:false})}
   }
   async cancel(){const d=this.state.detail;if(!d?.canCancel||this.state.busy)return;this.patch({busy:true,error:''});const epoch=this.epoch
-    let failure='';try{await this.port.cancel(d.execution.id,d.revision,`cancel:${d.execution.id}`)}catch(error){failure=message(error)}finally{if(this.alive&&epoch===this.epoch){this.patch({busy:false});await this.refresh();if(failure)this.patch({error:failure})}}}
+    let failure='';try{await this.port.cancel(d.execution.id,d.revision,`cancel:${d.execution.id}`)}catch(error){failure=message(error)}finally{this.patch({busy:false});if(this.alive&&epoch===this.epoch){await this.refresh();if(failure)this.patch({error:failure})}}}
 }
