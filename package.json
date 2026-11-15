@@ -48,10 +48,17 @@
     "test:p09-b05-r4": "node --experimental-strip-types --test scripts/p09-b05-r4-performance-integration.mjs",
     "test:p09-c01": "node --experimental-strip-types --test scripts/p09-c01-binding.test.mjs",
     "test:p09-c01-g01": "node --experimental-strip-types --test scripts/p09-c01-g01-projection.test.mjs",
+    "test:browser:p09-c01-g01": "node --experimental-strip-types scripts/p09-c01-g01-browser.mjs",
     "test:p09-c02-01": "node --experimental-strip-types --test scripts/p09-c02-01-local.test.mjs scripts/p09-c02-01-write.test.mjs",
+    "test:browser:p09-c02-00": "node --experimental-strip-types scripts/p09-c02-00-browser.mjs",
     "test:p09-c02-02": "node --experimental-strip-types --test scripts/p09-c02-02-connections.test.mjs",
+    "test:browser:p09-c02-02": "node --experimental-strip-types scripts/p09-c02-02-browser.mjs",
+    "test:regression:p09-c02-02": "node scripts/p09-c02-02-regression.mjs",
     "test:p09-c02-03": "node --experimental-strip-types --test scripts/p09-c02-03-controller.test.mjs scripts/p09-c02-03-server.test.mjs",
-    "test:p09-e1a": "node --experimental-strip-types --test scripts/p09-e1a-text-export.test.mjs"
+    "test:browser:p09-c02-03": "node --experimental-strip-types scripts/p09-c02-03-browser.mjs",
+    "test:regression:p09-c02-03": "node scripts/p09-c02-03-regression.mjs",
+    "test:p09-e1a": "node --experimental-strip-types --test scripts/p09-e1a-text-export.test.mjs",
+    "test:browser:p09-e1a": "node --experimental-strip-types scripts/p09-e1a-browser.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1165.0",

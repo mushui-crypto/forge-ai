@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict'
+import {spawn,execFileSync} from 'node:child_process'
+import {existsSync} from 'node:fs'
+import {mkdtemp,rm,mkdir,writeFile} from 'node:fs/promises'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import {until} from './lib/p09-c02-03-fixture.mjs'
+import {promotionFixture,singleCounts} from './lib/p09-c02-04a-fixture.mjs'
+const freePort=()=>new Promise((resolve,reject)=>{const s=net.createServer();s.on('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p))})})
+const port=await freePort(),debugPort=await freePort(),origin=`http://127.0.0.1:${port}`,f=await promotionFixture({origin}),profile=await mkdtemp(path.join(os.tmpdir(),'forge-c0204a-chrome-'))
+const chrome=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome'].find(p=>p&&existsSync(p));assert.ok(chrome,'Real Chrome is required')
+const vite=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port',String(port),'--strictPort'],{env:{...process.env,FORGE_SERVER_PORT:new URL(f.base).port},stdio:['ignore','pipe','pipe']});let logs='',browser,socket;for(const stream of [vite.stdout,vite.stderr])stream.on('data',c=>{logs+=c})
+const evidence=await mkdtemp(path.join(os.tmpdir(),'forge-c0204a-evidence-'));await mkdir(evidence,{recursive:true});const checks=[],exceptions=[],consoleEvents=[],network=[];const probes=[],timeline=[];let targetId,navSerial=0;const epoch=performance.now();const trace=(event,data={})=>timeline.push({at:new Date().toISOString(),elapsedMs:Math.round(performance.now()-epoch),targetId,event,...data});let call,evaluate,chromeLog='',launchError,version,smoke,watchdog;const startedAt=new Date().toISOString();const args=['--headless=new','--disable-gpu',`--remote-debugging-port=${debugPort}`,`--user-data-dir=${profile}`,'about:blank'];const pass=name=>{checks.push({name,at:new Date().toISOString(),cdpReady:!!smoke});console.log('PASS',name)};console.log('Evidence:',evidence)
+ watchdog=setTimeout(()=>{console.error('Global watchdog: run exceeded 15 minutes');process.exit(1)},900000);watchdog.unref?.()
+try{
+ await until(async()=>{try{return(await fetch(origin+'/api/v1/health',{signal:AbortSignal.timeout(2000)})).ok}catch{return false}},'Vite proxy')
+ const portBefore=await new Promise(resolve=>{const c=net.connect(debugPort,'127.0.0.1');c.setTimeout(1000);c.once('connect',()=>{c.destroy();resolve('occupied')});c.once('error',()=>resolve('free'));c.once('timeout',()=>{c.destroy();resolve('timeout')})});assert.equal(portBefore,'free')
+ const binaryVersion=execFileSync(chrome,['--version'],{encoding:'utf8',timeout:15000}).trim()
+ await writeFile(`${evidence}/launch.json`,JSON.stringify({startedAt,chrome,binaryVersion,args,debugPort,profile,portBefore},null,2))
+ browser=spawn(chrome,args,{stdio:['ignore','pipe','pipe']});browser.on('error',e=>{launchError=e});for(const stream of[browser.stdout,browser.stderr])stream.on('data',c=>{chromeLog+=c})
+ await until(async()=>{if(launchError)throw launchError;if(browser.exitCode!==null||browser.signalCode!==null)throw Error(`Chrome exited: ${browser.exitCode}/${browser.signalCode}`);try{const r=await fetch(`http://127.0.0.1:${debugPort}/json/version`,{signal:AbortSignal.timeout(1000)});if(!r.ok){probes.push({at:new Date().toISOString(),status:r.status});return false}version=await r.json();return !!version.webSocketDebuggerUrl}catch(e){probes.push({at:new Date().toISOString(),error:String(e),cause:String(e.cause??'')});return false}},'Chrome CDP ready',15000)
+ await writeFile(`${evidence}/cdp-ready.json`,JSON.stringify({at:new Date().toISOString(),debugPort,version},null,2))
+ const tab=(await(await fetch(`http://127.0.0.1:${debugPort}/json`,{signal:AbortSignal.timeout(1000)})).json()).find(t=>t.type==='page'&&t.url==='about:blank');assert.ok(tab,'Explicit smoke page required');targetId=tab.id;trace('smoke.target',{url:tab.url});socket=new WebSocket(tab.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('CDP handshake timeout')),15000);socket.addEventListener('open',()=>{clearTimeout(timer);resolve()},{once:true});socket.addEventListener('error',e=>{clearTimeout(timer);reject(e)},{once:true})})
+ let serial=0;const pending=new Map();const onMessage=e=>{const m=JSON.parse(e.data);if(m.method?.startsWith('Page.'))trace(m.method,m.params);if(m.method==='Network.loadingFailed')trace(m.method,{requestId:m.params.requestId,error:m.params.errorText});if(m.method==='Runtime.consoleAPICalled')consoleEvents.push(m.params);if(['Network.requestWillBeSent','Network.responseReceived','Network.loadingFailed'].includes(m.method))network.push({at:new Date().toISOString(),elapsedMs:Math.round(performance.now()-epoch),targetId,method:m.method,requestId:m.params.requestId,url:m.params.request?.url??m.params.response?.url,status:m.params.response?.status,error:m.params.errorText});if(m.method==='Runtime.exceptionThrown')exceptions.push(m.params.exceptionDetails.exception?.description??m.params.exceptionDetails.text);if(m.id&&pending.has(m.id)){const item=pending.get(m.id);pending.delete(m.id);clearTimeout(item.timer);m.error?item.reject(Error(m.error.message)):item.resolve(m.result)}};socket.addEventListener('message',onMessage)
+ call=(method,params={})=>new Promise((resolve,reject)=>{const id=++serial;const timer=setTimeout(()=>{pending.delete(id);reject(Error(`CDP command timeout: ${method}`))},30000);pending.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params}))})
+ evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description??r.exceptionDetails.text);return r.result.value}
+ const wait=expression=>until(()=>evaluate(expression),expression,20000)
+ const button=(text,disabled)=>`(()=>{const e=[...document.querySelectorAll('.canvas-execution button')].find(e=>e.textContent.trim()===${JSON.stringify(text)});return !!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&e.disabled===${disabled}})()`
+ await call('Page.enable');await call('Network.enable');await call('Runtime.enable');await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1080,deviceScaleFactor:1,mobile:false})
+ const screenshot=async name=>{const r=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await writeFile(`${evidence}/${name}.png`,Buffer.from(r.data,'base64'))}
+ smoke={at:new Date().toISOString(),version:await call('Browser.getVersion'),url:await evaluate('location.href')};assert.equal(smoke.url,'about:blank');await writeFile(`${evidence}/cdp-smoke.json`,JSON.stringify(smoke,null,2))
+ // Keep smoke on its own target; all product commands use this explicit new target.
+ const appTab=await(await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`,{method:'PUT',signal:AbortSignal.timeout(1000)})).json();assert.ok(appTab.id&&appTab.webSocketDebuggerUrl);assert.notEqual(appTab.id,tab.id)
+ socket.close();targetId=appTab.id;socket=new WebSocket(appTab.webSocketDebuggerUrl)
+ await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('App CDP handshake timeout')),15000);socket.addEventListener('open',()=>{clearTimeout(timer);resolve()},{once:true});socket.addEventListener('error',e=>{clearTimeout(timer);reject(e)},{once:true})})
+ socket.addEventListener('message',onMessage);trace('app.target',{url:appTab.url,smokeTargetId:tab.id})
+ await call('Page.enable');await call('Network.enable');await call('Runtime.enable');await call('Page.setLifecycleEventsEnabled',{enabled:true});await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1080,deviceScaleFactor:1,mobile:false})
+ async function navigate(mode){
+  const navigationId=++navSerial,url=origin+'/?mode='+mode,start=performance.now(),deadline=start+30000
+  trace('navigation.start',{navigationId,url})
+  // Register before navigate, so even a fast commit is captured and bound to its loader.
+  const commits=[];const listener=e=>{const m=JSON.parse(e.data);if(m.method==='Page.frameNavigated'&&!m.params.frame.parentId)commits.push(m.params.frame)};socket.addEventListener('message',listener)
+  try{
+   const result=await call('Page.navigate',{url});assert.ok(!result.errorText,result.errorText);trace('navigation.accepted',{navigationId,...result})
+   async function stage(name,expression){
+    const stageStart=performance.now();trace('stage.start',{navigationId,name,url})
+    try{await until(async()=>{if(!commits.some(frame=>frame.id===result.frameId&&frame.loaderId===result.loaderId&&frame.url===url))return false;return evaluate(`location.href===${JSON.stringify(url)}&&(${expression})`)},name,Math.max(0,deadline-performance.now()));if(performance.now()>deadline)throw Error(`Navigation budget exceeded (30000ms): ${name}`);trace('stage.ready',{navigationId,name,url:await evaluate('location.href'),durationMs:Math.round(performance.now()-stageStart),navigationMs:Math.round(performance.now()-start),frameId:result.frameId,loaderId:result.loaderId})}
+    catch(error){trace('stage.failed',{navigationId,name,durationMs:Math.round(performance.now()-stageStart),commits});throw error}
+   }
+   await stage('target-url','true')
+   await stage('app-ready',mode==='server'?`!!document.querySelector('.server-shell')`:`!!document.querySelector('#root')?.children.length`)
+   if(mode==='server')await stage('server-tabbar-visible',`(()=>{const e=document.querySelector('.server-tabbar');return !!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'})()`)
+  }finally{socket.removeEventListener('message',listener)}
+ }
+ async function actor(role){const a=f.actors[role];const cookies=a.cookie.split('; ').map(pair=>{const i=pair.indexOf('=');return{name:pair.slice(0,i),value:pair.slice(i+1),url:origin}});await call('Network.setCookies',{cookies})}
+ async function click(text){await wait(`[...document.querySelectorAll('button')].some(b=>b.textContent.trim()===${JSON.stringify(text)}&&!b.disabled)`);const p=await evaluate(`(()=>{const e=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(text)}&&!b.disabled);e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);await call('Input.dispatchMouseEvent',{type:'mousePressed',...p,button:'left',clickCount:1});await call('Input.dispatchMouseEvent',{type:'mouseReleased',...p,button:'left',clickCount:1})}
+ async function select(label,text){await evaluate(`document.querySelector('[aria-label="${label}"]').click()`);await wait(`[...document.querySelectorAll('[role=option]')].some(e=>e.textContent.includes(${JSON.stringify(text)}))`);await evaluate(`[...document.querySelectorAll('[role=option]')].find(e=>e.textContent.includes(${JSON.stringify(text)})).click()`)}
+ const browserApi=(route,method='GET',body)=>evaluate(`(async()=>{const csrf=decodeURIComponent(document.cookie.match(/(?:^|; )forge_csrf=([^;]+)/)?.[1]||'');const r=await fetch(${JSON.stringify(route)},{method:${JSON.stringify(method)},headers:{'content-type':'application/json','x-csrf-token':csrf,'Idempotency-Key':crypto.randomUUID()},${body===undefined?'':'body:'+JSON.stringify(JSON.stringify(body))}});return{status:r.status,body:await r.json()}})()`)
+ const installMediaHarness=`(() => {
+   const real=window.fetch.bind(window), saved=JSON.parse(sessionStorage.getItem('media-test-receipts')||'{}')
+   const calls=window.mediaCalls=[], ids=['png-slow','jpeg-fast','png-timeout','jpeg-lost','png-error']
+   const reply=(data,status=200,error=null)=>Response.json({data,error,meta:{requestId:'media-browser-test'}},{status})
+   window.fetch=async(url,options={})=>{
+     const target=String(url),match=target.match(/outputs\\/([^/]+)\\/promote$/)
+     if(match&&ids.includes(match[1])){
+       const id=match[1]
+       if(options.method==='GET')return reply({assetId:saved[id]??null})
+       calls.push(id)
+       if(id==='png-error')return reply(null,422,{code:'MEDIA_WORKER_REJECTED',message:'Rejected',retryable:false})
+       if(id==='jpeg-lost'){
+         saved[id]='asset-'+id
+         sessionStorage.setItem('media-test-receipts',JSON.stringify(saved))
+         throw new TypeError('connection reset')
+       }
+       await new Promise((resolve,reject)=>{
+         const timer=setTimeout(resolve,id==='png-slow'?31000:id==='png-timeout'?75000:400)
+         options.signal.addEventListener('abort',()=>{clearTimeout(timer);reject(options.signal.reason)},{once:true})
+       })
+       saved[id]='asset-'+id
+       sessionStorage.setItem('media-test-receipts',JSON.stringify(saved))
+       return reply({asset:{id:saved[id]}},201)
+     }
+     if(target.endsWith('/outputs')){
+       const response=await real(url,options), envelope=await response.json()
+       if(response.ok)envelope.data.items[0].slots.push(...ids.map(outputId=>({outputId,dataType:'material.image@1',mediaType:outputId.startsWith('png')?'image/png':'image/jpeg',promotedAssetId:saved[outputId]??null})))
+       return Response.json(envelope,{status:response.status})
+     }
+     return real(url,options)
+   }
+ })()`
+ await call('Page.addScriptToEvaluateOnNewDocument',{source:installMediaHarness})
+ await actor('owner');await navigate('server');await click('Workflow')
+ const openOutputs=async()=>{await wait(`!!document.querySelector('.server-output-promotion details')`);await evaluate(`document.querySelector('.server-output-promotion details').open=true`)}
+ const row=id=>`([...document.querySelectorAll('.server-output-row')].find(e=>e.textContent.includes(${JSON.stringify(id)})))`
+ const has=(id,label)=>`${row(id)}?.textContent.includes(${JSON.stringify(label)})`
+ async function submit(id){
+   await wait(`!!${row(id)}?.querySelector('input')`)
+   await evaluate(`${row(id)}.querySelector('input').focus()`)
+   await call('Input.insertText',{text:'Save '+id})
+   await evaluate(`(()=>{const button=${row(id)}.querySelector('button');button.click();button.click()})()`)
+ }
+ await openOutputs()
+ await submit('png-slow')
+ await wait(has('png-slow','正在保存'))
+ await submit('jpeg-fast')
+ await wait(has('jpeg-fast','查看资产'))
+ assert.equal(await evaluate(`window.mediaCalls.filter(id=>id==='png-slow').length`),1)
+ pass('PNG duplicate click sends once while JPEG saves independently')
+ await click('概览');await click('Workflow');await openOutputs()
+ await wait(has('png-slow','正在保存'))
+ pass('Pending state survives row remount')
+ await until(()=>evaluate(has('png-slow','查看资产')),'PNG 31 second response',40000)
+ pass('PNG waits over 30 seconds and shows View Asset')
+ await submit('jpeg-lost')
+ await wait(has('jpeg-lost','已保存'))
+ assert.equal(await evaluate(`window.mediaCalls.filter(id=>id==='jpeg-lost').length`),1)
+ pass('Lost response confirmed through read-only receipt lookup')
+ await submit('png-error')
+ await wait(has('png-error','重试'))
+ pass('Explicit rejection displays retry')
+ await submit('png-timeout')
+ await until(()=>evaluate(has('png-timeout','结果待确认')),'60 second timeout',68000)
+ await evaluate(`${row('png-timeout')}.querySelector('button').click()`)
+ assert.equal(await evaluate(`window.mediaCalls.filter(id=>id==='png-timeout').length`),1)
+ pass('60 second timeout stays pending confirmation without POST replay')
+ await navigate('server');await click('Workflow');await openOutputs()
+ await wait(has('png-slow','查看资产'))
+ await wait(has('jpeg-fast','查看资产'))
+ assert.equal(await evaluate(`!!${row('png-slow')}.querySelector('input')`),false)
+ pass('Reload recovers saved outputs from persisted summary')
+ await writeFile(`${evidence}/browser-results.json`,JSON.stringify({checks,pass:checks.length,fail:0},null,2))
+}catch(error){
+ console.error(error)
+ if(evaluate){try{await writeFile(`${evidence}/failure-dom.json`,JSON.stringify(await evaluate(`({url:location.href,body:document.body?.outerHTML.slice(0,100000),html:document.documentElement.outerHTML.slice(0,100000)})`),null,2))}catch(e){consoleEvents.push({diagnosticError:String(e)})}}
+ if(call){try{const r=await call('Page.captureScreenshot',{format:'png'});await writeFile(`${evidence}/failure.png`,Buffer.from(r.data,'base64'))}catch(e){consoleEvents.push({screenshotError:String(e)})}}
+ await writeFile(`${evidence}/browser-results.json`,JSON.stringify({startedAt,failedAt:new Date().toISOString(),error:error.stack,version,smoke,checks,pass:checks.length,fail:1,skipped:0,exceptions},null,2));throw error
+}finally{
+ if(watchdog)clearTimeout(watchdog)
+ await Promise.all([writeFile(`${evidence}/timeline.json`,JSON.stringify(timeline,null,2)),writeFile(`${evidence}/cdp-probes.json`,JSON.stringify(probes,null,2)),writeFile(`${evidence}/chrome.log`,chromeLog),writeFile(`${evidence}/vite.log`,logs),writeFile(`${evidence}/console.json`,JSON.stringify(consoleEvents,null,2)),writeFile(`${evidence}/network.json`,JSON.stringify(network,null,2))]);socket?.close();
+ for(const child of[browser,vite]){if(child&&child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');try{await until(()=>child.exitCode!==null||child.signalCode!==null,'child shutdown',5000)}catch{child.kill('SIGKILL')}}}
+ await rm(profile,{recursive:true,force:true});await f.close()
+}
