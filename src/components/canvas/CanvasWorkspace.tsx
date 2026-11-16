@@ -422,7 +422,7 @@ export function CanvasWorkspace(props:Props){
 }
 
 export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
- canvas:ReturnType<typeof useCanvasController>
+ canvas:ReturnType<typeof useCanvasController>&{isSavePending?:()=>boolean}
  server?:{onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
 }){
  const canEdit=server?.canEdit??true
@@ -431,8 +431,9 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const [storageError,setStorageError]=useState('')
  const [selected,setSelected]=useState<string[]>([])
  const lastProjectId=useRef(project.id),lastDocumentId=useRef<string|null>(null)
+ const isSavePending=canvas.isSavePending
  const waitingForServerSave=Boolean(server)&&canvas.saveState==='Saving'
- useEffect(()=>{setStorageError(canvas.error);if(waitingForServerSave)return;if(canvas.status==='loading'){setPast([]);setFuture([])}if(canvas.status==='ready'){const projectChanged=lastProjectId.current!==project.id,documentChanged=!!lastDocumentId.current&&lastDocumentId.current!==canvas.document?.id;if(projectChanged||documentChanged){setPast([]);setFuture([]);setAgentTaskResult(null)}lastProjectId.current=project.id;lastDocumentId.current=canvas.document?.id??null;setObjects(canvas.objects);objectsRef.current=canvas.objects;setSelected(current=>projectChanged?[]:current.map(id=>{const mapped=canvas.objectIdMap[id];return mapped&&canvas.objects.some(object=>object.id===mapped)?mapped:id}).filter(id=>canvas.objects.some(object=>object.id===id)));setFocusedGameId(current=>projectChanged?null:current?canvas.objectIdMap[current]??current:null) }},[project.id,canvas.document?.id,canvas.error,canvas.objects,canvas.objectIdMap,canvas.status,waitingForServerSave])
+ useEffect(()=>{setStorageError(canvas.error);if(waitingForServerSave||isSavePending?.())return;if(canvas.status==='loading'){setPast([]);setFuture([])}if(canvas.status==='ready'){const projectChanged=lastProjectId.current!==project.id,documentChanged=!!lastDocumentId.current&&lastDocumentId.current!==canvas.document?.id;if(projectChanged||documentChanged){setPast([]);setFuture([]);setAgentTaskResult(null)}lastProjectId.current=project.id;lastDocumentId.current=canvas.document?.id??null;setObjects(canvas.objects);objectsRef.current=canvas.objects;setSelected(current=>projectChanged?[]:current.map(id=>{const mapped=canvas.objectIdMap[id];return mapped&&canvas.objects.some(object=>object.id===mapped)?mapped:id}).filter(id=>canvas.objects.some(object=>object.id===id)));setFocusedGameId(current=>projectChanged?null:current?canvas.objectIdMap[current]??current:null) }},[project.id,canvas.document?.id,canvas.error,canvas.objects,canvas.objectIdMap,canvas.status,waitingForServerSave,isSavePending])
  const [tool,setTool]=useState<'select'|'hand'|'pen'|'rectangle'|'ellipse'|'frame'|'text'>('select')
  const drawingTool=tool!=='select'&&tool!=='hand'
  const [isPanning,setIsPanning]=useState(false)
@@ -545,7 +546,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  useEffect(()=>()=>{if(viewportFrameRef.current!==null)cancelAnimationFrame(viewportFrameRef.current);viewportFrameRef.current=null;pendingViewportRef.current=null},[])
  useEffect(()=>{hoverDotsRef.current?.setView(zoom/100,camera.x,camera.y)},[zoom,camera.x,camera.y,view])
  useEffect(()=>{const board=boardRef.current;if(board){board.scrollLeft=0;board.scrollTop=0}},[view])
- const objectsRef=useRef(objects); objectsRef.current=objects
+ const objectsRef=useRef(objects)
  const drag=useRef<{mode:'move'|'resize'|'pan';startX:number;startY:number;before:CanvasObject[];ids:string[];panX:number;panY:number;changed:boolean;resizeDirection?:ResizeDirection;imageAspect?:number}|null>(null)
  const marquee=useRef<{pointerId:number;x:number;y:number;previous:string[];additive:boolean}|null>(null)
  const [marqueeRect,setMarqueeRect]=useState<{left:number;top:number;width:number;height:number}|null>(null)

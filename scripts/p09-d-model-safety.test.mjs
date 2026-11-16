@@ -603,8 +603,13 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
       assert.ok(pending.items.every(item=>item.status==='pending'&&item.outputId))
       const after=await expect(canvasPath,200,{actor:owner})
       const edited=after.objects.find(o=>o.id===targetId)
-      await expect(canvasPath,200,{actor:owner,method:'PATCH',body:{expectedRevision:after.document.revision,deleteIds:[],
-        upsert:[{...edited,position:{...edited.position,x:edited.position.x+50}}]}})
+      const deleted=await expect(canvasPath,200,{actor:owner,method:'PATCH',body:{expectedRevision:after.document.revision,
+        deleteIds:[targetId],upsert:[]}})
+      const restored=await expect(canvasPath,200,{actor:owner,method:'PATCH',body:{expectedRevision:deleted.document.revision,
+        deleteIds:[],upsert:[{...edited,position:{...edited.position,x:edited.position.x+50}}]}})
+      const recreated=restored.objects.find(o=>o.id===targetId)
+      assert.equal(recreated.revision,bound.revision)
+      assert.equal(recreated.content.projectionLifetime,undefined)
     }finally{
       WorkflowStateRepository.prototype.finalize=finalize
       release.resolve()
@@ -631,6 +636,25 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
     assert.equal((await request(path,{actor:outsider})).status,404)
     assert.equal(calls.length-before,2)
     assert.equal((await imageInvocations(id)).length,2)
+    const currentTarget=refreshed.objects.find(o=>o.id===targetId)
+    const nextNodes=nodes.map(node=>node.id===nodes[6].id
+      ?{...node,parameters:{...node.parameters,targetRevision:currentTarget.revision}}:node)
+    const next=await expect(authoring,200,{actor:owner,body:{name:saved.definition.name,nodes:nextNodes,edges,imageObjectId:objectId,
+      definitionId:saved.definition.id,expectedRevision:saved.definition.revision,expectedCanvasRevision:refreshed.document.revision}})
+    const nextCommand={...body,definitionRevision:next.definition.revision,expectedCanvasRevision:next.canvas.document.revision}
+    const nextId=(await expect(canvasPath+'/workflow-executions',202,{actor:owner,body:nextCommand})).executionId
+    assert.equal(await workflowState(nextId),'completed')
+    const written=await until(async()=>{
+      const state=await expect(canvasPath,200,{actor:owner})
+      return state.objects.find(object=>object.id===targetId&&object.source.workflowExecutionId===nextId)
+    },'new run updated the same target')
+    assert.notEqual(written.content.workflowOutput.outputId,history.outputId)
+    const oldSlots=(await pool.query('SELECT output_id FROM workflow_output_slots WHERE project_id=$1 AND execution_id=$2',[projectId,id])).rows
+    assert.ok(oldSlots.some(slot=>slot.output_id===history.outputId))
+    assert.ok(oldSlots.some(slot=>slot.output_id===auto.outputId))
+    assert.equal((await imageInvocations(nextId)).length,2)
+    assert.equal(calls.length-before,4)
+
   })
 
 })
