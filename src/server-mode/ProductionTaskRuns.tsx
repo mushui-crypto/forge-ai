@@ -88,7 +88,7 @@ function RunHistory({path,taskTitle,projectId,current}:{path:ProductionApiPath;t
   </div>
 }
 
-function RunDetail({path,run,refresh,canReadOutput}:{path:ProductionApiPath;run:Run;refresh:()=>void;canReadOutput:boolean}){
+export function RunDetail({path,run,refresh,canReadOutput}:{path:ProductionApiPath;run:Run;refresh:()=>void;canReadOutput:boolean}){
   const [detail,setDetail]=useState<Details|null>(null)
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')

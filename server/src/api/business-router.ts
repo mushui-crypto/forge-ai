@@ -1,3 +1,4 @@
+import {controlBatch,listBatches,prepareBatch} from '../modules/production-plans/batches.ts'
 import {manualCompletion,productionExecutionHistory} from '../modules/production-plans/executions.ts'
 import {fixtureStartConfirmation,prepareProductionFixture,productionFixtureOptions,saveFixtureConfirmation,startProductionFixture} from '../modules/production-plans/fixture-execution.ts'
 import {ProductionPlans,ProductionPlanError} from '../modules/production-plans/service.ts'
@@ -141,7 +142,22 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       const tail=parts.slice(4)
       if(tail[0]==='production-plans'){
         const [,planId,resource,version]=tail
-        if(resource==='revisions'&&tail[4]==='tasks'&&tail.length>=7){
+        if(resource==='revisions'&&tail[4]==='batches'){
+          const revision=Number(version)
+          if(!version||!/^[1-9]\d*$/.test(version)||revision>2147483647)
+            throw new BusinessApiError(422,'VALIDATION','制作计划版本无效。')
+          const scope={projectId,planId:planId!,planRevision:revision}
+          await read('workflow.execute')
+          if(method==='GET'&&tail.length===5)
+            result=await listBatches(readTransaction!,scope,actor.userId,workflowRuntime?.fixtureEnabled()===true)
+          else if(method==='POST'&&workflowRuntime?.fixtureEnabled()&&tail.length===6&&tail[5]==='prepare'){
+            result=await write('workflow.execute','production-batch',planId!,(_svc,repos,_audit,client)=>
+              prepareBatch(client,repos,pool,workflowRuntime,scope,actor.userId,key!,body))
+          }else if(method==='POST'&&workflowRuntime?.fixtureEnabled()&&tail.length===7&&tail[6]==='control'){
+            result=await write('workflow.execute','production-batch-control',tail[5]!,(_svc,repos,_audit,client)=>
+              controlBatch(client,repos,pool,workflowRuntime,scope,session,tail[5]!,key!,body))
+          }else throw new BusinessApiError(404,'NOT_FOUND','批次接口不存在。')
+        }else if(resource==='revisions'&&tail[4]==='tasks'&&tail.length>=7){
           const revision=Number(version)
           if(!version||!/^[1-9]\d*$/.test(version)||revision>2147483647)
             throw new BusinessApiError(422,'VALIDATION','制作计划版本无效。')

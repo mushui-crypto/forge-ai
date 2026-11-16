@@ -8,7 +8,7 @@ import {WorkflowExecutionApiError} from '../workflow-runtime/api.ts'
 export type ProductionTaskScope = {projectId:string;planId:string;planRevision:number;taskId:string}
 
 const fail = (status:number, code:string, message:string):never => { throw new WorkflowExecutionApiError(status,code,message) }
-const unresolved = `(j.state='outcome_unknown' OR j.recovery_state='outcome_unknown'
+export const unresolved = `(j.state='outcome_unknown' OR j.recovery_state='outcome_unknown'
   OR EXISTS (SELECT 1 FROM agent_invocations i WHERE i.project_id=l.project_id AND i.task_run_id=l.task_run_id
     AND i.kind='model' AND i.status IN ('pending','outcome_unknown')))`
 const outstanding = `(j.state NOT IN ('completed','failed','cancelled') OR ${unresolved})`
@@ -22,7 +22,7 @@ export async function productionOutstandingTasks(db:DbExecutor,projectId:string,
   return rows
 }
 
-async function satisfiedDependencies(db:DbExecutor,scope:ProductionTaskScope,ids:string[]){
+export async function satisfiedDependencies(db:DbExecutor,scope:Omit<ProductionTaskScope,'taskId'>,ids:string[]){
   const {rows}=await db.query<{task_id:string}>(`SELECT c.task_id FROM production_manual_task_completions c
     WHERE c.project_id=$1 AND c.plan_id=$2 AND c.plan_revision=$3 AND c.task_id=ANY($4::text[])
     UNION

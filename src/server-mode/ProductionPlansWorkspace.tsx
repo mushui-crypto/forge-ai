@@ -1,3 +1,4 @@
+import {ProductionBatches} from './ProductionBatches'
 import {ProductionTaskRuns} from './ProductionTaskRuns'
 import {useEffect, useState} from 'react'
 import {apiClient} from '@/api/client'
@@ -231,7 +232,9 @@ function PlanEditor({path,projectId,canEdit,onAssets,onChanged}:Omit<Props,'user
           <dl>{Object.entries(history.snapshot.brief.fields).map(([key,value])=>value?<div key={key}><dt>{briefFields[key as keyof typeof briefFields]}</dt><dd>{value}</dd></div>:null)}</dl>
           {history.snapshot.brief.materialIds.length>0&&<p>参考素材 {history.snapshot.brief.materialIds.map(id=>materials.find(item=>item.materialId===id)?.originalFileName??id).join('、')}</p>}
           <p>需求版本 v{history.brief_revision}</p>
-          {historyTasks(history.snapshot.tasks,history.revision)}</>}
+          {historyTasks(history.snapshot.tasks,history.revision)}
+          {canEdit&&<ProductionBatches key={history.revision} path={`${path}/revisions/${history.revision}/batches`}
+            projectId={projectId} tasks={history.snapshot.tasks} current={history.revision===plan.head_revision}/>}</>}
       </section>:draft?<>
         <fieldset className="production-section" disabled={!canWrite||busy}>
           <legend>创作需求</legend>

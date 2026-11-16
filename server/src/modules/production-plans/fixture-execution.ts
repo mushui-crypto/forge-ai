@@ -136,7 +136,8 @@ export async function fixtureStartConfirmation(db:PoolClient,repo:ReturnType<typ
   return confirmed
 }
 
-export async function startProductionFixture(pool:Pool,runtime:WorkflowExecutionApi,scope:ProductionTaskScope,session:AuthenticatedSession,confirmed:Confirmation,requestId:string){
+export async function startProductionFixture(pool:Pool,runtime:WorkflowExecutionApi,scope:ProductionTaskScope,session:Pick<AuthenticatedSession,'id'|'userId'|'tokenHash'>,confirmed:Pick<Confirmation,'id'|'definitionId'|'definitionRevision'|'inputs'|'expiresAt'>,requestId:string,
+  batch?:{check:(client:PoolClient)=>Promise<void>;associate:(client:PoolClient,executionId:string)=>Promise<void>}){
   if(!runtime.fixtureEnabled())return fail(503,'CAPABILITY_UNAVAILABLE','隔离 Fixture 未启用。')
   const link=await productionExecutionLink(pool,scope,session.userId)
   if(confirmed.definitionId!==link.workflowRef.definitionId||confirmed.definitionRevision!==link.workflowRef.revision)
@@ -148,10 +149,12 @@ export async function startProductionFixture(pool:Pool,runtime:WorkflowExecution
       async beforeCreate(client){
         if(!(Date.parse(confirmed.expiresAt)>Date.now()))return fail(409,'CONFIRMATION_EXPIRED','执行确认已过期，请重新预检。')
         await link.check(client,true)
+        await batch?.check(client)
         materialIds=await readableInputs(client,scope.projectId,confirmed.inputs,true)
       },
       async onCreated(client,execution,actorId){
         await link.onCreated(client,execution,actorId)
+        await batch?.associate(client,execution.id)
         const {materials}=createPostgresRepositories(pool,{client})
         for(const materialId of materialIds)await materials.saveReference(scope.projectId,{
           id:randomUUID(),materialId,ownerType:'workflow_execution',ownerId:execution.id,executionId:execution.id,
