@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 
 export async function checkProductionProposals({waitFor,evaluate,click,request,root,cdp,shot,project,registration}){
-  const title='E03 Chrome Plan'
+  const review=process.env.FORGE_D03_E04_CHROME==='true'
+  const title=review?'E04 Chrome Plan':'E03 Chrome Plan'
   const {id}=await request(root+'/production-plans','POST',{title})
   const path=root+'/production-plans/'+id
   const task={id:'manual',phase:'production',kind:'manual',title:'Original title',instructions:'',required:true,dependsOn:[],workflowRef:null}
@@ -10,8 +11,12 @@ export async function checkProductionProposals({waitFor,evaluate,click,request,r
   await request(path+'/revisions','POST',{expectedDraftVersion:3})
   const requestId=crypto.randomUUID()
   await request(path+'/proposals','POST',{requestId,baseRevision:1,operation:'adjust',targetTaskIds:[task.id],userInstruction:'Improve title'},requestId)
+  if(review){
+    const second=crypto.randomUUID()
+    await request(path+'/proposals','POST',{requestId:second,baseRevision:1,operation:'adjust',targetTaskIds:[task.id],userInstruction:'Alternate suggestion'},second)
+  }
 
-  async function open(){
+  async function open(expectedStatus='待审核'){
     await cdp('Page.reload')
     await waitFor(`sessionStorage.getItem(${JSON.stringify('forge-server-current-project:'+registration.user.id)})===${JSON.stringify(project.id)}`)
     await click('项目')
@@ -30,8 +35,42 @@ export async function checkProductionProposals({waitFor,evaluate,click,request,r
     await evaluate("document.querySelector('.production-proposal-list button').click()")
     await waitFor("document.querySelector('.production-proposal-columns')?.textContent.includes('Suggested title')")
     const content=await evaluate("document.querySelector('.production-proposals').textContent")
-    for(const expected of ['Original title','Suggested title','计划 v1','需求 v1','待审核','Check the brief'])assert.ok(content.includes(expected))
-    assert.equal(await evaluate("[...document.querySelectorAll('.production-proposals button')].some(el=>/采纳|拒绝|执行/.test(el.textContent))"),false)
+    for(const expected of ['Original title','Suggested title','计划 v1','需求 v1',expectedStatus,'Check the brief'])assert.ok(content.includes(expected))
+    assert.equal(await evaluate("[...document.querySelectorAll('.production-proposals button')].some(el=>/执行/.test(el.textContent))"),false)
+  }
+  if(review){
+    async function key(name,code,number){
+      await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:name,code,windowsVirtualKeyCode:number,nativeVirtualKeyCode:number,...(name==='Enter'?{text:'\r',unmodifiedText:'\r'}:{text:' ',unmodifiedText:' '})})
+      await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:name,code,windowsVirtualKeyCode:number,nativeVirtualKeyCode:number})
+    }
+    const control=label=>`[...document.querySelectorAll('.production-proposal-review button')].find(el=>el.textContent===${JSON.stringify(label)}&&!el.disabled)`
+    await open()
+    await cdp('Page.bringToFront')
+    await waitFor(`!!${control('采纳建议')}`)
+    await evaluate(`${control('采纳建议')}.focus()`)
+    await key('Enter','Enter',13)
+    await waitFor("document.querySelector('.production-proposal-dialog')?.open")
+    assert.equal(await evaluate("document.activeElement.textContent==='取消'"),true)
+    await shot('e04-confirm-desktop')
+    await evaluate(`${control('确认采纳建议')}.focus()`)
+    await key(' ','Space',32)
+    await waitFor("document.querySelector('.production-proposal-review [role=status]')?.textContent.startsWith('已采纳')")
+    await click('重新读取草稿')
+    await waitFor("[...document.querySelectorAll('.production-editor input')].some(el=>el.value==='Suggested title')")
+    await open('已采纳')
+    await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false})
+    await waitFor('window.innerWidth===390')
+    await evaluate("document.querySelectorAll('.production-proposal-list button')[1].click()")
+    await waitFor("document.querySelector('.production-proposal-review [role=status]')?.textContent.startsWith('基准已变化')")
+    assert.equal(await evaluate("[...document.querySelectorAll('.production-proposal-review button')].find(el=>el.textContent==='采纳建议').disabled"),true)
+    await click('拒绝建议')
+    await waitFor("document.querySelector('.production-proposal-dialog')?.open")
+    assert.equal(await evaluate("(()=>{const r=document.querySelector('.production-proposal-dialog').getBoundingClientRect();return r.left>=0&&r.right<=window.innerWidth})()"),true)
+    await shot('e04-reject-390')
+    await click('确认拒绝建议')
+    await waitFor("document.querySelector('.production-proposal-review [role=status]')?.textContent.startsWith('已拒绝')")
+    console.log('E04 Chrome: Enter, Space, focus, apply, reload, stale, rejection and 390px verified')
+    return
   }
   await open()
   await shot('e03-proposal-desktop')

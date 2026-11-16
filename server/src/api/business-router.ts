@@ -1,3 +1,4 @@
+import { decideProposal, getProposalReview } from '../modules/production-plans/proposal-decisions.ts'
 import { getProposal, listProposals } from '../modules/production-plans/proposals.ts'
 import { ProductionProposalPreview } from '../modules/agent-runtime/production-proposal.ts'
 import { readProposalRequest } from '../modules/agent-runtime/proposal-contract.ts'
@@ -149,7 +150,15 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       const tail=parts.slice(4)
       if(tail[0]==='production-plans'){
         const [,planId,resource,version]=tail
-        if(method==='GET'&&resource==='proposals'&&planId&&tail.length<=4){
+        if(resource==='proposals'&&planId&&version&&tail.length===5&&method==='GET'&&tail[4]==='review'){
+          const role=await read('production-plan.read')
+          if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','Production proposal unavailable.')
+          result=await getProposalReview(readTransaction!,{projectId,planId,proposalId:version},Boolean(proposals))
+        }else if(resource==='proposals'&&planId&&version&&tail.length===5&&method==='POST'&&proposals&&(tail[4]==='apply'||tail[4]==='reject')){
+          const action=tail[4]
+          result=await write('production-plan.write',`proposal-${action}`,version,(_service,repos,_audit,client)=>
+            decideProposal(client,repos,{projectId,planId,proposalId:version},actor.userId,key!,action,body))
+        }else if(method==='GET'&&resource==='proposals'&&planId&&tail.length<=4){
           const role=await read('production-plan.read')
           if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','Production proposal unavailable.')
           const after=new URL(request.url??path,'http://localhost').searchParams.get('after')
