@@ -74,7 +74,7 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved}:{
     await onSaved()
     if(active.current){blocked.current=false;desired.current=null;setError('');setSaveState('Saved')}
   },[onSaved])
-  const persist=(next:CanvasObjectView[])=>{
+  const persist:Controller['persist']=(next,intent='edit')=>{
     if(!canEdit||blocked.current)return
     const previous=desired.current??objects
     const withIds=next.map(item=>{
@@ -109,7 +109,7 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved}:{
         let result:ConnectionCanvas
         try{result=await save(base.document.revision)}
         catch(reason){
-          if(!(reason instanceof ApiClientError)||reason.status!==409)throw reason
+          if(intent==='history'||!(reason instanceof ApiClientError)||reason.status!==409)throw reason
           const fresh=await apiClient.get<ConnectionCanvas>(route)
           if(JSON.stringify(base.document.objectIds)!==JSON.stringify(fresh.document.objectIds))throw reason
           const oldObjects=new Map(base.objects.map(object=>[object.id,object]))

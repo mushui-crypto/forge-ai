@@ -10,6 +10,7 @@ import type {MaterialRef} from '../../infrastructure/material/material-storage.t
 import type {AppAccess} from '../bootstrap/runtime.ts'
 import {canvasAgentTaskCommand} from '../../presentation/canvas-agent-task.ts'
 
+export type CanvasPersistIntent='edit'|'history'
 export type CanvasSaveState='Pending'|'Saving'|'Saved'|'Error'|'Conflict'
 export type CanvasMaterialChoice={assetId:string;assetName:string;versionId:string;ref:MaterialRef;image:string}
 type MaterialView={url:string;status:'ready'|'missing'|'invalid'}
@@ -93,7 +94,7 @@ export function useCanvasController(projectId:string){
  const seenRecoveryRevision=useRef(recovery.revision)
  useEffect(()=>{if(recovery.projectId!==projectId||recovery.revision===seenRecoveryRevision.current||status!=='ready'||saveState!=='Saved')return;seenRecoveryRevision.current=recovery.revision;void load()},[recovery.projectId,recovery.revision,projectId,status,saveState,load])
 
- const persist=useCallback((next:CanvasObjectView[])=>{
+ const persist=useCallback((next:CanvasObjectView[],intent:CanvasPersistIntent='edit')=>{
   if(!projectId){objectsRef.current=next;setObjects(next);setSaveState('Saved');setError('');return}
   const sequence=++saveSequence.current
   objectsRef.current=next;setObjects(next);setSaveState('Pending')
@@ -106,18 +107,21 @@ export function useCanvasController(projectId:string){
     let doc=docRef
     const server=await api.canvas.getDocument({projectId,documentId:doc.id});if(!server.ok)throw server.error
     const canonical=server.value.objects.map(item=>canvasObjectView(item)),byId=new Map(canonical.map(item=>[item.id,item])),domainById=new Map(server.value.objects.map(item=>[item.id,item]))
-    const desired=next.map(item=>({...item,id:idAliases.current[item.id]??item.id}))
-    if(desired.some(item=>item.container||item.parentId)||canonical.some(item=>item.container||item.parentId)){
+    const resolveId=(id:string)=>idAliases.current[id]??id
+    const desired=next.map(item=>({...item,id:resolveId(item.id)}))
+    if(intent==='history'||desired.some(item=>item.container||item.parentId)||canonical.some(item=>item.container||item.parentId)){
      const wanted=new Set(desired.map(item=>item.id))
      const upsert=desired.map(item=>{
       const old=domainById.get(item.id)
       const view=old?canvasObjectView(old):undefined
       const previous=item.domainContent&&typeof item.domainContent==='object'&&!Array.isArray(item.domainContent)?{...item.domainContent}:{}
       const current=view?.domainContent
-      delete previous.workflowBinding
+      // A restored object reads its own binding from the history snapshot.
+      if(old||intent!=='history')delete previous.workflowBinding
       if(current&&typeof current==='object'&&!Array.isArray(current)&&current.workflowBinding)previous.workflowBinding=current.workflowBinding
       const content=item.domainContent===undefined||item.domainContent&&typeof item.domainContent==='object'&&!Array.isArray(item.domainContent)?previous:item.domainContent
-      return {...canvasObjectInput({...item,parentId:item.parentId?(idAliases.current[item.parentId]??item.parentId):null,domainContent:content}),id:item.id,projectId,documentId:doc.id,revision:old?.revision??1}
+      const references=item.references?.map(reference=>reference.objectId?{...reference,objectId:resolveId(reference.objectId)}:reference)
+      return {...canvasObjectInput({...item,references,parentId:item.parentId?resolveId(item.parentId):null,domainContent:content}),id:item.id,projectId,documentId:doc.id,revision:old?.revision??item.revision??1}
      })
      const saved=await api.canvas.apply({projectId,documentId:doc.id,expectedRevision:doc.revision,actorId:'local-user',idempotencyKey:`canvas-hierarchy:${crypto.randomUUID()}`,change:{upsert,removeObjectIds:canonical.filter(item=>!wanted.has(item.id)).map(item=>item.id)}})
      if(!saved.ok)throw saved.error
