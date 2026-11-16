@@ -1,3 +1,5 @@
+import { ProductionProposalPreview } from '../modules/agent-runtime/production-proposal.ts'
+import { readProposalRequest } from '../modules/agent-runtime/proposal-contract.ts'
 import {productionCandidates,saveSelection,selectionHistory} from '../modules/production-plans/results.ts'
 import {controlBatch,listBatches,prepareBatch} from '../modules/production-plans/batches.ts'
 import {manualCompletion,productionExecutionHistory} from '../modules/production-plans/executions.ts'
@@ -80,8 +82,11 @@ function idempotency(request:IncomingMessage):string { const value=request.heade
 function storageRequired(service:StorageService|undefined):StorageService { if(!service)throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','Object storage is not configured on this server.',true);return service }
 
 /** Authenticated, scoped business APIs. Every write locks the active membership row through commit. */
-export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityService|undefined, config:AuthConfig,workflowOptions?:ConstructorParameters<typeof WorkflowExecutionApi>[2],d2?:WorkflowTextIntegration,adapter=new TokenBoxAdapter()) {
+export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityService|undefined, config:AuthConfig,workflowOptions?:ConstructorParameters<typeof WorkflowExecutionApi>[2],d2?:WorkflowTextIntegration,suppliedAdapter?:TokenBoxAdapter,proposalFixture=false) {
   if (workflowOptions && config.environment !== 'test') throw new Error('Workflow test injection requires environment=test.')
+  if(proposalFixture&&(config.environment!=='test'||!suppliedAdapter))throw new Error('Proposal preview requires an isolated Fixture adapter.')
+  const adapter=suppliedAdapter??new TokenBoxAdapter()
+  const proposals=proposalFixture&&suppliedAdapter&&pool&&identity?new ProductionProposalPreview(pool,identity,suppliedAdapter):undefined
   const authorization=new AuthorizationService()
   const agentRuntime=pool&&identity?new ServerAgentOrchestrator(pool,identity,adapter):undefined
   const textForProject=(projectId:string)=>d2&&(d2.projectId===null||d2.projectId===projectId)?d2:undefined
@@ -143,7 +148,18 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       const tail=parts.slice(4)
       if(tail[0]==='production-plans'){
         const [,planId,resource,version]=tail
-        if(resource==='revisions'&&tail[4]==='batches'){
+        if(method==='POST'&&resource==='proposal-preview'&&tail.length===3&&planId){
+          await read('agent.execute')
+          if(!proposals)throw new BusinessApiError(503,'PROPOSAL_FIXTURE_ONLY','Proposal preview requires an isolated Fixture.')
+          const input=readProposalRequest(planId,body)
+          if(input.requestId!==key)throw new BusinessApiError(422,'PROPOSAL_INPUT','Request ID must match Idempotency-Key.')
+          const disconnect=new AbortController()
+          const abort=()=>disconnect.abort()
+          request.socket.once('close',abort)
+          if(request.socket.destroyed)abort()
+          try{result=await proposals.generate(projectId,session,input,disconnect.signal)}
+          finally{request.socket.removeListener('close',abort)}
+        }else if(resource==='revisions'&&tail[4]==='batches'){
           const revision=Number(version)
           if(!version||!/^[1-9]\d*$/.test(version)||revision>2147483647)
             throw new BusinessApiError(422,'VALIDATION','制作计划版本无效。')
