@@ -2,7 +2,7 @@ import type { Json } from '../../../../src/infrastructure/repository/contract.ts
 import type { DeepReadonly, WorkflowPort } from '../../../../src/infrastructure/repository/domain.ts'
 import type { NodeManifest, NodeRegistry } from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
 
-export type NodeErrorClass = 'graph_contract' | 'executor_unavailable' | 'model_calls_disabled' | 'model_concurrency_limit' | 'provider_rejected' | 'input_validation' | 'output_validation' | 'transient' | 'definitive' | 'outcome_unknown' | 'cancelled' | 'authorization'
+export type NodeErrorClass = 'graph_contract' | 'executor_unavailable' | 'input_validation' | 'output_validation' | 'transient' | 'dispatch_limit' | 'model_calls_disabled' | 'model_concurrency_limit' | 'provider_rejected' | 'definitive' | 'outcome_unknown' | 'cancelled' | 'authorization'
 export class NodeExecutionError extends Error {
   readonly classification: NodeErrorClass
   constructor(classification: NodeErrorClass) { super(classification); this.name = 'NodeExecutionError'; this.classification = classification }
@@ -10,7 +10,20 @@ export class NodeExecutionError extends Error {
 export type PortValues = Record<string, Json>
 export type ExecutorBinding = { nodeId: string; type: string; nodeSchemaVersion: number; registryVersion: string; executorId: string; executorVersion: string; manifest: NodeManifest }
 export type WorkflowModelResult = {model:string;requestId:string|null;usage:Record<string,number|null>}
-export type NodeExecutionContext = { projectId: string; executionId: string; nodeRunId: string; attempt: number; operationId: string; fencingToken: string; parameters: DeepReadonly<Json>; inputs: PortValues; signal: AbortSignal; reserveModelDispatch?:(limit:number|null,provider?:'stub'|'tokenbox',kind?:'text'|'image')=>Promise<void>; recordModelResult?:(result:WorkflowModelResult)=>void }
+export const canvasOutputType='output.canvas@1'
+
+export const canvasImageSource = {
+  type:'asset.image@1',
+  nodeSchemaVersion:2,
+  registryVersion:'forge-workflow-d2-tokenbox-reference-v1',
+} as const
+
+export function isCanvasImageSource(node:{type:string;nodeSchemaVersion:number;registryVersion:string}):boolean {
+  return node.type===canvasImageSource.type&&node.nodeSchemaVersion===canvasImageSource.nodeSchemaVersion&&node.registryVersion===canvasImageSource.registryVersion
+}
+
+export type VerifiedImageInput = {bytes: Uint8Array; mediaType: string}
+export type NodeExecutionContext = { projectId: string; executionId: string; nodeRunId: string; attempt: number; operationId: string; fencingToken: string; parameters: DeepReadonly<Json>; inputs: PortValues; verifiedImageInput?:(portId:string)=>VerifiedImageInput|undefined; verifiedImageInputs?:(portId:string)=>readonly VerifiedImageInput[]; signal: AbortSignal; reserveModelDispatch?:(limit:number|null,provider?:'stub'|'tokenbox',kind?:'text'|'image')=>Promise<void>; recordModelResult?:(result:WorkflowModelResult)=>void }
 export interface NodeExecutor {
   type: string; nodeSchemaVersion: number; registryVersion: string; executorId: string; executorVersion: string
   inputSchema: readonly WorkflowPort[]; outputSchema: readonly WorkflowPort[]

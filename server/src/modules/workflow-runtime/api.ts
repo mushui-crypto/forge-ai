@@ -1,3 +1,6 @@
+import {generationMedia,workflowGenerationLimit} from './generation-policy.ts'
+import {isMultiReferenceGenerator,validateMultiReferenceSources} from './multi-reference.ts'
+import { getCanvasOutputNodes,maxCanvasOutputs,readCanvasOutputStrategy } from './canvas-projection.ts'
 import { captureCanvasInputs } from './canvas-inputs.ts'
 import { checkCanvasExecution, CanvasExecutionGuardError, type CanvasExecutionGuard } from './canvas-binding.ts'
 import { definitionProjection, withoutCredentials } from '../workflow-projection/response.ts'
@@ -11,7 +14,7 @@ import { createPostgresRepositories, PersistenceError, withTransaction } from '.
 import type { WorkflowDefinitionV2, WorkflowExecution, WorkflowNodeRun, Task, TaskRun, AgentPlan, ExecutionContextSnapshot } from '../../../../src/infrastructure/repository/domain.ts'
 import { readWorkflowDefinition, resolveWorkflowDependencies, validateWorkflowGraph } from '../../../../src/infrastructure/repository/workflow-graph.ts'
 import { workflowNodeRegistry, type NodeRegistry } from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
-import { safeNodeValue } from './executor.ts'
+import { canvasImageSource,canvasOutputType,safeNodeValue } from './executor.ts'
 import { WorkflowPersistence, type CreatedWorkflowJob, type WorkflowJob } from './persistence.ts'
 
 export class WorkflowExecutionApiError extends Error {
@@ -39,8 +42,8 @@ function parseRequest(value:unknown):CreateRequest{if(!record(value)||!exact(val
 
 /** Project-scoped Workflow execution controls. This service never invokes a node executor or provider. */
 export class WorkflowExecutionApi {
-  private readonly pool:Pool;private readonly identity:IdentityService;private readonly authorization=new AuthorizationService();private readonly persistence:WorkflowPersistence;private readonly registry:NodeRegistry;private readonly d2ProjectId:string|null|undefined;private readonly windowMs:number;private readonly maxStarts:number;private readonly simulation:boolean;private readonly multiImageFixture:boolean;private readonly attempts=new Map<string,number[]>()
-  constructor(pool:Pool,identity:IdentityService,options:{registry?:NodeRegistry;d2ProjectId?:string|null;windowMs?:number;maxStarts?:number;simulation?:boolean;multiImageFixture?:boolean}={}){this.pool=pool;this.identity=identity;this.simulation=options.simulation===true;this.multiImageFixture=this.simulation&&options.multiImageFixture===true;this.persistence=new WorkflowPersistence(pool);this.registry=options.registry??workflowNodeRegistry;this.d2ProjectId=options.d2ProjectId;this.windowMs=options.windowMs??60_000;this.maxStarts=options.maxStarts??30}
+  private readonly pool:Pool;private readonly identity:IdentityService;private readonly authorization=new AuthorizationService();private readonly persistence:WorkflowPersistence;private readonly registry:NodeRegistry;private readonly d2ProjectId:string|null|undefined;private readonly windowMs:number;private readonly maxStarts:number;private readonly simulation:boolean;private readonly multiImageFixture:boolean;private readonly d2ImageModel?:string;private readonly attempts=new Map<string,number[]>()
+  constructor(pool:Pool,identity:IdentityService,options:{registry?:NodeRegistry;d2ProjectId?:string|null;windowMs?:number;maxStarts?:number;simulation?:boolean;multiImageFixture?:boolean;d2ImageModel?:string}={}){this.pool=pool;this.identity=identity;this.simulation=options.simulation===true;this.multiImageFixture=this.simulation&&options.multiImageFixture===true;this.d2ImageModel=options.d2ImageModel;this.persistence=new WorkflowPersistence(pool);this.registry=options.registry??workflowNodeRegistry;this.d2ProjectId=options.d2ProjectId;this.windowMs=options.windowMs??60_000;this.maxStarts=options.maxStarts??30}
   private async authorize(projectId:string,actorId:string,action:'workflow.read'|'workflow.execute',client?:PoolClient):Promise<ProjectRole>{try{return await this.authorization.authorizeProject(client??this.pool,actorId,projectId,action,Boolean(client))}catch(error){if(error&&typeof error==='object'&&'status'in error)throw new WorkflowExecutionApiError(Number((error as {status:number}).status),String((error as {code?:string}).code??'NOT_FOUND'),'Project resource is not available.');throw error}}
   private checkStartLimit(projectId:string,actorId:string):void{const key=`${projectId}:${actorId}`,now=Date.now(),live=(this.attempts.get(key)??[]).filter(at=>now-at<this.windowMs);if(live.length>=this.maxStarts){this.attempts.set(key,live);const wait=Math.max(1,Math.ceil((live[0]!+this.windowMs-now)/1000));throw new WorkflowExecutionApiError(429,'RATE_LIMITED','Workflow execution requests are temporarily rate limited.',true,wait)}live.push(now);this.attempts.set(key,live);if(this.attempts.size>5000)for(const [id,times] of this.attempts)if(!times.some(at=>now-at<this.windowMs))this.attempts.delete(id)}
   async create(projectId:string,actorId:string,session:AuthenticatedSession,key:string,raw:unknown,requestId:string,canvas?:CanvasExecutionGuard):Promise<{result:CreatedWorkflowJob;status:number}>{
@@ -87,6 +90,31 @@ export class WorkflowExecutionApi {
     }catch(error){mapPersistence(error)}
     if(canvasInputs.some(input=>bindings.some(binding=>binding.nodeId===input.nodeId&&binding.portId===input.portId)))
       fail(422,'INVALID_CANVAS_INPUT','An input port already has an AssetVersion binding.')
+    const sinks=getCanvasOutputNodes(definition)
+    const multi=graph.nodes.filter(isMultiReferenceGenerator)
+    const generators=graph.nodes.filter(node=>generationMedia(node.type))
+    const maxGenerators=workflowGenerationLimit()
+    if(generators.length>maxGenerators)fail(422,'INVALID_WORKFLOW_GRAPH',`Workflow allows at most ${maxGenerators} AI Generate nodes.`)
+    const d01=graph.nodes.some(node=>node.registryVersion===canvasImageSource.registryVersion)
+    const images=graph.nodes.filter(node=>node.type===canvasImageSource.type)
+    if(d01&&(!this.multiImageFixture||!canvas||!sinks.length||sinks.length>maxCanvasOutputs||graph.nodes.length!==1+generators.length+images.length+sinks.length||
+      graph.nodes.filter(node=>node.type==='asset.text@1').length!==1||
+      graph.nodes.filter(node=>node.type===canvasOutputType).length!==sinks.length||
+      !generators.length||generators.some(node=>node.type!=='ai.image.generate@1')||(!multi.length&&images.length!==1)))
+      fail(422,'INVALID_WORKFLOW_GRAPH','Canvas Workflow requires image generators and one or more Canvas Outputs.')
+    if(multi.some(node=>!this.simulation||!this.d2ImageModel||
+      (node.parameters as {model?:unknown}|null)?.model!==this.d2ImageModel))
+      fail(503,'UNSUPPORTED_NODE_CAPABILITY','Ordered reference images require a qualified fixture model.')
+    if(multi.some(node=>!validateMultiReferenceSources(graph,node.id,canvasInputs)))
+      fail(422,'INVALID_CANVAS_INPUT','Ordered reference images must each have a valid Canvas input and meet the model limits.')
+    for(const sink of sinks){
+      const target=readCanvasOutputStrategy(sink.parameters)
+      if(!canvas||request.scope.kind!=='all'||!target||target.canvasId!==canvas.canvasId)
+        fail(422,'INVALID_EXECUTION_SCOPE','Canvas Output requires a complete Run from its bound Canvas.')
+      const source=graph.edges.find(edge=>edge.relationType==='data'&&edge.to.nodeId===sink.id&&edge.to.portId==='image')
+      if(!graph.nodes.some(node=>node.id===source?.from.nodeId&&node.type==='ai.image.generate@1'&&(node.nodeSchemaVersion===2||isMultiReferenceGenerator(node))))
+        fail(422,'INVALID_WORKFLOW_GRAPH','Canvas Output requires a reference image generation result.')
+    }
     const missing=graph.nodes.filter(node=>selectedSet.has(node.id)).flatMap(node=>node.inputs.filter(port=>port.required&&!graph.edges.some(edge=>edge.relationType==='data'&&edge.to.nodeId===node.id&&selectedSet.has(edge.from.nodeId)&&edge.to.portId===port.id)&&![...bindings,...canvasInputs].some(binding=>binding.nodeId===node.id&&binding.portId===port.id)).map(port=>`${node.id}:${port.id}`))
     if(missing.length)fail(422,'INPUT_UNAVAILABLE','Required Workflow inputs are unavailable.')
     const manifests=graph.nodes.filter(node=>selectedSet.has(node.id)).map(node=>this.registry.resolve(node.type,node.nodeSchemaVersion,node.registryVersion));if(manifests.some(manifest=>!manifest||!manifest.executable||manifest.availability!=='available'||!manifest.executorId||!manifest.adapterVersion)||report.issues.some(issue=>issue.errorCode!=='REQUIRED_INPUT'))fail(503,'UNSUPPORTED_NODE_CAPABILITY','One or more selected Workflow nodes have no enabled server executor.')

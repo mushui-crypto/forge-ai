@@ -110,7 +110,7 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
     }finally{inFlight--}
   }
   const adapter=new TokenBoxAdapter(env,stub)
-  const modelImage={model:imageModel,dispatchLimit:1,generate: input=>adapter.image({...input,source:'workflow.image',invocationId:input.taskId})}
+  const modelImage={model:imageModel,dispatchLimit:1,referenceImages:true,generate: input=>adapter.image({...input,source:'workflow.image',invocationId:input.taskId})}
   const workflow={provider:adapter,projectId:null,dispatchLimit:2,image:modelImage,multiImageFixture:true}
   let loseCanvasCommitAck=false
   const httpPool=new Proxy(pool,{get(target,key){
@@ -495,6 +495,66 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
     assert.equal(rows.length,1)
     assert.equal(rows[0].status,'outcome_unknown')
     assert.equal(calls.length,before+2)
+  })
+
+  await t.test('D01-B Canvas Authoring stores v2 graph and fixes text and image sources',async()=>{
+    modelImage.dispatchLimit=12
+    const authoring=canvasPath+'/workflow-authoring'
+    const cap=await expect(authoring,200,{actor:owner})
+    assert.equal(cap.enabled,true)
+    assert.equal((await request(authoring,{actor:outsider})).status,404)
+    const current=await expect(canvasPath,200,{actor:owner})
+    const sourceId=randomUUID()
+    const source={id:sourceId,projectId,documentId:canvasId,kind:'text',position:{x:20,y:40},size:{width:150,height:60},
+      references:[],source:{kind:'manual'},content:{text:'Frozen authoring text',textFont:'serif',textLetterSpacing:2}}
+    const seeded=await expect(canvasPath,200,{actor:owner,method:'PATCH',
+      body:{expectedRevision:current.document.revision,deleteIds:[],upsert:[source]}})
+    const node=(type,version,parameters)=>{
+      const manifest=cap.manifests.find(m=>m.typeId===type&&m.nodeSchemaVersion===version)
+      assert.ok(manifest,type)
+      return {id:randomUUID(),type,nodeSchemaVersion:version,registryVersion:manifest.registryVersion,parameters}
+    }
+    const nodes=[node('asset.text@1',2,{}),node('asset.image@1',2,{}),
+      node('ai.image.generate@1',2,{model:imageModel}),node('output.canvas@1',1,{canvasId,strategy:'history'})]
+    const edge=(from,out,to,input)=>({id:randomUUID(),relationType:'data',from:{nodeId:nodes[from].id,portId:out},to:{nodeId:nodes[to].id,portId:input}})
+    const edges=[edge(0,'text',2,'prompt'),edge(1,'image',2,'reference'),edge(2,'image',3,'image')]
+    const draft={name:'D01 authoring fixture',nodes,edges,textObjectId:sourceId,imageObjectId:objectId,expectedCanvasRevision:seeded.document.revision}
+    assert.equal((await request(authoring,{actor:owner,body:{...draft,imageObjectId:randomUUID()}})).status,422)
+    const first=await expect(authoring,200,{actor:owner,body:draft,key:'d01-authoring-v1'})
+    assert.equal(first.definition.revision,1)
+    assert.ok(first.canvas.objects.some(object=>object.id===sourceId&&object.content.textFont==='serif'&&
+      object.references.some(reference=>reference.workflowInput?.nodeId===nodes[0].id)))
+    assert.deepEqual(await expect(authoring,200,{actor:owner,body:draft,key:'d01-authoring-v1'}),first)
+    const next={...draft,definitionId:first.definition.id,expectedRevision:1,expectedCanvasRevision:first.canvas.document.revision}
+    assert.equal((await request(authoring,{actor:owner,body:{...next,
+      edges:[{...edges[0],from:{nodeId:nodes[1].id,portId:'image'}},...edges.slice(1)]}})).status,422)
+    const disconnected=await expect(authoring,200,{actor:owner,body:{...next,edges:edges.filter((_,i)=>i!==1)}})
+    assert.equal(disconnected.definition.revision,2)
+    const incomplete={definitionId:first.definition.id,definitionRevision:2,scope:{kind:'all',nodeIds:[]},inputs:[],modelOverrides:[],
+      expectedCanvasRevision:disconnected.canvas.document.revision}
+    assert.equal((await request(canvasPath+'/workflow-executions/preflight',{actor:owner,body:incomplete})).status,422)
+    const second=await expect(authoring,200,{actor:owner,body:{...next,name:'D01 v3',expectedRevision:2,
+      expectedCanvasRevision:disconnected.canvas.document.revision}})
+    assert.equal(second.definition.revision,3)
+    const command={definitionId:first.definition.id,definitionRevision:3,scope:{kind:'all',nodeIds:[]},inputs:[],modelOverrides:[],
+      expectedCanvasRevision:second.canvas.document.revision}
+    assert.equal((await request(canvasPath+'/workflow-executions/preflight',{actor:owner,body:{...command,expectedCanvasRevision:first.canvas.document.revision}})).status,409)
+    await expect(canvasPath+'/workflow-executions/preflight',200,{actor:owner,body:command})
+    const id=(await expect(canvasPath+'/workflow-executions',202,{actor:owner,body:command})).executionId
+    assert.equal(await workflowState(id),'completed')
+    const snap=(await pool.query('SELECT payload FROM workflow_execution_snapshots WHERE project_id=$1 AND execution_id=$2',[projectId,id])).rows[0].payload
+    const textInput=snap.canvasInputs.find(input=>input.nodeId===nodes[0].id)
+    const imageInput=snap.canvasInputs.find(input=>input.nodeId===nodes[1].id)
+    assert.equal(textInput.value,'Frozen authoring text')
+    assert.equal(imageInput.value.materialId,seeded.objects.find(object=>object.id===objectId).content.material.id)
+    assert.equal((await imageInvocations(id)).length,1)
+    const savedCanvas=await expect(canvasPath,200,{actor:owner})
+    const savedSource=savedCanvas.objects.find(object=>object.id===sourceId)
+    assert.equal(savedSource.content.textLetterSpacing,2)
+    await expect(canvasPath,200,{actor:owner,method:'PATCH',body:{expectedRevision:savedCanvas.document.revision,deleteIds:[],
+      upsert:[{...savedSource,content:{...savedSource.content,text:'Edited after the Run'}}]}})
+    const frozen=(await pool.query('SELECT payload FROM workflow_execution_snapshots WHERE project_id=$1 AND execution_id=$2',[projectId,id])).rows[0].payload
+    assert.deepEqual(frozen,snap)
   })
 
 })

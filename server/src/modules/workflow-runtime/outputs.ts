@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { DbExecutor } from '../../persistence/postgres.ts'
 import type { WorkflowPort } from '../../../../src/infrastructure/repository/domain.ts'
 import type { Json } from '../../../../src/infrastructure/repository/contract.ts'
-import { NodeExecutionError, validatePortValues, type PortValues } from './executor.ts'
+import { isCanvasImageSource, NodeExecutionError, validatePortValues, type PortValues } from './executor.ts'
 import type { MediaEntry } from './output-staging.ts'
 
 /** Versioned, deterministic encoding. JSON arrays preserve order; object keys use code-unit ordering. */
@@ -13,10 +13,10 @@ export function outputCanonical(value: Json): string {
 }
 export const outputDigest = (value: Json): string => createHash('sha256').update(outputCanonical(value)).digest('hex')
 
-export function createOutputManifest(schema:readonly WorkflowPort[],outputs:PortValues){
+export function createOutputManifest(schema:readonly WorkflowPort[],outputs:PortValues,referenceOnly=false){
   validatePortValues(schema,outputs,'output_validation')
   let total=0
-  const entries=schema.flatMap(port=>{
+  const entries=(referenceOnly?[]:schema).flatMap(port=>{
     if(!(port.id in outputs))return []
     const value=outputs[port.id]!
     return(port.multiple?value as Json[]:[value]).map((item,itemIndex)=>{
@@ -65,19 +65,22 @@ export async function prepareOutputOperation(tx: DbExecutor, input: { projectId:
 
 /** Caller holds the current Job and Execution locks. Everything below commits with Attempt/NodeRun. */
 export async function publishInlineOutputs(tx: DbExecutor, input: { projectId: string; executionId: string; nodeRunId: string; attempt: number; token: string; outputs: PortValues }): Promise<void> {
-  const attempt = (await tx.query<{ binding: { manifest: { outputs: WorkflowPort[];capability:string } }; inputs: PortValues; fencing_token: string; state: string }>(
+  const attempt = (await tx.query<{ binding: { type:string;nodeSchemaVersion:number;registryVersion:string;manifest: { outputs: WorkflowPort[];capability:string } }; inputs: PortValues; fencing_token: string; state: string }>(
     'SELECT binding,inputs,fencing_token,state FROM workflow_node_attempts WHERE project_id=$1 AND execution_id=$2 AND node_run_id=$3 AND attempt=$4 FOR UPDATE',
     [input.projectId,input.executionId,input.nodeRunId,input.attempt])).rows[0]
   if (!attempt || attempt.state !== 'running' || String(attempt.fencing_token) !== input.token) throw new NodeExecutionError('graph_contract')
   const schema = attempt.binding.manifest.outputs
+  const referenceOnly=isCanvasImageSource(attempt.binding)
   const simulation=Boolean((await tx.query<{simulation:boolean}>('SELECT simulation FROM workflow_output_operations WHERE project_id=$1 AND node_run_id=$2 AND attempt=$3',[input.projectId,input.nodeRunId,input.attempt])).rows[0]?.simulation)
   validatePortValues(schema,input.outputs,'output_validation')
   if (schema.some(p => !['text@1','boolean@1','json@1','material.image@1'].includes(p.dataType))) throw new NodeExecutionError('executor_unavailable')
   const staged=(await tx.query<{state:string;staging_payload:{outputs:PortValues;media:MediaEntry[]}|null}>('SELECT state,staging_payload FROM workflow_output_operations WHERE project_id=$1 AND node_run_id=$2 AND attempt=$3',[input.projectId,input.nodeRunId,input.attempt])).rows[0]
   const media=staged?.staging_payload?.media??[]
   if(schema.some(p=>p.dataType==='material.image@1')&&(staged?.state!=='staged'||outputDigest(staged.staging_payload!.outputs)!==outputDigest(input.outputs)))throw new NodeExecutionError('output_validation')
+  if(referenceOnly&&(media.length||outputDigest(input.outputs.image??null)!==outputDigest(attempt.inputs.source??null)))
+    throw new NodeExecutionError('output_validation')
   let total = 0
-  const entries = schema.flatMap(port => {
+  const entries = (referenceOnly?[]:schema).flatMap(port => {
     if (!(port.id in input.outputs)) return []
     const value = input.outputs[port.id]!
     return (port.multiple ? value as Json[] : [value]).map((item,itemIndex) => {

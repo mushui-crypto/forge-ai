@@ -1,3 +1,5 @@
+import {projectionLifetime} from '../server-mode/canvas-object-lifetime.ts'
+import {getCanvasOutputNodes,readCanvasOutputStrategy} from './canvas-projection.ts'
 import type { DbExecutor } from '../../persistence/postgres.ts'
 import type { CanvasObject, PersistedWorkflowDefinition } from '../../../../src/infrastructure/repository/domain.ts'
 import { readWorkflowBinding } from '../../../../src/infrastructure/repository/workflow-binding.ts'
@@ -19,5 +21,22 @@ export async function checkCanvasExecution(db: DbExecutor, projectId: string, gu
   if (!bindings.length || bindings.some(b => b.definitionRevision !== definition.revision || !definition.nodes.some(n => n.id === b.nodeId)) || new Set(bindings.map(b => b.nodeId)).size !== bindings.length)
     throw new CanvasExecutionGuardError(422, 'INVALID_WORKFLOW_BINDING', 'Resolve this Canvas Workflow binding before starting a Run.')
   if (!('schemaVersion' in definition) || definition.schemaVersion !== 2) throw new CanvasExecutionGuardError(422, 'UNSUPPORTED_DEFINITION_VERSION', 'Canvas execution requires Definition v2.')
+  const targets=new Set<string>()
+  const outputs=getCanvasOutputNodes(definition)
+  for(const output of outputs){
+    const strategy=readCanvasOutputStrategy(output.parameters)
+    if(!strategy||strategy.canvasId!==guard.canvasId)
+      throw new CanvasExecutionGuardError(422,'INVALID_CANVAS_OUTPUT','Canvas Output is not configured for this canvas.')
+    if(strategy.strategy==='target'){
+      if(targets.has(strategy.targetId))
+        throw new CanvasExecutionGuardError(422,'INVALID_CANVAS_OUTPUT','Canvas Outputs must have distinct bound targets.')
+      targets.add(strategy.targetId)
+      const target=objects.find(object=>object.id===strategy.targetId)
+      if(!target||target.revision!==strategy.targetRevision||!['image','result'].includes(target.kind))
+        throw new CanvasExecutionGuardError(409,'CANVAS_OUTPUT_TARGET_CONFLICT','The Canvas Output target changed. Save its configuration again.')
+      if(outputs.length>1&&!projectionLifetime(target))
+        throw new CanvasExecutionGuardError(409,'CANVAS_OUTPUT_TARGET_CONFLICT','Save the Canvas Workflow to refresh the output target identity.')
+    }
+  }
   return bindings.map(b => b.nodeId)
 }

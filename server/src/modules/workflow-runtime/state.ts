@@ -1,9 +1,10 @@
+import {hasMultipleGenerators} from './generation-policy.ts'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { createPostgresRepositories, PersistenceError, withTransaction, type DbExecutor } from '../../persistence/postgres.ts'
 import type { WorkflowExecution, TaskRun } from '../../../../src/infrastructure/repository/domain.ts'
 import type { WorkflowJob } from './persistence.ts'
-import { NodeExecutionError, type ExecutorBinding, type PortValues, type NodeErrorClass, type WorkflowModelResult } from './executor.ts'
+import { isCanvasImageSource, NodeExecutionError, type ExecutorBinding, type PortValues, type NodeErrorClass, type WorkflowModelResult } from './executor.ts'
 import { prepareOutputOperation, publishInlineOutputs,createOutputManifest,outputDigest } from './outputs.ts'
 
 export class WorkflowLeaseLost extends Error {}
@@ -34,9 +35,19 @@ async function terminalize(pool:Pool,tx:DbExecutor,job:WorkflowJob,status:'succe
   if(status==='succeeded'&&!e.nodeRuns.every(n=>n.status==='succeeded'))throw new NodeExecutionError('graph_contract')
   e.status=status;e.completedAt=status==='paused'?null:now
   if(status==='failed'||status==='cancelled') {
-    e.nodeRuns=e.nodeRuns.map(n=>['pending','running','awaiting_review'].includes(n.status)?{...n,status:'cancelled'}:n)
+    e.nodeRuns=e.nodeRuns.map(n=>['pending','running','awaiting_review'].includes(n.status)?{...n,status:'cancelled',error:n.error??(status==='failed'&&hasMultipleGenerators(e.definitionSnapshot)?'dependency_failed':status==='cancelled'?'cancelled':null)}:n)
     await tx.query("UPDATE workflow_node_attempts SET state='cancelled',completed_at=now(),error_class='cancelled' WHERE project_id=$1 AND execution_id=$2 AND state='running'",[job.project_id,job.execution_id])
     await tx.query("UPDATE workflow_output_operations o SET state='retained',updated_at=now() WHERE o.project_id=$1 AND o.execution_id=$2 AND o.state<>'published' AND EXISTS(SELECT 1 FROM workflow_node_attempts a WHERE a.project_id=o.project_id AND a.node_run_id=o.node_run_id AND a.attempt=o.attempt AND a.state IN ('cancelled','failed'))",[job.project_id,job.execution_id])
+  }
+  if(status==='paused'&&hasMultipleGenerators(e.definitionSnapshot)){
+    const unresolved=await tx.query<{node_run_id:string;state:string}>(
+      "SELECT node_run_id,state FROM workflow_node_attempts WHERE project_id=$1 AND execution_id=$2 AND state IN ('running','outcome_unknown')",
+      [job.project_id,job.execution_id])
+    for(const node of e.nodeRuns){
+      if(node.status==='pending')node.error='blocked_by_recovery'
+      if(node.status==='running')node.error=unresolved.rows.some(attempt=>attempt.node_run_id===node.id&&attempt.state==='outcome_unknown')
+        ?'outcome_unknown':'blocked_by_recovery'
+    }
   }
   await save(pool,tx,job,e,row.revision)
   const state=status==='succeeded'?'completed':status==='paused'?'outcome_unknown':status
@@ -168,9 +179,21 @@ export class WorkflowStateRepository {
       const current=await this.lock(client,job,workerId);if(current.cancel_requested_at)throw new NodeExecutionError('cancelled')
       const attempt=(await client.query<{binding:ExecutorBinding}>('SELECT binding FROM workflow_node_attempts WHERE project_id=$1 AND node_run_id=$2 AND fencing_token=$3 AND state=\'running\'',[job.project_id,nodeRunId,job.fencing_token])).rows[0]
       if(!attempt)throw new WorkflowLeaseLost()
-      const manifest=createOutputManifest(attempt.binding.manifest.outputs,outputs)
+      const manifest=createOutputManifest(attempt.binding.manifest.outputs,outputs,isCanvasImageSource(attempt.binding))
       const r=await client.query("UPDATE workflow_output_operations SET manifest_state='frozen',manifest=$4,manifest_digest=$5,staging_payload=$6,state='staged',updated_at=now() WHERE project_id=$1 AND node_run_id=$2 AND original_attempt_token=$3 AND manifest_state='open'",[job.project_id,nodeRunId,job.fencing_token,manifest,outputDigest(manifest),{outputs,media:[],digest:outputDigest(outputs)}]);if(r.rowCount!==1)throw new NodeExecutionError('graph_contract')
       if(modelResult)await this.finishModelDispatch(client,job,nodeRunId,modelResult,'succeeded')
+    })
+  }
+  async notePreDispatchFailure(job:WorkflowJob,workerId:string,nodeId:string,error:NodeErrorClass){
+    await withTransaction(this.pool,async({client})=>{
+      const current=await this.lock(client,job,workerId)
+      if(current.cancel_requested_at)return
+      const {payload:execution,revision}=await load(client,job)
+      const node=execution.nodeRuns.find(run=>run.nodeId===nodeId&&run.status==='pending')
+      if(node){
+        node.error=error
+        await save(this.pool,client,job,execution,revision)
+      }
     })
   }
   async begin(job:WorkflowJob,workerId:string,nodeRunId:string,binding:ExecutorBinding,inputs:PortValues):Promise<number>{
@@ -181,7 +204,7 @@ export class WorkflowStateRepository {
       if(!authorized.rowCount)throw new NodeExecutionError('authorization')
       const row=await load(client,job),e=row.payload,n=e.nodeRuns.find(n=>n.id===nodeRunId)
       if(!n||n.status!=='pending'||!['pending','running'].includes(e.status))throw new NodeExecutionError('graph_contract')
-      if(e.nodeRuns.some(n=>n.status==='failed'))throw new NodeExecutionError('definitive')
+      if(!hasMultipleGenerators(e.definitionSnapshot)&&e.nodeRuns.some(n=>n.status==='failed'))throw new NodeExecutionError('definitive')
       n.status='running';e.status='running'
       await save(this.pool,client,job,e,row.revision)
       await client.query("INSERT INTO workflow_node_attempts(project_id,execution_id,node_run_id,attempt,executor_version,binding,inputs,state,fencing_token) VALUES($1,$2,$3,$4,$5,$6,$7,'running',$8)",[job.project_id,job.execution_id,n.id,n.attempts,binding.executorVersion,binding,inputs,job.fencing_token])

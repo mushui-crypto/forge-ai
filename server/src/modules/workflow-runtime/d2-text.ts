@@ -1,5 +1,6 @@
+import {fixtureMultiReference,validReferenceSize} from './multi-reference.ts'
 import {createNodeRegistry,workflowNodeRegistry,type NodeManifest} from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
-import {NodeExecutionError,NodeExecutorRegistry,safeNodeValue,type NodeExecutionContext,type NodeExecutor} from './executor.ts'
+import {canvasImageSource,canvasOutputType,isCanvasImageSource,NodeExecutionError,NodeExecutorRegistry,safeNodeValue,type NodeExecutionContext,type NodeExecutor,type VerifiedImageInput} from './executor.ts'
 
 export interface WorkflowTextProvider {
   generateText(input:{projectId?:string;invocationId?:string;prompt:string;model:string;maxOutputTokens:number;signal:AbortSignal}):Promise<{
@@ -9,7 +10,9 @@ export interface WorkflowTextProvider {
 export type WorkflowImagePolicy = {
   model:string
   dispatchLimit:number
-  generate(input:{projectId:string;taskId:string;prompt:string;signal:AbortSignal}):Promise<{
+  referenceImages?:boolean
+  fixtureOrderedReferences?:boolean
+  generate(input:{projectId:string;taskId:string;prompt:string;reference?:VerifiedImageInput;references?:readonly VerifiedImageInput[];signal:AbortSignal}):Promise<{
     bytes:Uint8Array;modelId:string;requestId:string|null;usage:{inputTokens:number|null;outputTokens:number|null;totalTokens:number|null}
   }>
 }
@@ -24,6 +27,8 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
   const bounds=[policy.maxPromptBytes,policy.maxOutputTokens,policy.timeoutMs,...(policy.dispatchLimit===null?[]:[policy.dispatchLimit])]
   if(policy.projectId===''||!policy.model||!bounds.every(n=>Number.isSafeInteger(n)&&n>0))throw new Error('Invalid D2 policy.')
   if(image&&(!image.model||!Number.isSafeInteger(image.dispatchLimit)||image.dispatchLimit<1))throw new Error('Invalid Workflow Image policy.')
+  const multi=image?.fixtureOrderedReferences===true
+  if(multi&&(providerId!=='stub'||!image?.referenceImages))throw new Error('Ordered reference transport is available only in the fixture runtime.')
   const limits=Object.freeze({...policy})
   const version=`forge-workflow-d2-${providerId}-v1`
   const types=['asset.text@1','ai.text.generate@1',...(image?['ai.image.generate@1']:[])]
@@ -31,26 +36,84 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
     ...item,registryVersion:version,availability:'available',executable:true,executorId:item.typeId,adapterVersion:version,
     capability:item.typeId==='asset.text@1'?'reference':providerId==='stub'?'local-mock':'provider',
   }))
+  const imageManifest=manifests.find(item=>item.typeId==='ai.image.generate@1')
+  if(image?.referenceImages&&imageManifest){
+    manifests.push({
+      ...imageManifest,
+      nodeSchemaVersion:2,
+      registryVersion:'forge-workflow-d2-tokenbox-reference-v1',
+      adapterVersion:'forge-workflow-d2-tokenbox-reference-v1',
+      inputs:[...imageManifest.inputs,{id:'reference',name:'reference',direction:'input',dataType:'material.image@1',required:true}],
+    })
+  }
+  if(multi&&imageManifest){
+    manifests.push({
+      ...imageManifest,nodeSchemaVersion:3,registryVersion:fixtureMultiReference.registryVersion,
+      adapterVersion:fixtureMultiReference.registryVersion,
+      inputs:[...imageManifest.inputs,{id:'reference',name:'reference',direction:'input',dataType:'material.image@1',required:true,multiple:true}],
+    })
+  }
+  if(image?.referenceImages){
+    const text=manifests.find(item=>item.typeId==='asset.text@1')!
+    manifests.push({
+      ...text,nodeSchemaVersion:2,registryVersion:canvasImageSource.registryVersion,adapterVersion:canvasImageSource.registryVersion,
+      inputs:[{id:'source',name:'source',direction:'input',dataType:'text@1',required:false}],
+      configSchema:{id:'asset.text@1/config/2',digest:'d0cbab2d33d5177bf12285762ccd51894b90424d317e87f741230d31ddcabb93',properties:{text:{type:'string'}}},
+    })
+    const base=workflowNodeRegistry.manifests.find(item=>item.typeId===canvasImageSource.type)!
+    const properties={}
+    manifests.push({
+      ...base,typeId:canvasImageSource.type,nodeSchemaVersion:canvasImageSource.nodeSchemaVersion,
+      registryVersion:canvasImageSource.registryVersion,adapterVersion:canvasImageSource.registryVersion,
+      executorId:canvasImageSource.type,availability:'available',executable:true,
+      inputs:[{id:'source',name:'source',direction:'input',dataType:'material.image@1',required:true}],
+      configSchema:{id:'asset.image@1/config/2',digest:'44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',properties},
+    })
+  }
+  if(image?.referenceImages){
+    manifests.push({
+      typeId:canvasOutputType,nodeSchemaVersion:1,category:'output',title:'Canvas Output',
+      registryVersion:canvasImageSource.registryVersion,adapterVersion:canvasImageSource.registryVersion,
+      executorId:canvasOutputType,availability:'available',executable:true,capability:'reference',
+      inputs:[{id:'image',name:'image',direction:'input',dataType:'material.image@1',required:true}],outputs:[],
+      permissions:['canvas.write'],providerRequirement:null,errorClassification:['validation','authorization','definitive'],
+      configSchema:{id:'output.canvas@1/config/1',digest:'54839a5959b4aefa3d34cea6ab06440553bee0b4e258b42a06077b369eff98a8',
+        properties:{canvasId:{type:'string',required:true},strategy:{type:'string',required:true},targetId:{type:'string'},targetRevision:{type:'number'}}},
+    })
+  }
   const registry=createNodeRegistry([...workflowNodeRegistry.manifests,...manifests])
   if(!registry.ok)throw new Error('Invalid D2 registry.')
   const executors=manifests.map((manifest):NodeExecutor=>({
-    type:manifest.typeId,nodeSchemaVersion:manifest.nodeSchemaVersion,registryVersion:version,
-    executorId:manifest.executorId!,executorVersion:version,inputSchema:manifest.inputs,outputSchema:manifest.outputs,
+    type:manifest.typeId,nodeSchemaVersion:manifest.nodeSchemaVersion,registryVersion:manifest.registryVersion,
+    executorId:manifest.executorId!,executorVersion:manifest.adapterVersion!,inputSchema:manifest.inputs,outputSchema:manifest.outputs,
     async execute(context):ReturnType<NodeExecutor['execute']>{
       if(limits.projectId!==null&&context.projectId!==limits.projectId)throw new NodeExecutionError('authorization')
       const parameters=context.parameters as {text?:unknown;model?:unknown}
+      if(manifest.typeId===canvasOutputType)return {outputs:{}}
+      if(isCanvasImageSource({type:manifest.typeId,nodeSchemaVersion:manifest.nodeSchemaVersion,registryVersion:manifest.registryVersion})){
+        if(!context.verifiedImageInput?.('source')||context.inputs.source===undefined)throw new NodeExecutionError('input_validation')
+        return {outputs:{image:context.inputs.source}}
+      }
       if(manifest.typeId==='asset.text@1'){
-        if(typeof parameters.text!=='string')throw new NodeExecutionError('input_validation')
-        return {outputs:{text:parameters.text}}
+        const text=context.inputs.source??parameters.text
+        if(typeof text!=='string'||(manifest.nodeSchemaVersion===2&&(!text.trim()||Buffer.byteLength(text)>limits.maxPromptBytes||
+          context.inputs.source!==undefined&&parameters.text!==undefined)))throw new NodeExecutionError('input_validation')
+        return {outputs:{text}}
       }
       const prompt=context.inputs.prompt
       if(manifest.typeId==='ai.image.generate@1'){
         if(!image||parameters.model!==image.model||typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>limits.maxPromptBytes)throw new NodeExecutionError('input_validation')
+        const reference=manifest.nodeSchemaVersion===2?context.verifiedImageInput?.('reference'):undefined
+        if(manifest.nodeSchemaVersion===2&&!reference)throw new NodeExecutionError('input_validation')
+        const references=manifest.nodeSchemaVersion===3?context.verifiedImageInputs?.('reference'):[]
+        if(manifest.nodeSchemaVersion===3&&(!references||references.length<1||references.length>fixtureMultiReference.maxImages||
+          references.some(item=>!validReferenceSize(item.bytes.byteLength,item.mediaType))||
+          references.reduce((total,item)=>total+item.bytes.byteLength,0)>fixtureMultiReference.maxTotalBytes))throw new NodeExecutionError('input_validation')
         if(!context.reserveModelDispatch||!context.recordModelResult)throw new NodeExecutionError('executor_unavailable')
         await context.reserveModelDispatch(image.dispatchLimit,'tokenbox','image')
         if(context.signal.aborted)throw new NodeExecutionError('cancelled')
         const signal=AbortSignal.any([context.signal,AbortSignal.timeout(180000)])
-        const result=await image.generate({projectId:context.projectId,taskId:context.operationId,prompt,signal})
+        const result=await image.generate({projectId:context.projectId,taskId:context.operationId,prompt,signal,...(reference?{reference}:references?.length?{references}:{})})
         if(signal.aborted)throw new NodeExecutionError('outcome_unknown')
         recordResult(context,{...result,model:result.modelId},image.model)
         const b=result.bytes
