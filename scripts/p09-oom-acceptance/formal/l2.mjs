@@ -35,9 +35,13 @@ export async function testL2(ctx){
     const normalCard=await cardPost(cardCommand('l2-card-normal'))
     assert.equal(normalCard.status,201,JSON.stringify(normalCard.error))
     log('l2.card.normal',{cardId:created.data.id,version:normalCard.data.versionId,http:normalCard.status})
+    const cardAssetRoute=f.root+'/assets/'+normalCard.data.assetId+'/versions/'+normalCard.data.versionId
+    const originalCardVersion=await f.call(owner,cardAssetRoute)
+    assert.equal(originalCardVersion.status,200)
     const before=await snap()
     assert.ok(before.objects.length)
-    await assert.rejects(pool.query('UPDATE asset_versions SET payload=payload WHERE id=$1',[fixed.version.id]))
+    await assert.rejects(pool.query('UPDATE asset_versions SET payload=payload WHERE id=$1',[fixed.version.id]),/immutable/i)
+    log('l2.immutable',{version:fixed.version.id,http:old.status,update:'rejected',versions:before.digests.asset_versions})
     for(const [method,route] of [['GET',fixedRoute],['POST',path('l2-emergency')]]){
       const result=await f.call(owner,route.replace(projectId,foreign),method,
         method==='POST'?{name:'foreign',outputId:slot('l2-emergency')}:undefined)
@@ -61,8 +65,24 @@ export async function testL2(ctx){
       assert.deepEqual(await snap(),before)
       assert.equal(await health(f.base),200)
       assert.deepEqual((await f.call(owner,fixedRoute)).data.version,old.data.version)
+      assert.deepEqual((await f.call(owner,cardAssetRoute)).data.version,originalCardVersion.data.version)
       log('l2.disabled',{stage,http:result.status,code:result.error.code,requestId:result.headers.get('x-request-id'),
         unchanged:true,dispatches:n,health:200,fixedVersion:fixed.version.id,tables:before.digests,objects:before.objects})
+    }
+    const promoteText=async stage=>{
+      const definition=await f.graph(['L2 synthetic text'],[])
+      const canvas=await f.canvas(definition)
+      const text=await f.call(owner,canvas.path,'POST',f.body(definition,canvas))
+      assert.equal(text.status,202)
+      const worker=await f.launch('worker')
+      const textPath=f.root+'/workflows/executions/'+text.data.executionId
+      await until(async()=> (await f.call(owner,textPath)).data?.execution.status==='succeeded','Text during ingress stop')
+      await f.stop(worker)
+      const outputs=await f.call(owner,textPath+'/outputs')
+      const output=outputs.data.items.flatMap(row=>row.slots).find(row=>row.dataType==='text@1')
+      assert.equal((await f.call(owner,textPath+'/outputs/'+output.outputId+'/promote','POST',
+        {name:'text during image disable',outputId:output.outputId})).status,201)
+      log('l2.text',{stage,executionId:text.data.executionId,status:'succeeded',promotion:201})
     }
     const confirmCardReplay=async command=>{
       const before=await snap(), dispatch=dispatches()
@@ -89,19 +109,7 @@ export async function testL2(ctx){
     assert.equal(existsSync(socket),false)
     await disabled('l2-emergency','systemd ingress stopped',stopCommand)
 
-    const definition=await f.graph(['L2 synthetic text'],[])
-    const canvas=await f.canvas(definition)
-    const text=await f.call(owner,canvas.path,'POST',f.body(definition,canvas))
-    assert.equal(text.status,202)
-    const worker=await f.launch('worker')
-    const textPath=f.root+'/workflows/executions/'+text.data.executionId
-    await until(async()=> (await f.call(owner,textPath)).data?.execution.status==='succeeded','Text during ingress stop')
-    await f.stop(worker)
-    const outputs=await f.call(owner,textPath+'/outputs')
-    const output=outputs.data.items.flatMap(row=>row.slots).find(row=>row.dataType==='text@1')
-    assert.equal((await f.call(owner,textPath+'/outputs/'+output.outputId+'/promote','POST',
-      {name:'text during ingress stop',outputId:output.outputId})).status,201)
-    log('l2.text',{executionId:text.data.executionId,status:'succeeded',promotion:201})
+    await promoteText('systemd ingress stopped')
 
     run('systemctl','start',unit)
     await until(()=>existsSync(socket),'restored ingress socket')
@@ -114,6 +122,7 @@ export async function testL2(ctx){
     await f.stop(live())
     await f.launch('api',null)
     await disabled('l2-rollback','API socket configuration absent',configCommand)
+    await promoteText('API socket configuration absent')
     await f.stop(live())
     await f.launch('api')
     await confirmCardReplay(configCommand)
@@ -173,10 +182,13 @@ export async function testL2(ctx){
         before:baseline.digests,after:stopped.digests,beforeObjects:baseline.objects,afterObjects:stopped.objects})
       assert.equal(terminal.http,503)
       assert.ok(['MEDIA_WORKER_UNAVAILABLE','MEDIA_WORKER_TIMEOUT'].includes(terminal.code))
+      assert.equal(brokerTerminal.invocationId,invocation)
+      assert.equal(brokerTerminal.classification,'Cancelled')
       assert.equal(dispatches(),dispatch+1)
       assert.deepEqual(stopped,baseline)
       assert.equal(await health(f.base),200)
       assert.deepEqual((await f.call(owner,fixedRoute)).data.version,old.data.version)
+      assert.deepEqual((await f.call(owner,cardAssetRoute)).data.version,originalCardVersion.data.version)
       assert.equal(existsSync(task+'/isolation-latched'),false)
     }finally{
       writeFileSync(modeFile,'normal')
@@ -184,5 +196,6 @@ export async function testL2(ctx){
       await until(()=>existsSync(socket),'restored ingress after in-flight stop')
     }
     await confirmCardReplay(command)
+    assert.equal((await snap()).rows.agent_invocations.filter(row=>row.kind==='model').length,0)
   })
 }
