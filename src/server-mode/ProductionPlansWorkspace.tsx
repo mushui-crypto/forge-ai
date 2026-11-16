@@ -1,3 +1,4 @@
+import {ProductionTaskRuns} from './ProductionTaskRuns'
 import {useEffect, useState} from 'react'
 import {apiClient} from '@/api/client'
 import {Button} from '@/components/ui/button'
@@ -194,12 +195,16 @@ function PlanEditor({path,projectId,canEdit,onAssets,onChanged}:Omit<Props,'user
     return false
   }
 
-  function historyTasks(tasks:ProductionTask[]) {
+  function historyTasks(tasks:ProductionTask[],revision:number) {
     return phases.filter(([phase])=>tasks.some(task=>task.phase===phase)).map(([phase,label])=><section key={phase}><h4>{label}</h4>
       <ol>{tasks.filter(task=>task.phase===phase).map(task=><li key={task.id}>
         <strong>{task.title}</strong>{task.instructions&&<p>{task.instructions}</p>}
         {task.dependsOn.length>0&&<p>依赖 {task.dependsOn.map(id=>tasks.find(item=>item.id===id)?.title??id).join('、')}</p>}
         {task.workflowRef&&<PinnedWorkflow root={projectRoute} reference={task.workflowRef}/>}
+        {task.kind==='workflow'&&<ProductionTaskRuns path={`${path}/revisions/${revision}/tasks/${encodeURIComponent(task.id)}/runs`}
+          taskTitle={task.title} projectId={projectId} current={revision===plan?.head_revision}/>}
+        {task.kind==='manual'&&canEdit&&<ManualCompletion path={`${path}/revisions/${revision}/tasks/${encodeURIComponent(task.id)}/completion`}
+          current={revision===plan?.head_revision}/>}
       </li>)}</ol>
     </section>)
   }
@@ -226,7 +231,7 @@ function PlanEditor({path,projectId,canEdit,onAssets,onChanged}:Omit<Props,'user
           <dl>{Object.entries(history.snapshot.brief.fields).map(([key,value])=>value?<div key={key}><dt>{briefFields[key as keyof typeof briefFields]}</dt><dd>{value}</dd></div>:null)}</dl>
           {history.snapshot.brief.materialIds.length>0&&<p>参考素材 {history.snapshot.brief.materialIds.map(id=>materials.find(item=>item.materialId===id)?.originalFileName??id).join('、')}</p>}
           <p>需求版本 v{history.brief_revision}</p>
-          {historyTasks(history.snapshot.tasks)}</>}
+          {historyTasks(history.snapshot.tasks,history.revision)}</>}
       </section>:draft?<>
         <fieldset className="production-section" disabled={!canWrite||busy}>
           <legend>创作需求</legend>
@@ -342,4 +347,22 @@ function WorkflowPicker({root,reference,candidates,onChange}:{
     {before&&<Button className="ui-button" onClick={()=>setBefore(null)}>返回最新版本</Button>}
     {versions.error&&<p role="status">{versions.error}</p>}
   </>
+}
+
+function ManualCompletion({path,current}:{path:ApiPath;current:boolean}){
+  const completion=useWorkflowRead<{completion:{actorId:string;createdAt:string}|null}>(path)
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState('')
+  const value=completion.data?.completion
+  async function confirm(){
+    setBusy(true);setError('')
+    try{await apiClient.post(path,{});completion.retry()}
+    catch(cause){setError(message(cause))}
+    finally{setBusy(false)}
+  }
+  return <div className="production-action-row">
+    {value&&<p role="status">已人工确认 · {new Date(value.createdAt).toLocaleString('zh-CN')}</p>}
+    {current&&completion.data&&!value&&<Button className="ui-button" disabled={busy} onClick={()=>void confirm()}>确认人工任务完成</Button>}
+    {(error||completion.error)&&<p role="alert">{error||completion.error}</p>}
+  </div>
 }

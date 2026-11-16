@@ -57,7 +57,7 @@ process.once('message', async message => {
       if(message.origin&&!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(message.origin))throw Error('Invalid test origin')
       const custom=message.apiManifests?createNodeRegistry(message.apiManifests):null
       if(custom&&!custom.ok)throw new Error('Invalid test API registry')
-      const api = createForgeApi(message.origin?{...config,corsOrigins:new Set([message.origin])}:config, pool, message.mode === 'api' ? { registry: custom?.value??fakeRuntime(message.environment).registry, simulation: !custom } : undefined)
+      const api = createForgeApi(message.origin?{...config,corsOrigins:new Set([message.origin])}:config, pool, message.mode === 'api' ? { registry: custom?.value??fakeRuntime(message.environment).registry, simulation: !custom,productionTaskFixture:!custom&&message.productionTaskFixture===true } : undefined)
       server = createServer((request, response) => {
         void api.handle(request, response).then(handled => { if (!handled) { response.writeHead(404); response.end() } }).catch(() => { response.writeHead(500); response.end() })
       })

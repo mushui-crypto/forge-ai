@@ -87,6 +87,10 @@ try{
   const registration=await request('/auth/register','POST',{email:`d01-${crypto.randomUUID()}@example.test`,displayName:'D01 Fixture',password:'Forge-D01-Test-Password-42!'})
   const project=(await request('/projects','POST',{name:`D01 Fixture ${Date.now()}`})).project
   const root=`/projects/${project.id}`
+  if(process.env.FORGE_D03_B_CHROME==='true'){
+    const {checkProductionTaskExecution}=await import('./lib/d03-b-management-chrome.mjs')
+    await checkProductionTaskExecution({waitFor,evaluate,click,request,root,cdp,shot,project,registration})
+  }else{
   const canvas=await request(root+'/canvases','POST',{})
   const png=await sharp({create:{width:16,height:16,channels:3,background:'#f08a3c'}}).png().toBuffer()
   const multi=process.env.FORGE_D01_B02_BROWSER==='true'
@@ -420,5 +424,6 @@ try{
     await checkWorkflowManagement({waitFor,evaluate,click,nativeValue,request,root,cdp,shot,openCanvas,canvasId:canvas.id,boundDefinitionId:proof.definitionId})
   }
   console.log('PASS D01 Chrome authoring, fixed graph execution and persisted image after refresh')
+  }
   }
 }finally{socket?.close();chrome.kill('SIGTERM');await once(chrome,'exit').catch(()=>{});await rm(profile,{recursive:true,force:true})}

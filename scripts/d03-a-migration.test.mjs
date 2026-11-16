@@ -29,9 +29,12 @@ test('D03-A migration 025 upgrades a populated 024 database atomically and prese
   await migratePostgres(pool)
   await migratePostgres(pool)
   const {rows:after}=await pool.query('SELECT version,checksum FROM schema_migrations ORDER BY version')
-  const name='025_production_plans.sql'
-  const source=await readFile(new URL('../server/src/persistence/migrations/'+name,import.meta.url))
-  assert.deepEqual(after,[...before,{version:name,checksum:createHash('sha256').update(source).digest('hex')}])
+  const names=['025_production_plans.sql','026_production_task_executions.sql','031_production_manual_task_completions.sql']
+  const records=await Promise.all(names.map(async name=>{
+    const source=await readFile(new URL('../server/src/persistence/migrations/'+name,import.meta.url))
+    return {version:name,checksum:createHash('sha256').update(source).digest('hex')}
+  }))
+  assert.deepEqual(after,[...before,...records])
   const current=await call(owner,definition+'?revision=1')
   assert.equal(current.status,200)
   assert.equal(current.data.name,graph.name)
@@ -40,4 +43,43 @@ test('D03-A migration 025 upgrades a populated 024 database atomically and prese
   assert.equal(updated.data.revision,2)
   assert.equal((await call(owner,definition+'?revision=1')).data.name,graph.name)
   assert.equal((await call(owner,root+'/production-plans')).status,404)
+})
+
+test('D03-B upgrades a populated 025 database and preserves D03-A reads and writes', {timeout:60000}, async t=>{
+  const baseline=process.env.FORGE_D03_B_BASELINE
+  assert.ok(baseline,'Provide the isolated D03-A checkout for the execution-schema upgrade test.')
+  const {executionFixture}=await import(pathToFileURL(join(baseline,'scripts/lib/p09-c02-03-fixture.mjs')))
+  const f=await executionFixture()
+  t.after(f.close)
+  const {pool,actors:{owner},root,call}=f
+  const expect=async(status,path,method='GET',body)=>{
+    const result=await call(owner,path,method,body)
+    assert.equal(result.status,status,JSON.stringify(result.error))
+    return result.data
+  }
+  const plans=root+'/production-plans'
+  const {id}=await expect(201,plans,'POST',{title:'Existing planning data'})
+  const path=plans+'/'+id
+  const draft={title:'Existing planning data',brief:{intentText:'Keep history',fields:{},materialIds:[]},
+    tasks:[{id:'manual',kind:'manual',phase:'planning',title:'Existing task',instructions:'',required:true,dependsOn:[],workflowRef:null}]}
+  await expect(200,path+'/draft','PATCH',{...draft,expectedDraftVersion:1})
+  await expect(200,path+'/brief','POST',{expectedDraftVersion:2})
+  await expect(201,path+'/revisions','POST',{expectedDraftVersion:3})
+  const first=await expect(200,path+'/revisions/1')
+  const before=(await pool.query('SELECT version,checksum FROM schema_migrations ORDER BY version')).rows
+  assert.match(before.at(-1).version,/^025_/)
+  await pool.query('CREATE TABLE production_manual_task_completions (fixture_collision integer)')
+  await assert.rejects(()=>migratePostgres(pool))
+  assert.deepEqual((await pool.query('SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1')).rows,
+    [{version:'026_production_task_executions.sql'}])
+  assert.deepEqual(await expect(200,path+'/revisions/1'),first)
+  await pool.query('DROP TABLE production_manual_task_completions')
+  await migratePostgres(pool)
+  await migratePostgres(pool)
+  const after=(await pool.query('SELECT version,checksum FROM schema_migrations ORDER BY version')).rows
+  assert.deepEqual(after.slice(0,before.length),before)
+  assert.deepEqual(after.slice(before.length).map(item=>item.version),
+    ['026_production_task_executions.sql','031_production_manual_task_completions.sql'])
+  await expect(200,path+'/draft','PATCH',{...draft,title:'Old application updated after upgrade',expectedDraftVersion:4})
+  assert.deepEqual(await expect(200,path+'/revisions/1'),first)
 })

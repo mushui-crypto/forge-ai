@@ -8,7 +8,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {createPostgresPool,createPostgresRepositories,migratePostgres} from '../../server/src/persistence/postgres.ts'
 import {fakeRuntime,origin as defaultOrigin} from './p09-b05-r1-fixture.mjs'
 export async function until(fn,label,ms=15000){const end=Date.now()+ms;while(Date.now()<end){const v=await fn();if(v)return v;await delay(25)}throw Error(`Timed out: ${label}`)}
-export async function executionFixture({origin=defaultOrigin,localStorage=false,storageEndpoint='http://127.0.0.1:9000',storageBucket,promotionSocket,outputQuota,retainedProjectName,apiManifests,resumeProjectId,inspectExisting=false}={}){
+export async function executionFixture({origin=defaultOrigin,localStorage=false,storageEndpoint='http://127.0.0.1:9000',storageBucket,promotionSocket,outputQuota,retainedProjectName,apiManifests,resumeProjectId,inspectExisting=false,productionTaskFixture=false}={}){
  let env={};try{env=parseEnv(await readFile(new URL('../../.env.postgres',import.meta.url),'utf8'))}catch{}
  const url=new URL(process.env.DATABASE_URL_TEST??env.DATABASE_URL_TEST);assert.ok(['127.0.0.1','localhost'].includes(url.hostname)&&url.port==='54330'&&url.pathname==='/forge_ai_test')
  const admin=createPostgresPool(url.toString(),{max:2}),database=`forge_r1_${randomUUID().replaceAll('-','')}`;if(!retainedProjectName){await admin.query(`CREATE DATABASE "${database}"`);url.pathname='/'+database}
@@ -21,7 +21,7 @@ export async function executionFixture({origin=defaultOrigin,localStorage=false,
  const launch=async mode=>{
    const child=fork(new URL('./p09-b05-r1-process.mjs',import.meta.url),[],{env:{PATH:process.env.PATH,NODE_ENV:'test',FORGE_R1_TEST:'1',NODE_NO_WARNINGS:'1',...(promotionSocket?{FORGE_PROMOTION_WORKER_SOCKET:promotionSocket}:{}),...outputQuota,...(process.env.FORGE_OUTPUT_CGROUP_ROOT?{FORGE_OUTPUT_CGROUP_ROOT:process.env.FORGE_OUTPUT_CGROUP_ROOT}:{}),...(localStorage?{FORGE_S3_ENDPOINT:storageEndpoint,FORGE_S3_BUCKET:storageBucket??database,FORGE_S3_ACCESS_KEY_ID:'forge-local-s3',FORGE_S3_SECRET_ACCESS_KEY:'forge-local-only-secret',FORGE_S3_FORCE_PATH_STYLE:'true'}:{})},execArgv:['--experimental-strip-types'],stdio:['ignore','pipe','pipe','ipc']});children.push(child)
    child.messages=[];child.logs='';child.on('message',m=>child.messages.push(m));for(const stream of [child.stdout,child.stderr])stream.on('data',c=>{child.logs+=c})
-   child.send({environment:'test',mode,databaseUrl,origin,apiManifests});const ready=await until(()=>{if(child.messages.some(m=>m.event==='startup.error')||child.exitCode!==null)throw Error(child.logs);return child.messages.find(m=>m.event==='ready')},'test process')
+   child.send({environment:'test',mode,databaseUrl,origin,apiManifests,productionTaskFixture});const ready=await until(()=>{if(child.messages.some(m=>m.event==='startup.error')||child.exitCode!==null)throw Error(child.logs);return child.messages.find(m=>m.event==='ready')},'test process')
    if(mode==='api')base=`http://127.0.0.1:${ready.port}`;return child
  }
  await launch('api')

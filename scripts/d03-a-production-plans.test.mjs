@@ -104,12 +104,13 @@ test('D03-A project planning, references, roles, restart and immutable history w
   assert.equal((await expect(200,owner,path)).creator_user_id,owner.user.id)
   await expect(404,owner,path+'/proposal-decision','POST',{expectedDraftVersion:edit.draftVersion})
   for(const suffix of [
-    '/revisions/1/tasks/'+production.id+'/runs', '/revisions/1/tasks/'+production.id+'/runs/preflight',
     '/revisions/1/tasks/'+production.id+'/results/selection', '/revisions/1/batches', '/revisions/1/batches/preflight',
     '/revisions/1/batches/batch/control',
   ]){
     await expect(404,owner,path+suffix,'POST',{})
   }
+  await expect(503,owner,path+'/revisions/1/tasks/'+production.id+'/runs','POST',{})
+  await expect(503,owner,path+'/revisions/1/tasks/'+production.id+'/runs/preflight','POST',{})
   await expect(422,owner,path+'/revisions','POST',{expectedDraftVersion:edit.draftVersion,proposalId:randomUUID()})
   const commitKey = randomUUID()
   const commit = await expect(201,owner,path+'/revisions','POST',{expectedDraftVersion:edit.draftVersion},commitKey)
@@ -141,7 +142,7 @@ test('D03-A project planning, references, roles, restart and immutable history w
     (SELECT count(*)::int FROM production_plan_proposals) proposals,
     (SELECT count(*)::int FROM production_plan_revisions WHERE proposal_id IS NULL) manual,
     (SELECT count(*)::int FROM schema_migrations WHERE version LIKE '025_%') migration,
-    (SELECT count(*)::int FROM schema_migrations WHERE version ~ '^02[6-9]_|^030_') forbidden`)).rows[0]
+    (SELECT count(*)::int FROM schema_migrations WHERE version ~ '^02[7-9]_|^030_') forbidden`)).rows[0]
   assert.deepEqual(evidence,{proposals:0,manual:2,migration:1,forbidden:0})
   await expect(200,owner,workflowPath+'/archive','POST',{expectedRevision:2})
   await expect(404,owner,path+'/draft','PATCH',{...draft,brief:revisedBrief,tasks:changes,expectedDraftVersion:latest.draftVersion})
