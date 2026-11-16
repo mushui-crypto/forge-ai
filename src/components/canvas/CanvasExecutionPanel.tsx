@@ -1,10 +1,11 @@
 import {ApiClientError,apiClient} from '@/api/client'
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Play, RefreshCw, Square } from 'lucide-react'
 import { Button } from '../ui/button'
 import { Select } from '../ui/select'
 import { serverExecutionPort } from '../../app/service-access/execution-port'
 import { CanvasExecutionController, type RunCommand, type RunDetail } from '../../services/workflow/canvas-execution'
+import {CanvasTextOutputs} from './CanvasTextOutputs'
 import './canvas-execution.css'
 
 type ProjectionItem={sinkNodeId:string;outputId:string|null;objectId:string|null;
@@ -34,13 +35,28 @@ function frozenNodeName(run:RunDetail,nodeId:string){
 }
 const projectionLabels={pending:'等待写回',projected:'已写回',history:'仅保留运行历史',conflict:'目标冲突',failed:'写回失败',unavailable:'未生成可写回结果'}
 
-export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revision,canvasSaved=true,onProjection,wholeGraphIds=[],onCanvasProjected,resolveCanvasNode,locateCanvasNode}:{projectId:string;canvasId:string;actorId:string;authEpoch:number;revision:number;canvasSaved?:boolean;onProjection:(detail:RunDetail|null)=>void;wholeGraphIds?:string[];onCanvasProjected?:()=>Promise<void>;resolveCanvasNode?:(run:RunDetail,nodeId:string)=>{name:string;visible:boolean}|undefined;locateCanvasNode?:(run:RunDetail,nodeId:string)=>void}) {
+export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revision,canvasSaved=true,onProjection,wholeGraphIds=[],preferredDefinitionId,onCanvasProjected,resolveCanvasNode,locateCanvasNode}:{projectId:string;canvasId:string;actorId:string;authEpoch:number;revision:number;canvasSaved?:boolean;onProjection:(detail:RunDetail|null)=>void;wholeGraphIds?:string[];preferredDefinitionId?:string;onCanvasProjected?:()=>Promise<void>;resolveCanvasNode?:(run:RunDetail,nodeId:string)=>{name:string;visible:boolean}|undefined;locateCanvasNode?:(run:RunDetail,nodeId:string)=>void}) {
   const controller=useMemo(()=>new CanvasExecutionController(serverExecutionPort(projectId,canvasId,actorId,authEpoch),localStorage),[projectId,canvasId,actorId,authEpoch])
   const state=useSyncExternalStore(controller.subscribe,controller.snapshot)
   const [scope,setScope]=useState<RunCommand['scope']['kind']>('all'),[target,setTarget]=useState(''),[expanded,setExpanded]=useState<string|null>(null)
   useEffect(()=>{void controller.open();return()=>controller.close()},[controller])
   useEffect(()=>{controller.invalidate();void controller.refresh()},[controller,revision,canvasSaved])
   useEffect(()=>{onProjection(state.detail);return()=>onProjection(null)},[state.detail,onProjection])
+  const disclosure=useRef<HTMLDetailsElement>(null)
+  const selectedCreated=useRef<string|undefined>(undefined)
+  useEffect(()=>{
+    if(!preferredDefinitionId||selectedCreated.current===preferredDefinitionId||state.busy||state.pending||
+      !state.groups.some(group=>group.id===preferredDefinitionId))return
+    selectedCreated.current=preferredDefinitionId
+    setScope('all')
+    setTarget('')
+    setExpanded(null)
+    if(state.definitionId!==preferredDefinitionId)controller.selectDefinition(preferredDefinitionId)
+    if(disclosure.current){
+      disclosure.current.open=true
+      disclosure.current.querySelector('summary')?.focus()
+    }
+  },[controller,preferredDefinitionId,state.busy,state.definitionId,state.groups,state.pending])
   const group=state.groups.find(g=>g.id===state.definitionId)
   const wholeGraph=wholeGraphIds.includes(group?.id??'')
   const [projectionStatus,setProjectionStatus]=useState<{id:string;message:string}|null>(null)
@@ -115,13 +131,15 @@ export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revis
   const nodeId=group?.nodes.includes(target)?target:group?.nodes[0]??''
   const command:RunCommand={definitionId:state.definitionId,definitionRevision:group?.revision??0,scope:{kind:wholeGraph?'all':scope,nodeIds:wholeGraph||scope==='all'?[]:nodeId?[nodeId]:[]},inputs:[],modelOverrides:[],expectedCanvasRevision:revision}
   const detail=state.detail,done=detail?.nodes.filter(n=>['succeeded','failed','cancelled'].includes(n.status)).length??0
+  const textGeneratorIds=new Set(detail?.definition?.nodes.filter(node=>node.type==='ai.text.generate@1').map(node=>node.id))
+  const textNodeRuns=detail?.nodes.filter(node=>textGeneratorIds.has(node.nodeId)&&node.status==='succeeded').map(node=>node.id).sort().join(',')
   const issueRun=runStatus==='failed'||runStatus==='cancelled'||runStatus==='paused'
   const reset=()=>{controller.invalidate();void controller.refresh()}
-  return <details className="canvas-execution" onToggle={event=>{if(event.currentTarget.open)void controller.refresh()}}>
+  return <details ref={disclosure} className="canvas-execution" onToggle={event=>{if(event.currentTarget.open)void controller.refresh()}}>
     <summary>Workflow 执行{detail&&<span className={`run-status run-${detail.execution.status}`}>{detail.execution.status}</span>}</summary>
     <div className="canvas-execution-body">
       <div className="execution-heading"><strong>{state.mode==='simulation'?'Simulation / Fake Execution':'Server Workflow Runtime'}</strong><Button className="ui-button" aria-label="刷新运行状态" disabled={state.busy} onClick={()=>void controller.refresh()}><RefreshCw size={14}/>刷新</Button></div>
-      {state.mode==='simulation'&&<p>{wholeGraph?'图片与调用均来自测试 fixture。':'测试执行，仅 JSON 输出；不生成可交付资产。'}</p>}
+      {state.mode==='simulation'&&<p>{wholeGraph?'图片与调用均来自测试 fixture。':'测试执行使用模拟模型。'}</p>}
       {state.loading?<p role="status">正在读取 Workflow 与运行记录…</p>:!group?<p>此画布尚未绑定 Workflow 节点。先完成绑定后再运行。</p>:<>
         <div className="execution-fields">
           <label>Workflow<Select label="执行 Workflow" value={group.id} disabled={state.busy||!!state.pending} onValueChange={id=>{controller.selectDefinition(id);setTarget('');setExpanded(null)}} options={state.groups.map(g=>({value:g.id,label:`${g.name} · v${g.revision}`}))}/></label>
@@ -158,6 +176,8 @@ export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revis
             detail.committedOutputCount===0?'本次运行没有已提交结果。':'可在运行历史查看已提交结果。'}</p>
           <p>当前不支持重试此 Run 或单个节点。</p>
         </div>}
+        {runSettled&&textNodeRuns&&<CanvasTextOutputs key={JSON.stringify([actorId,authEpoch,projectId,runId,textNodeRuns])}
+          projectId={projectId} runId={detail.execution.id} nodeRunIds={textNodeRuns}/>}
         {wholeGraph&&runSettled&&<section aria-label="Canvas Output 状态">
           {runStatus!=='succeeded'&&outputs.length>0&&<p>部分完成 · 已保留 {outputs.length} 份生成结果</p>}
           {outputs.map((outputId,index)=><div key={outputId}>
