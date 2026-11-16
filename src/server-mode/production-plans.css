@@ -186,3 +186,12 @@
 .production-proposal-dialog::backdrop {
   background: rgb(0 0 0 / .64);
 }
+
+.production-lineage {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.production-lineage details + details {
+  margin-block-start: .5rem;
+}

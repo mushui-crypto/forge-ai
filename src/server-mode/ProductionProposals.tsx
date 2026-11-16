@@ -1,5 +1,5 @@
 import {ProposalReview} from './ProposalReview'
-import {useEffect,useState} from 'react'
+import {useEffect,useRef,useState} from 'react'
 import {apiClient} from '@/api/client'
 import {Button} from '@/components/ui/button'
 import {productionPhases,type ProductionTask} from '@/production/domain'
@@ -22,7 +22,7 @@ function TaskSide({label,task}:{label:string;task:ProductionTask|null}){
   </div>
 }
 
-export function ProductionProposals({path,draftVersion,dirty,onReload}:{path:Path;draftVersion:number;dirty:boolean;onReload:()=>void}){
+export function ProductionProposals({path,draftVersion,dirty,onReload,jump}:{path:Path;draftVersion:number;dirty:boolean;onReload:()=>void;jump:{id:string}|null}){
   const [open,setOpen]=useState(false)
   const [cursors,setCursors]=useState<(string|null)[]>([null])
   const [selected,setSelected]=useState('')
@@ -31,6 +31,18 @@ export function ProductionProposals({path,draftVersion,dirty,onReload}:{path:Pat
   const [detail,setDetail]=useState<Detail|null>(null)
   const [error,setError]=useState('')
   const cursor=cursors.at(-1)
+  const panel=useRef<HTMLDetailsElement>(null)
+  useEffect(()=>{
+    if(!jump||!panel.current)return
+    panel.current.open=true
+    setOpen(true)
+    setError('')
+    setDetail(null)
+    setSelected(jump.id)
+    setRetry(value=>value+1)
+    panel.current.querySelector('summary')?.focus()
+    panel.current.scrollIntoView({block:'start'})
+  },[jump])
   useEffect(()=>{
     if(!open)return
     const abort=new AbortController()
@@ -50,7 +62,7 @@ export function ProductionProposals({path,draftVersion,dirty,onReload}:{path:Pat
   },[open,path,selected,retry])
   const select=(id:string)=>{setError('');setDetail(null);setSelected(id)}
   const navigate=(next:(string|null)[])=>{select('');setPage(null);setCursors(next)}
-  return <details className="production-proposals" onToggle={event=>setOpen(event.currentTarget.open)}>
+  return <details ref={panel} className="production-proposals" onToggle={event=>setOpen(event.currentTarget.open)}>
     <summary>AI 建议记录</summary>
     {open&&<>
       {error&&<p role="alert">{error} <Button type="button" variant="outline" onClick={()=>{setError('');setRetry(value=>value+1)}}>重试</Button></p>}

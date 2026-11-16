@@ -150,7 +150,19 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       const tail=parts.slice(4)
       if(tail[0]==='production-plans'){
         const [,planId,resource,version]=tail
-        if(resource==='proposals'&&planId&&version&&tail.length===5&&method==='GET'&&tail[4]==='review'){
+        if(method==='GET'&&planId&&(resource==='draft'&&version==='lineage'&&tail.length===4||
+          resource==='revisions'&&tail[4]==='lineage'&&tail.length===5)){
+          const role=await read('production-plan.read')
+          if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','Plan lineage unavailable.')
+          const plans=new ProductionPlans(readTransaction!,projectId)
+          if(resource==='draft')result=await plans.draftLineage(planId)
+          else {
+            const revision=Number(version)
+            if(!version||!/^[1-9]\d*$/.test(version)||revision>2147483647)
+              throw new BusinessApiError(422,'VALIDATION','制作计划版本无效。')
+            result=await plans.revisionLineage(planId,revision)
+          }
+        }else if(resource==='proposals'&&planId&&version&&tail.length===5&&method==='GET'&&tail[4]==='review'){
           const role=await read('production-plan.read')
           if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','Production proposal unavailable.')
           result=await getProposalReview(readTransaction!,{projectId,planId,proposalId:version},Boolean(proposals))
