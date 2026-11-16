@@ -14,6 +14,7 @@ import { Dialog, DropdownMenu } from 'radix-ui'
 import { ProjectGameOverview } from './ProjectGameOverview'
 import { demoCover } from './demo-covers'
 import { WorkflowManagement } from './WorkflowManagement'
+import { ProductionPlansWorkspace } from './ProductionPlansWorkspace'
 import { CloudWorkflowStudio } from './CloudWorkflowStudio'
 import { CloudExportWorkspace } from './CloudExportWorkspace'
 import { TextWorkflowForm } from './TextWorkflowForm'
@@ -43,10 +44,10 @@ type AssetRecord={id:string;name:string;type?:string;revision:number;currentVers
 type AssetVersionRecord={id:string;versionNumber:number}
 type ServerMaterial={projectId:string;materialId:string;uri:string;originalFileName:string;mediaType:string;sizeBytes:number;sha256:string;storageState:string;createdAt:string}
 type UploadSession={id:string;original_file_name:string;declared_media_type:string;declared_size_bytes:string;status:string;expires_at:string}
-type Tab = 'agent'|'projects'|'community'|'home'|'library'|'overview'|'canvas'|'assets'|'workflows'|'output'|'reviews'|'exports'|'members'
+type Tab = 'agent'|'projects'|'community'|'home'|'library'|'overview'|'canvas'|'assets'|'workflows'|'production'|'output'|'reviews'|'exports'|'members'
 const tabs: {id:Tab;label:string;icon:typeof Boxes}[] = [
   {id:'overview',label:'项目管理',icon:FolderKanban},{id:'canvas',label:'画布',icon:Boxes},{id:'assets',label:'资产',icon:Boxes},
-  {id:'workflows',label:'Workflow',icon:Workflow},{id:'output',label:'Output',icon:Box},{id:'exports',label:'导出',icon:Cloud},
+  {id:'production',label:'制作计划',icon:FolderKanban},{id:'workflows',label:'Workflow',icon:Workflow},{id:'output',label:'Output',icon:Box},{id:'exports',label:'导出',icon:Cloud},
 ]
 const formatRunElapsed = (run:Record<string,unknown>) => {
   const start=Date.parse(String(run.startedAt??''))
@@ -360,7 +361,7 @@ export default function ServerModeWorkspace() {
     }
   },[path,tab])
   const loadTab=useCallback(async()=>{
-    if(!path||tab==='home'||tab==='members'||tab==='output'||tab==='library'||tab==='projects'||tab==='community')return
+    if(!path||tab==='production'||tab==='home'||tab==='members'||tab==='output'||tab==='library'||tab==='projects'||tab==='community')return
     const epoch=++requestEpoch.current
     const acceptData=(value:unknown)=>{if(epoch===requestEpoch.current)setData(value)}
     setData(null);setTaskDetails({});setWorkflowNames({});setCanvas(null)
@@ -371,7 +372,7 @@ export default function ServerModeWorkspace() {
       finally{if(epoch===requestEpoch.current)setBusy(false)}
       return
     }
-    const routes:Record<Exclude<Tab,'home'|'library'|'overview'|'members'|'projects'|'community'|'output'>,string>={agent:'/tasks',canvas:'/canvases',assets:'/assets',workflows:'/workflows/definitions',reviews:'/reviews',exports:'/exports'}
+    const routes:Record<Exclude<Tab,'home'|'library'|'overview'|'members'|'projects'|'community'|'output'|'production'>,string>={agent:'/tasks',canvas:'/canvases',assets:'/assets',workflows:'/workflows/definitions',reviews:'/reviews',exports:'/exports'}
     try {const loaded=await apiClient.get(`${path}${routes[tab]}` as `/api/v1/${string}`,undefined,tab==='workflows'?integrationTimeout:undefined);if(tab==='workflows'){const executions=await apiClient.get<{executions:Record<string,unknown>[]}>(`${path}/workflows/executions` as `/api/v1/${string}`,undefined,integrationTimeout);acceptData({...loaded as Record<string,unknown>,executions:executions.executions})}else acceptData(loaded);if(tab==='assets'&&epoch===requestEpoch.current){try{const files=await apiClient.get<{materials:ServerMaterial[]}>(`${path}/storage/materials` as `/api/v1/${string}`);if(epoch!==requestEpoch.current)return;setMaterials(files.materials);if(['owner','editor'].includes(project?.role??'')){const pending=await apiClient.get<{uploads:UploadSession[]}>(`${path}/storage/uploads` as `/api/v1/${string}`);if(epoch===requestEpoch.current)setUploads(pending.uploads)}else setUploads([])}catch(reason){if(epoch!==requestEpoch.current)return;setMaterials([]);setUploads([]);setError(reason instanceof Error?reason.message:'服务端对象存储尚未配置。')}}}
     catch(reason){if(epoch===requestEpoch.current){setData(null);setError(reason instanceof Error?reason.message:'请求失败。')}}
     finally{if(epoch===requestEpoch.current)setBusy(false)}
@@ -963,7 +964,9 @@ export default function ServerModeWorkspace() {
             {canDirect&&<details className="d02-legacy-tools"><summary>旧版 Workflow 编辑器</summary>
               <CloudWorkflowStudio key={projectId} project={project} refreshExecutions={refreshWorkflowExecutions}/>
             </details>}
-          </>:tab!=='assets'&&tab!=='output'&&renderData()}
+          </>:tab!=='assets'&&tab!=='output'&&tab!=='production'&&renderData()}
+          {tab==='production'&&<ProductionPlansWorkspace key={`${user.id}:${projectId}:${authEpoch}`} projectId={projectId}
+            userId={user.id} canEdit={canDirect} onAssets={()=>showTab('assets')}/>}
           {tab==='workflows'&&canDirect&&<TextWorkflowForm key={JSON.stringify([user.id,projectId,authEpoch])} path={path as `/api/v1/${string}`} onRun={finishTextRun}/>}
           {tab==='workflows'&&renderWorkflowPromotions()}
           {tab==='workflows'&&canDirect&&workflowOutputTarget&&<CanvasOutputCardDialog projectId={projectId}

@@ -6,12 +6,13 @@ export type ScopedResource='canvases'|'canvas_objects'|'assets'|'asset_versions'
 export type ProjectAction =
   | 'project.read' | 'project.settings.write' | 'project.delete'
   | 'members.read' | 'members.invite' | 'members.manage' | 'ownership.transfer'
+  | 'production-plan.read' | 'production-plan.write'
   | 'canvas.read' | 'canvas.write' | 'asset.read' | 'asset.write' | 'asset.delete' | 'asset.permanent_delete'
   | 'agent.read' | 'agent.execute' | 'workflow.read' | 'workflow.write' | 'workflow.execute'
   | 'review.read' | 'review.create' | 'review.decide' | 'export.read' | 'export.create' | 'export.download'
 
-const READ = new Set<ProjectAction>(['project.read','members.read','canvas.read','asset.read','agent.read','workflow.read','review.read','export.read'])
-const EDIT = new Set<ProjectAction>(['canvas.write','asset.write','asset.delete','agent.execute','workflow.write','workflow.execute','review.create','export.create'])
+const READ = new Set<ProjectAction>(['production-plan.read','project.read','members.read','canvas.read','asset.read','agent.read','workflow.read','review.read','export.read'])
+const EDIT = new Set<ProjectAction>(['production-plan.write','canvas.write','asset.write','asset.delete','agent.execute','workflow.write','workflow.execute','review.create','export.create'])
 const ADMIN = new Set<ProjectAction>(['project.settings.write','members.invite','members.manage'])
 export function can(role: ProjectRole, action: ProjectAction): boolean {
   if (role === 'owner') return true

@@ -1,0 +1,40 @@
+export const productionPhases = {
+  planning: '创作规划',
+  production: '素材生产',
+  delivery: '整理交付',
+} as const
+
+export const briefFields = {
+  name: '作品名称',
+  genre: '游戏类型',
+  goal: '玩法目标',
+  style: '视觉风格',
+  platform: '目标平台',
+  engine: '引擎',
+  deliverables: '交付目标',
+  constraints: '限制条件',
+} as const
+
+export type Phase = keyof typeof productionPhases
+export type WorkflowRef = { definitionId: string; revision: number }
+export type ProductionTask = {
+  id: string
+  phase: Phase
+  title: string
+  instructions: string
+  kind: 'manual' | 'workflow'
+  required: boolean
+  dependsOn: string[]
+  workflowRef: WorkflowRef | null
+}
+export type Brief = { intentText: string; fields: Partial<Record<keyof typeof briefFields, string>>; materialIds: string[] }
+export type Draft = { brief: Brief; tasks: ProductionTask[] }
+export type PlanSummary = {
+  id: string; title: string; project_id: string; draft_version: number; brief_revision: number | null;
+  head_revision: number | null; creator_user_id: string; created_at: string; updated_at: string
+}
+export type PlanDetail = PlanSummary & { draft?: Draft; briefConfirmed?: boolean }
+export type PlanRevision = {
+  revision: number; brief_revision: number; created_at: string
+  snapshot?: { title: string; tasks: ProductionTask[]; brief: Brief }
+}
