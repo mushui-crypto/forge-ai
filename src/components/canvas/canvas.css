@@ -941,16 +941,39 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 
 .canvas-object-text.canvas-text-auto { min-height: 0; }
 .canvas-text-controls { display:grid; gap:var(--space-2); min-width:0; }
-.canvas-text-controls h3 { margin:0; }
-.canvas-text-controls > label:not(.canvas-inline-field) {
+.canvas-text-controls legend { padding:0; margin:0 0 2px; font-size:14px; font-weight:600; }
+.canvas-text-control-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-2); }
+.canvas-text-metric { display:grid; gap:4px; color:var(--color-text-muted,#adb8c5); font-size:11px; min-width:0; }
+.canvas-text-controls :is(.select-trigger,.canvas-inline-field) { min-width:0; }
+.canvas-side[data-panel="properties"] .canvas-text-controls .canvas-inline-field { padding-inline:8px; }
+.canvas-text-align {
   display:grid;
-  grid-template-columns:minmax(0,1fr) minmax(0,2fr);
-  align-items:center;
-  gap:var(--space-2);
-  color:var(--color-text-muted,#adb8c5);
-  font-size:11px;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  padding:2px;
+  border:1px solid var(--color-border-subtle,#41474d);
+  border-radius:var(--canvas-inspector-field-radius);
+  background:var(--canvas-inspector-field-bg,#24282d);
 }
-.canvas-text-controls .select-trigger { min-width:0; }
+.canvas-text-align button {
+  width:100%;
+  min-width:0;
+  height:28px;
+  padding:0;
+  border:1px solid transparent;
+  color:var(--color-text-muted,#adb8c5);
+}
+.canvas-text-align button[aria-pressed="true"] {
+  background:var(--canvas-surface,#171a20);
+  border-color:var(--color-border-subtle,#515b65);
+  color:#f0f1f2;
+}
+.canvas-text-align button:hover:enabled:not([aria-pressed="true"]) { background:var(--canvas-surface,#171a20); color:#f0f1f2; }
+.canvas-text-align button:focus-visible { outline:1px solid var(--orange); outline-offset:-2px; }
+.canvas-object-text:is([data-text-valign="middle"],[data-text-valign="bottom"]) { display:flex; }
+.canvas-object-text[data-text-valign="middle"] { justify-content:safe center; }
+.canvas-object-text[data-text-valign="bottom"] { justify-content:safe flex-end; }
+.canvas-object-text > .canvas-text-edit { flex-shrink:0; }
+.canvas-text-edit[contenteditable="plaintext-only"] { user-select:text; cursor:text; }
 .canvas-text-sizing { margin-top: 8px; }
 .canvas-text-sizing > .select-trigger { width: 100%; }
 .canvas-text-measure {

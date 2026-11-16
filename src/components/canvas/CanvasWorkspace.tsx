@@ -15,14 +15,14 @@ import { AgentComposer } from './AgentComposer'
 import { LocalExecutionGate } from './CanvasExecutionPanel'
 import {WorkflowConnections} from './WorkflowConnections'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type MouseEvent, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
-import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceBetween, AlignStartHorizontal, AlignStartVertical, AlignVerticalSpaceBetween, FlipHorizontal2, FlipVertical2, RotateCwSquare, RotateCw } from 'lucide-react'
+import { AlignLeft, AlignCenter, AlignRight, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceBetween, AlignStartHorizontal, AlignStartVertical, AlignVerticalSpaceBetween, FlipHorizontal2, FlipVertical2, RotateCwSquare, RotateCw } from 'lucide-react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Eye, EyeOff, Lock, Unlock, ChevronDown, ChevronRight, Circle, ClipboardPaste, Copy, Eraser, Expand, File, Group, ImageUp, Scan, ExternalLink, Hand, ImagePlus, Layers3, LayoutDashboard, LoaderCircle, Minus, MousePointer2, Move, PackagePlus, Pencil, Plus, Redo2, Ruler, Save, Sparkles, Square, Trash2, Type, Undo2, UserRound, Workflow, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { Select } from '@/components/ui/select'
 import { DotMatrix, type DotMatrixHandle } from './DotMatrix'
 import {useCanvasController} from '@/app/providers/useCanvasController'
-import {canvasTextDefaultSize,canvasTextPurposes,normalizeCanvasTextSize,type CanvasObjectView,type ImageFillMode,type ImageCrop} from '@/presentation/canvas-mapper'
+import {canvasTextDefaultSize,canvasTextPurposes,canvasTextFonts,canvasTextWeights,normalizeCanvasTextSize,normalizeCanvasTextMetric,type CanvasObjectView,type ImageFillMode,type ImageCrop} from '@/presentation/canvas-mapper'
 import {cropFromPlacement,cropImageEdge,imagePlacement,resizeImageFrame} from './image-geometry'
 import './canvas.css'
 
@@ -118,6 +118,99 @@ function CanvasNumberField({label,value,precision=0,readOnly,onValueChange}:{lab
  const lastEmittedValue=useRef<number|null>(null)
  useEffect(()=>{if(lastEmittedValue.current===value){lastEmittedValue.current=null;return}setDraft(format(value))},[value,precision])
  return <input aria-label={label} type="text" readOnly={readOnly} inputMode={precision?'decimal':'numeric'} value={draft} onChange={e=>{const next=e.target.value;setDraft(next);if(/^-?(?:\d+\.?\d*|\.\d+)$/.test(next)){const parsed=Number(next);if(Number.isFinite(parsed)){lastEmittedValue.current=parsed;onValueChange(parsed)}}}} onBlur={()=>setDraft(format(value))} onKeyDown={e=>{if(e.key==='Enter')e.currentTarget.blur();if(e.key==='Escape'){setDraft(format(value));e.currentTarget.blur()}}}/>
+}
+function TextMetricField({label,value,onCommit,placeholder}:{label:string;value:number|undefined;onCommit:(value:number|undefined)=>void;placeholder?:string}){
+ const [draft,setDraft]=useState<string|null>(null)
+ const cancelled=useRef(false)
+ return <label className="canvas-text-metric">
+  <span>{label}</span>
+  <span className="canvas-inline-field">
+   <input type="text" inputMode="decimal" aria-label={label} placeholder={placeholder} value={draft??value??''}
+    onFocus={()=>{cancelled.current=false}}
+    onChange={event=>setDraft(event.target.value)}
+    onBlur={()=>{
+     const input=draft?.trim()
+     if(!cancelled.current&&input==='')onCommit(undefined)
+     else if(!cancelled.current&&input&&/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(input)&&Number.isFinite(Number(input)))onCommit(Number(input))
+     setDraft(null)
+    }}
+    onKeyDown={event=>{
+     if(!event.nativeEvent.isComposing&&event.key==='Enter'){event.preventDefault();event.currentTarget.blur()}
+     if(!event.nativeEvent.isComposing&&event.key==='Escape'){event.stopPropagation();cancelled.current=true;event.currentTarget.blur()}
+    }}/>
+   <span>px</span>
+  </span>
+ </label>
+}
+function textTypography(layer:CanvasObject):CSSProperties{
+ return {
+  fontFamily:canvasTextFonts.find(font=>font.value===layer.textFont)?.family,
+  fontSize:`${layer.textFontSize??canvasTextDefaultSize}px`,
+  fontWeight:layer.textFontWeight??'normal',
+  lineHeight:layer.textLineHeight===undefined?undefined:`${layer.textLineHeight}px`,
+  letterSpacing:layer.textLetterSpacing===undefined?undefined:`${layer.textLetterSpacing}px`,
+  textAlign:layer.textAlign,
+ }
+}
+const textHorizontalActions=[
+ {value:'left',label:'文字左对齐',Icon:AlignLeft},
+ {value:'center',label:'文字水平居中',Icon:AlignCenter},
+ {value:'right',label:'文字右对齐',Icon:AlignRight},
+] as const
+const textVerticalActions=[
+ {value:'top',label:'文字顶对齐',Icon:AlignStartHorizontal},
+ {value:'middle',label:'文字垂直居中',Icon:AlignCenterHorizontal},
+ {value:'bottom',label:'文字底对齐',Icon:AlignEndHorizontal},
+] as const
+
+function CanvasTypographyControls({layer,disabled,onChange}:{layer:CanvasObject;disabled:boolean;onChange:(changes:Partial<CanvasObject>)=>void}){
+ const updateMetric=(key:'textFontSize'|'textLineHeight'|'textLetterSpacing',value:number|undefined)=>{
+  const next=value===undefined?undefined:key==='textFontSize'?normalizeCanvasTextSize(value):
+   normalizeCanvasTextMetric(value,key==='textLineHeight'?'lineHeight':'letterSpacing')
+  if(layer[key]!==next)onChange({[key]:next})
+ }
+ const autoHeight=layer.textSizing==='auto-height'
+ return <fieldset className="canvas-side-section canvas-text-controls" disabled={disabled}>
+  <legend>字体排印</legend>
+  <Select label="字体" disabled={disabled} options={canvasTextFonts.map(({value,label})=>({value,label}))}
+   value={layer.textFont??'default'} onValueChange={value=>{
+    const font=canvasTextFonts.find(font=>font.value===value)
+    if(font)onChange({textFont:font.value})
+   }}/>
+  <div className="canvas-text-control-row">
+   <div className="canvas-text-metric"><span>字重</span>
+    <Select label="字重" disabled={disabled} value={layer.textFontWeight??'normal'}
+     options={canvasTextWeights.map(value=>({value,label:value==='normal'?'400':value==='bold'?'700':value}))}
+     onValueChange={value=>{
+      const weight=canvasTextWeights.find(weight=>weight===value)
+      if(weight)onChange({textFontWeight:weight})
+     }}/>
+   </div>
+   <TextMetricField label="字号" value={layer.textFontSize??canvasTextDefaultSize} onCommit={value=>updateMetric('textFontSize',value)}/>
+  </div>
+  <div className="canvas-text-control-row">
+   <TextMetricField label="行高" value={layer.textLineHeight} placeholder="自动" onCommit={value=>updateMetric('textLineHeight',value)}/>
+   <TextMetricField label="字距" value={layer.textLetterSpacing??0} onCommit={value=>updateMetric('textLetterSpacing',value)}/>
+  </div>
+  <div className="canvas-text-metric">
+   <span>对齐</span>
+   <div className="canvas-text-control-row">
+    <div className="canvas-text-align" role="group" aria-label="文字水平对齐">
+     {textHorizontalActions.map(({value,label,Icon})=><Button key={value} type="button" variant="ghost" size="icon-sm"
+      aria-label={label} title={label} aria-pressed={(layer.textAlign??'left')===value}
+      onClick={()=>onChange({textAlign:value})}><Icon aria-hidden="true"/></Button>)}
+    </div>
+    <div className="canvas-text-align" role="group" aria-label={autoHeight?'文字垂直对齐，固定尺寸文本框可用':'文字垂直对齐'} title={autoHeight?'固定尺寸文本框可调整垂直对齐':undefined}>
+     {textVerticalActions.map(({value,label,Icon})=><Button key={value} type="button" variant="ghost" size="icon-sm"
+      aria-label={label} title={autoHeight?'固定尺寸文本框可调整垂直对齐':label} disabled={autoHeight}
+      aria-pressed={(autoHeight?'top':layer.textVerticalAlign??'top')===value}
+      onClick={()=>onChange({textVerticalAlign:value})}><Icon aria-hidden="true"/></Button>)}
+    </div>
+   </div>
+  </div>
+  <label className="canvas-field">文本内容<textarea value={layer.text??''}
+   onChange={event=>onChange({text:event.target.value})}/></label>
+ </fieldset>
 }
 function CanvasRotationField({value,onCommit}:{value:number;onCommit:(value:number)=>void}){
  const [draft,setDraft]=useState<string|null>(null)
@@ -338,7 +431,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const [storageError,setStorageError]=useState('')
  const [selected,setSelected]=useState<string[]>([])
  const lastProjectId=useRef(project.id),lastDocumentId=useRef<string|null>(null)
- useEffect(()=>{setStorageError(canvas.error);if(canvas.status==='loading'){setPast([]);setFuture([])}if(canvas.status==='ready'){const projectChanged=lastProjectId.current!==project.id,documentChanged=!!lastDocumentId.current&&lastDocumentId.current!==canvas.document?.id;if(projectChanged||documentChanged){setPast([]);setFuture([]);setAgentTaskResult(null)}lastProjectId.current=project.id;lastDocumentId.current=canvas.document?.id??null;setObjects(canvas.objects);objectsRef.current=canvas.objects;setSelected(current=>projectChanged?[]:current.map(id=>{const mapped=canvas.objectIdMap[id];return mapped&&canvas.objects.some(object=>object.id===mapped)?mapped:id}).filter(id=>canvas.objects.some(object=>object.id===id)));setFocusedGameId(current=>projectChanged?null:current?canvas.objectIdMap[current]??current:null) }},[project.id,canvas.document?.id,canvas.error,canvas.objects,canvas.objectIdMap,canvas.status])
+ const waitingForServerSave=Boolean(server)&&canvas.saveState==='Saving'
+ useEffect(()=>{setStorageError(canvas.error);if(waitingForServerSave)return;if(canvas.status==='loading'){setPast([]);setFuture([])}if(canvas.status==='ready'){const projectChanged=lastProjectId.current!==project.id,documentChanged=!!lastDocumentId.current&&lastDocumentId.current!==canvas.document?.id;if(projectChanged||documentChanged){setPast([]);setFuture([]);setAgentTaskResult(null)}lastProjectId.current=project.id;lastDocumentId.current=canvas.document?.id??null;setObjects(canvas.objects);objectsRef.current=canvas.objects;setSelected(current=>projectChanged?[]:current.map(id=>{const mapped=canvas.objectIdMap[id];return mapped&&canvas.objects.some(object=>object.id===mapped)?mapped:id}).filter(id=>canvas.objects.some(object=>object.id===id)));setFocusedGameId(current=>projectChanged?null:current?canvas.objectIdMap[current]??current:null) }},[project.id,canvas.document?.id,canvas.error,canvas.objects,canvas.objectIdMap,canvas.status,waitingForServerSave])
  const [tool,setTool]=useState<'select'|'hand'|'pen'|'rectangle'|'ellipse'|'frame'|'text'>('select')
  const drawingTool=tool!=='select'&&tool!=='hand'
  const [isPanning,setIsPanning]=useState(false)
@@ -347,6 +441,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const shapeDrawing=useRef<{shape:'rectangle'|'ellipse'|'frame'|'text';x:number;y:number}|null>(null)
  const [textDraft,setTextDraft]=useState<{object:CanvasObject;projectId:string;documentId:string|undefined}|null>(null)
  const cancelTextDraft=useRef(false)
+ const [editingTextId,setEditingTextId]=useState<string|null>(null)
+ const cancelTextEdit=useRef(false)
  const [rulersOn,setRulersOn]=useState(true)
  const [zoom,setZoom]=useState(100)
  const [zoomDraft,setZoomDraft]=useState('100')
@@ -438,6 +534,9 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const fileMenuTrigger=useRef<HTMLButtonElement>(null)
  const closeCanvasDialog=(event:Event)=>restoreDialogFocus(event,modalOpener.current,boardRef.current)
  const workspaceRef=useRef<HTMLDivElement>(null)
+ useLayoutEffect(()=>{
+  if(editingTextId)boardRef.current?.querySelector<HTMLElement>('.canvas-text-edit[contenteditable="plaintext-only"]')?.focus({preventScroll:true})
+ },[editingTextId])
  const hoverDotsRef=useRef<DotMatrixHandle>(null)
  useEffect(()=>{setZoomDraft(String(Number(zoom.toFixed(2))))},[zoom])
  const setCameraPosition=(x:number,y:number)=>{const next={x,y};cameraRef.current=next;setCamera(next)}
@@ -472,7 +571,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   const observer=new ResizeObserver(update)
   editors.forEach(editor=>observer.observe(editor,{box:'border-box'}))
   return()=>observer.disconnect()
- },[objects,view])
+ },[objects,view,editingTextId])
  const [outputBoxes,setOutputBoxes]=useState<Record<string,{x:number;y:number;width:number;height:number}>>({})
  useLayoutEffect(()=>{
   if(view!=='canvas')return
@@ -644,7 +743,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    if(object.textSizing!=='auto-height')return object
    const old=previous.get(object.id)
    if(old?.textSizing===object.textSizing&&old.width===object.width&&old.text===object.text&&
-    old.textFontSize===object.textFontSize&&old.textFontWeight===object.textFontWeight){
+    old.textFontSize===object.textFontSize&&old.textFontWeight===object.textFontWeight&&
+    old.textFont===object.textFont&&old.textLineHeight===object.textLineHeight&&old.textLetterSpacing===object.textLetterSpacing){
     return object.height===old.height?object:{...object,height:old.height}
    }
    const host=workspaceRef.current
@@ -652,8 +752,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    const measure=document.createElement('div')
    measure.className='canvas-text-edit canvas-text-measure'
    measure.style.width=`${object.width}px`
-   measure.style.fontSize=`${object.textFontSize??canvasTextDefaultSize}px`
-   measure.style.fontWeight=object.textFontWeight??'normal'
+   Object.assign(measure.style,textTypography(object))
    measure.textContent=object.text??''
    host.append(measure)
    const height=Math.max(30,measure.offsetHeight)
@@ -1424,6 +1523,11 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   window.addEventListener('blur',onWindowBlur)
   return()=>{workspace.removeEventListener('wheel',onWheel,true);window.removeEventListener('message',onFrameWheel);window.removeEventListener('blur',onWindowBlur)}
  },[view,canvas.status,panel,selected])
+ const beginTextEditing=(id:string)=>{
+  cancelTextEdit.current=false
+  setSelected([id])
+  setEditingTextId(id)
+ }
  const handleKey=(e:React.KeyboardEvent)=>{if(e.defaultPrevented||(e.target instanceof HTMLElement&&e.target.isContentEditable)||e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement||e.target instanceof HTMLSelectElement||(e.target instanceof Element&&e.target.closest('[role=menu],[role=dialog]')))return;if(e.key==='Escape'&&cancelLayerDrag()){e.preventDefault();return}if(e.key==='Escape'&&marquee.current){e.preventDefault();finishMarquee(undefined,true);return}if(e.key==='Escape'&&tool==='text'){e.preventDefault();cancelTextDrawing();setTool('select');return}if(e.key==='Escape'){setSelected([]);return}
   if(view==='canvas'&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&!e.nativeEvent.isComposing){
    const shortcut=e.key.toLowerCase()
@@ -1434,9 +1538,11 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    }
   }
   if(view!=='canvas'||addImageOpen||e.nativeEvent.isComposing)return
-  if(e.key==='Enter'&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&tool==='select'&&selectedObjects.length===1&&selectedObject?.textMode==='canvas'){
-   const editor=boardRef.current?.querySelector<HTMLElement>(`[data-canvas-object-id="${CSS.escape(selectedObject.id)}"] [contenteditable]`)
-   if(editor&&e.target===boardRef.current){e.preventDefault();editor.focus();return}
+  if(e.key==='Enter'&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&tool==='select'&&e.target===boardRef.current&&
+    canEdit&&selectedObjects.length===1&&isTextLayer(selectedObject)&&!lockedIds.has(selectedObject.id)){
+   e.preventDefault()
+   beginTextEditing(selectedObject.id)
+   return
   }
   if((e.metaKey||e.ctrlKey)&&e.altKey&&!e.shiftKey&&e.code==='KeyR'){if(canReplace){e.preventDefault();openReplace()}return}
   if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='g'&&canEdit&&view==='canvas'){e.preventDefault();if(e.shiftKey)releaseContainer();else groupSelection();return}
@@ -1517,7 +1623,13 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      const outputBox=outputDraft?outputBoxes[o.id]:undefined
      const textLayer=isTextLayer(o)
      const imageLayer=!outputDraft&&isImageLayer(o)
-     const editText=o.textMode==='canvas'&&canEdit&&!lockedIds.has(o.id)
+     const canEditText=textLayer&&canEdit&&!lockedIds.has(o.id)
+     const editText=canEditText&&editingTextId===o.id&&tool==='select'
+     const beginTextEdit=()=>{
+      if(!canEditText||tool!=='select')return false
+      beginTextEditing(o.id)
+      return true
+     }
      const fillVisible=!o.fillHidden&&!o.fillRemoved
      const background=textLayer&&fillVisible?o.textBackground:undefined
      const textSurface=textLayer&&(fillVisible&&background!==null)
@@ -1599,18 +1711,17 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       setCropEditor({id:o.id,aspect:image.naturalWidth/image.naturalHeight})
       return true
      }
-     return <div key={o.id} className={`canvas-object ${o.width===0?'is-zero-width':''} ${o.height===0?'is-zero-height':''} ${o.container==='frame'?'canvas-frame':''} ${o.gameHtml?'canvas-game-object':''} ${outputDraft&&o.group==='note'?'canvas-note':''} ${textLayer?'canvas-object-text':''} ${textLayer&&o.textSizing==='auto-height'?'canvas-text-auto':''} ${imageLayer&&o.image?'canvas-object-image':''} ${o.shape?`canvas-object-${o.shape}`:''} ${selected.includes(o.id)?'selected':''} ${isAssetMarked(o)?'canvas-saved-asset':''} ${agentPreview&&agentIds.includes(o.id)?'agent-selected':''}`} data-canvas-object-id={o.id} style={{left:o.x+50,top:o.y+68,width:o.width,height:o.textSizing==='auto-height'?displayObject(o).height:o.height,opacity:o.opacity/100,transform:o.rotation||o.flippedX||o.flippedY?`rotate(${o.rotation??0}deg) scale(${o.flippedX?-1:1}, ${o.flippedY?-1:1})`:undefined,...(textLayer?{backgroundColor:textSurface??'transparent'}:transparentImage?{backgroundColor:'transparent'}:{})}} role="button" tabIndex={0} aria-label={`${o.name}，${o.gameHtml?'可玩游戏预览':o.result?'画布结果':'画布对象'}`} aria-pressed={selected.includes(o.id)} onKeyDown={e=>{
+     return <div key={o.id} className={`canvas-object ${o.width===0?'is-zero-width':''} ${o.height===0?'is-zero-height':''} ${o.container==='frame'?'canvas-frame':''} ${o.gameHtml?'canvas-game-object':''} ${outputDraft&&o.group==='note'?'canvas-note':''} ${textLayer?'canvas-object-text':''} ${textLayer&&o.textSizing==='auto-height'?'canvas-text-auto':''} ${imageLayer&&o.image?'canvas-object-image':''} ${o.shape?`canvas-object-${o.shape}`:''} ${selected.includes(o.id)?'selected':''} ${isAssetMarked(o)?'canvas-saved-asset':''} ${agentPreview&&agentIds.includes(o.id)?'agent-selected':''}`} data-canvas-object-id={o.id} data-text-valign={textLayer&&o.textSizing!=='auto-height'?o.textVerticalAlign:undefined} style={{left:o.x+50,top:o.y+68,width:o.width,height:o.textSizing==='auto-height'?displayObject(o).height:o.height,opacity:o.opacity/100,transform:o.rotation||o.flippedX||o.flippedY?`rotate(${o.rotation??0}deg) scale(${o.flippedX?-1:1}, ${o.flippedY?-1:1})`:undefined,...(textLayer?{backgroundColor:textSurface??'transparent'}:transparentImage?{backgroundColor:'transparent'}:{})}} role="button" tabIndex={0} aria-label={`${o.name}，${o.gameHtml?'可玩游戏预览':o.result?'画布结果':'画布对象'}`} aria-pressed={selected.includes(o.id)} onKeyDown={e=>{
       if(e.target!==e.currentTarget||(e.key!=='Enter'&&e.key!==' '))return
       e.preventDefault()
       if(e.key==='Enter'&&selected.includes(o.id)&&tool==='select'){
-       const editor=editText?e.currentTarget.querySelector<HTMLElement>('[contenteditable]'):null
-       if(editor){editor.focus();return}
+       if(beginTextEdit())return
        if(openImageCrop(e.currentTarget))return
       }
       setSelected([o.id]);openSelectionPanel();setInspectorOpen(true)
      }} onClick={e=>{if(e.detail===0){setSelected([o.id]);openSelectionPanel()}}} onFocusCapture={()=>{if(o.gameHtml)setSelected([o.id])}} onDoubleClick={event=>{
       if(event.target instanceof Element&&event.target.closest('.canvas-resize,.canvas-crop-editor,button'))return
-      if(openImageCrop(event.currentTarget))event.stopPropagation()
+      if(beginTextEdit()||openImageCrop(event.currentTarget))event.stopPropagation()
      }} onPointerDown={e=>tool==='select'?startDrag(e,'move',pickLayer(o.id,e.altKey)):tool==='hand'?startDrag(e,'pan'):undefined} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={()=>{if(!cancelLayerDrag())endDrag()}}>
      {outputDraft?<div className="canvas-output-draft" style={{'--canvas-output-layout-width':`${o.width}px`} as CSSProperties}>
       <strong>生成节点 · {outputDraft.type==='image'?'图片':'文本'}</strong>
@@ -1623,11 +1734,24 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       <div className="canvas-generation-actions">
       <Button size="sm" className="ui-button primary" onPointerDown={event=>event.stopPropagation()} disabled={!canEdit||canvas.saveState!=='Saved'||Boolean(outputSubmitting)||(!recovering&&!needsReview&&(active||
         run?.state==='outcome_unknown'||missingReference||(!retryFixed&&!ready)))} onClick={()=>void (needsReview?reviewSources():generate(retryFixed))}>{outputSubmitting===o.id?'正在启动…':recovering?'恢复生成任务':needsReview?'核对最新来源':retryFixed?'重试生成':'确认生成'}</Button></div>
-     </div>:o.container==='frame'?null:o.gameHtml?<><GamePrototypeFrame html={o.gameHtml} title={o.name} objectId={o.id}/>{gameGenerating&&<div className="canvas-game-generating-overlay"><GameGenerationAnimation/></div>}</>:o.shape==='pen'?<svg className="canvas-pen-path" viewBox={`0 0 ${o.width||1} ${o.height||1}`} aria-hidden="true"><polyline style={{stroke:showStroke?strokeColor:'none',strokeWidth}} points={(o.pathPoints||[]).map(point=>`${point.x},${point.y}`).join(' ')}/></svg>:o.shape?<div className="canvas-shape" aria-hidden="true" style={{backgroundColor:fillVisible?`color-mix(in srgb, ${o.shapeFill||'#a6bbc0'} ${o.shapeFillOpacity??10}%, transparent)`:'transparent',borderWidth:0,borderRadius:o.shape==='ellipse'?'50%':o.cornerRadius??0}}/>:textLayer?<div className="canvas-text-edit" style={{color:`color-mix(in srgb, ${textInk} ${inkOpacity}%, transparent)`,caretColor:textInk,fontSize:o.textFontSize??canvasTextDefaultSize,fontWeight:o.textFontWeight??'normal',textAlign:o.textAlign}}
+     </div>:o.container==='frame'?null:o.gameHtml?<><GamePrototypeFrame html={o.gameHtml} title={o.name} objectId={o.id}/>{gameGenerating&&<div className="canvas-game-generating-overlay"><GameGenerationAnimation/></div>}</>:o.shape==='pen'?<svg className="canvas-pen-path" viewBox={`0 0 ${o.width||1} ${o.height||1}`} aria-hidden="true"><polyline style={{stroke:showStroke?strokeColor:'none',strokeWidth}} points={(o.pathPoints||[]).map(point=>`${point.x},${point.y}`).join(' ')}/></svg>:o.shape?<div className="canvas-shape" aria-hidden="true" style={{backgroundColor:fillVisible?`color-mix(in srgb, ${o.shapeFill||'#a6bbc0'} ${o.shapeFillOpacity??10}%, transparent)`:'transparent',borderWidth:0,borderRadius:o.shape==='ellipse'?'50%':o.cornerRadius??0}}/>:textLayer?<div key={editText?'editing':'display'} className="canvas-text-edit" style={{color:`color-mix(in srgb, ${textInk} ${inkOpacity}%, transparent)`,caretColor:textInk,...textTypography(o)}}
       contentEditable={editText?'plaintext-only':undefined} suppressContentEditableWarning
       role={editText?'textbox':undefined} aria-label={editText?'画布文本':undefined} aria-multiline={editText||undefined}
-      onPointerDown={editText?e=>e.stopPropagation():undefined}
-      onBlur={editText?e=>{const text=e.currentTarget.innerText;if(text!==(o.text??''))patch(o.id,{text})}:undefined}
+      onPointerDown={editText?event=>event.stopPropagation():undefined}
+      onBlur={editText?event=>{
+       const text=event.currentTarget.innerText
+       if(!cancelTextEdit.current&&text!==(o.text??''))patch(o.id,{text})
+       setEditingTextId(null)
+      }:undefined}
+      onKeyDown={editText?event=>{
+       if(event.nativeEvent.isComposing)return
+       if(event.key==='Escape'||(event.key==='Enter'&&(event.ctrlKey||event.metaKey))){
+        event.preventDefault()
+        event.stopPropagation()
+        cancelTextEdit.current=event.key==='Escape'
+        event.currentTarget.closest<HTMLElement>('.canvas-object')?.focus({preventScroll:true})
+       }
+      }:undefined}
      >{o.text}</div>:o.image?(liveCropEditor?.id===o.id?
       <ImageCropEditor key={o.material?.id??o.image} layer={o} aspect={liveCropEditor.aspect} zoom={zoom/100}
        onConfirm={imageCrop=>{if(o.imageFillMode!=='crop'||imageCrop!==o.imageCrop)patch(o.id,{imageFillMode:'crop',imageCrop});setCropEditor(null);boardRef.current?.focus({preventScroll:true})}}
@@ -2052,25 +2176,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       onValueChange={value=>patch(selectedObject.id,value==='auto-height'?{textSizing:'auto-height'}:
        {textSizing:'fixed',height:displayObject(selectedObject).height})}/>
     </div>}</div>
-    {isTextLayer(selectedObject)&&<fieldset key={selectedObject.id} className="canvas-side-section canvas-text-controls"
-     disabled={!canEdit||lockedIds.has(selectedObject.id)}>
-     <h3>文字</h3>
-     <label className="canvas-inline-field"><span>字号</span>
-      <CanvasNumberField label="字号" value={selectedObject.textFontSize??canvasTextDefaultSize}
-       onValueChange={value=>{
-        const textFontSize=normalizeCanvasTextSize(value)
-        if(textFontSize!==(selectedObject.textFontSize??canvasTextDefaultSize))patch(selectedObject.id,{textFontSize})
-       }}/><span>px</span>
-     </label>
-     <label>字重<Select label="字重" value={selectedObject.textFontWeight??'normal'}
-      disabled={!canEdit||lockedIds.has(selectedObject.id)}
-      options={[{value:'normal',label:'常规'},{value:'bold',label:'粗体'}]}
-      onValueChange={value=>{if(value==='normal'||value==='bold')patch(selectedObject.id,{textFontWeight:value})}}/></label>
-     <label>对齐<Select label="文字对齐" value={selectedObject.textAlign??'left'}
-      disabled={!canEdit||lockedIds.has(selectedObject.id)}
-      options={[{value:'left',label:'左对齐'},{value:'center',label:'居中'},{value:'right',label:'右对齐'}]}
-      onValueChange={value=>{if(value==='left'||value==='center'||value==='right')patch(selectedObject.id,{textAlign:value})}}/></label>
-    </fieldset>}
+    {isTextLayer(selectedObject)&&<CanvasTypographyControls key={selectedObject.id} layer={selectedObject}
+     disabled={!canEdit||lockedIds.has(selectedObject.id)} onChange={changes=>patch(selectedObject.id,changes)}/>}
     <fieldset className="canvas-side-section canvas-appearance" disabled={!canEdit||lockedIds.has(selectedObject.id)}>
      <h3>外观</h3>
      <label className="canvas-opacity">不透明度 <input aria-label="不透明度" type="range" min="10" max="100"
@@ -2131,7 +2238,6 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      </fieldset>
     </>
    })()}<div className="canvas-side-section"><h3>排列</h3><div className="canvas-arrange"><button onClick={duplicate} title="复制" aria-label="复制对象"><Copy size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([...objectsRef.current.filter(o=>o.id!==item.id),item])}} title="置于顶层" aria-label="置于顶层"><ArrowUp size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([item,...objectsRef.current.filter(o=>o.id!==item.id)])}} title="置于底层" aria-label="置于底层"><ArrowDown size={16}/></button><button onClick={deleteSelected} title="删除" aria-label="删除对象"><Trash2 size={16}/></button></div>{isImageLayer(selectedObject)&&<Button className="ui-button canvas-wide" disabled={!canReplace} onClick={event=>openReplace(event.currentTarget)}><ImagePlus size={14}/>替换图片</Button>}</div><div className="canvas-side-section"><h3>图层</h3><p>{groups[selectedObject.group]} / {selectedObject.name}</p>{isTextLayer(selectedObject)&&<>
- <label className="canvas-field">文本内容<textarea value={selectedObject.text??''} disabled={!canEdit||lockedIds.has(selectedObject.id)} onChange={e=>patch(selectedObject.id,{text:e.target.value})}/></label>
  <div className="canvas-note-properties">
   <label className="canvas-field">用途<Select label="便签用途" options={canvasTextPurposes.map(purpose=>({...purpose}))} value={selectedObject.textPurpose??'none'} disabled={!canEdit||lockedIds.has(selectedObject.id)} onValueChange={value=>{
    const purpose=canvasTextPurposes.find(option=>option.value===value)

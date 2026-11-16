@@ -7,9 +7,11 @@ import {createServer} from 'node:net'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
+import {canvasHistoryCommand} from './lib/canvas-browser-controls.mjs'
 import {createForgeServer} from '../server/src/index.ts'
 import {createPostgresPool,migratePostgres} from '../server/src/persistence/postgres.ts'
 
+const typography=process.argv.includes('--typography')
 const connection=new URL(process.env.FORGE_CANVAS_TEXT_FIXTURE_DATABASE)
 assert.equal(connection.hostname,'127.0.0.1')
 assert.match(connection.pathname,/^\/forge_canvas_text_[a-f0-9]+$/)
@@ -82,7 +84,8 @@ try {
   }
   const type=async(selector,value)=>{
     await run(s=>{const input=document.querySelector(s);input.focus();input.select()},selector)
-    await call('Input.insertText',{text:value})
+    if(value==='')await key('Backspace')
+    else await call('Input.insertText',{text:value})
     await key('Enter')
   }
   const select=async(label,option)=>{
@@ -111,9 +114,92 @@ try {
       screenHeight:r.height,screenWidth:r.width,textWidth:t.width,editable:text.isContentEditable,text:text.innerText}
   },selector(id)),'canvas text is rendered')
   async function properties(id){
-    await run(s=>document.querySelector(s).focus(),selector(id))
-    await key('Enter')
+    await click(selector(id))
     await find('.canvas-text-controls')
+  }
+  const control=label=>'[aria-label="'+label+'"]'
+  const doubleClickText=async id=>{
+    const box=await run(s=>{
+      const node=document.querySelector(s+' .canvas-text-edit')
+      const {left,top,width,height}=node.getBoundingClientRect()
+      return {x:left+width/2,y:top+Math.min(height/2,12)}
+    },selector(id))
+    for(const clickCount of [1,2]){
+      await pointer('mousePressed',box.x,box.y,{button:'left',buttons:1,clickCount})
+      await pointer('mouseReleased',box.x,box.y,{button:'left',clickCount})
+    }
+  }
+  const evaluate=expression=>run(source=>eval(source),expression)
+  const history=label=>canvasHistoryCommand({call,evaluate,until:expression=>until(()=>evaluate(expression),expression)},label)
+  const layout=id=>run(s=>{
+    const object=document.querySelector(s),editor=object.querySelector('.canvas-text-edit')
+    const style=getComputedStyle(editor),box=object.getBoundingClientRect(),text=editor.getBoundingClientRect()
+    return {family:style.fontFamily,line:style.lineHeight,spacing:style.letterSpacing,
+      offset:text.top-box.top,remaining:box.bottom-text.bottom,width:box.width,textWidth:text.width}
+  },selector(id))
+  async function checkTypography(id,saved){
+    await properties(id)
+    assert.equal(await run(()=>document.querySelector('.canvas-text-controls legend').textContent),'字体排印')
+    assert.ok(await run(()=>document.querySelector('[aria-label="字体"]').parentElement.matches('.canvas-text-controls')))
+    assert.ok(await run(()=>['字重','行高'].every((label,index)=>
+      document.querySelector('[aria-label="'+label+'"]').closest('.canvas-text-control-row')===
+      document.querySelector(index===0?'[aria-label="字号"]':'[aria-label="字距"]').closest('.canvas-text-control-row'))))
+    const bottom=control('文字底对齐')
+    assert.deepEqual(await run(s=>{
+      const button=document.querySelector(s)
+      return [button.disabled,button.title]
+    },bottom),[true,'固定尺寸文本框可调整垂直对齐'])
+    await select('字体','Georgia')
+    await saved('textFont','serif')
+    await select('字重','600')
+    await saved('textFontWeight','600')
+    await type(control('行高'),'32')
+    await saved('textLineHeight',32)
+    await type(control('字距'),'2.5')
+    await saved('textLetterSpacing',2.5)
+    const formatted=await layout(id)
+    assert.match(formatted.family,/Georgia/)
+    assert.deepEqual([formatted.line,formatted.spacing],['32px','2.5px'])
+    await history('撤销')
+    await saved('textLetterSpacing',undefined)
+    await history('重做')
+    await saved('textLetterSpacing',2.5)
+    await properties(id)
+    await type(control('行高'),'')
+    await saved('textLineHeight',undefined)
+    await wait(()=>document.querySelector('[aria-label="行高"]')?.value==='','automatic line height field')
+    assert.notEqual((await layout(id)).line,'32px')
+    await type(control('字号'),'24')
+    await saved('textFontSize',24)
+    await select('文本框尺寸','固定尺寸')
+    await saved('textSizing','fixed')
+    await type(control('高度'),'240')
+    await wait(s=>document.querySelector(s).offsetHeight===240,'fixed height',selector(id))
+    await run(s=>document.querySelector(s).scrollIntoView({block:'center'}),bottom)
+    const hover=await run(s=>{const b=document.querySelector(s),r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,title:b.title,bg:getComputedStyle(b).backgroundColor}},bottom)
+    assert.equal(hover.title,'文字底对齐')
+    await pointer('mouseMoved',hover.x,hover.y)
+    await wait((s,bg)=>document.querySelector(s).matches(':hover')&&getComputedStyle(document.querySelector(s)).backgroundColor!==bg,'alignment hover feedback',bottom,hover.bg)
+    await run(s=>document.querySelector(s).focus(),bottom)
+    assert.ok(await run(s=>document.activeElement===document.querySelector(s),bottom))
+    for(const type of ['keyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key:' ',code:'Space',windowsVirtualKeyCode:32})
+    await saved('textVerticalAlign','bottom')
+    assert.equal(await run(s=>document.querySelector(s).getAttribute('aria-pressed'),bottom),'true')
+    const placed=await layout(id)
+    assert.ok(placed.offset>40&&placed.remaining<3,JSON.stringify(placed))
+    await history('撤销')
+    await saved('textVerticalAlign',undefined)
+    assert.ok((await layout(id)).offset<3)
+    await history('重做')
+    await saved('textVerticalAlign','bottom')
+    await properties(id)
+    await select('文本框尺寸','自动高度')
+    await saved('textSizing','auto-height')
+    assert.equal(await run(s=>document.querySelector(s).disabled,bottom),true)
+    assert.ok((await layout(id)).offset<3)
+    await select('文本框尺寸','固定尺寸')
+    await saved('textSizing','fixed')
+    assert.equal(await run(s=>document.querySelector(s).getAttribute('aria-pressed'),bottom),'true')
   }
   await call('Page.enable');await call('Runtime.enable')
   await dimensions(1440,900)
@@ -179,7 +265,7 @@ try {
   const initial=await styles(localId)
   assert.equal(initial.size,'16px');assert.equal(initial.weight,'400')
   await find('.canvas-text-controls')
-  await type('[aria-label="字号"]','34');await select('字重','粗体');await select('文字对齐','居中')
+  await type('[aria-label="字号"]','34');await select('字重','700');await click(control('文字水平居中'))
   await savedLocal('textAlign','center')
   const styled=await styles(localId)
   assert.equal(styled.size,'34px');assert.equal(styled.weight,'700');assert.equal(styled.align,'center')
@@ -206,6 +292,37 @@ try {
   }),true)
   await dimensions(1440,900)
   console.log('PASS Chrome local text, focus, zoom/pan geometry, sizing and persistence')
+
+  if(typography){
+    await checkTypography(localId,savedLocal)
+    await reload();await find(selector(localId))
+    assert.equal((await localObject()).id,localId)
+    assert.equal((await localObject()).content.textFont,'serif')
+    assert.equal((await localObject()).content.textLetterSpacing,2.5)
+    assert.equal((await localObject()).content.textVerticalAlign,'bottom')
+    assert.equal((await localObject()).content.textLineHeight,undefined)
+    await type(control('画布缩放百分比'),'150')
+    await doubleClickText(localId)
+    await wait(()=>document.activeElement?.matches('.canvas-text-edit[contenteditable]'),'zoomed double-click editor focused')
+    const editing=await layout(localId)
+    closeTo(editing.width,editing.textWidth)
+    const camera=await run(()=>document.querySelector('.canvas-world').style.transform)
+    await pointer('mouseWheel',board.x,board.y,{deltaX:22,deltaY:16})
+    await wait(transform=>document.querySelector('.canvas-world').style.transform!==transform,'pan existing text editor',camera)
+    assert.ok(await run(()=>document.activeElement?.matches('.canvas-text-edit[contenteditable]')))
+    await call('Input.insertText',{text:' 已编辑'})
+    await run(()=>document.activeElement.blur())
+    await until(async()=>(await localObject()).content.text.includes('已编辑'),'double-click edit persisted')
+    await dimensions(390,844)
+    await wait(()=>innerWidth===390,'390px viewport')
+    await properties(localId)
+    assert.ok(await run(()=>[...document.querySelectorAll('.canvas-text-controls input,.canvas-text-controls button')].every(control=>{
+      const r=control.getBoundingClientRect()
+      return r.width>0&&r.left>=0&&r.right<=innerWidth
+    })))
+    await dimensions(1440,900)
+    console.log('PASS Chrome Local typography, history, reload, 390px and zoomed text editing')
+  }
 
   const api=(url,method='GET',body)=>run(async(url,method,body)=>{
     const csrf=decodeURIComponent(document.cookie.match(/(?:^|; )forge_csrf=([^;]+)/)?.[1]??'')
@@ -246,7 +363,7 @@ try {
   await button('Workflow','.canvas-inspector-tabs')
   await wait(()=>document.querySelector('.canvas-workflow-binding')?.innerText.includes('Workflow 节点'),'existing Workflow entry')
   await button('属性','.canvas-inspector-tabs')
-  await type('[aria-label="字号"]','28');await select('字重','粗体');await select('文字对齐','右对齐')
+  await type('[aria-label="字号"]','28');await select('字重','700');await click(control('文字右对齐'))
   await savedServer('textAlign','right')
   const stored=await api(path)
   const persisted=stored.data.objects.find(o=>o.id===old.id)
@@ -259,11 +376,14 @@ try {
   await properties(old.id)
   await click('[aria-label="锁定 旧文本"]')
   await savedServer('locked',true)
+  await doubleClickText(old.id)
   assert.equal((await styles(old.id)).editable,false)
   await wait(()=>document.querySelector('[aria-label="字号"]')?.matches(':disabled'),'font size is disabled')
   await click('[aria-label="解锁 旧文本"]')
   await savedServer('locked',false)
-  assert.equal((await styles(old.id)).editable,true)
+  await doubleClickText(old.id)
+  await wait(()=>document.activeElement?.matches('.canvas-text-edit[contenteditable]'),'unlocked text can be edited')
+  await key('Escape')
   const last=(await api(path)).data
   const concurrent=last.objects.find(o=>o.id===old.id)
   concurrent.content.textFontSize=32
@@ -275,9 +395,33 @@ try {
   await openServer()
   assert.equal((await styles(old.id)).size,'32px')
   assert.deepEqual((await api(path)).data.document.objectIds,order)
+  if(typography){
+    await openServer()
+    await checkTypography(old.id,savedServer)
+    const reloaded=(await api(path)).data.objects.find(object=>object.id===old.id)
+    assert.ok(reloaded)
+    await openServer()
+    const chromeStyles=await layout(old.id)
+    assert.match(chromeStyles.family,/Georgia/)
+    assert.equal(chromeStyles.spacing,'2.5px')
+    assert.equal((await styles(old.id)).weight,'600')
+    assert.equal(reloaded.content.textLineHeight,undefined)
+    assert.equal(reloaded.content.textVerticalAlign,'bottom')
+    const revision=(await api(path)).data
+    const external=revision.objects.find(object=>object.id===old.id)
+    external.content.textLetterSpacing=4
+    assert.equal((await api(path,'PATCH',{expectedRevision:revision.document.revision,upsert:[external],deleteIds:[],objectIds:order})).status,200)
+    await properties(old.id)
+    await type(control('字距'),'8')
+    await button('重新读取画布')
+    await wait(s=>getComputedStyle(document.querySelector(s+' .canvas-text-edit')).letterSpacing==='4px','typography conflict restored authoritative value',selector(old.id))
+    assert.equal((await api(path)).data.objects.find(object=>object.id===old.id).content.textLetterSpacing,4)
+    console.log('PASS Chrome Server typography, history, reload and revision conflict')
+  }
   const viewer=await register()
   await pool.query("INSERT INTO project_memberships(id,project_id,user_id,role,status) VALUES($1,$2,$3,'viewer','active')",[randomUUID(),project.id,viewer.id])
   await openServer()
+  await doubleClickText(old.id)
   assert.equal((await styles(old.id)).editable,false)
   assert.equal(await run(()=>document.querySelector('[aria-label="添加画布文本"]').disabled),true)
   await properties(old.id)

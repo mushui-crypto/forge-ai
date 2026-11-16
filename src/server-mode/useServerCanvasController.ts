@@ -136,7 +136,13 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved}:{
         }
         if(!active.current)return
         canonical.current=result
-        if(pending.current===1){desired.current=null;await onSaved(result);setSaveState('Saved')}
+        if(pending.current===1){
+          await onSaved(result)
+          if(active.current&&pending.current===1){
+            desired.current=null
+            setSaveState('Saved')
+          }
+        }
       }catch(reason){
         if(!active.current)return
         blocked.current=true
