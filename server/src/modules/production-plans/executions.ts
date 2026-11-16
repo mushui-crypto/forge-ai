@@ -69,10 +69,13 @@ export async function productionExecutionHistory(db:DbExecutor,scope:ProductionT
   const {rows} = await db.query(`SELECT l.execution_id "executionId",l.task_run_id "taskRunId",
       l.plan_revision "planRevision",l.workflow_definition_id "definitionId",l.workflow_revision "definitionRevision",
       l.created_at "createdAt",e.status,j.state "jobState",j.recovery_state "recoveryState",(j.state<>'running' AND ${unresolved}) "unresolved"
+      ,batch.batch_id "batchId", (SELECT count(*)::int FROM workflow_output_slots s
+        WHERE s.project_id=l.project_id AND s.execution_id=l.execution_id) "outputCount"
       ${full?',l.actor_id "actorId"':''}
     FROM production_task_executions l
     JOIN workflow_executions e ON e.project_id=l.project_id AND e.id=l.execution_id
     JOIN server_workflow_jobs j ON j.project_id=l.project_id AND j.execution_id=l.execution_id
+    LEFT JOIN production_batch_items batch ON batch.project_id=l.project_id AND batch.execution_id=l.execution_id
     WHERE l.project_id=$1 AND l.plan_id=$2 AND l.plan_revision=$3 AND l.task_id=$4
       AND ($5::text IS NULL OR (l.created_at,l.execution_id)<(SELECT c.created_at,c.execution_id
         FROM production_task_executions c WHERE c.project_id=$1 AND c.plan_id=$2 AND c.plan_revision=$3 AND c.task_id=$4 AND c.execution_id=$5))

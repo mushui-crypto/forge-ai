@@ -557,7 +557,7 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
     assert.deepEqual(frozen,snap)
   })
 
-  await t.test('D01-C independent sinks recover committed outputs after interrupted projection and detect a changed target',async()=>{
+  await t.test('D01-C independent sinks recover committed outputs after interrupted projection and detect a changed target',async t=>{
     env.FORGE_AI_MAX_CONCURRENT='2'
     const authoring=canvasPath+'/workflow-authoring'
     const cap=await expect(authoring,200,{actor:owner})
@@ -654,6 +654,47 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
     assert.ok(oldSlots.some(slot=>slot.output_id===auto.outputId))
     assert.equal((await imageInvocations(nextId)).length,2)
     assert.equal(calls.length-before,4)
+    await t.test('D03-D selects an existing verified image and retains its Material reference',async()=>{
+      const {id:planId}=await expect(root+'/production-plans',201,{actor:owner,body:{title:'Image result Fixture'}})
+      const plan=root+'/production-plans/'+planId
+      const taskId=randomUUID()
+      const task={id:taskId,kind:'workflow',phase:'production',title:'Select image',instructions:'',required:true,dependsOn:[],
+        workflowRef:{definitionId:saved.definition.id,revision:saved.definition.revision}}
+      await expect(plan+'/draft',200,{actor:owner,method:'PATCH',body:{
+        expectedDraftVersion:1,title:'Image result Fixture',brief:{intentText:'Select the existing image',fields:{},materialIds:[]},tasks:[task],
+      }})
+      await expect(plan+'/brief',200,{actor:owner,body:{expectedDraftVersion:2}})
+      await expect(plan+'/revisions',201,{actor:owner,body:{expectedDraftVersion:3}})
+      // Fixture-only provenance setup for a completed D01 Canvas Run. No production route associates free Runs.
+      await pool.query(`INSERT INTO production_task_executions
+        (project_id,plan_id,plan_revision,task_id,execution_id,task_run_id,workflow_definition_id,workflow_revision,actor_id,created_at)
+        SELECT project_id,$2,1,$3,id,task_run_id,workflow_definition_id,workflow_revision,$4,created_at
+        FROM workflow_executions WHERE project_id=$1 AND id=$5`,[projectId,planId,taskId,owner.user.id,id])
+      const scope=plan+'/revisions/1/tasks/'+taskId+'/results'
+      const candidates=await expect(scope,200,{actor:owner})
+      const candidate=candidates.items.find(item=>item.outputId===auto.outputId)
+      assert.ok(candidate?.preview.image&&candidate.materialId)
+      assert.equal((await sharp(Buffer.from(candidate.preview.image,'base64')).metadata()).format,'webp')
+      const {rows:[medium]}=await pool.query('SELECT storage_key FROM material_metadata WHERE project_id=$1 AND material_id=$2',
+        [projectId,candidate.materialId])
+      const blobKey='/fixture-bucket/'+medium.storage_key
+      const bytes=objectStore.get(blobKey)
+      assert.ok(bytes)
+      const input={expectedRevision:0,choices:[{outputId:candidate.outputId,role:'primary'}]}
+      objectStore.delete(blobKey)
+      try{await expect(scope+'/selection',422,{actor:owner,body:input})}
+      finally{objectStore.set(blobKey,bytes)}
+      const countBefore=(await pool.query('SELECT count(*)::int n FROM asset_versions WHERE project_id=$1',[projectId])).rows[0].n
+      await expect(scope+'/selection',200,{actor:owner,body:input})
+      await expect(scope+'/selection',200,{actor:owner,body:{expectedRevision:1,choices:[]}})
+      const {rows:[pin]}=await pool.query(`SELECT payload FROM material_references WHERE project_id=$1 AND material_id=$2
+        AND owner_type='production_task_result_selection' AND owner_id=$3`,[projectId,candidate.materialId,planId])
+      assert.equal(pin.payload.selectionRevision,1)
+      await expect(root+'/storage/materials/'+candidate.materialId,409,{actor:owner,method:'DELETE',body:{}})
+      assert.equal((await pool.query('SELECT count(*)::int n FROM asset_versions WHERE project_id=$1',[projectId])).rows[0].n,countBefore)
+      assert.equal(calls.length-before,4)
+      assert.deepEqual(objectStore.get(blobKey),bytes)
+    })
 
   })
 
