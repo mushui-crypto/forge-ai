@@ -3,7 +3,13 @@ import type { AgentPlanDetail } from '../../../../src/infrastructure/repository/
 
 export const serverToolSchemaVersion=1 as const
 
+export const productionContextTools = ['production_brief.get','production_plan.get','production_workflow.list'] as const
+export const isProductionContextTool = (tool: unknown) => productionContextTools.some(name=>name===tool)
+export const mixedProductionContextPlan = (steps: readonly {tool:unknown}[]) =>
+  steps.some(step=>isProductionContextTool(step.tool)) && steps.some(step=>!isProductionContextTool(step.tool))
+
 export type ServerToolName=
+  |typeof productionContextTools[number]
   |'project_context.get'|'canvas.list'|'asset.list'|'canvas_object.create_text'|'asset_specification.create'
   |'canvas_object.generate_image'|'workflow.query'|'material.query'|'canvas_object.update'|'asset.create'|'asset_version.create'|'material_reference.create'
 
@@ -18,7 +24,19 @@ const finite=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)
 const nullableNumber=(value:unknown)=>value===null||finite(value)
 const stringList=(value:unknown,maxItems=40,maxLength=200)=>Array.isArray(value)&&value.length<=maxItems&&value.every(item=>text(item,maxLength))
 
+const idSchema={type:'string',minLength:1,maxLength:160}
+const revisionSchema={type:'integer',minimum:1,maximum:2147483647}
+const planRevisionSchema={type:'object',additionalProperties:false,properties:{planId:idSchema,revision:revisionSchema},required:['planId','revision']}
+const isRevision=(value:unknown)=>typeof value==='number'&&Number.isInteger(value)&&value>=1&&value<=2147483647
+const isId=(value:unknown)=>text(value,160,1)&&String(value).trim()===value
+
 export const serverToolSchemas:Record<ServerToolName,Record<string,unknown>>={
+  'production_brief.get':planRevisionSchema,
+  'production_plan.get':planRevisionSchema,
+  'production_workflow.list':{oneOf:[
+    {type:'object',additionalProperties:false,properties:{mode:{const:'catalog'},archived:{type:'boolean'},after:{anyOf:[idSchema,{type:'null'}]}},required:['mode','archived','after']},
+    {type:'object',additionalProperties:false,properties:{mode:{const:'revision'},definitionId:idSchema,revision:revisionSchema},required:['mode','definitionId','revision']},
+  ]},
   'project_context.get':{type:'object',additionalProperties:false,properties:{},required:[]},
   'canvas.list':{type:'object',additionalProperties:false,properties:{},required:[]},
   'asset.list':{type:'object',additionalProperties:false,properties:{},required:[]},
@@ -39,6 +57,11 @@ export function validateServerToolInput(tool:unknown,value:unknown):value is Rec
   if(typeof tool!=='string'||!record(value))return false
   if(legacyNames.has(tool as ServerToolName))return validateToolInput(tool as Parameters<typeof validateToolInput>[0],value)
   switch(tool as ServerToolName){
+    case'production_brief.get':
+    case'production_plan.get':return keys(value,['planId','revision'])&&isId(value.planId)&&isRevision(value.revision)
+    case'production_workflow.list':return value.mode==='catalog'
+      ? keys(value,['mode','archived','after'])&&typeof value.archived==='boolean'&&(value.after===null||isId(value.after))
+      : value.mode==='revision'&&keys(value,['mode','definitionId','revision'])&&isId(value.definitionId)&&isRevision(value.revision)
     case'canvas_object.generate_image':return keys(value,['documentId','name','prompt'])&&text(value.documentId,120,1)&&text(value.name,100,1)&&Boolean(String(value.name).trim())&&text(value.prompt,6000,1)&&Boolean(String(value.prompt).trim())
     case'workflow.query':return keys(value,['resource','id'])&&(value.resource==='definitions'||value.resource==='executions')&&nullableText(value.id,120)
     case'material.query':return keys(value,['materialId'])&&nullableText(value.materialId,120)
@@ -56,6 +79,7 @@ export function validateServerAgentPlan(value:unknown):{goal:string;steps:Server
     if(!record(entry)||!text(entry.title,120,1)||typeof entry.tool!=='string'||!validateServerToolInput(entry.tool,(()=>{try{return JSON.parse(String(entry.input))}catch{return null}})())||typeof entry.input!=='string'||entry.input.length>4000||!Array.isArray(entry.dependsOn)||entry.dependsOn.some(dependency=>!Number.isInteger(dependency)||Number(dependency)<0||Number(dependency)>=index)||!text(entry.expectedOutput,200)||!text(entry.completionCriteria,200))throw new Error('Agent plan step did not pass Server Tool Registry Schema Version 1.')
     return{id:`step-${index+1}`,title:entry.title as string,tool:entry.tool as ServerToolName,input:JSON.parse(entry.input as string) as Record<string,unknown>,dependsOn:entry.dependsOn as number[],expectedOutput:entry.expectedOutput as string,completionCriteria:entry.completionCriteria as string}
   })
+  if(mixedProductionContextPlan(steps))throw new Error('Production context plans must contain only production context tools.')
   return{goal:value.goal as string,steps}
 }
 

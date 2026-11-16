@@ -6,18 +6,18 @@ import { ConversationRepository } from './conversation-repository.ts'
 import { directorDecision, directorPrompt, directorSchema } from './director-plan.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
-import { createPostgresRepositories, withTransaction } from '../../persistence/postgres.ts'
-import { IdentityService } from '../identity/service.ts'
+import { createPostgresRepositories, PersistenceError, withTransaction } from '../../persistence/postgres.ts'
+import { IdentityError, IdentityService } from '../identity/service.ts'
 import { AuthorizationService } from '../authorization/service.ts'
 import { ServerModeService } from '../server-mode/service.ts'
 import { createStorageProviderFromEnvironment } from '../storage/provider.ts'
 import { StorageService } from '../storage/service.ts'
 import { AgentJobQueue, type AgentJob } from './job-queue.ts'
 import { TokenBoxAdapter, ModelProviderError } from './tokenbox-adapter.ts'
-import { ServerToolRegistry } from './tool-registry.ts'
+import { ServerToolError, ServerToolRegistry } from './tool-registry.ts'
 import { buildNextStepRequest, validateNextStepDecision, type NextStepCandidate, type NextStepDecisionInput } from './next-step.ts'
 import type { AgentRunDetail, AgentInvocation } from '../../../../src/infrastructure/repository/agent-runtime-repository.ts'
-import { serverToolSchemaVersion, validateServerToolInput, type ServerPlanDetail, type ServerToolName } from './server-tool-contract.ts'
+import { isProductionContextTool, mixedProductionContextPlan, serverToolSchemaVersion, validateServerToolInput, type ServerPlanDetail, type ServerToolName } from './server-tool-contract.ts'
 type RunStepPayload={id:string;title:string;status:string;inputRefs:string[];outputRefs:string[];error:string|null}
 type RuntimeRunPayload=Record<string,unknown>&{status:string;startedAt?:string;steps:RunStepPayload[];logs:{id:string;runId:string;at:string;message:string;level:string}[]}
 type RuntimeDetail=Omit<AgentRunDetail,'planDetail'>&{serverToolSchemaVersion?:number;planDetail:ServerPlanDetail}
@@ -86,6 +86,8 @@ export class ServerAgentRunner {
     const steps=detail.planDetail.steps
     if(!steps.length||detail.run.steps.length!==steps.length)throw new Error('PLAN_RUN_STEP_MISMATCH')
     if(steps.some((step,index)=>!step||typeof step.id!=='string'||typeof step.title!=='string'||typeof step.expectedOutput!=='string'||typeof step.completionCriteria!=='string'||!Array.isArray(step.dependsOn)||step.dependsOn.some(dependency=>!Number.isInteger(dependency)||dependency<0||dependency>=index)||!validateServerToolInput(step.tool,step.input)))throw new Error('PLAN_DETAIL_INVALID')
+    if(mixedProductionContextPlan(steps))throw new Error('PRODUCTION_CONTEXT_PLAN_MIXED')
+    const productionReadOnly=steps.every(step=>isProductionContextTool(step.tool))
     const savedRows=await this.pool.query<{payload:AgentInvocation}>('SELECT payload FROM agent_invocations WHERE project_id=$1 AND task_id=$2 AND task_run_id=$3 ORDER BY started_at,id',[job.project_id,job.task_id,job.task_run_id]),prior=savedRows.rows.map(row=>row.payload),completed=new Set<number>(),outputs:Array<{stepIndex:number;tool:ServerToolName;result:unknown}>=[],matchedTools=new Set<string>()
     for(let index=0;index<steps.length;index++)if(detail.run.steps[index]?.status==='succeeded'){
       const existing=prior.find(item=>{const savedInput=item.input&&typeof item.input==='object'&&!Array.isArray(item.input)?item.input as Record<string,unknown>:{};return item.kind==='tool'&&item.status==='succeeded'&&item.name===steps[index]!.tool&&(savedInput.stepIndex===index||(!('stepIndex'in savedInput)&&!matchedTools.has(item.id)))})
@@ -99,7 +101,7 @@ export class ServerAgentRunner {
       if(!['pending','running'].includes(current.status))throw new Error('RUN_NOT_ACTIVE')
       const ready:NextStepCandidate[]=steps.map((step,index)=>({step,index})).filter(({step,index})=>!completed.has(index)&&step.dependsOn.every(dependency=>completed.has(dependency)))
       if(!ready.length)throw new Error('PLAN_DEPENDENCY_UNSATISFIED')
-      const selection=director?{index:ready[0]!.index,input:ready[0]!.step.input}:await this.selectStep(job,detail,ready,[...completed].sort((a,b)=>a-b),outputs,prior,signal),index=selection.index,step=steps[index]!,parameters=selection.input,inputHash=JSON.stringify({tool:step.tool,input:parameters}),startedAt=new Date().toISOString()
+      const selection=director||productionReadOnly?{index:ready[0]!.index,input:ready[0]!.step.input}:await this.selectStep(job,detail,ready,[...completed].sort((a,b)=>a-b),outputs,prior,signal),index=selection.index,step=steps[index]!,parameters=selection.input,inputHash=JSON.stringify({tool:step.tool,input:parameters}),startedAt=new Date().toISOString()
       const duplicate=prior.find(item=>item.kind==='tool'&&item.name===step.tool&&(item.input as {stepIndex?:number})?.stepIndex===index)
       if(duplicate)throw Object.assign(new Error(duplicate.status==='succeeded'?'TOOL_RUN_STATE_MISMATCH':'TOOL_OUTCOME_UNRESOLVED'),{outcomeUnknown:duplicate.status==='pending'||duplicate.status==='outcome_unknown'})
       const invocation:AgentInvocation={id:randomUUID(),projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,kind:'tool',name:step.tool,status:'pending',startedAt,completedAt:null,provider:'forge-tool-registry',input:{serverToolSchemaVersion:runToolVersion,stepIndex:index,parameters}}
@@ -192,7 +194,10 @@ export class ServerAgentRunner {
         completed.add(index);outputs.push({stepIndex:index,tool:step.tool,result:output});prior.push({...invocation,status:'succeeded',completedAt:new Date().toISOString(),output})
       }catch(error){
         if(error&&typeof error==='object'&&'outcomeUnknown'in error)throw error
-        const at=new Date().toISOString();await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);const repos=createPostgresRepositories(this.pool,{client});await repos.invocations.save(job.project_id,{...invocation,status:'failed',...(candidates.length?{output:{candidates}}:{}),completedAt:at,error:error instanceof Error?error.name:'UnknownError'});const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(run){const payload=run.payload as RuntimeRunPayload;payload.steps[index]={...payload.steps[index]!,status:'failed',error:error instanceof Error?error.name:'UnknownError'};await repos.tasks.saveRun(job.project_id,payload)}});throw error
+        const cause=error instanceof PersistenceError?error.cause:error
+        const stepError=productionReadOnly&&(cause instanceof ServerToolError||cause instanceof IdentityError)
+          ? cause.code : error instanceof Error?error.name:'UnknownError'
+        const at=new Date().toISOString();await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);const repos=createPostgresRepositories(this.pool,{client});await repos.invocations.save(job.project_id,{...invocation,status:'failed',...(candidates.length?{output:{candidates}}:{}),completedAt:at,error:stepError});const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(run){const payload=run.payload as RuntimeRunPayload;payload.steps[index]={...payload.steps[index]!,status:'failed',error:stepError};await repos.tasks.saveRun(job.project_id,payload)}});throw error
       }
     }
     if(director)await this.finishDirectorReply(job,director.conversationId,steps,outputs,signal)

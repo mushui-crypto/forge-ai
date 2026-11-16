@@ -1,10 +1,12 @@
+import { ProductionPlanError, ProductionPlans } from '../production-plans/service.ts'
+import { productionWorkflowContext } from './production-context.ts'
 import type {CanvasObject} from '../../../../src/infrastructure/repository/domain.ts'
 import {canvasNodeLifetime,readCanvasOutputDraft} from '../../../../src/infrastructure/repository/canvas-generation.ts'
 import { reserveCanvasGeneration, type CanvasGeneration, type CanvasGenerationCandidate } from '../../../../src/infrastructure/repository/canvas-generation.ts'
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import type { ServerToolName } from './server-tool-contract.ts'
-import { validateServerToolInput } from './server-tool-contract.ts'
+import { productionContextTools, validateServerToolInput } from './server-tool-contract.ts'
 import type { ServerModeService } from '../server-mode/service.ts'
 import type { AuthorizationService } from '../authorization/service.ts'
 import type { ProjectAction } from '../authorization/policy.ts'
@@ -16,7 +18,7 @@ export class ServerToolError extends Error{readonly code:string;constructor(code
 /** Server counterpart to the frozen P08 Tool Registry. It accepts only registered names and never SQL from model output. */
 export class ServerToolRegistry{
   readonly schemaVersion=1
-  readonly names:readonly ServerToolName[]=['project_context.get','canvas.list','asset.list','canvas_object.create_text','canvas_object.generate_image','asset_specification.create','workflow.query','material.query','canvas_object.update','asset.create','asset_version.create','material_reference.create']
+  readonly names:readonly ServerToolName[]=['project_context.get','canvas.list','asset.list','canvas_object.create_text','canvas_object.generate_image','asset_specification.create','workflow.query','material.query','canvas_object.update','asset.create','asset_version.create','material_reference.create',...productionContextTools]
   private readonly authorization:AuthorizationService
   private readonly storage?:StorageService
   constructor(authorization:AuthorizationService,storage?:StorageService){this.authorization=authorization;this.storage=storage}
@@ -38,6 +40,21 @@ export class ServerToolRegistry{
     if(!this.names.includes(tool)||!validateServerToolInput(tool,parameters))throw new ServerToolError('TOOL_INPUT','Tool name or parameters do not match Server Tool Registry schema version 1.')
     const action:ProjectAction=['canvas_object.create_text','canvas_object.generate_image','asset_specification.create','canvas_object.update','asset.create','asset_version.create','material_reference.create'].includes(tool)?'agent.execute':'agent.read'
     await this.authorization.authorizeProject(client,scope.actorId,scope.projectId,action,true)
+    if(tool==='production_brief.get'||tool==='production_plan.get'||tool==='production_workflow.list'){
+      const role=await this.authorization.authorizeProject(client,scope.actorId,scope.projectId,
+        tool==='production_workflow.list'?'workflow.read':'production-plan.read',true)
+      if(role!=='owner'&&role!=='editor')throw new ServerToolError('NOT_FOUND','Production context is unavailable.')
+      try{
+        if(tool==='production_workflow.list')return await productionWorkflowContext(client,service,scope.projectId,
+          parameters as Parameters<typeof productionWorkflowContext>[3])
+        const {planId,revision}=parameters as {planId:string;revision:number}
+        const plans=new ProductionPlans(client,scope.projectId)
+        return tool==='production_brief.get'?await plans.briefRevision(planId,revision):await plans.revisionContext(planId,revision)
+      }catch(error){
+        if(error instanceof ProductionPlanError)throw new ServerToolError(error.code,error.message)
+        throw error
+      }
+    }
     if(tool==='project_context.get'){
       const result=await service.project(scope.projectId)
       return{project:{id:result.project.id,name:result.project.name,revision:result.project.revision},context:result.context}

@@ -122,6 +122,27 @@ export class ProductionPlans {
     return rows[0]?.snapshot.brief ?? null
   }
 
+  async briefRevision(id: string, revision: number) {
+    const plan = await this.plan(id)
+    if (plan.brief_revision === null) throw new ProductionPlanError(409, 'BRIEF_UNCONFIRMED', 'No confirmed Brief revision.')
+    const brief = await this.confirmed(id, revision) ?? missing()
+    return {projectId:this.projectId,planId:id,briefRevision:revision,intentText:brief.intentText,fields:brief.fields,
+      materials:brief.materialIds.map(materialId=>({projectId:this.projectId,materialId})),contentTrust:'untrusted' as const}
+  }
+
+  async revisionContext(id: string, revision: number) {
+    const plan = await this.plan(id)
+    if (plan.head_revision === null) throw new ProductionPlanError(409, 'PLAN_UNSUBMITTED', 'No formal Plan revision.')
+    const {rows} = await this.db.query<{brief_revision:number;snapshot:{title:string;tasks:ProductionTask[]}}>(
+      'SELECT brief_revision,snapshot FROM production_plan_revisions WHERE project_id=$1 AND plan_id=$2 AND revision=$3',
+      [this.projectId,id,revision])
+    const {brief_revision,snapshot} = rows[0] ?? missing()
+    const topologicalTaskIds = productionDependencyOrder(snapshot.tasks).map(task=>task.id)
+    return {projectId:this.projectId,planId:id,revision,briefRevision:brief_revision,title:snapshot.title,
+      tasks:snapshot.tasks,dependencies:{topologicalTaskIds,edgeCount:snapshot.tasks.reduce((count,task)=>count+task.dependsOn.length,0)},
+      contentTrust:'untrusted' as const}
+  }
+
   async detail(id: string, full: boolean) {
     const {draft,...plan} = await this.plan(id)
     if (!full) return plan
