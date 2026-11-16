@@ -36,7 +36,7 @@ function useContent(path: ApiPath, enabled: boolean, attempt: number) {
   return state?.path === path && state.attempt === attempt ? state : undefined
 }
 
-function OutputPreview({ path, item, index, onRemove, actions }: { path: ApiPath; item: OutputCandidate; index: number; onRemove?: () => void; actions?: ReactNode }) {
+export function OutputPreview({ path, item, index, onRemove, actions }: { path: ApiPath; item: OutputCandidate; index: number; onRemove?: () => void; actions?: ReactNode }) {
   const element = useRef<HTMLLIElement>(null)
   const [visible, setVisible] = useState(false)
   const [open, setOpen] = useState(false)

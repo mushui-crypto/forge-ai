@@ -8,7 +8,7 @@ import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { DangerConfirmation, type DangerAction } from '@/components/ui/danger-confirmation'
 import { canvasObjectView } from '@/presentation/canvas-mapper'
 import { CanvasOutputCardDialog } from './CanvasOutputCardDialog'
-import { WorkflowOutputCards } from './WorkflowOutputCards'
+import { OutputPreview, WorkflowOutputCards } from './WorkflowOutputCards'
 import { MaterialThumbnail } from './MaterialThumbnail'
 import { AgentOptionButton } from '@/components/canvas/AgentOptionButton'
 import { AgentComposer, type GenerationType } from '@/components/canvas/AgentComposer'
@@ -218,7 +218,7 @@ function WorkflowOutputRows({executionId,outputNodeRunId,path,userId,names,setNa
     void loadPage(null)
     return ()=>{request.current?.abort();request.current=null}
   },[loadPage])
-  return <div className="server-output-list">{rows.map(row=>{
+  return <div className="server-output-list">{rows.map((row,index)=>{
     const id=row.outputId,image=row.dataType==='material.image@1',state=states[id]
     const choice=onAddToOutput&&<>
       <label className="output-card-pick"><input type="checkbox" checked={checkedOutputs?.has(id)??false}
@@ -233,7 +233,9 @@ function WorkflowOutputRows({executionId,outputNodeRunId,path,userId,names,setNa
     const assetId=state?.status==='succeeded'?state.assetId:row.promotedAssetId
     const pending=state?.status==='submitting'||state?.status==='confirming'
     return <div className="server-output-row" key={id} aria-busy={!assetId&&(state?.status==='submitting'||state?.status==='confirming'&&state.checking)}>
-      <div><strong>{row.mediaType==='image/png'?'PNG':row.mediaType==='image/jpeg'?'JPEG':'Text'}</strong><small>{id.slice(0,12)}{row.simulation?' · Simulation':''}</small></div>
+      <ul className="output-card-items workflow-run-image-preview"><OutputPreview index={index} item={{...row,executionId}}
+        path={`${path}/workflows/executions/${encodeURIComponent(executionId)}/outputs/${encodeURIComponent(id)}/content` as `/api/v1/${string}`}
+        actions={row.simulation&&<small>Fixture</small>}/></ul>
       {choice}{assetId?<><span role="status">已保存</span><Button className="ui-button" onClick={()=>onOpenAsset(assetId)}>查看资产</Button></>:<>
         <input aria-label="资产名称" placeholder="资产名称" disabled={pending} value={names[id]??''}
           onChange={event=>setNames(current=>({...current,[id]:event.target.value}))}/>
@@ -1112,7 +1114,7 @@ export default function ServerModeWorkspace() {
           </>:tab!=='assets'&&tab!=='output'&&tab!=='production'&&renderData()}
           {tab==='production'&&<ProductionPlansWorkspace key={`${user.id}:${projectId}:${authEpoch}`} projectId={projectId}
             userId={user.id} canEdit={canDirect} onAssets={()=>showTab('assets')}/>}
-          {tab==='workflows'&&canDirect&&<TextWorkflowForm key={JSON.stringify([user.id,projectId,authEpoch])} path={path as `/api/v1/${string}`} onRun={finishTextRun}/>}
+          {tab==='workflows'&&canDirect&&<TextWorkflowForm key={JSON.stringify([user.id,projectId,authEpoch])} path={path as `/api/v1/${string}`} actorId={user.id} onRun={finishTextRun}/>}
           {tab==='workflows'&&renderWorkflowPromotions()}
           {tab==='workflows'&&canDirect&&workflowOutputTarget&&<CanvasOutputCardDialog projectId={projectId}
             source={{items:workflowOutputTarget}} opener={workflowOutputOpener.current} onClose={()=>setWorkflowOutputTarget(null)} onAdded={openOutputCard}/>}

@@ -10,9 +10,12 @@ type ApiPath = `/api/v1/${string}`
 type Asset = { id: string; name: string; type: string; revision: number }
 type Promotion = { assetId: string; versionId: string; versionNumber: number }
 
-export function OutputCardAssetDialog({ path, projectPath, userId, image, disabled, onSaved }: {
-  path: ApiPath; projectPath: string; userId: string; image: boolean; disabled: boolean; onSaved: (version: number) => void
+export function OutputCardAssetDialog({ path, projectPath, userId, image, disabled, onSaved, outputId }: {
+  path: ApiPath; projectPath: string; userId: string; image: boolean; disabled: boolean; onSaved: (version: number) => void; outputId?: string
 }) {
+  // Direct Output promotion creates an asset. Only a confirmed Output Card can target an existing asset.
+  const canAppendVersion = outputId === undefined
+  const dialogTitle = canAppendVersion ? '保存为资产' : '保存为新资产'
   const formId = useId()
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
@@ -26,7 +29,7 @@ export function OutputCardAssetDialog({ path, projectPath, userId, image, disabl
   const [intentUnavailable, setIntentUnavailable] = useState(false)
   const intentScope = imageCardPromotionStorageKey(userId, path)
   useEffect(() => {
-    if (!open || destination !== 'existing') return
+    if (!canAppendVersion || !open || destination !== 'existing') return
     const controller = new AbortController()
     void apiClient.get<{ assets: Asset[] }>(`${projectPath}/assets` as ApiPath, controller.signal).then(result => {
       if (!controller.signal.aborted) setAssets(result.assets.filter(asset => asset.type === (image ? 'image' : 'text')))
@@ -34,7 +37,7 @@ export function OutputCardAssetDialog({ path, projectPath, userId, image, disabl
       if (!controller.signal.aborted) setError('无法读取资产。')
     })
     return () => controller.abort()
-  }, [open, destination, projectPath, image, retry])
+  }, [canAppendVersion, open, destination, projectPath, image, retry])
 
   const target = assets?.find(asset => asset.id === assetId)
   return <Dialog.Root open={open} onOpenChange={value => {
@@ -57,12 +60,12 @@ export function OutputCardAssetDialog({ path, projectPath, userId, image, disabl
       setError('')
     }
   }}>
-    <Dialog.Trigger asChild><Button className="ui-button" disabled={disabled}>保存为资产</Button></Dialog.Trigger>
+    <Dialog.Trigger asChild><Button className="ui-button" disabled={disabled}>{dialogTitle}</Button></Dialog.Trigger>
     <Dialog.Portal>
       <Dialog.Overlay className="server-project-overlay" />
       <Dialog.Content className="server-card server-project-dialog output-card-dialog output-card-scroll-dialog output-card-promotion-dialog" aria-describedby={undefined}>
         <header className="output-card-dialog-header">
-          <Dialog.Title>保存为资产</Dialog.Title>
+          <Dialog.Title>{dialogTitle}</Dialog.Title>
           <Dialog.Close asChild><Button className="ui-button" disabled={busy}>关闭</Button></Dialog.Close>
         </header>
         <form id={formId} className="output-card-asset-form output-card-dialog-body" onSubmit={async event => {
@@ -76,7 +79,10 @@ export function OutputCardAssetDialog({ path, projectPath, userId, image, disabl
               : { assetId: target!.id, expectedRevision: target!.revision })
             const intent = image ? retainImageCardPromotionIntent(sessionStorage, intentScope, body) : null
             if (intent) setPendingIntent(intent)
-            const result = await apiClient.post<Promotion>(path, intent?.body ?? body, intent?.key, { timeoutMs: 90000 })
+            const request = intent?.body ?? body
+            const result = await apiClient.post<Promotion & {version?: {versionNumber: number}}>(
+              path, outputId ? {...request, outputId} : request, intent?.key, { timeoutMs: 90000 },
+            )
             if (image) {
               sessionStorage.removeItem(intentScope)
               setPendingIntent(null)
@@ -86,7 +92,7 @@ export function OutputCardAssetDialog({ path, projectPath, userId, image, disabl
             setAssetId('')
             setAssets(null)
             setDestination('new')
-            onSaved(result.versionNumber)
+            onSaved(result.version?.versionNumber ?? result.versionNumber)
           } catch (cause) {
             setError(cause instanceof ApiClientError && cause.code === 'ASSET_REVISION_CONFLICT'
               ? '目标资产已更新，请刷新资产列表后重新选择。'
@@ -105,7 +111,7 @@ export function OutputCardAssetDialog({ path, projectPath, userId, image, disabl
           } finally { setBusy(false) }
         }}>
           {pendingIntent ? !busy && <p role="status">此前的保存结果待确认。继续保存将使用原请求。</p> : <>
-          <label>保存到
+          {canAppendVersion && <label>保存到
             <Select label="保存到" value={destination} disabled={busy}
               options={[{ value: 'new', label: '新建资产' }, { value: 'existing', label: '已有资产的新版本' }]}
               onValueChange={value => {
@@ -114,7 +120,7 @@ export function OutputCardAssetDialog({ path, projectPath, userId, image, disabl
                 setAssets(null)
                 setAssetId('')
               }} />
-          </label>
+          </label>}
           {destination === 'new' ? <label>资产名称<input value={name} maxLength={160} disabled={busy} onChange={event => setName(event.target.value)} /></label>
             : <fieldset className="output-card-asset-options" disabled={busy}>
               <legend>目标资产</legend>

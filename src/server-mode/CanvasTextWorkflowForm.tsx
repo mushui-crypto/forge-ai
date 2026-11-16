@@ -1,16 +1,17 @@
 import {useEffect,useRef,useState} from 'react'
 import {ApiClientError,apiClient} from '@/api/client'
+import {Select} from '@/components/ui/select'
 import {Button} from '@/components/ui/button'
 import type {ConnectionCanvas} from '@/services/workflow/canvas-connections'
 
-type Capability={enabled:false}|{enabled:true;model:string;maxPromptBytes:number}
-type CreateTextWorkflow={prompt:string;expectedCanvasRevision:number}
+type Capability={enabled:false}|{enabled:true;model:string;imageModel?:string;maxPromptBytes:number}
+type CreateTextWorkflow={prompt:string;expectedCanvasRevision:number;model?:string}
 type SavedTextWorkflow={definitionId:string;canvas:ConnectionCanvas}
 
 export function CanvasTextWorkflowForm({projectId,canvasId,revision,ready,isSavePending,onSaved,onReload,initialSave}:{
   projectId:string;canvasId:string;revision:number;ready:boolean;isSavePending:()=>boolean
   onSaved:(value:SavedTextWorkflow)=>Promise<void>;onReload:()=>Promise<void>
-  initialSave?:(prompt:string,key:string)=>Promise<SavedTextWorkflow>
+  initialSave?:(prompt:string,key:string,model?:string)=>Promise<SavedTextWorkflow>
 }){
   const path=`/api/v1/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/workflow-authoring/text` as const
   const capabilityPath=initialSave?`/api/v1/canvas-drafts/${encodeURIComponent(canvasId)}/capabilities` as const:path
@@ -20,6 +21,7 @@ export function CanvasTextWorkflowForm({projectId,canvasId,revision,ready,isSave
   const [capability,setCapability]=useState<Capability|null>(null)
   const [capabilityError,setCapabilityError]=useState(false)
   const [readAttempt,setReadAttempt]=useState(0)
+  const [kind,setKind]=useState('text')
   const [prompt,setPrompt]=useState('')
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
@@ -37,15 +39,16 @@ export function CanvasTextWorkflowForm({projectId,canvasId,revision,ready,isSave
   const tooLong=capability?.enabled&&new TextEncoder().encode(prompt).length>capability.maxPromptBytes
   const canSave=Boolean(capability?.enabled&&ready&&!busy&&!conflict&&(pending.current||(prompt.trim()&&!tooLong)))
 
+  const model=capability?.enabled&&kind==='image'?capability.imageModel:undefined
   async function submit(){
     if(!canSave||submitting.current||isSavePending())return
     submitting.current=true
     setBusy(true)
     setError('')
-    const intent=pending.current??{key:crypto.randomUUID(),body:{prompt,expectedCanvasRevision:revision}}
+    const intent=pending.current??{key:crypto.randomUUID(),body:{prompt,expectedCanvasRevision:revision,...(model?{model}:{})}}
     pending.current=intent
     try{
-      const saved=initialSave?await initialSave(intent.body.prompt,intent.key):await apiClient.post<SavedTextWorkflow>(path,intent.body,intent.key)
+      const saved=initialSave?await initialSave(intent.body.prompt,intent.key,intent.body.model):await apiClient.post<SavedTextWorkflow>(path,intent.body,intent.key)
       pending.current=null
       setPrompt('')
       if(disclosure.current)disclosure.current.open=false
@@ -57,7 +60,7 @@ export function CanvasTextWorkflowForm({projectId,canvasId,revision,ready,isSave
         pending.current=null
         const changed=cause instanceof ApiClientError&&cause.status===409
         setConflict(changed)
-        setError(changed?'画布已更新，请重新读取。':'无法创建文本 Workflow，请检查权限和提示词。')
+        setError(changed?'画布已更新，请重新读取。':'无法创建 Workflow，请检查权限和提示词。')
       }
     }finally{
       submitting.current=false
@@ -66,17 +69,21 @@ export function CanvasTextWorkflowForm({projectId,canvasId,revision,ready,isSave
   }
 
   return <details ref={disclosure} className="canvas-execution">
-    <summary>新建文本 Workflow</summary>
+    <summary>{capability?.enabled&&capability.imageModel?'新建生成 Workflow':'新建文本 Workflow'}</summary>
     <div className="canvas-execution-body">
       {capabilityError&&<div role="alert">
-        <p>无法读取文本 Workflow 能力。</p>
+        <p>无法读取 Workflow 能力。</p>
         <Button type="button" onClick={()=>{setCapabilityError(false);setReadAttempt(value=>value+1)}}>重试读取</Button>
       </div>}
       {capability?.enabled&&<form onSubmit={event=>{event.preventDefault();void submit()}}>
+        {capability.imageModel&&<label className="canvas-field">模型
+          <Select label="选择生成模型" value={kind} disabled={busy||Boolean(pending.current)} onValueChange={setKind}
+            options={[{value:'text',label:`文本 · ${capability.model}`},{value:'image',label:`图片 · ${capability.imageModel}`}]}/>
+        </label>}
         <label className="canvas-field">提示词
           <textarea value={prompt} onChange={event=>setPrompt(event.target.value)} readOnly={busy||Boolean(pending.current)} rows={3} />
         </label>
-        <p>模型 {capability.model}</p>
+        {!capability.imageModel&&<p>模型 {capability.model}</p>}
         {tooLong&&<p role="status">提示词最多 {capability.maxPromptBytes} UTF-8 字节。</p>}
         {error&&<p className="execution-error" role="alert">{error}</p>}
         <div className="execution-actions">

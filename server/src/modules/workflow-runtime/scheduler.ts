@@ -209,7 +209,8 @@ export class WorkflowScheduler {
         else if(e instanceof ModelProviderError&&!controller.signal.aborted){
           if(e.modelId)modelResult={model:e.modelId,requestId:e.requestId,usage:e.usage??{inputTokens:null,outputTokens:null,totalTokens:null}}
           error=new NodeExecutionError(e.kind==='disabled'?'model_calls_disabled':e.kind==='not_configured'?'executor_unavailable':
-            e.kind==='overloaded'?'model_concurrency_limit':e.kind==='rejected'?'provider_rejected':'outcome_unknown')
+            e.kind==='overloaded'?'model_concurrency_limit':e.kind==='rejected'||(hasMedia&&e.kind==='rate_limited')?'provider_rejected':
+            hasMedia&&e.kind==='invalid_response'?'output_validation':'outcome_unknown')
         }
         else error=e instanceof NodeExecutionError?e:new NodeExecutionError('outcome_unknown')
       }
