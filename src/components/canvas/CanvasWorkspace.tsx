@@ -22,7 +22,7 @@ import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { Select } from '@/components/ui/select'
 import { DotMatrix, type DotMatrixHandle } from './DotMatrix'
 import {useCanvasController} from '@/app/providers/useCanvasController'
-import {canvasTextPurposes,type CanvasObjectView,type ImageFillMode,type ImageCrop} from '@/presentation/canvas-mapper'
+import {canvasTextDefaultSize,canvasTextPurposes,normalizeCanvasTextSize,type CanvasObjectView,type ImageFillMode,type ImageCrop} from '@/presentation/canvas-mapper'
 import {cropFromPlacement,cropImageEdge,imagePlacement,resizeImageFrame} from './image-geometry'
 import './canvas.css'
 
@@ -463,7 +463,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    const heights:Record<string,number>={}
    for(const editor of editors){
     const id=editor.parentElement?.dataset.canvasObjectId
-    if(id)heights[id]=Math.max(30,editor.offsetHeight/(zoom/100))
+    if(id)heights[id]=Math.max(30,editor.offsetHeight)
    }
    setTextHeights(current=>Object.keys(current).length===Object.keys(heights).length&&
     Object.entries(heights).every(([id,height])=>current[id]===height)?current:heights)
@@ -472,7 +472,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   const observer=new ResizeObserver(update)
   editors.forEach(editor=>observer.observe(editor,{box:'border-box'}))
   return()=>observer.disconnect()
- },[objects,view,zoom])
+ },[objects,view])
  const [outputBoxes,setOutputBoxes]=useState<Record<string,{x:number;y:number;width:number;height:number}>>({})
  useLayoutEffect(()=>{
   if(view!=='canvas')return
@@ -643,7 +643,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   return next.map(object=>{
    if(object.textSizing!=='auto-height')return object
    const old=previous.get(object.id)
-   if(old?.textSizing===object.textSizing&&old.width===object.width&&old.text===object.text){
+   if(old?.textSizing===object.textSizing&&old.width===object.width&&old.text===object.text&&
+    old.textFontSize===object.textFontSize&&old.textFontWeight===object.textFontWeight){
     return object.height===old.height?object:{...object,height:old.height}
    }
    const host=workspaceRef.current
@@ -651,6 +652,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    const measure=document.createElement('div')
    measure.className='canvas-text-edit canvas-text-measure'
    measure.style.width=`${object.width}px`
+   measure.style.fontSize=`${object.textFontSize??canvasTextDefaultSize}px`
+   measure.style.fontWeight=object.textFontWeight??'normal'
    measure.textContent=object.text??''
    host.append(measure)
    const height=Math.max(30,measure.offsetHeight)
@@ -1616,7 +1619,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       <div className="canvas-generation-actions">
       <Button size="sm" className="ui-button primary" onPointerDown={event=>event.stopPropagation()} disabled={!canEdit||canvas.saveState!=='Saved'||Boolean(outputSubmitting)||(!recovering&&!needsReview&&(active||
         run?.state==='outcome_unknown'||missingReference||(!retryFixed&&!ready)))} onClick={()=>void (needsReview?reviewSources():generate(retryFixed))}>{outputSubmitting===o.id?'正在启动…':recovering?'恢复生成任务':needsReview?'核对最新来源':retryFixed?'重试生成':'确认生成'}</Button></div>
-     </div>:o.container==='frame'?null:o.gameHtml?<><GamePrototypeFrame html={o.gameHtml} title={o.name} objectId={o.id}/>{gameGenerating&&<div className="canvas-game-generating-overlay"><GameGenerationAnimation/></div>}</>:o.shape==='pen'?<svg className="canvas-pen-path" viewBox={`0 0 ${o.width||1} ${o.height||1}`} aria-hidden="true"><polyline style={{stroke:showStroke?strokeColor:'none',strokeWidth}} points={(o.pathPoints||[]).map(point=>`${point.x},${point.y}`).join(' ')}/></svg>:o.shape?<div className="canvas-shape" aria-hidden="true" style={{backgroundColor:fillVisible?`color-mix(in srgb, ${o.shapeFill||'#a6bbc0'} ${o.shapeFillOpacity??10}%, transparent)`:'transparent',borderWidth:0,borderRadius:o.shape==='ellipse'?'50%':o.cornerRadius??0}}/>:textLayer?<div className="canvas-text-edit" style={{color:`color-mix(in srgb, ${textInk} ${inkOpacity}%, transparent)`,caretColor:textInk}}
+     </div>:o.container==='frame'?null:o.gameHtml?<><GamePrototypeFrame html={o.gameHtml} title={o.name} objectId={o.id}/>{gameGenerating&&<div className="canvas-game-generating-overlay"><GameGenerationAnimation/></div>}</>:o.shape==='pen'?<svg className="canvas-pen-path" viewBox={`0 0 ${o.width||1} ${o.height||1}`} aria-hidden="true"><polyline style={{stroke:showStroke?strokeColor:'none',strokeWidth}} points={(o.pathPoints||[]).map(point=>`${point.x},${point.y}`).join(' ')}/></svg>:o.shape?<div className="canvas-shape" aria-hidden="true" style={{backgroundColor:fillVisible?`color-mix(in srgb, ${o.shapeFill||'#a6bbc0'} ${o.shapeFillOpacity??10}%, transparent)`:'transparent',borderWidth:0,borderRadius:o.shape==='ellipse'?'50%':o.cornerRadius??0}}/>:textLayer?<div className="canvas-text-edit" style={{color:`color-mix(in srgb, ${textInk} ${inkOpacity}%, transparent)`,caretColor:textInk,fontSize:o.textFontSize??canvasTextDefaultSize,fontWeight:o.textFontWeight??'normal',textAlign:o.textAlign}}
       contentEditable={editText?'plaintext-only':undefined} suppressContentEditableWarning
       role={editText?'textbox':undefined} aria-label={editText?'画布文本':undefined} aria-multiline={editText||undefined}
       onPointerDown={editText?e=>e.stopPropagation():undefined}
@@ -1669,7 +1672,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     {gameGenerating&&!objects.some(object=>object.gameHtml)&&<div className="canvas-game-loading canvas-game-object" role="status"><GameGenerationAnimation/></div>}{shapeDraft&&<div className={`canvas-object canvas-shape-preview ${shapeDraft.textMode==='canvas'?'canvas-text-preview':`canvas-object-${shapeDraft.shape}`}`} style={{left:shapeDraft.x+50,top:shapeDraft.y+68,width:shapeDraft.width,height:shapeDraft.height}}>{!shapeDraft.textMode&&<div className="canvas-shape" style={{backgroundColor:`color-mix(in srgb, ${shapeDraft.shapeFill} ${shapeDraft.shapeFillOpacity}%, transparent)`,borderColor:shapeDraft.shapeStroke,borderWidth:shapeDraft.shapeStrokeWidth,borderRadius:shapeDraft.shape==='ellipse'?'50%':shapeDraft.cornerRadius}}/>}</div>}{agentPreview&&<><div className="agent-preview-chip"><Sparkles size={13}/> Agent 建议 · 排列 {agentIds.length} 个对象</div>{agentTargets.map((o,i)=><div key={o.id} className="agent-target" style={{left:380+(i%2)*300,top:136+Math.floor(i/2)*260,width:o.width,height:o.height}}><span>{o.name}</span></div>)}</>}
     {textDraft&&textDraft.projectId===project.id&&textDraft.documentId===canvas.document?.id&&canEdit&&<textarea
      className="canvas-text-draft canvas-text-edit" aria-label="输入新图层文本" autoFocus
-     style={{left:textDraft.object.x+50,top:textDraft.object.y+68,width:textDraft.object.width*zoom/100,height:textDraft.object.height*zoom/100}}
+     style={{left:textDraft.object.x+50,top:textDraft.object.y+68,width:textDraft.object.width,height:textDraft.object.height}}
      onPointerDown={event=>event.stopPropagation()}
      onBlur={event=>finishTextDraft(event.currentTarget.value)}
      onKeyDown={event=>{
@@ -2045,6 +2048,25 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       onValueChange={value=>patch(selectedObject.id,value==='auto-height'?{textSizing:'auto-height'}:
        {textSizing:'fixed',height:displayObject(selectedObject).height})}/>
     </div>}</div>
+    {isTextLayer(selectedObject)&&<fieldset key={selectedObject.id} className="canvas-side-section canvas-text-controls"
+     disabled={!canEdit||lockedIds.has(selectedObject.id)}>
+     <h3>文字</h3>
+     <label className="canvas-inline-field"><span>字号</span>
+      <CanvasNumberField label="字号" value={selectedObject.textFontSize??canvasTextDefaultSize}
+       onValueChange={value=>{
+        const textFontSize=normalizeCanvasTextSize(value)
+        if(textFontSize!==(selectedObject.textFontSize??canvasTextDefaultSize))patch(selectedObject.id,{textFontSize})
+       }}/><span>px</span>
+     </label>
+     <label>字重<Select label="字重" value={selectedObject.textFontWeight??'normal'}
+      disabled={!canEdit||lockedIds.has(selectedObject.id)}
+      options={[{value:'normal',label:'常规'},{value:'bold',label:'粗体'}]}
+      onValueChange={value=>{if(value==='normal'||value==='bold')patch(selectedObject.id,{textFontWeight:value})}}/></label>
+     <label>对齐<Select label="文字对齐" value={selectedObject.textAlign??'left'}
+      disabled={!canEdit||lockedIds.has(selectedObject.id)}
+      options={[{value:'left',label:'左对齐'},{value:'center',label:'居中'},{value:'right',label:'右对齐'}]}
+      onValueChange={value=>{if(value==='left'||value==='center'||value==='right')patch(selectedObject.id,{textAlign:value})}}/></label>
+    </fieldset>}
     <fieldset className="canvas-side-section canvas-appearance" disabled={!canEdit||lockedIds.has(selectedObject.id)}>
      <h3>外观</h3>
      <label className="canvas-opacity">不透明度 <input aria-label="不透明度" type="range" min="10" max="100"

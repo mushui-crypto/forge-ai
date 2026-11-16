@@ -12,6 +12,13 @@ export const canvasTextPurposes = [
 export type CanvasTextPurpose = typeof canvasTextPurposes[number]['value']
 const isTextBackground = (value: unknown): value is string => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)
 
+export const canvasTextDefaultSize = 16
+export const canvasTextWeights = ['normal', 'bold'] as const
+export const canvasTextAlignments = ['left', 'center', 'right'] as const
+export function normalizeCanvasTextSize(value: number): number {
+ return Math.round(Math.max(1, Math.min(512, value)))
+}
+
 export type ImageFillMode = 'fill'|'fit'|'crop'|'tile'
 export type ImageCrop = {x:number;y:number;width:number;height:number;aspect:number}
 const imageFillModes:readonly ImageFillMode[]=['fill','fit','crop','tile']
@@ -22,7 +29,7 @@ function readImageCrop(value:unknown):ImageCrop|undefined{
  return {x,y,width,height,aspect}
 }
 
-export type CanvasObjectView={id:string;revision?:number;name:string;caption:string;group:'reference'|'concept'|'note'|'text';x:number;y:number;width:number;height:number;image?:string;legacyImage?:string;imageFillMode?:ImageFillMode;imageCrop?:ImageCrop;imageRatioLocked?:boolean;imageTileX?:number;imageTileY?:number;text?:string;gameHtml?:string;shape?:'rectangle'|'ellipse'|'pen';fillHidden?:boolean;fillRemoved?:boolean;strokeHidden?:boolean;strokeRemoved?:boolean;strokeOpacity?:number;strokePosition?:'inside'|'center'|'outside';shapeFill?:string;shapeFillOpacity?:number;shapeStroke?:string;shapeStrokeWidth?:number;cornerRadius?:number;pathPoints?:{x:number;y:number}[];textMode?:'canvas';textSizing?:'auto-height'|'fixed';textBackground?:string|null;textFillColor?:string;textFillOpacity?:number;textFillHidden?:boolean;textFillRemoved?:boolean;textPurpose?:CanvasTextPurpose;opacity:number;parentId?:string|null;container?:'group'|'frame';rotation?:number;flippedX?:boolean;flippedY?:boolean;hidden?:boolean;locked?:boolean;result?:boolean;source?:string;domainSource?:DomainCanvasObject['source'];domainKind?:DomainCanvasObject['kind'];domainContent?:Json;material?:MaterialRef;materialStatus?:'loading'|'ready'|'missing'|'invalid';references?:DomainCanvasObject['references']}
+export type CanvasObjectView={id:string;revision?:number;name:string;caption:string;group:'reference'|'concept'|'note'|'text';x:number;y:number;width:number;height:number;image?:string;legacyImage?:string;imageFillMode?:ImageFillMode;imageCrop?:ImageCrop;imageRatioLocked?:boolean;imageTileX?:number;imageTileY?:number;text?:string;gameHtml?:string;shape?:'rectangle'|'ellipse'|'pen';fillHidden?:boolean;fillRemoved?:boolean;strokeHidden?:boolean;strokeRemoved?:boolean;strokeOpacity?:number;strokePosition?:'inside'|'center'|'outside';shapeFill?:string;shapeFillOpacity?:number;shapeStroke?:string;shapeStrokeWidth?:number;cornerRadius?:number;pathPoints?:{x:number;y:number}[];textMode?:'canvas';textSizing?:'auto-height'|'fixed';textFontSize?:number;textFontWeight?:typeof canvasTextWeights[number];textAlign?:typeof canvasTextAlignments[number];textBackground?:string|null;textFillColor?:string;textFillOpacity?:number;textFillHidden?:boolean;textFillRemoved?:boolean;textPurpose?:CanvasTextPurpose;opacity:number;parentId?:string|null;container?:'group'|'frame';rotation?:number;flippedX?:boolean;flippedY?:boolean;hidden?:boolean;locked?:boolean;result?:boolean;source?:string;domainSource?:DomainCanvasObject['source'];domainKind?:DomainCanvasObject['kind'];domainContent?:Json;material?:MaterialRef;materialStatus?:'loading'|'ready'|'missing'|'invalid';references?:DomainCanvasObject['references']}
 const groups={reference:'reference',concept:'result',note:'text',text:'text'} as const
 function record(value:unknown):Record<string,unknown>{if(value&&typeof value==='object'&&!Array.isArray(value))return value as Record<string,unknown>;return {}}
 export function canvasObjectView(object:DomainCanvasObject,image?:string,materialStatus?:CanvasObjectView['materialStatus']):CanvasObjectView{
@@ -35,6 +42,9 @@ export function canvasObjectView(object:DomainCanvasObject,image?:string,materia
    imageTileX:typeof content.imageTileX==='number'&&Number.isFinite(content.imageTileX)?content.imageTileX:undefined,
    imageTileY:typeof content.imageTileY==='number'&&Number.isFinite(content.imageTileY)?content.imageTileY:undefined,text:typeof content.text==='string'?content.text:undefined,gameHtml:typeof content.gameHtml==='string'?content.gameHtml:undefined,shape:content.shape==='rectangle'||content.shape==='ellipse'||content.shape==='pen'?content.shape:undefined,fillHidden:typeof content.fillHidden==='boolean'?content.fillHidden:undefined,fillRemoved:typeof content.fillRemoved==='boolean'?content.fillRemoved:undefined,strokeHidden:typeof content.strokeHidden==='boolean'?content.strokeHidden:undefined,strokeRemoved:typeof content.strokeRemoved==='boolean'?content.strokeRemoved:undefined,strokeOpacity:typeof content.strokeOpacity==='number'?content.strokeOpacity:undefined,strokePosition:content.strokePosition==='inside'||content.strokePosition==='center'||content.strokePosition==='outside'?content.strokePosition:undefined,shapeFill:typeof content.shapeFill==='string'?content.shapeFill:undefined,shapeFillOpacity:typeof content.shapeFillOpacity==='number'?content.shapeFillOpacity:undefined,shapeStroke:typeof content.shapeStroke==='string'?content.shapeStroke:undefined,shapeStrokeWidth:typeof content.shapeStrokeWidth==='number'?content.shapeStrokeWidth:undefined,cornerRadius:typeof content.cornerRadius==='number'?content.cornerRadius:undefined,pathPoints,textMode:content.textMode==='canvas'?'canvas':undefined,textBackground:content.textBackground===null||isTextBackground(content.textBackground)?content.textBackground:undefined,
    flippedX:content.flippedX===true||undefined,flippedY:content.flippedY===true||undefined,
+   textFontSize:typeof content.textFontSize==='number'&&Number.isFinite(content.textFontSize)?normalizeCanvasTextSize(content.textFontSize):undefined,
+   textFontWeight:canvasTextWeights.find(weight=>weight===content.textFontWeight),
+   textAlign:canvasTextAlignments.find(align=>align===content.textAlign),
    textSizing:content.textSizing==='auto-height'||content.textSizing==='fixed'?content.textSizing:undefined,
    textFillColor:isTextBackground(content.textFillColor)?content.textFillColor:undefined,
    textFillOpacity:typeof content.textFillOpacity==='number'&&Number.isFinite(content.textFillOpacity)?Math.min(100,Math.max(0,content.textFillOpacity)):undefined,
@@ -61,7 +71,7 @@ export function canvasObjectInput(view:CanvasObjectView):Omit<DomainCanvasObject
  if(view.cornerRadius!==undefined)content.cornerRadius=view.cornerRadius
  if(view.pathPoints)content.pathPoints=view.pathPoints.map(point=>({x:point.x,y:point.y}))
  if(view.textMode)content.textMode=view.textMode
- for(const key of ['textSizing','textFillColor','textFillOpacity','textFillHidden','textFillRemoved'] as const){
+ for(const key of ['textFontSize','textFontWeight','textAlign','textSizing','textFillColor','textFillOpacity','textFillHidden','textFillRemoved'] as const){
   if(view[key]===undefined)delete content[key]
   else content[key]=view[key]
  }

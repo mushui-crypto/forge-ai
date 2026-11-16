@@ -586,10 +586,10 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 
 .canvas-world .canvas-object-text > .canvas-text-edit {
   box-sizing:border-box;
-  width:calc(100% * var(--canvas-zoom-scale, 1));
+  width:100%;
 }
-.canvas-world :is(.canvas-text-edit, .canvas-output-draft > strong, .canvas-output-draft > p) {
-  /* Keep the font size fixed while the text follows the zoomed layer. */
+.canvas-world .canvas-output-draft > :is(strong, p) {
+  /* Output cards keep their preview text readable at small zoom levels. */
   transform-origin: top left;
   transform: scale(calc(1 / var(--canvas-zoom-scale)));
 }
@@ -940,6 +940,17 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 .canvas-color-actions { display:flex; justify-content:flex-end; gap:6px; margin-top:8px; }
 
 .canvas-object-text.canvas-text-auto { min-height: 0; }
+.canvas-text-controls { display:grid; gap:var(--space-2); min-width:0; }
+.canvas-text-controls h3 { margin:0; }
+.canvas-text-controls > label:not(.canvas-inline-field) {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,2fr);
+  align-items:center;
+  gap:var(--space-2);
+  color:var(--color-text-muted,#adb8c5);
+  font-size:11px;
+}
+.canvas-text-controls .select-trigger { min-width:0; }
 .canvas-text-sizing { margin-top: 8px; }
 .canvas-text-sizing > .select-trigger { width: 100%; }
 .canvas-text-measure {
