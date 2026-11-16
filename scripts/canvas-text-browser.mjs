@@ -102,12 +102,14 @@ try {
   }
   const dimensions=(width,height)=>call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false})
   const selector=id=>`[data-canvas-object-id="${id}"]`
-  const styles=id=>run(s=>{
-    const node=document.querySelector(s),text=node.querySelector('.canvas-text-edit'),style=getComputedStyle(text)
+  const styles=id=>until(()=>run(s=>{
+    const node=document.querySelector(s),text=node?.querySelector('.canvas-text-edit')
+    if(!text)return null
+    const style=getComputedStyle(text)
     const r=node.getBoundingClientRect(),t=text.getBoundingClientRect()
     return {size:style.fontSize,weight:style.fontWeight,align:style.textAlign,height:node.offsetHeight,
       screenHeight:r.height,screenWidth:r.width,textWidth:t.width,editable:text.isContentEditable,text:text.innerText}
-  },selector(id))
+  },selector(id)),'canvas text is rendered')
   async function properties(id){
     await run(s=>document.querySelector(s).focus(),selector(id))
     await key('Enter')
@@ -258,7 +260,7 @@ try {
   await click('[aria-label="锁定 旧文本"]')
   await savedServer('locked',true)
   assert.equal((await styles(old.id)).editable,false)
-  assert.equal(await run(()=>document.querySelector('[aria-label="字号"]').matches(':disabled')),true)
+  await wait(()=>document.querySelector('[aria-label="字号"]')?.matches(':disabled'),'font size is disabled')
   await click('[aria-label="解锁 旧文本"]')
   await savedServer('locked',false)
   assert.equal((await styles(old.id)).editable,true)
@@ -279,7 +281,7 @@ try {
   assert.equal((await styles(old.id)).editable,false)
   assert.equal(await run(()=>document.querySelector('[aria-label="添加画布文本"]').disabled),true)
   await properties(old.id)
-  assert.equal(await run(()=>document.querySelector('[aria-label="字号"]').matches(':disabled')),true)
+  await wait(()=>document.querySelector('[aria-label="字号"]')?.matches(':disabled'),'font size is disabled')
   console.log('PASS Chrome Server Mode legacy style, save/reload, order, locking, conflict recovery and viewer')
 } finally {
   socket?.close()
