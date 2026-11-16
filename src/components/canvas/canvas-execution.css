@@ -22,3 +22,10 @@
 .canvas-side[data-panel="workflow"] :is(.execution-fields, .execution-actions) { gap: 6px; margin-block: 6px; }
 .canvas-side[data-panel="workflow"] .execution-fields label { gap: 4px; }
 .canvas-side[data-panel="workflow"] .execution-current { margin-top: 8px; padding-top: 8px; }
+
+.execution-output-preview{display:block;max-width:100%;height:auto;margin-block:8px}
+
+.execution-nodes .run-status { flex-shrink: 0; }
+.execution-node-issue { display: grid; justify-items: start; gap: 4px; padding: 0 8px 8px; }
+.execution-node-issue code, .execution-node code { overflow-wrap: anywhere; color: #c1cad4; }
+.execution-node-issue .ui-button { width: auto; }

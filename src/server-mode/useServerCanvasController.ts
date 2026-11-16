@@ -12,7 +12,7 @@ const unavailable = async () => ({ ok: false as const, message: '请使用项目
 
 export function useServerCanvasController({data,actorId,canEdit,onSaved}:{
   data:ConnectionCanvas;actorId:string;canEdit:boolean;onSaved:(data?:ConnectionCanvas)=>Promise<void>
-}): Controller {
+}): Controller & {isSavePending:()=>boolean} {
   const {projectId,id}=data.document
   const path=`/api/v1/projects/${encodeURIComponent(projectId)}` as const
   const route=`${path}/canvases/${encodeURIComponent(id)}` as const
@@ -21,12 +21,14 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved}:{
   const [workflowDefinitions,setDefinitions]=useState<Controller['workflowDefinitions']>([])
   const [workflowBindings,setBindings]=useState<Controller['workflowBindings']>([])
   const canonical=useRef(data)
+  const lastOwnSaveRevision=useRef<number|null>(null)
   const queue=useRef(Promise.resolve())
   const blocked=useRef(false)
   const desired=useRef<CanvasObjectView[]|null>(null)
   const pending=useRef(0)
   const objectIdMap=useRef<Record<string,string>>({})
   const active=useRef(true)
+  const isSavePending=useCallback(()=>pending.current>0,[])
   useEffect(()=>{active.current=true;return()=>{active.current=false}},[])
   useEffect(()=>{
     if(data.document.revision>=canonical.current.document.revision)canonical.current=data
@@ -94,7 +96,9 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved}:{
     const objectIds=normalized.map(item=>item.id)
     const reordered=JSON.stringify(previousIds.filter(id=>wanted.has(id)))!==JSON.stringify(objectIds.filter(id=>byId.has(id)))
     if(!upsert.length&&!deleteIds.length&&!reordered)return
-    if(!pending.current&&canonical.current.document.revision!==data.document.revision){
+    const currentRevision=canonical.current.document.revision
+    // A save response can reach the queue before its Canvas props commit.
+    if(!pending.current&&currentRevision!==data.document.revision&&currentRevision!==lastOwnSaveRevision.current){
       blocked.current=true;setError('画布已更新，请重新读取。');setSaveState('Conflict');return
     }
     pending.current++
@@ -136,6 +140,7 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved}:{
         }
         if(!active.current)return
         canonical.current=result
+        lastOwnSaveRevision.current=result.document.revision
         if(pending.current===1){
           await onSaved(result)
           if(active.current&&pending.current===1){
@@ -206,7 +211,7 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved}:{
     }
   }
   return {
-    document:data.document,objects,status:'ready',error,saveState,load,persist,readyProjectId:projectId,
+    document:data.document,isSavePending,objects,status:'ready',error,saveState,load,persist,readyProjectId:projectId,
     connectionPort:port,refreshConnections:load,workflowDefinitions,workflowBindings,workflowBindingError,retryWorkflowBindings:()=>setBindingRefresh(value=>value+1),objectIdMap:objectIdMap.current,
     bindWorkflowNode:({objectId,...input})=>binding(objectId,input),unbindWorkflowNode:objectId=>binding(objectId),
     async trashResource(assetId){

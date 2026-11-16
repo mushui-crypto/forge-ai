@@ -1,3 +1,6 @@
+import {readWorkflowBinding} from "@/infrastructure/repository/workflow-binding"
+
+import {CanvasWorkflowAuthoring} from './CanvasWorkflowAuthoring'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { DangerConfirmation, type DangerAction } from '@/components/ui/danger-confirmation'
 import { canvasObjectView } from '@/presentation/canvas-mapper'
@@ -1129,13 +1132,18 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
   onRemoveBackground:NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onRemoveBackground'];onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration:()=>Promise<string>;director:ReactNode;onGenerateOutput:NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onGenerateOutput'];onImageAction:NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onImageAction'];imageModelControl:ReactNode;openDirector:boolean;directorKey?:string;onDirectorToggle:(open:boolean)=>void
 }){
   const canvas=useServerCanvasController({data,actorId,canEdit,onSaved})
+  const wholeGraphIds=canvas.workflowDefinitions.filter(definition=>definition.nodes.some(node=>node.type==='output.canvas@1')&&
+    data.objects.some(object=>readWorkflowBinding(object)?.workflowDefinitionId===definition.id)).map(definition=>definition.id)
+  const refreshProjection=useCallback(()=>onSaved(),[onSaved])
   const [projection,setProjection]=useState<import('@/services/workflow/canvas-execution').RunDetail|null>(null)
   const [outputSelection,setOutputSelection]=useState<{ids:string[];revision:number;opener:HTMLElement|null}|null>(null)
   return <><CanvasWorkspaceView project={{...project,genre:'',style:''}} onNavigate={onNavigate} canvas={canvas}
     server={{...director,onGeneratedCanvasSaved:onSaved,canEdit,projection,error,
       onAddToOutput:(ids,opener)=>setOutputSelection({ids,revision:data.document.revision,opener}),
       execution:
-      <CanvasExecutionPanel projectId={project.id} canvasId={data.document.id} actorId={actorId} authEpoch={authEpoch} revision={data.document.revision} canvasSaved={canvas.saveState==='Saved'} onProjection={setProjection}/>
+      <><CanvasWorkflowAuthoring key={data.document.id} canvas={data} definitions={canvas.workflowDefinitions}
+        ready={canvas.saveState==='Saved'} onSaved={async updated=>{await onSaved(updated);await canvas.refreshConnections()}}/>
+      <CanvasExecutionPanel projectId={project.id} canvasId={data.document.id} actorId={actorId} authEpoch={authEpoch} revision={data.document.revision} canvasSaved={canvas.saveState==='Saved'} onProjection={setProjection} wholeGraphIds={wholeGraphIds} onCanvasProjected={refreshProjection}/></>
     }}/>
     {outputSelection&&<CanvasOutputCardDialog projectId={project.id} source={{canvasId:data.document.id,ids:outputSelection.ids,revision:outputSelection.revision}} opener={outputSelection.opener} fallbackFocus={()=>document.querySelector<HTMLElement>('.canvas-stage-scroll')} onClose={()=>setOutputSelection(null)} onAdded={onOutputAdded}/>}
   </>

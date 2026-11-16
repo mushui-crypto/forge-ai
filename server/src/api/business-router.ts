@@ -1,3 +1,9 @@
+import {canvasImageSource} from '../modules/workflow-runtime/executor.ts'
+import {canvasProjectionStatus,maxCanvasOutputs,projectCanvasOutput} from '../modules/workflow-runtime/canvas-projection.ts'
+import {eligibleWorkflowImages} from '../modules/workflow-runtime/canvas-image-options.ts'
+import { saveCanvasWorkflow } from '../modules/workflow-runtime/canvas-authoring.ts'
+import {fixtureMultiReference} from '../modules/workflow-runtime/multi-reference.ts'
+import {workflowGenerationLimit} from '../modules/workflow-runtime/generation-policy.ts'
 import {claimCanvasModelOperation, finishCanvasModelOperation, recordCanvasModelResult} from '../modules/server-mode/canvas-model-operation.ts'
 import sharp from 'sharp'
 import { ModelProviderError, TokenBoxAdapter, isModelOutcomeUnknown } from '../modules/agent-runtime/tokenbox-adapter.ts'
@@ -71,7 +77,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
   const authorization=new AuthorizationService()
   const agentRuntime=pool&&identity?new ServerAgentOrchestrator(pool,identity,adapter):undefined
   const textForProject=(projectId:string)=>d2&&(d2.projectId===null||d2.projectId===projectId)?d2:undefined
-  const workflowRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,d2?{registry:d2.registry,d2ProjectId:d2.projectId,simulation:d2.simulation}:workflowOptions):undefined
+  const workflowRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,d2?{registry:d2.registry,d2ProjectId:d2.projectId,d2ImageModel:d2.imageModel,dispatchLimits:d2.dispatchLimits,simulation:d2.simulation,multiImageFixture:d2.multiImageFixture}:workflowOptions):undefined
   const storageProvider=createStorageProviderFromEnvironment()
   const storage=storageProvider?new StorageService(storageProvider,pool):undefined
   return async function handle(request:IncomingMessage,path:string,body:Record<string,unknown>,requestId:string):Promise<Result|null>{
@@ -711,6 +717,41 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         status=created.status
       }
       else if(tail[0]==='workflows'&&tail[1]==='execution-capabilities'&&tail.length===2&&method==='GET'){if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow Runtime is unavailable.',true);result=await workflowRuntime.capabilities(projectId,actor.userId)}
+      else if(tail[0]==='canvases'&&tail[2]==='workflow-input-options'&&tail.length===3&&method==='GET'){
+        const role=await read('canvas.read','canvases',tail[1])
+        await read('workflow.read')
+        if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','Workflow input options not found.')
+        result={images:await eligibleWorkflowImages(authorizationDb,projectId,tail[1]!)}
+      }
+      else if(tail[0]==='canvases'&&tail[2]==='workflow-authoring'&&tail.length===3&&method==='GET'){
+        const role=await read('canvas.read','canvases',tail[1])
+        const model=textForProject(projectId)?.imageModel
+        const manifests=registry.manifests.filter(manifest=>manifest.registryVersion===canvasImageSource.registryVersion||manifest.registryVersion===fixtureMultiReference.registryVersion||
+          manifest.typeId==='asset.text@1'&&manifest.executable)
+        result={enabled:Boolean(d2?.multiImageFixture&&model&&manifests.length>=4&&(role==='owner'||role==='editor')),model,manifests,
+          maxCanvasOutputs,maxGenerators:workflowGenerationLimit(),maxReferenceImages:manifests.some(manifest=>manifest.registryVersion===fixtureMultiReference.registryVersion)?fixtureMultiReference.maxImages:1}
+      }
+      else if(tail[0]==='canvases'&&tail[2]==='workflow-authoring'&&tail.length===3&&method==='POST'){
+        result=await write('canvas.write','canvas',tail[1]!,async(service,repos,_audit,client)=>{
+          await authorization.authorizeProject(client,actor.userId,projectId,'workflow.write',true)
+          if(!d2?.multiImageFixture||!textForProject(projectId)?.imageModel||!registry.resolve(canvasImageSource.type,2,canvasImageSource.registryVersion))
+            throw new BusinessApiError(503,'CAPABILITY_UNAVAILABLE','Canvas Workflow authoring is unavailable.')
+          await client.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[projectId,tail[1]])
+          return saveCanvasWorkflow(service,repos,client,registry,projectId,tail[1]!,actor.userId,key!,body)
+        })
+      }
+      else if(tail[0]==='canvases'&&tail[2]==='workflow-executions'&&tail[4]==='projection'&&tail.length===5&&method==='GET'){
+        await read('canvas.read','canvases',tail[1])
+        await read('workflow.read')
+        result=await canvasProjectionStatus(authorizationDb,projectId,tail[1]!,tail[3]!)
+      }
+      else if(tail[0]==='canvases'&&tail[2]==='workflow-executions'&&tail[4]==='projection'&&tail.length===5&&method==='POST'){
+        if(Object.keys(body).some(key=>key!=='sinkNodeId')||
+          body.sinkNodeId!==undefined&&(typeof body.sinkNodeId!=='string'||!body.sinkNodeId))
+          throw new BusinessApiError(400,'INVALID_REQUEST','Canvas projection only accepts a sink node ID.')
+        result=await write('canvas.write','canvas',tail[1]!,async(_service,_repos,_audit,client)=>
+          projectCanvasOutput(pool,client,projectId,tail[3]!,actor.userId,tail[1]!,body.sinkNodeId as string|undefined))
+      }
       else if(tail[0]==='canvases'&&tail[2]==='workflow-executions'&&(tail.length===3||tail.length===4&&tail[3]==='preflight')&&method==='POST'){
         if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow Runtime is unavailable.',true)
         const {expectedCanvasRevision,...command}=body,canvas={canvasId:tail[1]!,expectedCanvasRevision:Number(expectedCanvasRevision)}

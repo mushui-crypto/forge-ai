@@ -1,3 +1,4 @@
+import {projectionLifetime,withProjectionLifetime} from './canvas-object-lifetime.ts'
 import { canvasNodeLifetime, closesCanvasReferenceCycle, isCanvasGenerationNode } from '../../../../src/infrastructure/repository/canvas-generation.ts'
 import { validCanvasHierarchy } from '../../../../src/infrastructure/repository/canvas-hierarchy.ts'
 import { previewWorkflowBindingUpgrade } from '../../../../src/infrastructure/repository/workflow-binding.ts'
@@ -66,7 +67,7 @@ export class ServerModeService {
     const objects = (await repos.canvases.listObjects(projectId, canvasId)).map(row => row.payload as CanvasObject)
     return { document: doc, objects }
   }
-  async applyCanvas(projectId: string, canvasId: string, expectedRevision: number, input: {upsert: unknown; deleteIds: unknown; objectIds?: unknown}) {
+  async applyCanvas(projectId: string, canvasId: string, expectedRevision: number, input: {upsert: unknown; deleteIds: unknown; objectIds?: unknown; projectionTargets?: ReadonlySet<string>}) {
     if (!Number.isInteger(expectedRevision) || !Array.isArray(input.upsert) || !Array.isArray(input.deleteIds) || input.deleteIds.some(value => typeof value !== 'string')) return invalid('Canvas update is invalid.')
     const current = await this.canvas(projectId, canvasId)
     if (current.document.revision !== expectedRevision) throw new IdentityError('EMAIL_UNAVAILABLE', 'Canvas revision conflict.', 409)
@@ -82,7 +83,11 @@ export class ServerModeService {
         const lifetime=previous?canvasNodeLifetime(previous.content):isCanvasGenerationNode(content)?randomUUID():undefined
         content=lifetime?{...fields,generationLifetime:lifetime}:fields
       }
-      objects.set(object.id,{...object,content,revision:previous?previous.revision+1:1})
+      objects.set(object.id,withProjectionLifetime({...object,content,revision:previous?previous.revision+1:1},previous))
+    }
+    for(const id of input.projectionTargets??[]){
+      const object=objects.get(id)
+      if(object&&!projectionLifetime(object))objects.set(id,withProjectionLifetime(object,object,true))
     }
     const previousObjects=new Map(current.objects.map(object=>[object.id,object]))
     for(const object of upsert){
