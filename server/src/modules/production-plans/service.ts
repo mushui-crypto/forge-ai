@@ -169,7 +169,7 @@ export class ProductionPlans {
     if (rowCount !== ids.length) missing()
   }
 
-  private async workflows(tasks: ProductionTask[]) {
+  async validateWorkflowReferences(tasks: ProductionTask[]) {
     const definitions = [...new Set(tasks.flatMap(task=>task.workflowRef?[task.workflowRef.definitionId]:[]))].sort()
     for (const id of definitions) {
       const {rows} = await this.db.query<{revision:number}>(`SELECT v.revision FROM workflow_definitions d
@@ -209,7 +209,7 @@ export class ProductionPlans {
         const tasks = parseProductionTasks(body.tasks,false)
         const addedMaterials = brief.materialIds.filter(materialId=>!draft.brief.materialIds.includes(materialId))
         await this.materials(addedMaterials,false)
-        await this.workflows(tasks)
+        await this.validateWorkflowReferences(tasks)
         draft.brief = brief
         draft.tasks = tasks
       } else if (action === 'confirm-brief') {
@@ -227,7 +227,7 @@ export class ProductionPlans {
         await this.materials(confirmed.materialIds,false)
         const tasks = parseProductionTasks(draft.tasks,true)
         if (!tasks.length) return invalid('请至少添加一个任务。')
-        await this.workflows(tasks)
+        await this.validateWorkflowReferences(tasks)
         const next = (headRevision ?? 0)+1
         await this.db.query(`INSERT INTO production_plan_revisions(project_id,plan_id,revision,parent_revision,brief_revision,snapshot)
           VALUES($1,$2,$3,$4,$5,$6)`,[this.projectId,planId,next,headRevision,briefRevision,

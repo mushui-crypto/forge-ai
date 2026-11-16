@@ -231,7 +231,8 @@ function PlanEditor({path,projectId,canEdit,onAssets,onChanged}:Omit<Props,'user
         }}><option value="">当前草稿</option>{revisions.map(version=><option value={version.revision} key={version.revision}>v{version.revision}</option>)}</select></label>
         {canWrite&&!history&&<Button className="ui-button primary" disabled={busy||!dirty||!title.trim()} onClick={()=>void perform(async()=>{await saveDraft();setNotice('草稿已保存。')})}>保存草稿</Button>}
       </div>
-      {canEdit&&<ProductionProposals path={`${path}/proposals`}/>}
+      {canEdit&&<ProductionProposals path={`${path}/proposals`} draftVersion={plan.draft_version} dirty={dirty}
+        onReload={()=>{if(!dirty||window.confirm('重新读取将放弃未保存的编辑。'))void perform(async()=>{await refreshPlan()})}}/>}
       {notice&&<p className="production-notice" role="status">{notice}</p>}
       {history?<section className="production-section"><h3>版本 v{history.revision} · 只读</h3>
         {history.snapshot&&<><h4>{history.snapshot.title}</h4><p>{history.snapshot.brief.intentText}</p>

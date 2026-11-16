@@ -1,3 +1,4 @@
+import {ProposalReview} from './ProposalReview'
 import {useEffect,useState} from 'react'
 import {apiClient} from '@/api/client'
 import {Button} from '@/components/ui/button'
@@ -21,7 +22,7 @@ function TaskSide({label,task}:{label:string;task:ProductionTask|null}){
   </div>
 }
 
-export function ProductionProposals({path}:{path:Path}){
+export function ProductionProposals({path,draftVersion,dirty,onReload}:{path:Path;draftVersion:number;dirty:boolean;onReload:()=>void}){
   const [open,setOpen]=useState(false)
   const [cursors,setCursors]=useState<(string|null)[]>([null])
   const [selected,setSelected]=useState('')
@@ -84,6 +85,17 @@ export function ProductionProposals({path}:{path:Path}){
         {!!detail.affectedTaskIds.length&&<p>受影响的下游任务：{detail.affectedTaskIds.join('、')}</p>}
         {([{title:'风险',items:detail.warnings},{title:'假设',items:detail.assumptions}]).map(({title,items})=>items.length>0&&
           <div key={title}><h5>{title}</h5><ul>{items.map((item,index)=><li key={index}>{item}</li>)}</ul></div>)}
+        <ProposalReview key={detail.id} path={`${path}/${encodeURIComponent(detail.id)}`} draftVersion={draftVersion}
+          dirty={dirty} onReload={onReload} onDecision={status=>{
+            setDetail(current=>current&&({...current,status}))
+            setPage(current=>current&&({...current,items:current.items.map(item=>item.id===detail.id?{...item,status}:item)}))
+          }} counts={{
+            add:detail.changes.filter(item=>item.action==='add').length,
+            update:detail.changes.filter(item=>item.action==='update').length,
+            remove:detail.changes.filter(item=>item.action==='remove').length,
+            dependencies:detail.changes.reduce((count,item)=>count+item.dependencyChanges.added.length+item.dependencyChanges.removed.length,0),
+            workflow:detail.changes.filter(item=>workflow(item.workflowChange.before)!==workflow(item.workflowChange.after)).length,
+          }}/>
         <details><summary>来源信息</summary><p>创建人：{detail.createdBy}</p><p>请求 ID：{detail.requestId}</p></details>
       </section>}
     </>}
