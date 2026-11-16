@@ -2,7 +2,7 @@
 
 ## 结论
 
-**Partial**。2026-11-17 在 main `44ffb2fc9ff8dd99ddb8c7a7940516dc0af465cc`（PR #35 已合并）上完成授权前预检。验收分支为 `codex/p0-03b-real-image-acceptance`。用户随后明确授权一次可能计费的生成。通过 Chrome 正常启动链路执行一次适配器派发尝试，结果未知。L2 Production 为 Pending Deployment。
+**Partial**。2026-11-17 在 main `44ffb2fc9ff8dd99ddb8c7a7940516dc0af465cc`（PR #35 已合并）上完成授权前预检。验收分支为 `codex/p0-03b-real-image-acceptance`。用户随后明确授权一次可能计费的生成。通过 Chrome 正常启动链路执行一次适配器派发尝试，应用记录为结果未知。用户后续确认原请求未到达 TokenBox。L2 Production 为 Pending Deployment。
 
 ## 环境预检
 
@@ -39,7 +39,7 @@ TokenBox 的服务端图片角色 `GET /v1/models` 返回 HTTP 200，列出实�
 | Invocation | `836e25e0-cdb9-4868-bf93-992c81589c00`，项目和任务记录均统计为一次图片适配器派发尝试 |
 | Provider / 模型 | TokenBox / `gpt-image-2.6` |
 | 起止与耗时 | 2026-11-17 01:02:46.627 至 01:02:51.744，共 5.117 秒 |
-| 供应商结果 | 适配器分类 `unavailable`，Provider Request ID、HTTP 状态、响应内容及用量未取得。供应商是否收到、处理或计费均未知 |
+| 供应商结果 | 适配器分类 `unavailable`，Provider Request ID、HTTP 状态、响应内容及用量未取得。用户后续确认原请求未到达 TokenBox。应用日志没有供应商侧回执 |
 | 图片规格 | 请求 1024×1024、单张、Base64。实际图片尺寸、格式和 SHA-256 无结果可核验 |
 | Output / Material / 对象 | 图像 Output 0、Material 0、该项目私有存储前缀下对象 0。唯一 Output publish 收据属于已提交的 Prompt 文本 |
 | Image Promotion / AssetVersion | 图片资产化与幂等验证未执行。AssetVersion 0 |
@@ -47,6 +47,6 @@ TokenBox 的服务端图片角色 `GET /v1/models` 返回 HTTP 200，列出实�
 
 ## 问题定位与处理
 
-异常出现在 Linux API 的 TokenBox 图片适配器调用阶段，早于图片解码、对象写入和资产化。复现记录是获授权的那次 Chrome 启动。预期是在同一 Run 下返回有效图片并提交媒体 Output，实际仅获得 `unavailable` 和未知结果。随后从同一 Linux 容器做只读模型目录核验，返回 HTTP 200 并列出 `gpt-image-2.6`。现有证据不足以区分当时的传输故障和供应商上游错误。已确认本地未出现图片对象、图片 Output、Material 或 AssetVersion，供应商账单仍待核对。保留原 Invocation 和 Run，真实派发尝试共一次，未重试。
+异常出现在 Linux API 的 TokenBox 图片适配器调用阶段，早于图片解码、对象写入和资产化。复现记录是获授权的那次 Chrome 启动。预期是在同一 Run 下返回有效图片并提交媒体 Output，实际仅获得 `unavailable` 和未知结果。随后从同一 Linux 容器做只读模型目录核验，返回 HTTP 200 并列出 `gpt-image-2.6`。用户后续确认原请求未到达 TokenBox。应用日志仅记录 `unavailable`，具体传输故障点待定位。已确认本地未出现图片对象、图片 Output、Material 或 AssetVersion，供应商账单仍待核对。保留原 Invocation 和 Run，应用侧派发尝试共一次，按用户核对结果，TokenBox 收到 0 次。
 
 预检时首次启动在容器 `/run` 直接执行脚本失败，改用 `/bin/sh` 读取后通过解码器、Promotion socket 和健康检查。付费调用未暴露可证实的仓库代码缺陷，本次交付仅含验收报告。后续如需再次尝试，先核对供应商用量或联系支持，并取得新授权。
