@@ -259,6 +259,7 @@ def promotion_evidence(task, result, status):
           cleanup='confirmed' if 'cleanupConfirmedMs' in result else
           'unconfirmed' if result.get('reason') == 'isolation_cleanup_failed' else 'not-observed',
           cleanupConfirmedAfterAdmissionMs=result.get('cleanupConfirmedMs'), latch=result.get('latch'),
+          cleanupStartedNs=result.get('cleanupStartedNs'), cleanupConfirmedNs=result.get('cleanupConfirmedNs'),
           inputReleasedAfterAdmissionMs=result.get('inputReleasedMs'),
           decisionAfterAdmissionMs=result.get('decisionMs'), killWritten=result.get('killWritten'),
           limits={name:result['limits'][name] for name in DECODER_LIMITS} if 'limits' in result else None,
@@ -448,6 +449,7 @@ def run_task(mode, conn, *, task=None, start=None):
         forced = 'timeout' if time.monotonic() >= deadline else 'execution_failed'
         event('execution_failed', detail=str(error)[:160])
 
+    result['cleanupStartedNs'] = time.monotonic_ns()
     cleanup_deadline = min(deadline + CLEANUP_SECONDS, time.monotonic() + CLEANUP_SECONDS)
     try:
         if forced:
@@ -475,6 +477,7 @@ def run_task(mode, conn, *, task=None, start=None):
             result['reason'] = 'isolation_cleanup_failed'
             event('isolation_quarantined', path=str(DEC))
         else:
+            result['cleanupConfirmedNs'] = time.monotonic_ns()
             stamp('cleanupConfirmedMs')
             result.update(remainingPids=[], groupPopulated='absent')
             if not forced and mode in {'png', 'jpeg', 'near', 'promotion'} | BOUNDARY_ACCEPT and result['unitResult']['Result'] == 'success' and sum(o.get('event') == 'decoded' for o in result['output']) == 1:

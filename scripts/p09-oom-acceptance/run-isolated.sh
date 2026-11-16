@@ -3,10 +3,10 @@ set -eu
 cd "$(dirname "$0")/../.."
 project="forge-p002b-$(date +%s)-$$"
 mode=${1:-oom}
-case "$mode" in oom|regression|formal) ;; *) exit 2 ;; esac
+case "$mode" in oom|regression|formal|window|recovery|recovery-limit|recovery-disconnect) ;; *) exit 2 ;; esac
 image=${FORGE_OOM_TEST_IMAGE:-forge-p002b-audit}
 dockerfile=scripts/docker/d1-linux.Dockerfile
-if [ "$mode" = formal ]; then
+if [ "$mode" = formal ] || [ "$mode" = window ] || [ "${mode#recovery}" != "$mode" ]; then
   image=${FORGE_OOM_TEST_IMAGE:-forge-p002b-formal}
   dockerfile=scripts/p09-oom-acceptance/formal/Dockerfile
 fi
@@ -41,7 +41,7 @@ w03_db="forge_w03_fixture_$(openssl rand -hex 8)"
 if [ "$mode" = regression ]; then
   docker exec "$project-db" createdb -U forge_ai "$w03_db"
 fi
-if [ "$mode" = formal ]; then
+if [ "$mode" = formal ] || [ "$mode" = window ] || [ "${mode#recovery}" != "$mode" ]; then
   docker run -d --name "$project-test" --network "$project" --privileged --cgroupns private \
     --memory 1536m --memory-swap 1536m --pids-limit 256 --tmpfs /run --tmpfs /tmp \
     -v "$PWD:/workspace:ro" -v /workspace/node_modules \
@@ -52,7 +52,8 @@ if [ "$mode" = formal ]; then
       touch /run/forge-p002b-b1-owned
       exec /lib/systemd/systemd --unit=sysinit.target
     ' >/dev/null
-  docker exec "$project-test" sh /workspace/scripts/p09-oom-acceptance/formal/setup.sh
+  docker exec -e FORGE_FORMAL_MODE="$mode" -e FORGE_PROBE_INTERVAL_MS="${FORGE_PROBE_INTERVAL_MS:-50}" \
+    "$project-test" sh /workspace/scripts/p09-oom-acceptance/formal/setup.sh
   exit
 fi
 docker run --rm --name "$project-test" --network "$project" --privileged --cgroupns private \

@@ -29,6 +29,7 @@ async function readOutput(client:PoolClient,input:PromotionInput){
 
 /** Preflight and commit share the same authorization and database transaction boundary. */
 export async function promoteOutput(input:PromotionInput,transaction:PromotionTransaction,storage?:ObjectStorageProvider){
+  const enteredMonotonicNs=process.hrtime.bigint().toString()
   const prepared=await transaction(async(client,service)=>{
     const row=await readOutput(client,input)
     if(row?.data_type!=='material.image@1')return {result:await commitPromotion(client,input,service,row)}
@@ -39,6 +40,7 @@ export async function promoteOutput(input:PromotionInput,transaction:PromotionTr
     return {source}
   })
   if(!prepared.source)return prepared.result
+  console.info(JSON.stringify({event:'media.promotion.request',requestId:input.requestId,enteredMonotonicNs}))
   const source=prepared.source
   if(!storage?.readObject||!mediaPolicy())throw new StorageError(503,'MEDIA_PROMOTION_UNAVAILABLE','Media promotion storage or quota is unavailable.')
   const release=await admission.acquire().catch(()=>{throw new StorageError(503,'MEDIA_WORKER_BUSY','Media verification admission is full.')})
