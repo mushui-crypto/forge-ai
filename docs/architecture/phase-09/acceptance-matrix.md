@@ -1,5 +1,15 @@
 # Phase 09 验收矩阵
 
+## 2026-11-17｜Image Promotion 当前矩阵
+
+| 验收或准入 | 状态 | 证据与边界 |
+| --- | --- | --- |
+| P0-02D 隔离工程验收 | **Completed** | [七项硬门禁](p0-02d-l2-acceptance/02-evidence-reuse-matrix.md)均为 Passed (Isolated Fixture)，[PR #33](https://github.com/mushui-crypto/forge-ai/pull/33) 已合并。 |
+| 本地开发与功能联调 | **Allowed** | P0-03 可继续联调，保留 Linux 隔离 Worker、项目授权及失败关闭。 |
+| L2 正式生产发布 | **Pending Deployment** | 目标环境等效性和发布授权待确认，生产流量继续关闭。[目标部署核对](p0-02d-l2-acceptance/08-production-deployment-checklist.md) |
+
+下表及后续段落中的旧 Image Promotion 门禁结论属于各自验收快照。
+
 ## P09-D｜AI 模型调用基础安全控制
 
 本节记录基于 main `a215657` 的本地拆分候选，等待产品确认。仅使用隔离 Fixture 和可计数的 Provider 替身。逐条覆盖 Canvas 去背景直调、Workflow 文本和图片、Agent 规划、Runner 模型工具及后续步骤、Game Director，并盘点其余直接调用入口。画布触发 Workflow 也要从正常入口走通。旧 Gateway 路由与退役路径验证零派发。

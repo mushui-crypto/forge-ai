@@ -1,5 +1,15 @@
 # P09｜Canvas × Workflow 架构与契约
 
+## 2026-11-17｜Image Promotion 当前状态
+
+| 范围 | 状态 |
+| --- | --- |
+| P0-02D 隔离工程验收 | **Completed**。七项隔离硬门禁已通过，[PR #33](https://github.com/mushui-crypto/forge-ai/pull/33) 已合并。 |
+| 本地开发与功能联调 | **Allowed**。P0-03 可在具备隔离 Worker 的本地 Linux 环境使用正式 Promotion 路径。 |
+| L2 正式生产发布 | **Pending Deployment**。目标部署待核验，正式发布授权待批准，生产流量继续关闭。 |
+
+[门禁与运行条件](image-promotion-v1-mvp-production-release-gate.md) · [生产部署核对清单](p0-02d-l2-acceptance/08-production-deployment-checklist.md)。以下 Image Promotion 状态为当时的验收快照。
+
 ## 2026-11-17｜P0-02D 隔离工程验收收尾
 
 七项隔离夹具硬门禁通过，**P0-02D Isolated Engineering Acceptance — Completed**。Image Promotion 正式发布仍为 **No-Go / Pending L2 Gate Review**，待目标部署证据核对与正式批准。P0-03 可独立开发。 [收尾矩阵](p0-02d-l2-acceptance/02-evidence-reuse-matrix.md) · [正式部署清单](p0-02d-l2-acceptance/08-production-deployment-checklist.md)

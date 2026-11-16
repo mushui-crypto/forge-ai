@@ -1,5 +1,7 @@
 # W01～W03 能力矩阵
 
+> 下方 Image Promotion 的 Blocked 记录属于本次缺口审查快照。当前开发、功能联调和正式发布状态见 [Phase 09 状态](../README.md#2026-11-17image-promotion-当前状态)。
+
 主审 SHA 为 `fb9c979a405c4b7a3df5a3fed6b4bfee5d341359`。状态针对本行的目标能力。既有 UI 及 API 连通性可以由源码确认，只有实际运行证据才标为 Fixture Verified 或限定集成。规模 S 为局部，M 为跨模块，L 为架构级。已有且无需修改的能力记为「无」。
 
 | 能力 | 实现状态 | 源码入口和实际路径 | 验证证据 | 实际缺口 / 规模 / 阻断 Text-only |
