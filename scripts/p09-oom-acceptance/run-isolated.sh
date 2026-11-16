@@ -3,10 +3,10 @@ set -eu
 cd "$(dirname "$0")/../.."
 project="forge-p002b-$(date +%s)-$$"
 mode=${1:-oom}
-case "$mode" in oom|regression|formal|window|admin|recovery|recovery-limit|recovery-disconnect) ;; *) exit 2 ;; esac
+case "$mode" in oom|regression|formal|window|admin|l2|recovery|recovery-limit|recovery-disconnect) ;; *) exit 2 ;; esac
 image=${FORGE_OOM_TEST_IMAGE:-forge-p002b-audit}
 dockerfile=scripts/docker/d1-linux.Dockerfile
-if [ "$mode" = formal ] || [ "$mode" = window ] || [ "$mode" = admin ] || [ "${mode#recovery}" != "$mode" ]; then
+if [ "$mode" = formal ] || [ "$mode" = window ] || [ "$mode" = admin ] || [ "$mode" = l2 ] || [ "${mode#recovery}" != "$mode" ]; then
   image=${FORGE_OOM_TEST_IMAGE:-forge-p002b-formal}
   dockerfile=scripts/p09-oom-acceptance/formal/Dockerfile
 fi
@@ -41,7 +41,7 @@ w03_db="forge_w03_fixture_$(openssl rand -hex 8)"
 if [ "$mode" = regression ]; then
   docker exec "$project-db" createdb -U forge_ai "$w03_db"
 fi
-if [ "$mode" = formal ] || [ "$mode" = window ] || [ "$mode" = admin ] || [ "${mode#recovery}" != "$mode" ]; then
+if [ "$mode" = formal ] || [ "$mode" = window ] || [ "$mode" = admin ] || [ "$mode" = l2 ] || [ "${mode#recovery}" != "$mode" ]; then
   docker run -d --name "$project-test" --network "$project" --privileged --cgroupns private \
     --memory 1536m --memory-swap 1536m --pids-limit 256 --tmpfs /run --tmpfs /tmp \
     -v "$PWD:/workspace:ro" -v /workspace/node_modules \
@@ -52,6 +52,21 @@ if [ "$mode" = formal ] || [ "$mode" = window ] || [ "$mode" = admin ] || [ "${m
       touch /run/forge-p002b-b1-owned
       exec /lib/systemd/systemd --unit=sysinit.target
     ' >/dev/null
+  if [ "$mode" = l2 ]; then
+    [ "$(docker network inspect -f '{{.Internal}}' "$project")" = true ]
+    [ "$(docker network inspect -f '{{len .Containers}}' "$project")" = 3 ]
+    for name in "$project-test" "$project-db" "$project-store"; do
+      [ "$(docker inspect -f '{{len .HostConfig.PortBindings}}' "$name")" = 0 ]
+      docker inspect -f '{{.Name}} id={{.Id}} image={{.Image}} cgroup={{.HostConfig.CgroupnsMode}} memory={{.HostConfig.Memory}} swap={{.HostConfig.MemorySwap}} pids={{.HostConfig.PidsLimit}}' "$name"
+    done
+    for name in "$project-db" "$project-store"; do
+      [ -z "$(docker inspect -f '{{range .Mounts}}{{if eq .Type "bind"}}bind{{end}}{{end}}' "$name")" ]
+    done
+    git diff --quiet HEAD -- server src scripts/p09-media-worker
+    printf 'build=%s network=%s
+' "$(git rev-parse HEAD)" "$(docker network inspect -f '{{.Id}}' "$project")"
+    shasum -a 256 package-lock.json scripts/p09-media-worker/runtime.py scripts/p09-media-worker/admin_recovery.py
+  fi
   docker exec -e FORGE_FORMAL_MODE="$mode" -e FORGE_PROBE_INTERVAL_MS="${FORGE_PROBE_INTERVAL_MS:-50}" \
     "$project-test" sh /workspace/scripts/p09-oom-acceptance/formal/setup.sh
   exit
