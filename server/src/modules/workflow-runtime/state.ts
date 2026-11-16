@@ -123,7 +123,9 @@ export class WorkflowStateRepository {
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',['workflow-d2:'+job.project_id])
       const names=kind==='image'?['workflow.d2.image.tokenbox']:['workflow.d2.text.stub','workflow.d2.text.tokenbox']
       const count=(await client.query<{total:number;same_run:number}>(
-        "SELECT count(*)::int total,count(*) FILTER(WHERE task_run_id=$2)::int same_run FROM agent_invocations WHERE project_id=$1 AND payload->>'name'=ANY($3::text[])",
+        `SELECT count(*) FILTER(WHERE coalesce(payload->>'error','') NOT IN ('model_calls_disabled','model_concurrency_limit'))::int total,
+                count(*) FILTER(WHERE task_run_id=$2)::int same_run
+         FROM agent_invocations WHERE project_id=$1 AND payload->>'name'=ANY($3::text[])`,
         [job.project_id,execution.taskRunId,names])).rows[0]!
       if(count.same_run)throw new NodeExecutionError('outcome_unknown')
       if(limit!==null&&count.total>=limit)throw new NodeExecutionError('definitive')

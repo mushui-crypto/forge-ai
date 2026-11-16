@@ -1,3 +1,4 @@
+import {ModelProviderError} from '../agent-runtime/tokenbox-adapter.ts'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { createNodeRegistry, workflowNodeRegistry } from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
@@ -163,6 +164,11 @@ export class WorkflowScheduler {
         const known=(await this.pool.query<{state:string;staging_payload:{outputs:PortValues}}>("SELECT state,staging_payload FROM workflow_output_operations WHERE project_id=$1 AND execution_id=$2 AND node_run_id=$3 AND original_attempt_token=$4 AND state IN ('frozen','staged') AND staging_payload IS NOT NULL",[job.project_id,job.execution_id,run.id,job.fencing_token])).rows[0]
         if(known?.state==='frozen')throw e
         if(known){outputs=known.staging_payload.outputs;validatePortValues(executor.outputSchema,outputs,'output_validation')}
+        else if(e instanceof ModelProviderError&&!controller.signal.aborted){
+          if(e.modelId)modelResult={model:e.modelId,requestId:e.requestId,usage:e.usage??{inputTokens:null,outputTokens:null,totalTokens:null}}
+          error=new NodeExecutionError(e.kind==='disabled'?'model_calls_disabled':e.kind==='not_configured'?'executor_unavailable':
+            e.kind==='overloaded'?'model_concurrency_limit':e.kind==='rejected'?'provider_rejected':'outcome_unknown')
+        }
         else error=e instanceof NodeExecutionError?e:new NodeExecutionError('outcome_unknown')
       }
       await this.state.commit(job,this.workerId,run.id,outputs,error?.classification??null,false,modelResult)

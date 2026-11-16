@@ -2,7 +2,7 @@ import {createNodeRegistry,workflowNodeRegistry,type NodeManifest} from '../../.
 import {NodeExecutionError,NodeExecutorRegistry,safeNodeValue,type NodeExecutionContext,type NodeExecutor} from './executor.ts'
 
 export interface WorkflowTextProvider {
-  generateText(input:{prompt:string;model:string;maxOutputTokens:number;signal:AbortSignal}):Promise<{
+  generateText(input:{projectId?:string;invocationId?:string;prompt:string;model:string;maxOutputTokens:number;signal:AbortSignal}):Promise<{
     text:string;model?:string|null;requestId:string|null;usage:{inputTokens:number|null;outputTokens:number|null;totalTokens:number|null}
   }>
 }
@@ -23,7 +23,7 @@ export function createD2TextTestRuntime(environment:string,provider:WorkflowText
 export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextPolicy,providerId:'stub'|'tokenbox',image?:WorkflowImagePolicy){
   const bounds=[policy.maxPromptBytes,policy.maxOutputTokens,policy.timeoutMs,...(policy.dispatchLimit===null?[]:[policy.dispatchLimit])]
   if(policy.projectId===''||!policy.model||!bounds.every(n=>Number.isSafeInteger(n)&&n>0))throw new Error('Invalid D2 policy.')
-  if(image&&(!image.model||!Number.isSafeInteger(image.dispatchLimit)||image.dispatchLimit<1||providerId!=='tokenbox'))throw new Error('Invalid Workflow Image policy.')
+  if(image&&(!image.model||!Number.isSafeInteger(image.dispatchLimit)||image.dispatchLimit<1))throw new Error('Invalid Workflow Image policy.')
   const limits=Object.freeze({...policy})
   const version=`forge-workflow-d2-${providerId}-v1`
   const types=['asset.text@1','ai.text.generate@1',...(image?['ai.image.generate@1']:[])]
@@ -68,7 +68,7 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
     await context.reserveModelDispatch(limits.dispatchLimit,providerId)
     if(context.signal.aborted)throw new NodeExecutionError('cancelled')
     const signal=AbortSignal.any([context.signal,AbortSignal.timeout(limits.timeoutMs)])
-    const result=await provider.generateText({prompt,model:limits.model,maxOutputTokens:limits.maxOutputTokens,signal})
+    const result=await provider.generateText({projectId:context.projectId,invocationId:context.operationId,prompt,model:limits.model,maxOutputTokens:limits.maxOutputTokens,signal})
     if(signal.aborted)throw new NodeExecutionError('outcome_unknown')
     recordResult(context,result,limits.model)
     if(typeof result.text!=='string'||!result.text.trim()||Buffer.byteLength(result.text)>1024*1024||!safeNodeValue(result.text))throw new NodeExecutionError('output_validation')
