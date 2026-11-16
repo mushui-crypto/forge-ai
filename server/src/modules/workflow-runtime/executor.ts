@@ -2,7 +2,7 @@ import type { Json } from '../../../../src/infrastructure/repository/contract.ts
 import type { DeepReadonly, WorkflowPort } from '../../../../src/infrastructure/repository/domain.ts'
 import type { NodeManifest, NodeRegistry } from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
 
-export type NodeErrorClass = 'graph_contract' | 'executor_unavailable' | 'input_validation' | 'output_validation' | 'transient' | 'definitive' | 'outcome_unknown' | 'cancelled' | 'authorization'
+export type NodeErrorClass = 'graph_contract' | 'executor_unavailable' | 'model_calls_disabled' | 'model_concurrency_limit' | 'provider_rejected' | 'input_validation' | 'output_validation' | 'transient' | 'definitive' | 'outcome_unknown' | 'cancelled' | 'authorization'
 export class NodeExecutionError extends Error {
   readonly classification: NodeErrorClass
   constructor(classification: NodeErrorClass) { super(classification); this.name = 'NodeExecutionError'; this.classification = classification }

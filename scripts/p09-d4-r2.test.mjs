@@ -94,7 +94,7 @@ test('D4-R2 HTTP, PostgreSQL, real worker and Invocation persistence', {skip:!ur
       step('Wrong Canvas','canvas_object.create_text',{documentId:'foreign',text:'unsafe',x:0,y:0,width:20,height:20},[0]),
     ]},usage:{prompt_tokens:9,completion_tokens:2,total_tokens:11}},
   ]
-  const provider=new TokenBoxAdapter({TOKENBOX_BASE_URL:'https://provider.invalid',TOKENBOX_LLM_API_KEY:'fixture-key',TOKENBOX_LLM_MODEL_ID:'fixture-model'},async (_url,init)=>{
+  const provider=new TokenBoxAdapter({FORGE_AI_ENABLED:'true',TOKENBOX_BASE_URL:'https://provider.invalid',TOKENBOX_LLM_API_KEY:'fixture-key',TOKENBOX_LLM_MODEL_ID:'fixture-model'},async (_url,init)=>{
     calls.push(JSON.parse(init.body))
     const next=responsesFromProvider.shift()
     assert.ok(next,'unexpected extra Provider call')

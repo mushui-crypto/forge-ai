@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-const env={TOKENBOX_BASE_URL:'http://tokenbox.test',TOKENBOX_LLM_API_KEY:'server-llm-test-key',TOKENBOX_LLM_MODEL_ID:'llm-test',TOKENBOX_IMAGE_API_KEY:'server-image-test-key',TOKENBOX_IMAGE_MODEL_ID:'image-test'}
+const env={FORGE_AI_ENABLED:'true',TOKENBOX_BASE_URL:'http://tokenbox.test',TOKENBOX_LLM_API_KEY:'server-llm-test-key',TOKENBOX_LLM_MODEL_ID:'llm-test',TOKENBOX_IMAGE_API_KEY:'server-image-test-key',TOKENBOX_IMAGE_MODEL_ID:'image-test'}
 
 test('P08.5-D TokenBox adapter uses server credentials, validates structured envelopes, records real usage fields and has no fallback',async()=>{
   const {TokenBoxAdapter,ModelProviderError}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
@@ -12,7 +12,7 @@ test('P08.5-D TokenBox adapter uses server credentials, validates structured env
   assert.equal(JSON.parse(captured.init.body).max_tokens,1000)
   assert.equal(result.requestId,'provider-request-1');assert.equal(result.usage.totalTokens,16);assert.deepEqual(result.result,{goal:'test'})
   let called=false
-  await assert.rejects(()=>new TokenBoxAdapter({},async()=>{called=true;throw new Error('should not call')}).structured({projectId:'p',taskId:'t',prompt:'x',context:'',schema:{}}),error=>error instanceof ModelProviderError&&error.kind==='not_configured')
+  await assert.rejects(()=>new TokenBoxAdapter({FORGE_AI_ENABLED:'true'},async()=>{called=true;throw new Error('should not call')}).structured({projectId:'p',taskId:'t',prompt:'x',context:'',schema:{}}),error=>error instanceof ModelProviderError&&error.kind==='not_configured')
   assert.equal(called,false)
   await assert.rejects(()=>new TokenBoxAdapter(env,async()=>new Response('upstream private text',{status:429})).structured({projectId:'p',taskId:'t',prompt:'x',context:'',schema:{}}),error=>error instanceof ModelProviderError&&error.kind==='rate_limited'&&!error.message.includes('private'))
 })

@@ -1,9 +1,10 @@
+import type { TokenBoxAdapter } from './modules/agent-runtime/tokenbox-adapter.ts'
 import { createApiHandler } from './api/router.ts'
 import type { ServerConfig } from './config/env.ts'
 import type { Pool } from 'pg'
 import type { WorkflowTextIntegration } from './modules/workflow-runtime/text-template.ts'
 import type { WorkflowExecutionApi } from './modules/workflow-runtime/api.ts'
 
-export function createForgeApi(config: Pick<ServerConfig, 'corsOrigins' | 'maxBodyBytes' | 'environment' | 'sessionTtlSeconds' | 'sessionIdleSeconds' | 'loginFailureLimit' | 'loginFailureWindowSeconds' | 'registrationEnabled'>, pool?: Pool, workflowOptions?: ConstructorParameters<typeof WorkflowExecutionApi>[2], d2?: WorkflowTextIntegration) {
-  return { handle: createApiHandler(config, pool, workflowOptions,d2) }
+export function createForgeApi(config: Pick<ServerConfig, 'corsOrigins' | 'maxBodyBytes' | 'environment' | 'sessionTtlSeconds' | 'sessionIdleSeconds' | 'loginFailureLimit' | 'loginFailureWindowSeconds' | 'registrationEnabled'>, pool?: Pool, workflowOptions?: ConstructorParameters<typeof WorkflowExecutionApi>[2], d2?: WorkflowTextIntegration, adapter?: TokenBoxAdapter) {
+  return { handle: createApiHandler(config, pool, workflowOptions,d2,adapter) }
 }

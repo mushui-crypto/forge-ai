@@ -56,7 +56,7 @@ export class ServerAgentRunner {
         return true
       }
       const code=error instanceof Error&&error.message==='STORAGE_UNAVAILABLE'?'STORAGE_UNAVAILABLE'
-        :error instanceof ModelProviderError&&error.kind==='not_configured'?'MODEL_NOT_CONFIGURED'
+        :error instanceof ModelProviderError?`MODEL_${error.kind.toUpperCase()}`
         :error instanceof Error?error.name:'UnknownError'
       if(error&&typeof error==='object'&&'outcomeUnknown'in error)await this.queue.markOutcomeUnknown(job,this.workerId,code)
       else await this.queue.finishExecution(job,this.workerId,'failed',code)
@@ -131,7 +131,8 @@ export class ServerAgentRunner {
           // Provider calls run concurrently. Serialize publication so each committed snapshot includes prior candidates.
           let publication=Promise.resolve()
           const results=await Promise.allSettled(Array.from({length:imageCount},async (_,slotIndex)=>{
-            const image=await this.provider.image({projectId:job.project_id,taskId:job.task_id,prompt,size:generationParameters.size,reference,signal})
+            const image=await this.provider.image({projectId:job.project_id,taskId:job.task_id,prompt,size:generationParameters.size,reference,signal,source:director?'director.image':'agent.tool.image',invocationId:modelInvocation.id,
+              beforeDispatch:()=>withTransaction(this.pool,({client})=>this.assertCurrent(client,job))})
             const prepared=await prepareImage(image)
             if(imageCount===1)generatedImage=prepared
             else{
@@ -290,7 +291,8 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
     let response:Awaited<ReturnType<TokenBoxAdapter['structuredStreaming']>>|undefined
     let output:T
     try{
-      response=await this.provider.structuredStreaming({projectId:job.project_id,taskId:job.task_id,prompt,context,schema,maxOutputTokens:2400,signal})
+      response=await this.provider.structuredStreaming({projectId:job.project_id,taskId:job.task_id,prompt,context,schema,maxOutputTokens:2400,signal,source:name,invocationId:invocation.id,
+        beforeDispatch:()=>withTransaction(this.pool,({client})=>this.assertCurrent(client,job))})
       output=validate(response.result)
     }catch(error){
       const providerError=error instanceof ModelProviderError?error:undefined
@@ -325,7 +327,8 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
     await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,invocation)})
     let response:Awaited<ReturnType<TokenBoxAdapter['structuredStreaming']>>|null=null
     try{
-      const request=buildNextStepRequest(decisionInput),providerResponse=await this.provider.structuredStreaming({projectId:job.project_id,taskId:job.task_id,prompt:request.prompt,context:request.context,schema:request.schema,signal});response=providerResponse;const chosen=validateNextStepDecision(providerResponse.result,ready),output={nextStepIndex:chosen.index,input:chosen.input,reason:(providerResponse.result as {reason:string}).reason}
+      const request=buildNextStepRequest(decisionInput),providerResponse=await this.provider.structuredStreaming({projectId:job.project_id,taskId:job.task_id,prompt:request.prompt,context:request.context,schema:request.schema,signal,source:invocation.name,invocationId:invocation.id,
+        beforeDispatch:()=>withTransaction(this.pool,({client})=>this.assertCurrent(client,job))});response=providerResponse;const chosen=validateNextStepDecision(providerResponse.result,ready),output={nextStepIndex:chosen.index,input:chosen.input,reason:(providerResponse.result as {reason:string}).reason}
       try{await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...invocation,status:'succeeded',completedAt:new Date().toISOString(),requestId:providerResponse.requestId,model:providerResponse.usage.modelId,usage:providerResponse.usage,output})})}
       catch{throw Object.assign(new Error('NEXT_STEP_RESPONSE_NOT_COMMITTED'),{outcomeUnknown:true})}
       prior.push({...invocation,status:'succeeded',completedAt:new Date().toISOString(),...(providerResponse.requestId?{requestId:providerResponse.requestId}:{}),model:providerResponse.usage.modelId,usage:providerResponse.usage,output})
