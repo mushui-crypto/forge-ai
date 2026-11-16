@@ -13,6 +13,8 @@ import {WorkflowExecutionApi} from '../../../server/src/modules/workflow-runtime
 import {WorkflowScheduler} from '../../../server/src/modules/workflow-runtime/scheduler.ts'
 import {stageMedia} from '../../../server/src/modules/workflow-runtime/output-staging.ts'
 import {S3StorageAdapter} from '../../../server/src/modules/storage/provider.ts'
+import {monotonicMs, observeWindow} from '../window/observe.mjs'
+import {runRecovery} from '../window/recovery.mjs'
 import {createNodeRegistry} from '../../../src/infrastructure/repository/workflow-node-registry.ts'
 
 const unit='forge-media-decoder.service'
@@ -27,7 +29,12 @@ const read=path=>readFileSync(path,'utf8').trim()
 const brokerEvents=()=>run('journalctl','-b','--no-pager','-u','forge-media-broker','-o','cat','-n','160')
   .split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line))
 const countOom=path=>Number(read(path).match(/^oom_kill (\d+)$/m)[1])
+const formalMode=process.env.FORGE_FORMAL_MODE??'formal'
 const ids=['normal','oom-before','oom-during','oom-repeat-1','oom-repeat-2','oom-repeat-3','crash','timeout','concurrent-a','concurrent-b','monitor-uncertain']
+
+if(formalMode.startsWith('recovery'))ids.push(...(formalMode==='recovery'?
+  ['recovery-new','cancel','monitor-block-next']:formalMode==='recovery-limit'?
+  ['limit-1','limit-2','limit-3','limit-4','limit-5','limit-6','limit-block-next']:['disconnect']))
 
 test('HTTP Image Promotion through formal ingress and broker', {timeout:180000}, async t=>{
   assert.equal(read('/proc/1/comm'),'systemd')
@@ -103,13 +110,14 @@ test('HTTP Image Promotion through formal ingress and broker', {timeout:180000},
   const writes=async()=> (await pool.query(`SELECT
     (SELECT count(*) FROM asset_versions WHERE project_id=$1)::int AS versions,
     (SELECT count(*) FROM command_receipts WHERE project_id=$1 AND service='C02-04B-Promotion')::int AS receipts`,[projectId])).rows[0]
-  async function phase(id, mode, expected, expectedStatus, intervene){
+  async function phase(id, mode, expected, expectedStatus, intervene, options={}){
+    const activeApi=f.children.at(-1)
     const beforeWrites=await writes()
     const outputId=slots.find(slot=>slot.port_id===id).output_id
     const before=countOom(base+'/memory.events')
     writeFileSync(modeFile,mode,{mode:0o644})
     const started=new Date().toISOString()
-    const key=randomUUID()
+    const key=options.key??randomUUID()
     const previousDispatches=brokerEvents().filter(e=>e.event==='promotion_dispatch').length
     const post=f.call(owner,f.root+'/workflows/executions/'+executionId+'/outputs/'+outputId+'/promote','POST',
       {name:id,outputId},key,AbortSignal.timeout(35000))
@@ -124,9 +132,10 @@ test('HTTP Image Promotion through formal ingress and broker', {timeout:180000},
       intervene()
     }
     const response=await post
+    const responseReceivedMs=monotonicMs()
     const requestId=response.headers.get('x-request-id')
-    await until(()=>apiProcess.logs.includes(requestId),'API journal request')
-    const records=apiProcess.logs.split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line))
+    await until(()=>activeApi.logs.includes(requestId),'API journal request')
+    const records=activeApi.logs.split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line))
       .filter(line=>line.requestId===requestId && line.event?.startsWith('media.promotion.worker.'))
     const [dispatch]=records
     assert.equal(dispatch.event,'media.promotion.worker.dispatch')
@@ -134,7 +143,7 @@ test('HTTP Image Promotion through formal ingress and broker', {timeout:180000},
     const result=await until(()=>brokerEvents().find(e=>e.event==='promotion_result'&&e.taskId===taskId),'formal broker receipt')
     const after=countOom(base+'/memory.events')
     const afterWrites=await writes()
-    log('case',{id,mode,started,requestId,taskId,key,outputId,invocation:result.invocationId,apiPid:apiProcess.pid,
+    log('case',{id,mode,started,requestId,taskId,key,outputId,invocation:result.invocationId,apiPid:activeApi.pid,
       status:response.status,error:response.error?.code,records,result,before,after,beforeWrites,afterWrites,injection,
       latch:existsSync(task+'/isolation-latched'),leafPresent:existsSync(leaf)})
     assert.equal(result.classification,expected)
@@ -142,18 +151,25 @@ test('HTTP Image Promotion through formal ingress and broker', {timeout:180000},
     assert.deepEqual(afterWrites,{versions:beforeWrites.versions+Number(expectedStatus===201),
       receipts:beforeWrites.receipts+Number(expectedStatus===201)})
     if(expectedStatus===503)assert.equal(response.error.code,
-      expected==='Timeout'?'MEDIA_WORKER_TIMEOUT':'MEDIA_WORKER_UNAVAILABLE')
+      expected==='Timeout'?'MEDIA_WORKER_TIMEOUT':options.noInvocation?'MEDIA_WORKER_QUARANTINED':'MEDIA_WORKER_UNAVAILABLE')
     assert.equal(brokerEvents().filter(e=>e.event==='promotion_dispatch').length,previousDispatches+1)
     assert.equal(brokerEvents().filter(e=>e.event==='promotion_dispatch'&&e.taskId===taskId).length,1)
     assert.equal(after>before,expected==='OOMKilled')
     assert.equal(countOom(base+'/memory.events.local'),parentOom)
     assert.equal(countOom('/sys/fs/cgroup/memory.events.local'),rootOom)
-    assert.equal(apiProcess.exitCode,null)
+    assert.equal(activeApi.exitCode,null)
     await health(f.base)
-    assert.match(result.invocationId,/^[a-f0-9]{32}$/)
-    assert.ok(Number(result.decoderUnitPid)>0)
-    if(expected!=='Unknown')assert.equal(result.latch,false)
-    return result
+    if(options.noInvocation){
+      assert.equal(result.invocationId,null)
+      assert.equal(result.latch,true)
+    }else{
+      assert.match(result.invocationId,/^[a-f0-9]{32}$/)
+      assert.ok(Number(result.decoderUnitPid)>0)
+      if(expected!=='Unknown')assert.equal(result.latch,false)
+    }
+    const requestEvent=activeApi.logs.split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line))
+      .find(row=>row.requestId===requestId&&row.event==='media.promotion.request')
+    return {...result,key,response,requestId,responseReceivedMs,requestEnteredMs:Number(requestEvent?.enteredMonotonicNs)/1e6}
   }
   const completed=new Set()
   async function scenario(id,mode,expected,status,intervene){
@@ -171,6 +187,32 @@ test('HTTP Image Promotion through formal ingress and broker', {timeout:180000},
     assert.ok(completed.has(id),'Stop on failed formal scenario')
     // Keep the inherited manager start limit (5 starts in 10s) active.
     if(id!=='monitor-uncertain')await delay(2500)
+  }
+  if(formalMode.startsWith('recovery')){
+    await runRecovery({t,formalMode,f,storage,s3,bucket,slots,executionId,phase,health,unit,task,leaf,modeFile,base,run,read,
+      brokerEvents,log,apiProcess,rootOom,parentOom,countOom})
+    return
+  }
+  if(formalMode==='window'){
+    await t.test('independent probe brackets one formal decoder OOM',async()=>{
+      const fixed=await phase('normal','normal','Succeeded',201)
+      const {asset,version}=fixed.response.data
+      assert.ok(asset.id&&version.id)
+      const db=new URL(process.env.DATABASE_URL_TEST)
+      db.pathname='/'+f.database
+      const verified=await observeWindow({
+        interval:Number(process.env.FORGE_PROBE_INTERVAL_MS??50), timeout:500,
+        base:f.base,origin:'http://127.0.0.1:4173',cookie:owner.cookie,apiPid:apiProcess.pid,
+        databaseUrl:db.toString(), outputPath:f.root+'/workflows/executions/'+executionId+'/outputs',
+        versionPath:f.root+'/assets/'+asset.id+'/versions/'+version.id
+      },async()=>{
+        const worker=await phase('oom-before','before','OOMKilled',503)
+        return {worker,bootId:read('/proc/sys/kernel/random/boot_id'),requestId:worker.requestId,
+          requestEnteredMs:worker.requestEnteredMs,responseReceivedMs:worker.responseReceivedMs}
+      },row=>console.log(JSON.stringify(row)))
+      assert.ok(verified,'Not Verified: insufficient independent samples or kernel timeline; stop before the full matrix')
+    })
+    return
   }
   await scenario('normal','normal','Succeeded',201)
   await scenario('oom-before','before','OOMKilled',503)

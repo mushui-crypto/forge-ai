@@ -1,0 +1,104 @@
+{
+  "fullArchive": {
+    "file": "events-complete.jsonl.gz",
+    "sha256": "68e8da818d2e1e37c2dbeaaf90a51d63739e9fe985c67718ae1f575381c68694",
+    "bytes": 676299
+  },
+  "rawLogs": {
+    "window-50": {
+      "file": "window-50.log",
+      "sha256": "40d8f94286bf9f110bce3686751d65cfe81f8677c6a11617236738c4846eb852",
+      "bytes": 40788
+    },
+    "window-10": {
+      "file": "window-10.log",
+      "sha256": "638274d5125fc8c3320ede5683736b9bf06bb80fd7abf122cf54c7ec93a69a71",
+      "bytes": 91489
+    },
+    "window-20": {
+      "file": "window-20.log",
+      "sha256": "e638c175812f3374439a1c79c890ceac7786520208f40d500d037a2a9d94fcde",
+      "bytes": 58702
+    },
+    "matrix-pressure-stop": {
+      "file": "matrix-pressure-stop.log",
+      "sha256": "99980ee9c719ea43f6449103d917f266f1668e85a3b8e900b1372695808ad58f",
+      "bytes": 757560
+    },
+    "matrix": {
+      "file": "matrix.log",
+      "sha256": "6624f532ca5ed16a6ef0895ff0fbff168971bcd82309ca3eee7c5708aec34d14",
+      "bytes": 2040839
+    },
+    "disconnect": {
+      "file": "disconnect.log",
+      "sha256": "7ac35392918c4e021515ac0e33828a5ce80c6932ef1f1a2f37ed919b8dfc2073",
+      "bytes": 865162
+    },
+    "limit-first-attempt": {
+      "file": "limit-first-attempt.log",
+      "sha256": "43570d229b83a52d2e1f4f37c3bcb1546861692cc86c029b5f0839175d722823",
+      "bytes": 94101
+    },
+    "limit": {
+      "file": "limit.log",
+      "sha256": "ef0e0cd04820122f05a8ffdc7767a2397628dffb1aa39533c4e3badc2c814a69",
+      "bytes": 406872
+    },
+    "b1-formal": {
+      "file": "b1-formal.log",
+      "sha256": "5c0edc63f263080dd035f5dedf675f416d4fa77173514e140198145b08174273",
+      "bytes": 75631
+    },
+    "pra-oom": {
+      "file": "pra-oom.log",
+      "sha256": "fe0eb3bd5ff876836f5a0347cd2fe8c6ef7212ad2b442e611da25cf7f3c5c82a",
+      "bytes": 108810
+    },
+    "targeted": {
+      "file": "targeted.log",
+      "sha256": "31134bc28521d737ee2b01ec48768f567efd649dcdadab2bdb3dc6150337e2cc",
+      "bytes": 81418
+    },
+    "b1-formal-rerun": {
+      "file": "b1-formal-rerun.log",
+      "sha256": "b137f44b2ae3a1b1e25eb5ea8576cfec4749c44c818c972cc560ab3a7d8642b0",
+      "bytes": 96274
+    },
+    "limit-pressure-stop": {
+      "file": "limit-pressure-stop.log",
+      "sha256": "65e8ac8d065ed4df959b0377c2621d652f43d6c7d881d7ec933ab509c6fdcd1b",
+      "bytes": 13503
+    },
+    "disconnect-pressure-stop": {
+      "file": "disconnect-pressure-stop.log",
+      "sha256": "b358462f35cd824cf15d9c34cd5c69dfb2d3fe1fad9dd84f1a647d0e727e2ed6",
+      "bytes": 13501
+    },
+    "typecheck": {
+      "file": "typecheck.log",
+      "sha256": "9acce38c18dfa2ea41be8a5fa561e55aebe05a7847b54e5b0acaa69a125ac3ee",
+      "bytes": 49
+    },
+    "lint": {
+      "file": "lint.log",
+      "sha256": "26b42b2fd5270ae75f24eff3e0f9b8a118d398efd935632d58ee6814220e6648",
+      "bytes": 68
+    },
+    "build": {
+      "file": "build.log",
+      "sha256": "8723644167f28738514e8ac0ecbf5d04dcad51339abae7700ee656e3f5452ff3",
+      "bytes": 3240
+    },
+    "classifier": {
+      "file": "classifier.log",
+      "sha256": "698d16d7b93c4bd9707d3cfacda6fb1e0fea99ed0cda6e69bedc42772940540a",
+      "bytes": 106
+    }
+  },
+  "bundledArchive": {
+    "file": "windows-and-journal.jsonl.gz",
+    "sha256": "e5894cbef54a2de9b881655214557deac7244c888e82f34f4705c2a34ec43c84",
+    "bytes": 185524
+  }
+}
