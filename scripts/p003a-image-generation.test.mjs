@@ -176,12 +176,16 @@ test('P0-03A image template, direct draft, result recovery and explicit Image Pr
   const canvasOutput=await output(runPath)
   const imageNode=run.nodes.find(node=>node.nodeId==='generate')
   assert.equal(imageNode.status,'succeeded')
-  assert.equal(imageNode.outputs.image.kind,'material')
+  const {rows:[attempt]}=await pool.query(
+    "SELECT outputs FROM workflow_node_attempts WHERE project_id=$1 AND node_run_id=$2 AND state='succeeded'",
+    [draftId,imageNode.id],
+  )
+  assert.equal(attempt.outputs.image.kind,'material')
   const {rows:[reference]}=await pool.query(
     "SELECT material_id,payload FROM material_references WHERE project_id=$1 AND owner_type='workflow_output'",
     [draftId],
   )
-  assert.equal(reference.material_id,imageNode.outputs.image.materialId)
+  assert.equal(reference.material_id,attempt.outputs.image.materialId)
   assert.equal(reference.payload.nodeRunId,imageNode.id)
   assert.equal(reference.payload.executionId,execution.executionId)
   const source=runPath+'/outputs/'+canvasOutput.outputId
