@@ -1,8 +1,8 @@
 import type { WorkflowBindingProjection } from '../../infrastructure/repository/workflow-binding.ts'
 
-export type RunSummary = {id:string;workflowId:string;definitionRevision:number;status:string;createdAt:string;nodeCount:number}
+export type RunSummary = {id:string;workflowId:string;definitionRevision:number;status:string;createdAt:string;completedAt?:string|null;nodeCount:number}
 export type RunNode = {id:string;nodeId:string;status:string;attempts:number;error:string|null;outputs?:unknown}
-export type RunDetail = {execution:RunSummary;revision:number;canCancel:boolean;cancelRequested:boolean;recoveryState:string;workerActive:boolean;mode:string;nodes:RunNode[];definition?:{nodes:{id:string;type:string;parameters?:{canvasId?:unknown}}[]};committedOutputCount?:number}
+export type RunDetail = {execution:RunSummary;revision:number;canCancel:boolean;cancelRequested:boolean;recoveryState:string;workerActive:boolean;mode:string;nodes:RunNode[];definition?:{name?:string;nodes:{id:string;type:string;parameters?:{canvasId?:unknown}}[]};committedOutputCount?:number}
 export type RunCommand = {definitionId:string;definitionRevision:number;scope:{kind:'all'|'single'|'dependencies';nodeIds:string[]};inputs:{nodeId:string;portId:string;assetId:string;versionId:string}[];modelOverrides:never[];expectedCanvasRevision:number}
 export type ExecutionCheck = {definitionId:string;definitionRevision:number;selectedNodeIds:string[];mode:string;dispatch?:{generatorCount:number;maximum:number;media:{kind:'text'|'image';maximum:number;limit:number|null;available:number|null}[];mayPartiallyComplete:boolean}}
 export type ExecutionGroup = {id:string;revision:number;name:string;nodes:string[];valid:boolean;updateAvailable:boolean}

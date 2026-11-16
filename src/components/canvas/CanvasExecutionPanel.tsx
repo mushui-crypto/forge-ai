@@ -1,3 +1,4 @@
+import type {PromotedAsset} from '@/server-mode/promotion-intent'
 import {ApiClientError,apiClient} from '@/api/client'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Play, RefreshCw, Square } from 'lucide-react'
@@ -35,7 +36,7 @@ function frozenNodeName(run:RunDetail,nodeId:string){
 }
 const projectionLabels={pending:'等待写回',projected:'已写回',history:'仅保留运行历史',conflict:'目标冲突',failed:'写回失败',unavailable:'未生成可写回结果'}
 
-export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revision,canvasSaved=true,onProjection,wholeGraphIds=[],preferredDefinitionId,onCanvasProjected,resolveCanvasNode,locateCanvasNode}:{projectId:string;canvasId:string;actorId:string;authEpoch:number;revision:number;canvasSaved?:boolean;onProjection:(detail:RunDetail|null)=>void;wholeGraphIds?:string[];preferredDefinitionId?:string;onCanvasProjected?:()=>Promise<void>;resolveCanvasNode?:(run:RunDetail,nodeId:string)=>{name:string;visible:boolean}|undefined;locateCanvasNode?:(run:RunDetail,nodeId:string)=>void}) {
+export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revision,canvasSaved=true,onProjection,wholeGraphIds=[],preferredDefinitionId,onCanvasProjected,resolveCanvasNode,locateCanvasNode,onOpenAsset}:{projectId:string;canvasId:string;actorId:string;authEpoch:number;revision:number;canvasSaved?:boolean;onProjection:(detail:RunDetail|null)=>void;wholeGraphIds?:string[];preferredDefinitionId?:string;onCanvasProjected?:()=>Promise<void>;resolveCanvasNode?:(run:RunDetail,nodeId:string)=>{name:string;visible:boolean}|undefined;locateCanvasNode?:(run:RunDetail,nodeId:string)=>void;onOpenAsset?:(target:PromotedAsset)=>void}) {
   const controller=useMemo(()=>new CanvasExecutionController(serverExecutionPort(projectId,canvasId,actorId,authEpoch),localStorage),[projectId,canvasId,actorId,authEpoch])
   const state=useSyncExternalStore(controller.subscribe,controller.snapshot)
   const [scope,setScope]=useState<RunCommand['scope']['kind']>('all'),[target,setTarget]=useState(''),[expanded,setExpanded]=useState<string|null>(null)
@@ -177,7 +178,9 @@ export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revis
           <p>当前不支持重试此 Run 或单个节点。</p>
         </div>}
         {runSettled&&textNodeRuns&&<CanvasTextOutputs key={JSON.stringify([actorId,authEpoch,projectId,runId,textNodeRuns])}
-          projectId={projectId} runId={detail.execution.id} nodeRunIds={textNodeRuns}/>}
+          projectId={projectId} actorId={actorId} runId={detail.execution.id} nodeRunIds={textNodeRuns}
+          workflowName={detail.definition?.name??group?.name??'文本结果'} finishedAt={detail.execution.completedAt??detail.execution.createdAt}
+          canPromote={state.canExecute&&runStatus==='succeeded'} onOpenAsset={onOpenAsset}/>}
         {wholeGraph&&runSettled&&<section aria-label="Canvas Output 状态">
           {runStatus!=='succeeded'&&outputs.length>0&&<p>部分完成 · 已保留 {outputs.length} 份生成结果</p>}
           {outputs.map((outputId,index)=><div key={outputId}>

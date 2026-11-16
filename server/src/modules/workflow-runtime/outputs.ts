@@ -13,6 +13,15 @@ export function outputCanonical(value: Json): string {
 }
 export const outputDigest = (value: Json): string => createHash('sha256').update(outputCanonical(value)).digest('hex')
 
+export function committedInlineText(slot:{port_id:string;item_index:number;value_digest:string;material_id:string|null;
+  outputs:Record<string,unknown>|null;binding:{manifest?:{outputs?:{id:string;dataType?:string;multiple?:boolean}[]}}|null}){
+  const port=slot.binding?.manifest?.outputs?.find(item=>item.id===slot.port_id)
+  if(slot.material_id!==null||port?.dataType!=='text@1')return undefined
+  const raw=slot.outputs?.[slot.port_id]
+  const value=port.multiple?(Array.isArray(raw)?raw[slot.item_index]:undefined):slot.item_index===0?raw:undefined
+  return typeof value==='string'&&outputDigest(value)===slot.value_digest?value:undefined
+}
+
 export function createOutputManifest(schema:readonly WorkflowPort[],outputs:PortValues,referenceOnly=false){
   validatePortValues(schema,outputs,'output_validation')
   let total=0

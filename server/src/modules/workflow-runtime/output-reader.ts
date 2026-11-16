@@ -1,3 +1,5 @@
+import {committedInlineText} from './outputs.ts'
+import {StorageError} from '../storage/service.ts'
 import type {Pool} from 'pg'
 import {AuthorizationService} from '../authorization/service.ts'
 import {createStorageProviderFromEnvironment} from '../storage/provider.ts'
@@ -10,6 +12,11 @@ export async function readOutputContent(db:Pick<Pool,'query'>,projectId:string,e
   if(role!=='owner'&&role!=='editor')throw unavailable()
   const row=(await db.query(`SELECT s.*,a.outputs,a.binding,m.storage_key,m.payload material FROM workflow_output_slots s JOIN workflow_node_attempts a ON a.project_id=s.project_id AND a.node_run_id=s.node_run_id AND a.attempt=s.attempt AND a.state='succeeded' LEFT JOIN material_metadata m ON m.project_id=s.project_id AND m.material_id=s.material_id WHERE s.project_id=$1 AND s.execution_id=$2 AND s.output_id=$3`,[projectId,executionId,outputId])).rows[0]
   if(!row)throw unavailable()
+  if(row.data_type==='text@1'){
+    const value=committedInlineText(row)
+    if(value===undefined)throw new StorageError(422,'INVALID_OUTPUT','Text Output content is unavailable.')
+    return {outputId,value:preview?value.slice(0,220):value}
+  }
   if(!row.material_id){const port=row.binding.manifest.outputs.find((p:{id:string})=>p.id===row.port_id),value=row.outputs[row.port_id];const item=port?.multiple?value[row.item_index]:value;return {outputId,value:preview&&typeof item==='string'?item.slice(0,220):item}}
   // Release the request authorization transaction before object I/O.
   await authorized?.()

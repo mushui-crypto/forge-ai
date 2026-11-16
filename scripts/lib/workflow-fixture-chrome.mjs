@@ -73,6 +73,19 @@ export async function openChrome(){
       `[...document.querySelectorAll(${JSON.stringify(selector)})].find(e=>e.getClientRects().length&&
         ${partial?'e.textContent.trim().includes('+JSON.stringify(text)+')':'e.textContent.trim()==='+JSON.stringify(text)})`)
     const clickSelector=selector=>press(`document.querySelector(${JSON.stringify(selector)})`)
+    async function activate(label){
+      const focused=await wait(`(() => {
+        const button=[...document.querySelectorAll('button')].find(element=>
+          element.textContent.trim()===${JSON.stringify(label)}&&!element.disabled&&element.getClientRects().length)
+        if(!button)return false
+        button.focus()
+        return document.activeElement===button
+      })()`, 'focus enabled control: '+label)
+      assert.ok(focused)
+      const enter={key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13}
+      await call('Input.dispatchKeyEvent',{type:'keyDown',...enter,text:'\r'})
+      await call('Input.dispatchKeyEvent',{type:'keyUp',...enter})
+    }
     const type=async(selector,text)=>{
       await clickSelector(selector)
       await call('Input.insertText',{text})
@@ -84,7 +97,7 @@ export async function openChrome(){
       await writeFile(join(folder,name+'.png'),Buffer.from(data,'base64'))
     }
     for(const domain of ['Page','Runtime','Network'])await call(domain+'.enable')
-    return {call,evaluate,wait,click,clickSelector,type,capture,requests,errors,close}
+    return {call,evaluate,wait,click,clickSelector,activate,type,capture,requests,errors,close}
   }catch(error){
     await close()
     throw error
