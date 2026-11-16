@@ -1,3 +1,4 @@
+import {ProductionPlans,ProductionPlanError} from '../modules/production-plans/service.ts'
 import type {PersistedWorkflowDefinition} from '../../../src/infrastructure/repository/domain.ts'
 import {canvasImageSource} from '../modules/workflow-runtime/executor.ts'
 import {canvasProjectionStatus,maxCanvasOutputs,projectCanvasOutput} from '../modules/workflow-runtime/canvas-projection.ts'
@@ -52,8 +53,9 @@ const DEV_COOKIE='forge_session', PROD_COOKIE='__Host-forge_session', CSRF_COOKI
 function cookie(request:IncomingMessage,name:string):string|undefined { return request.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith(`${name}=`))?.slice(name.length+1) }
 function sessionCookie(environment:ServerConfig['environment']):string{return environment==='production'?PROD_COOKIE:DEV_COOKIE}
 function decodeCookie(value:string|undefined):string|undefined { if(!value)return undefined;try{return decodeURIComponent(value)}catch{return undefined} }
-function isBusinessPath(path:string):boolean { return /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|conversations|tasks|runs|workflows|reviews|exports|storage)(?:\/.*)?|$)/.test(path) }
+function isBusinessPath(path:string):boolean { return /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|conversations|tasks|runs|workflows|reviews|exports|storage|production-plans)(?:\/.*)?|$)/.test(path) }
 function pgError(error:unknown):BusinessApiError {
+  if(error instanceof ProductionPlanError)return new BusinessApiError(error.status,error.code,error.message)
   if(error instanceof BusinessApiError)return error
   if(error instanceof IdentityError)return new BusinessApiError(error.status,error.code,error.message)
   if(error instanceof StorageError)return new BusinessApiError(error.status,error.code,error.message,error.retryable)
@@ -135,7 +137,32 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       }
       let result:unknown, status=200
       const tail=parts.slice(4)
-      if(tail[0]==='workflows'&&tail[1]==='output-cards'){
+      if(tail[0]==='production-plans'){
+        const [,planId,resource,version]=tail
+        if(method==='GET'){
+          const role=await read('production-plan.read')
+          const plans=new ProductionPlans(readTransaction!,projectId)
+          const full=role==='owner'||role==='editor'
+          if(tail.length===1)result=await plans.list()
+          else if(tail.length===2)result=await plans.detail(planId!,full)
+          else if(resource==='revisions'&&tail.length<=4){
+            const revision=version===undefined?null:Number(version)
+            if(version!==undefined&&(!/^[1-9]\d*$/.test(version)||Number(revision)>2147483647))
+              throw new BusinessApiError(422,'VALIDATION','制作计划版本无效。')
+            result=await plans.revisions(planId!,revision,full)
+          }else throw new BusinessApiError(404,'NOT_FOUND','制作计划接口不存在。')
+        }else{
+          const action=method==='POST'&&tail.length===1?'create'
+            :method==='PATCH'&&tail.length===3&&resource==='draft'?'draft'
+            :method==='POST'&&tail.length===3&&resource==='brief'?'confirm-brief'
+            :method==='POST'&&tail.length===3&&resource==='revisions'?'commit':null
+          if(!action)throw new BusinessApiError(404,'NOT_FOUND','制作计划接口不存在。')
+          result=await write('production-plan.write','production-plan',planId??null,(_svc,repos,_audit,client)=>
+            new ProductionPlans(client,projectId).command(repos,actor.userId,key!,action,planId??null,body))
+          status=action==='create'||action==='commit'?201:200
+        }
+      }
+      else if(tail[0]==='workflows'&&tail[1]==='output-cards'){
         const cardId=tail[2],section=tail[3]
         if(method==='GET'){
           const role=await read('workflow.read')
