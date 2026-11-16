@@ -1,3 +1,5 @@
+import {manualCompletion,productionExecutionHistory} from '../modules/production-plans/executions.ts'
+import {fixtureStartConfirmation,prepareProductionFixture,productionFixtureOptions,saveFixtureConfirmation,startProductionFixture} from '../modules/production-plans/fixture-execution.ts'
 import {ProductionPlans,ProductionPlanError} from '../modules/production-plans/service.ts'
 import type {PersistedWorkflowDefinition} from '../../../src/infrastructure/repository/domain.ts'
 import {canvasImageSource} from '../modules/workflow-runtime/executor.ts'
@@ -139,7 +141,45 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       const tail=parts.slice(4)
       if(tail[0]==='production-plans'){
         const [,planId,resource,version]=tail
-        if(method==='GET'){
+        if(resource==='revisions'&&tail[4]==='tasks'&&tail.length>=7){
+          const revision=Number(version)
+          if(!version||!/^[1-9]\d*$/.test(version)||revision>2147483647)
+            throw new BusinessApiError(422,'VALIDATION','制作计划版本无效。')
+          const scope={projectId,planId:planId!,planRevision:revision,taskId:tail[5]!}
+          const operation=tail[6],command=tail[7]
+          if(operation==='completion'&&tail.length===7&&method==='GET'){
+            await read('workflow.execute')
+            result=await manualCompletion(readTransaction!,scope)
+          }else if(operation==='completion'&&tail.length===7&&method==='POST'){
+            if(Object.keys(body).length)throw new BusinessApiError(422,'VALIDATION','确认无需输入。')
+            result=await write('production-plan.write','production-task-completion',scope.taskId,(_svc,_repo,_audit,client)=>
+              manualCompletion(client,scope,actor.userId))
+          }else if(operation==='runs'&&tail.length===7&&method==='GET'){
+            const role=await read('production-plan.read')
+            const full=role==='owner'||role==='editor'
+            const before=new URL(request.url||path,'http://localhost').searchParams.get('before')
+            result={...await productionExecutionHistory(readTransaction!,scope,full,before),canReadOutput:full,
+              fixtureEnabled:full&&workflowRuntime?.fixtureEnabled()===true}
+          }else if(operation==='runs'&&(tail.length===7&&method==='POST'||tail.length===8&&
+            (command==='preflight'&&method==='POST'||command==='options'&&method==='GET'))){
+            await read('workflow.execute')
+            if(!workflowRuntime?.fixtureEnabled())throw new BusinessApiError(503,'CAPABILITY_UNAVAILABLE','制作任务执行仅在隔离 Fixture 开放。')
+            if(method==='GET')result=await productionFixtureOptions(pool,workflowRuntime,scope,actor.userId,readTransaction!)
+            else if(command==='preflight'){
+              if(Object.keys(body).some(key=>key!=='inputs'))throw new BusinessApiError(422,'VALIDATION','预检仅接受输入绑定。')
+              const confirmation=await prepareProductionFixture(pool,workflowRuntime,scope,actor.userId,body.inputs??[])
+              result=await write('workflow.execute','production-task-preflight',scope.taskId,(_svc,_repo,_audit,client)=>
+                saveFixtureConfirmation(client,pool,confirmation,key!))
+            }else{
+              if(Object.keys(body).some(key=>key!=='confirmationId'))throw new BusinessApiError(422,'VALIDATION','启动仅接受确认 ID。')
+              const confirmation=await write('workflow.execute','production-task-start-request',scope.taskId,(_svc,repo,_audit,client)=>
+                fixtureStartConfirmation(client,repo,scope,actor.userId,body.confirmationId,key!))
+              const execution=await startProductionFixture(pool,workflowRuntime,scope,session,confirmation,requestId)
+              result=execution.data
+              status=execution.status
+            }
+          }else throw new BusinessApiError(404,'NOT_FOUND','制作任务接口不存在。')
+        }else if(method==='GET'){
           const role=await read('production-plan.read')
           const plans=new ProductionPlans(readTransaction!,projectId)
           const full=role==='owner'||role==='editor'

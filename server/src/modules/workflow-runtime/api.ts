@@ -21,6 +21,11 @@ export class WorkflowExecutionApiError extends Error {
   readonly status:number;readonly code:string;readonly retryable:boolean;readonly retryAfterSeconds?:number
   constructor(status:number,code:string,message:string,retryable=false,retryAfterSeconds?:number){super(message);this.status=status;this.code=code;this.retryable=retryable;this.retryAfterSeconds=retryAfterSeconds;this.name='WorkflowExecutionApiError'}
 }
+type ProductionFixtureLink={
+  fingerprint:{planId:string;planRevision:number;taskId:string}
+  beforeCreate:(client:PoolClient)=>Promise<void>
+  onCreated:(client:PoolClient,execution:WorkflowExecution,actorId:string)=>Promise<void>
+}
 type Scope={kind:'all'|'single'|'dependencies';nodeIds:string[]}
 type InputBinding={nodeId:string;portId:string;assetId:string;versionId:string}
 type CreateRequest={definitionId:string;definitionRevision:number;scope:Scope;inputs:InputBinding[];modelOverrides:unknown[]}
@@ -42,15 +47,17 @@ function parseRequest(value:unknown):CreateRequest{if(!record(value)||!exact(val
 
 /** Project-scoped Workflow execution controls. This service never invokes a node executor or provider. */
 export class WorkflowExecutionApi {
-  private readonly pool:Pool;private readonly identity:IdentityService;private readonly authorization=new AuthorizationService();private readonly persistence:WorkflowPersistence;private readonly registry:NodeRegistry;private readonly d2ProjectId:string|null|undefined;private readonly windowMs:number;private readonly maxStarts:number;private readonly simulation:boolean;private readonly multiImageFixture:boolean;private readonly d2ImageModel?:string;private readonly dispatchLimits?:{text:number|null;image:number|null};private readonly attempts=new Map<string,number[]>()
-  constructor(pool:Pool,identity:IdentityService,options:{registry?:NodeRegistry;d2ProjectId?:string|null;windowMs?:number;maxStarts?:number;simulation?:boolean;multiImageFixture?:boolean;d2ImageModel?:string;dispatchLimits?:{text:number|null;image:number|null}}={}){this.pool=pool;this.identity=identity;this.simulation=options.simulation===true;this.multiImageFixture=this.simulation&&options.multiImageFixture===true;this.d2ImageModel=options.d2ImageModel;this.dispatchLimits=options.dispatchLimits;this.persistence=new WorkflowPersistence(pool);this.registry=options.registry??workflowNodeRegistry;this.d2ProjectId=options.d2ProjectId;this.windowMs=options.windowMs??60_000;this.maxStarts=options.maxStarts??30}
+  private readonly pool:Pool;private readonly identity:IdentityService;private readonly authorization=new AuthorizationService();private readonly persistence:WorkflowPersistence;private readonly registry:NodeRegistry;private readonly d2ProjectId:string|null|undefined;private readonly windowMs:number;private readonly maxStarts:number;private readonly simulation:boolean;private readonly multiImageFixture:boolean;private readonly productionTaskFixture:boolean;private readonly d2ImageModel?:string;private readonly dispatchLimits?:{text:number|null;image:number|null};private readonly attempts=new Map<string,number[]>()
+  constructor(pool:Pool,identity:IdentityService,options:{registry?:NodeRegistry;d2ProjectId?:string|null;windowMs?:number;maxStarts?:number;simulation?:boolean;multiImageFixture?:boolean;productionTaskFixture?:boolean;d2ImageModel?:string;dispatchLimits?:{text:number|null;image:number|null}}={}){this.pool=pool;this.identity=identity;this.simulation=options.simulation===true;this.multiImageFixture=this.simulation&&options.multiImageFixture===true;this.productionTaskFixture=this.simulation&&options.productionTaskFixture===true;this.d2ImageModel=options.d2ImageModel;this.dispatchLimits=options.dispatchLimits;this.persistence=new WorkflowPersistence(pool);this.registry=options.registry??workflowNodeRegistry;this.d2ProjectId=options.d2ProjectId;this.windowMs=options.windowMs??60_000;this.maxStarts=options.maxStarts??30}
   private async authorize(projectId:string,actorId:string,action:'workflow.read'|'workflow.execute',client?:PoolClient):Promise<ProjectRole>{try{return await this.authorization.authorizeProject(client??this.pool,actorId,projectId,action,Boolean(client))}catch(error){if(error&&typeof error==='object'&&'status'in error)throw new WorkflowExecutionApiError(Number((error as {status:number}).status),String((error as {code?:string}).code??'NOT_FOUND'),'Project resource is not available.');throw error}}
   private checkStartLimit(projectId:string,actorId:string):void{const key=`${projectId}:${actorId}`,now=Date.now(),live=(this.attempts.get(key)??[]).filter(at=>now-at<this.windowMs);if(live.length>=this.maxStarts){this.attempts.set(key,live);const wait=Math.max(1,Math.ceil((live[0]!+this.windowMs-now)/1000));throw new WorkflowExecutionApiError(429,'RATE_LIMITED','Workflow execution requests are temporarily rate limited.',true,wait)}live.push(now);this.attempts.set(key,live);if(this.attempts.size>5000)for(const [id,times] of this.attempts)if(!times.some(at=>now-at<this.windowMs))this.attempts.delete(id)}
-  async create(projectId:string,actorId:string,session:AuthenticatedSession,key:string,raw:unknown,requestId:string,canvas?:CanvasExecutionGuard):Promise<{result:CreatedWorkflowJob;status:number}>{
-    const request=parseRequest(raw),fingerprint={definitionId:request.definitionId,definitionRevision:request.definitionRevision,scope:{...request.scope,nodeIds:[...request.scope.nodeIds].sort()},inputs:[...request.inputs].sort((a,b)=>a.nodeId.localeCompare(b.nodeId)||a.portId.localeCompare(b.portId)),modelOverrides:request.modelOverrides,...(canvas?{canvas}:{})}
+  async create(projectId:string,actorId:string,session:AuthenticatedSession,key:string,raw:unknown,requestId:string,canvas?:CanvasExecutionGuard,fixture?:ProductionFixtureLink):Promise<{result:CreatedWorkflowJob;status:number}>{
+    if(fixture&&(!this.productionTaskFixture||canvas))fail(503,'CAPABILITY_UNAVAILABLE','Production task execution requires an isolated Fixture.')
+    const request=parseRequest(raw),fingerprint={definitionId:request.definitionId,definitionRevision:request.definitionRevision,scope:{...request.scope,nodeIds:[...request.scope.nodeIds].sort()},inputs:[...request.inputs].sort((a,b)=>a.nodeId.localeCompare(b.nodeId)||a.portId.localeCompare(b.portId)),modelOverrides:request.modelOverrides,...(canvas?{canvas}:{}),...(fixture?{productionTask:fixture.fingerprint}:{})}
     let early:CreatedWorkflowJob|null;try{early=await this.persistence.findExisting(projectId,actorId,key,fingerprint,{id:session.id,userId:session.userId,tokenHash:session.tokenHash})}catch(error){mapPersistence(error)}if(early)return{result:early,status:200}
     this.checkStartLimit(projectId,actorId)
     const {definition,selected,bindings}=await this.prepare(projectId,actorId,request,canvas)
+    if(fixture)this.fixturePorts(definition)
     const repos=createPostgresRepositories(this.pool)
     const current=await repos.projects.getScoped(projectId,projectId),project=current?.payload as ExecutionContextSnapshot['project']|undefined;if(!project)fail(404,'NOT_FOUND','Project resource is not available.')
     const contextRow=await repos.contexts.get(projectId,project.currentContextId),context=contextRow?.payload as ExecutionContextSnapshot['context']|undefined;if(!context)fail(404,'NOT_FOUND','Project context not found.')
@@ -64,9 +71,27 @@ export class WorkflowExecutionApi {
     const execution:WorkflowExecution={id:executionId,projectId,taskRunId:runId,workflowDefinitionId:definition.id,workflowRevision:definition.revision,definitionSnapshot:definition,contextSnapshot,nodeRuns,status:'pending',createdAt:at,completedAt:null}
     taskRun.workflowExecutionIds=[executionId]
     const inputBindings=bindings.map(({nodeId,portId,assetId,versionId})=>({nodeId,portId,assetId,versionId}))
-    let result:CreatedWorkflowJob;try{result=await this.persistence.createExecutionJob({jobId:deterministicId(`${seed}:job`),actorId,idempotencyKey:key,execution,requestFingerprint:fingerprint,inputBindings,registry:this.registry,scope:request.scope,canvasGuard:canvas,task:task as unknown as Record<string,unknown>,plan:plan as unknown as Record<string,unknown>,taskRun:taskRun as unknown as Record<string,unknown>,session:{id:session.id,userId:session.userId,tokenHash:session.tokenHash}})}catch(error){mapPersistence(error)}
+    let result:CreatedWorkflowJob;try{result=await this.persistence.createExecutionJob({jobId:deterministicId(`${seed}:job`),actorId,idempotencyKey:key,execution,requestFingerprint:fingerprint,inputBindings,registry:this.registry,scope:request.scope,canvasGuard:canvas,fixtureExternalInputs:Boolean(fixture&&bindings.length),task:task as unknown as Record<string,unknown>,plan:plan as unknown as Record<string,unknown>,taskRun:taskRun as unknown as Record<string,unknown>,session:{id:session.id,userId:session.userId,tokenHash:session.tokenHash}},fixture?.onCreated,fixture?.beforeCreate)}catch(error){
+      if(error instanceof PersistenceError&&error.cause instanceof WorkflowExecutionApiError)throw error.cause
+      mapPersistence(error)
+    }
     await new SecurityAuditService(this.pool).record({actorId,projectId,action:'post.workflow-execution',resourceType:'workflow-execution',resourceId:executionId,result:'success',requestId})
     return{result,status:result.replayed?200:202}
+  }
+  fixtureEnabled(){return this.productionTaskFixture}
+  fixturePorts(definition:WorkflowExecution['definitionSnapshot']){
+    const graph=readWorkflowDefinition(definition,this.registry)
+    if(!this.productionTaskFixture||!graph.ok)fail(503,'CAPABILITY_UNAVAILABLE','制作任务仅支持隔离 Fixture。')
+    const nodes=graph.value.definition.nodes
+    if(!nodes.length||nodes.some(node=>{
+      const manifest=this.registry.resolve(node.type,node.nodeSchemaVersion,node.registryVersion)
+      return manifest?.executorId!=='test.r1.fake'||manifest.providerRequirement!==null||manifest.capability!=='local-mock'||generationMedia(node.type)
+    })||getCanvasOutputNodes(definition).length)
+      fail(503,'CAPABILITY_UNAVAILABLE','此 Workflow 不符合零费用 Fixture 限制。')
+    const ports=nodes.flatMap(node=>node.inputs.filter(port=>port.dataType==='asset-version@1'&&
+      !graph.value.definition.edges.some(edge=>edge.relationType==='data'&&edge.to.nodeId===node.id&&edge.to.portId===port.id))
+      .map(port=>({nodeId:node.id,portId:port.id,name:port.name,required:port.required})))
+    return {ports,compatible:true}
   }
   async capabilities(projectId:string,actorId:string) {
     const role=await this.authorize(projectId,actorId,'workflow.read')
