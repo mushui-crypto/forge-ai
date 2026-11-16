@@ -1,3 +1,4 @@
+import {productionCandidates,saveSelection,selectionHistory} from '../modules/production-plans/results.ts'
 import {controlBatch,listBatches,prepareBatch} from '../modules/production-plans/batches.ts'
 import {manualCompletion,productionExecutionHistory} from '../modules/production-plans/executions.ts'
 import {fixtureStartConfirmation,prepareProductionFixture,productionFixtureOptions,saveFixtureConfirmation,startProductionFixture} from '../modules/production-plans/fixture-execution.ts'
@@ -163,7 +164,22 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
             throw new BusinessApiError(422,'VALIDATION','制作计划版本无效。')
           const scope={projectId,planId:planId!,planRevision:revision,taskId:tail[5]!}
           const operation=tail[6],command=tail[7]
-          if(operation==='completion'&&tail.length===7&&method==='GET'){
+          if(operation==='results'){
+            if(method==='GET'&&tail.length===7){
+              await read('workflow.execute')
+              const after=new URL(request.url||path,'http://localhost').searchParams.get('after')
+              result=await productionCandidates(readTransaction!,scope,actor.userId,after)
+            }else if(method==='GET'&&tail.length===8&&command==='selection'){
+              await read('workflow.execute')
+              const raw=new URL(request.url||path,'http://localhost').searchParams.get('before')
+              if(raw!==null&&(!/^[1-9]\d*$/.test(raw)||Number(raw)>2147483647))
+                throw new BusinessApiError(422,'VALIDATION','选择历史页码无效。')
+              result=await selectionHistory(readTransaction!,scope,raw===null?null:Number(raw))
+            }else if(method==='POST'&&tail.length===8&&command==='selection'){
+              result=await write('production-plan.write','production-task-selection',scope.taskId,(_svc,repos,_audit,client)=>
+                saveSelection(client,repos,scope,actor.userId,key!,body))
+            }else throw new BusinessApiError(404,'NOT_FOUND','制作任务成果接口不存在。')
+          }else if(operation==='completion'&&tail.length===7&&method==='GET'){
             await read('workflow.execute')
             result=await manualCompletion(readTransaction!,scope)
           }else if(operation==='completion'&&tail.length===7&&method==='POST'){

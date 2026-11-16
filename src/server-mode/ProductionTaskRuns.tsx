@@ -3,7 +3,7 @@ import {apiClient} from '@/api/client'
 import {Button} from '@/components/ui/button'
 import {ProductionFixtureDialog,runError,type FixtureOptions,type ProductionApiPath} from './ProductionFixtureDialog'
 
-type Run={executionId:string;taskRunId:string;definitionRevision:number;status:string;jobState:string;unresolved:boolean;createdAt:string;actorId?:string}
+type Run={executionId:string;taskRunId:string;definitionRevision:number;status:string;jobState:string;unresolved:boolean;createdAt:string;actorId?:string;batchId?:string|null;outputCount?:number}
 type History={runs:Run[];nextBefore:string|null;fixtureEnabled:boolean;canReadOutput:boolean}
 type Details={revision:number;canCancel:boolean;cancelRequested:boolean;workerActive:boolean;committedOutputCount:number;nodes:{id:string;error:string|null}[]}
 type OutputSlot={outputId:string;portId:string;itemIndex:number;dataType:string}
@@ -78,6 +78,7 @@ function RunHistory({path,taskTitle,projectId,current}:{path:ProductionApiPath;t
     {!!history?.runs.length&&<ul>
       {history.runs.map(run=><li key={run.executionId}>
         <strong>{run.unresolved?'待核对':states[run.jobState]??run.status}</strong> · Workflow v{run.definitionRevision} · <time dateTime={run.createdAt}>{new Date(run.createdAt).toLocaleString('zh-CN')}</time>
+        <p>{run.batchId?'批次运行':'单任务运行'}{typeof run.outputCount==='number'&&` · ${run.outputCount} 个 Output`}</p>
         <p>Workflow Run <code>{run.executionId}</code>{run.actorId&&<> · 发起人 <code>{run.actorId}</code></>}</p>
         <Button type="button" className="ui-button" aria-expanded={expanded===run.executionId} onClick={()=>setExpanded(expanded===run.executionId?'':run.executionId)}>查看运行</Button>
         {expanded===run.executionId&&<RunDetail run={run} refresh={refresh} canReadOutput={history.canReadOutput}
@@ -88,7 +89,7 @@ function RunHistory({path,taskTitle,projectId,current}:{path:ProductionApiPath;t
   </div>
 }
 
-export function RunDetail({path,run,refresh,canReadOutput}:{path:ProductionApiPath;run:Run;refresh:()=>void;canReadOutput:boolean}){
+export function RunDetail({path,run,refresh,canReadOutput,readOnly=false}:{path:ProductionApiPath;run:Run;refresh:()=>void;canReadOutput:boolean;readOnly?:boolean}){
   const [detail,setDetail]=useState<Details|null>(null)
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
@@ -115,7 +116,7 @@ export function RunDetail({path,run,refresh,canReadOutput}:{path:ProductionApiPa
     {run.jobState==='running'&&detail?.workerActive===false&&<p role="status">等待 Worker 恢复原运行。</p>}
     {detail?.cancelRequested&&active(run)&&<p role="status">已请求取消，等待执行器确认。</p>}
     {detail&&<ul>{detail.nodes.filter(node=>node.error).map(node=><li key={node.id}>{failures[node.error!]??node.error}</li>)}</ul>}
-    {detail?.canCancel&&!detail.cancelRequested&&!run.unresolved&&<Button type="button" className="ui-button" disabled={busy} onClick={()=>void act(async()=>{
+    {!readOnly&&detail?.canCancel&&!detail.cancelRequested&&!run.unresolved&&<Button type="button" className="ui-button" disabled={busy} onClick={()=>void act(async()=>{
       await apiClient.post(`${path}/cancel`,{expectedRevision:detail.revision})
       setDetail(await apiClient.get<Details>(path));refresh()
     })}>取消运行</Button>}

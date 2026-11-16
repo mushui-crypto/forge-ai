@@ -104,7 +104,7 @@ test('D03-A project planning, references, roles, restart and immutable history w
   assert.equal((await expect(200,owner,path)).creator_user_id,owner.user.id)
   await expect(404,owner,path+'/proposal-decision','POST',{expectedDraftVersion:edit.draftVersion})
   for(const suffix of [
-    '/revisions/1/tasks/'+production.id+'/results/selection', '/revisions/1/batches', '/revisions/1/batches/preflight',
+    '/revisions/1/batches', '/revisions/1/batches/preflight',
     '/revisions/1/batches/batch/control',
   ]){
     await expect(404,owner,path+suffix,'POST',{})

@@ -1,3 +1,4 @@
+import {ProductionResults} from './ProductionResults'
 import {ProductionBatches} from './ProductionBatches'
 import {ProductionTaskRuns} from './ProductionTaskRuns'
 import {useEffect, useState} from 'react'
@@ -204,6 +205,9 @@ function PlanEditor({path,projectId,canEdit,onAssets,onChanged}:Omit<Props,'user
         {task.workflowRef&&<PinnedWorkflow root={projectRoute} reference={task.workflowRef}/>}
         {task.kind==='workflow'&&<ProductionTaskRuns path={`${path}/revisions/${revision}/tasks/${encodeURIComponent(task.id)}/runs`}
           taskTitle={task.title} projectId={projectId} current={revision===plan?.head_revision}/>}
+        {task.kind==='workflow'&&canEdit&&<ProductionResults key={revision}
+          path={`${path}/revisions/${revision}/tasks/${encodeURIComponent(task.id)}/results`}
+          projectId={projectId} current={revision===plan?.head_revision}/>}
         {task.kind==='manual'&&canEdit&&<ManualCompletion path={`${path}/revisions/${revision}/tasks/${encodeURIComponent(task.id)}/completion`}
           current={revision===plan?.head_revision}/>}
       </li>)}</ol>
