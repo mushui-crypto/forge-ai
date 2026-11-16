@@ -30,7 +30,7 @@ CLEANUP_SECONDS = 2
 LATCH = TASK / 'isolation-latched'
 # Root-operated qualification fault. No socket request can set this marker.
 MONITOR_FAULT = TASK / 'monitor-read-unavailable'
-PARENT_LIMITS = {'memory.max': '536870912', 'memory.swap.max': '0'}
+PARENT_LIMITS = {'memory.max': '536870912', 'memory.swap.max': '0', 'pids.max': '96'}
 DECODER_LIMITS = {'memory.max': '268435456', 'memory.swap.max': '0',
                   'memory.oom.group': '1', 'pids.max': '32'}
 MODES = {'race-before', 'race-at', 'near', 'png', 'jpeg', 'timeout', 'crash', 'cancel', 'oom', 'pids'} | INVALID | BOUNDARY_ACCEPT | BOUNDARY_REJECT
@@ -48,7 +48,9 @@ def command(*args, timeout=4):
 
 def state(timeout=4):
     out = command('systemctl', 'show', 'forge-media-decoder.service',
-                  '-p', 'ActiveState', '-p', 'Result', '-p', 'ExecMainStatus', '-p', 'MainPID', '-p', 'ExecMainExitTimestampMonotonic', timeout=timeout)
+                  '-p', 'ActiveState', '-p', 'Result', '-p', 'ExecMainStatus', '-p', 'MainPID', '-p', 'ExecMainExitTimestampMonotonic',
+                  '-p', 'ExecMainCode', '-p', 'ExecMainPID', '-p', 'ExecMainStartTimestampMonotonic',
+                  '-p', 'InvocationID', '-p', 'ControlGroup', timeout=timeout)
     return dict(line.split('=', 1) for line in out.splitlines())
 
 
@@ -166,6 +168,106 @@ def receive_media(source, size, deadline, write, *, hash_bytes=False):
     return digest.hexdigest() if digest is not None else None
 
 
+def counter(resources, key):
+    match = re.search(r'^' + key + r' (\d+)$', resources.get('memory.events', ''), re.M)
+    return int(match[1]) if match else None
+
+
+def same_invocation(active, terminal):
+    invocation = active.get('InvocationID')
+    if not invocation or terminal.get('ActiveState') not in ('inactive', 'failed'):
+        return False
+    terminal_id = terminal.get('InvocationID')
+    if terminal_id and terminal_id != '0' * 32:
+        return terminal_id == invocation
+    # systemd can clear InvocationID as the unit becomes inactive. Require
+    # both the original PID and its exact start timestamp for that terminal state.
+    started = active.get('ExecMainStartTimestampMonotonic', '0')
+    return (started.isdecimal() and int(started) > 0 and
+            started == terminal.get('ExecMainStartTimestampMonotonic') and
+            bool(active.get('MainPID')) and active['MainPID'] == terminal.get('ExecMainPID'))
+
+
+
+def failure_class(result):
+    reason = result.get('reason')
+    unit = result.get('unitResult', {})
+    unit_result = unit.get('Result')
+    invocation = result.get('invocation', {})
+    matched = same_invocation(invocation, unit)
+    before = counter(result.get('limits', {}), 'oom_kill')
+    after = counter(result.get('lastResources', {}), 'oom_kill')
+    leaf_oom = before is not None and after is not None and after > before
+    if reason == 'isolation_cleanup_failed':
+        return 'CleanupFailed'
+    if reason in ('monitor_unavailable', 'resource_pressure'):
+        return 'Unknown'
+    if reason == 'isolation_quarantined':
+        return 'WorkerUnavailable'
+    if leaf_oom or unit_result == 'oom-kill':
+        if not matched or reason in ('timeout', 'cancelled', 'client_disconnected'):
+            return 'Unknown'
+        # The manager may observe SIGKILL before its OOM notification. A
+        # verified delta in this same leaf resolves that generic signal.
+        if unit_result == 'oom-kill' or (leaf_oom and unit_result == 'signal' and unit.get('ExecMainStatus') == '9'):
+            return 'OOMKilled'
+        return 'Unknown'
+    parent_before = counter(result.get('beforeParent', {}), 'oom_kill')
+    parent_after = counter(result.get('afterParent', {}), 'oom_kill')
+    if unit_result == 'signal' and parent_before is not None and parent_after is not None and parent_after > parent_before:
+        # The slice includes siblings. A slice delta alone cannot identify the victim.
+        return 'Unknown'
+    terminal_id = unit.get('InvocationID')
+    if terminal_id and terminal_id != '0' * 32 and not matched:
+        return 'Unknown'
+    if reason in ('cancelled', 'client_disconnected'):
+        return 'Cancelled'
+    if reason == 'timeout' or (matched and unit_result == 'timeout'):
+        if reason == 'timeout' and invocation and unit_result not in ('timeout', None) and not result.get('killWritten'):
+            return 'Unknown'
+        return 'Timeout'
+    if result.get('status') == 'succeeded' and unit_result == 'success':
+        # Once idle, systemd may unload successful units entirely. The broker
+        # truncated the unit's private output before start and released only that PID.
+        reported_pid = next((item.get('pid') for item in result.get('output', [])
+                             if item.get('event') == 'started'), None)
+        if matched or (type(reported_pid) is int and str(reported_pid) == invocation.get('MainPID')):
+            return 'Succeeded'
+    if matched and unit_result in ('signal', 'core-dump'):
+        return 'ProcessCrash'
+    if reason == 'execution_failed' and not invocation:
+        return 'WorkerUnavailable'
+    return 'Unknown'
+
+
+def promotion_evidence(task, result, status):
+    unit = result.get('unitResult', {})
+    invocation = result.get('invocation', {})
+    event('promotion_result', role='broker', taskId=task['taskId'], status=status,
+          classification=failure_class(result),
+          monotonicNs=time.monotonic_ns(),
+          invocationId=invocation.get('InvocationID'), terminalInvocationId=unit.get('InvocationID'),
+          decoderUnitPid=invocation.get('MainPID'), terminalUnitPid=unit.get('ExecMainPID'),
+          startMonotonicUs=invocation.get('ExecMainStartTimestampMonotonic'),
+          terminalStartMonotonicUs=unit.get('ExecMainStartTimestampMonotonic'),
+          invocationMatched=same_invocation(invocation, unit),
+          decoderPid=next((item['pid'] for item in result.get('output', [])
+                           if item.get('event') == 'decoder' and type(item.get('pid')) is int), None),
+          cgroup=result.get('cgroup'), reason=result.get('reason'),
+          unitResult=unit.get('Result'), exitCode=unit.get('ExecMainCode'), exitStatus=unit.get('ExecMainStatus'),
+          exitMonotonicUs=unit.get('ExecMainExitTimestampMonotonic'),
+          cleanup='confirmed' if 'cleanupConfirmedMs' in result else
+          'unconfirmed' if result.get('reason') == 'isolation_cleanup_failed' else 'not-observed',
+          cleanupConfirmedAfterAdmissionMs=result.get('cleanupConfirmedMs'), latch=result.get('latch'),
+          inputReleasedAfterAdmissionMs=result.get('inputReleasedMs'),
+          decisionAfterAdmissionMs=result.get('decisionMs'), killWritten=result.get('killWritten'),
+          limits={name:result['limits'][name] for name in DECODER_LIMITS} if 'limits' in result else None,
+          leafBefore=result.get('limits', {}).get('memory.events'),
+          leafLast=result.get('lastResources', {}).get('memory.events'),
+          parentBefore=result.get('beforeParent', {}).get('memory.events'),
+          parentAfter=result.get('afterParent', {}).get('memory.events'))
+
+
 def promotion_task(task, conn, broker):
     fields = {'protocol', 'taskId', 'sourceDigest', 'sha256', 'byteLength', 'mediaType'}
     if set(task) != fields or task['protocol'] != PROMOTION_PROTOCOL:
@@ -179,10 +281,16 @@ def promotion_task(task, conn, broker):
     if task['mediaType'] not in ('image/png', 'image/jpeg'):
         raise ValueError('invalid media type')
     start = time.monotonic()
+    role = 'broker' if broker else 'ingress'
+    event('promotion_dispatch', role=role, taskId=task['taskId'], monotonicNs=time.monotonic_ns())
     if not broker:
         with socket.socket(socket.AF_UNIX) as upstream:
             upstream.settimeout(EXECUTION_SECONDS)
-            upstream.connect(BROKER)
+            try:
+                upstream.connect(BROKER)
+            except OSError:
+                event('promotion_upstream_unavailable', taskId=task['taskId'], classification='WorkerUnavailable')
+                raise
             send(upstream, task)
             def forward(chunk):
                 remaining = start + EXECUTION_SECONDS - time.monotonic()
@@ -198,8 +306,12 @@ def promotion_task(task, conn, broker):
                 # Read its bounded terminal receipt instead of masking it as a broken pipe.
                 pass
             upstream.settimeout(max(0.001, start + EXECUTION_SECONDS + CLEANUP_SECONDS - time.monotonic()))
-            return receive(upstream, 2048, start + EXECUTION_SECONDS + CLEANUP_SECONDS)
+            response = receive(upstream, 2048, start + EXECUTION_SECONDS + CLEANUP_SECONDS)
+            event('promotion_forwarded', taskId=task['taskId'])
+            return response
     if LATCH.exists() or DEC.exists():
+        promotion_evidence(task, {'reason':'isolation_quarantined', 'latch':LATCH.exists()},
+                           'quarantined')
         return {**task, 'status': 'quarantined'}
     try:
         result = run_task('promotion', conn, task=task, start=start)
@@ -221,7 +333,8 @@ def promotion_task(task, conn, broker):
             response['status'] = 'rejected'
         else:
             response.update(status='verified', width=decoded['width'], height=decoded['height'])
-    event('promotion_result', taskId=task['taskId'], status=response['status'])
+    result['latch'] = LATCH.exists()
+    promotion_evidence(task, result, response['status'])
     return response
 
 
@@ -275,11 +388,21 @@ def run_task(mode, conn, *, task=None, start=None):
         command('systemctl', 'start', 'forge-media-decoder.service', timeout=remaining())
         start_uncertain = False
         stamp('decoderStartObservedMs')
+        if task is not None:
+            result['invocation'] = monitored_state(remaining())
+            invocation = result['invocation']
+            if not (re.fullmatch(r'[a-f0-9]{32}', invocation.get('InvocationID', '')) and
+                    invocation.get('ControlGroup') == '/forgemedia.slice/forge-media-decoder.service' and
+                    invocation.get('MainPID', '').isdigit() and int(invocation['MainPID']) > 0):
+                raise MonitorUnavailable('decoder invocation identity unavailable')
         limits = required_resources(DEC, DECODER_LIMITS)
         if not (DEC / 'cgroup.kill').exists():
             raise MonitorUnavailable('cgroup.kill missing')
         result.update(limits=limits, parent=before_parent, cgroup=str(DEC))
         observed.update(int(p) for p in limits['cgroup.procs'].split())
+        if task is not None:
+            event('promotion_decoder_started', taskId=task['taskId'], monotonicNs=time.monotonic_ns(),
+                  invocationId=invocation['InvocationID'], decoderUnitPid=invocation['MainPID'], cgroup=str(DEC))
         if time.monotonic() < deadline:
             guarded_write('go', b'go')
             stamp('inputReleasedMs')
