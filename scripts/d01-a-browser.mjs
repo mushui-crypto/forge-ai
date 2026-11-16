@@ -411,6 +411,10 @@ try{
   assert.equal(detail.execution.id,proof.executionId)
   await writeFile(path.join(evidence,'result.json'),JSON.stringify({projectId:project.id,canvasId:canvas.id,proof,
     restoredObjectId:outcome.id,executionState:detail.executionState,migrated:false},null,2)+'\n')
+  if(process.env.FORGE_D02_CHROME==='true'){
+    const {checkWorkflowManagement}=await import('./lib/d02-management-chrome.mjs')
+    await checkWorkflowManagement({waitFor,evaluate,click,nativeValue,request,root,cdp,shot,openCanvas,canvasId:canvas.id,boundDefinitionId:proof.definitionId})
+  }
   console.log('PASS D01 Chrome authoring, fixed graph execution and persisted image after refresh')
   }
 }finally{socket?.close();chrome.kill('SIGTERM');await once(chrome,'exit').catch(()=>{});await rm(profile,{recursive:true,force:true})}

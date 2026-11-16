@@ -1,0 +1,24 @@
+import {useEffect,useState} from 'react'
+import {ApiClientError,apiClient} from '@/api/client'
+
+export function workflowReadError(cause:unknown) {
+  if(cause instanceof ApiClientError&&[401,403,404].includes(cause.status))return '记录不可用，或当前账号没有访问权限。'
+  return cause instanceof Error?cause.message:'读取 Workflow 失败。'
+}
+type ReadState<T>={data:T|null;error:string;loading:boolean}
+export function useWorkflowRead<T>(path:`/api/v1/${string}`|null) {
+  const [state,setState]=useState<ReadState<T>&{path:string|null}>({data:null,error:'',loading:true,path:null})
+  const [attempt,setAttempt]=useState(0)
+  useEffect(()=>{
+    if(!path)return
+    const abort=new AbortController()
+    setState({path,data:null,error:'',loading:true})
+    void apiClient.get<T>(path,abort.signal).then(data=>{
+      if(!abort.signal.aborted)setState({path,data,error:'',loading:false})
+    }).catch(cause=>{
+      if(!abort.signal.aborted)setState({path,data:null,error:workflowReadError(cause),loading:false})
+    })
+    return ()=>abort.abort()
+  },[path,attempt])
+  return {...(path&&state.path===path?state:{data:null,error:'',loading:Boolean(path)}),retry:()=>setAttempt(current=>current+1)}
+}

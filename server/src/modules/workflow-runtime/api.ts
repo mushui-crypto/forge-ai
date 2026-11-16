@@ -129,7 +129,7 @@ export class WorkflowExecutionApi {
     }
     return {definition,selected,bindings,generators:generators.filter(node=>selectedSet.has(node.id))}
   }
-  async preflight(projectId:string,actorId:string,raw:unknown,canvas:CanvasExecutionGuard) {
+  async preflight(projectId:string,actorId:string,raw:unknown,canvas?:CanvasExecutionGuard) {
     const request=parseRequest(raw),prepared=await this.prepare(projectId,actorId,request,canvas)
     const media=await Promise.all((['text','image'] as const).map(async kind=>{
       const maximum=prepared.generators.filter(node=>generationMedia(node.type)===kind).length
