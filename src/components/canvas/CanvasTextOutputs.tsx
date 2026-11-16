@@ -55,7 +55,7 @@ export function CanvasTextOutputs({projectId,actorId,runId,nodeRunIds,workflowNa
       <p><span>Text · 成功</span><time dateTime={finishedAt}>{new Date(finishedAt).toLocaleString('zh-CN')}</time>{output.simulation&&<span>Fixture</span>}</p>
       <p className="execution-text-output">{output.value}</p>
       {canPromote&&onOpenAsset&&<CanvasTextPromotion projectId={projectId} actorId={actorId} runId={runId} outputId={output.outputId}
-        workflowName={workflowName} onOpenAsset={onOpenAsset}/>}
+        workflowName={workflowName} finishedAt={finishedAt} onOpenAsset={onOpenAsset}/>}
     </article>)
       :<p>此运行没有已提交的文本结果。</p>}
   </section>

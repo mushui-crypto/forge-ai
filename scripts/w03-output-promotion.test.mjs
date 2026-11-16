@@ -67,7 +67,7 @@ test('W03 promotes the selected committed Text Output through the normal Server'
     assert.ok(slot.simulation)
     const outputPath=path+'/outputs/'+slot.outputId
     const {value}=(await request(outputPath+'/content',{actor})).data
-    return {slot,node,value,outputPath}
+    return {slot,node,value,outputPath,completedAt:detail.execution.completedAt}
   }
   async function assertAsset(projectId,target,source,actor){
     const base=root(projectId)+`/assets/${target.assetId}`
@@ -192,7 +192,18 @@ test('W03 promotes the selected committed Text Output through the normal Server'
         await clickSelector('.execution-history li:last-child button')
         await wait(`document.querySelector('.execution-text-output')?.textContent===${JSON.stringify(first.value)}`,'historical result')
         await click('保存为资产')
-        await wait(`document.querySelector('[role="dialog"]')?.textContent.includes(${JSON.stringify(first.slot.outputId)})`,'dialog pins exact output')
+        await wait('Boolean(document.querySelector(".canvas-text-promotion-dialog"))','asset save dialog')
+        const source=await evaluate(`(() => {
+          const dialog=document.querySelector('.canvas-text-promotion-dialog')
+          const time=dialog.querySelector('time')
+          return {text:dialog.innerText,workflow:dialog.querySelectorAll('dd')[1]?.textContent,
+            completedAt:time?.dateTime,displayTime:time?.textContent}
+        })()`)
+        assert.doesNotMatch(source.text,/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i)
+        assert.equal(source.workflow,'文本生成')
+        assert.ok(first.completedAt)
+        assert.equal(source.completedAt,first.completedAt)
+        assert.equal(source.displayTime,await evaluate(`new Date(${JSON.stringify(first.completedAt)}).toLocaleString('zh-CN')`))
         assert.ok(await evaluate('document.querySelector(".canvas-text-promotion-dialog").getBoundingClientRect().right<=innerWidth'))
         await browser.capture(width+'-dialog',evidence,'.canvas-text-promotion-dialog')
         await clickSelector('.canvas-text-promotion-dialog input')
@@ -224,6 +235,7 @@ test('W03 promotes the selected committed Text Output through the normal Server'
         assert.equal(fixed.asset.name,`历史资产 ${width}`)
         await call('Page.reload',{ignoreCache:true})
         await wait(`document.querySelector('.server-asset-detail')?.textContent.includes('历史资产 ${width}')`,'fixed asset after refresh')
+        assert.equal(await evaluate('new URLSearchParams(location.search).get("assetVersion")'),target.versionId)
         await clickSelector('.server-linked-preview')
         await wait(`document.querySelector('[role="dialog"] pre')?.textContent===${JSON.stringify(first.value)}`,'asset Material exact text')
         assert.ok(await evaluate('document.documentElement.scrollWidth<=innerWidth'))

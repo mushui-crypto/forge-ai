@@ -7,8 +7,8 @@ import {
   type PromotedAsset,type TextPromotionIntent,
 } from './promotion-intent'
 
-export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowName,onOpenAsset}:{
-  projectId:string;actorId:string;runId:string;outputId:string;workflowName:string;onOpenAsset:(target:PromotedAsset)=>void
+export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowName,finishedAt,onOpenAsset}:{
+  projectId:string;actorId:string;runId:string;outputId:string;workflowName:string;finishedAt:string;onOpenAsset:(target:PromotedAsset)=>void
 }){
   const route=textOutputPromotionPath(projectId,runId,outputId)
   const storageKey=textPromotionStorageKey(actorId,route)
@@ -93,9 +93,8 @@ export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowNa
             value={intent?.name??name} onChange={event=>setName(event.target.value)}/></label>
           <dl className="canvas-promotion-source">
             <div><dt>保存目标</dt><dd>创建新资产</dd></div>
-            <div><dt>Workflow</dt><dd>{workflowName}</dd></div>
-            <div><dt>Run</dt><dd>{runId}</dd></div>
-            <div><dt>Output</dt><dd>{outputId}</dd></div>
+            <div><dt>来源流程</dt><dd>{workflowName}</dd></div>
+            <div><dt>生成时间</dt><dd><time dateTime={finishedAt}>{new Date(finishedAt).toLocaleString('zh-CN')}</time></dd></div>
           </dl>
         </form>
         <footer className="output-card-dialog-footer">
