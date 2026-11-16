@@ -14,3 +14,5 @@
 按既有正式装配制造了合成监控不确定事件。CLI 拒绝活跃 decoder、监控不可用、启动预算未到、残留 decoder UID 进程和仍有活动 API 的恢复。停止由夹具直接管理的 API 后，inspect 为 Safe to Recover，两个并行 recover 仅一次获准。已核对 latch 归档与原事件和审计 SHA-256 一致。恢复 API 后新请求 201、同键重放无新派发。[CLI 事件](evidence/mac-fixture.jsonl)
 
 夹具 API 由测试进程管理，停止后无需处理自动重启。最终部署的 systemd／编排策略是否能持续阻止 API 拉起仍待确认。
+
+收尾运行再次通过活动 decoder、活动 API、残留 UID、监控不确定和限频拒绝，以及并行 recover 仅一次归档、审计复核和新 Promotion/重放。证据见[本轮机器记录](evidence/closeout-fixture.jsonl)的 `admin.case`、`admin.concurrent`、`admin.audit`、`case:admin-recovered` 和 `admin.data`。正式部署需确认全部 API 副本与自动拉起机制。

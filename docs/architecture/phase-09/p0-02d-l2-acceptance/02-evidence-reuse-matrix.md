@@ -27,3 +27,17 @@ PR-A [原始隔离矩阵](../p0-02b-image-promotion/04-gate-matrix.md)和 B2 的
 | Worker 资源与故障隔离 | Passed，正式 unit、生效父组与活跃 decoder 限额证据、独立 API 和受控监控故障的安全锁定 | Partial，最终部署拓扑和有效资源边界待核对 |
 | 管理员 CLI 安全恢复 | Passed，原 latch 原子归档和审计、复原后 201、同键回放 | Partial，夹具 API 无自动重启控制器；目标管理器行为仍待核对 |
 | 紧急停用、恢复与回滚 | Partial，单副本常规 Output 走通 ingress 停启与 API socket 配置回滚。未实测 Output Card 停用、已有在途写入、跨构建回退 | Partial，实际发布布局与回退候选尚未提供 |
+
+## 2026-11-17｜收尾结果
+
+本轮重复执行夹具 runner 的必要恢复和停用验证，并补齐 Output Card 与实际在途 Worker 请求。历史记录仍可按[原始 Case ID](03-smoke-test-evidence.md#原始运行的-case-id-与定位)复核。下表事件来自[本轮机器证据](evidence/closeout-fixture.jsonl)。
+
+| 硬门禁 | 最终夹具结果 | 事件与适用范围 | 正式部署 |
+| --- | --- | --- | --- |
+| AssetVersion 不可变 | Passed (Isolated Fixture) | `l2.immutable`，固定版本读取 200，存储层拒绝原地更新 | Partial，核对迁移和构建 |
+| PostgreSQL / RustFS 完整性 | Passed (Isolated Fixture) | `l2.disabled`、`l2.inflight`，13 张表及独立桶指纹，固定版本读取 | Partial，确认桶边界、持久化及目标存储配置 |
+| Receipt / 请求幂等 | Passed (Isolated Fixture) | `admin.data`、`l2.card.restored`、`l2.rollback`，重放版本一致，零额外派发或写入 | Partial，确认网关和重试行为 |
+| 用户与项目权限隔离 | Passed (Isolated Fixture) | `l2.scope`，同账号跨项目 GET/POST 404 且快照不变；既有账号角色证据见上表 | Partial，确认目标身份和入口 |
+| Worker 资源与故障隔离 | Passed (Isolated Fixture) | `preflight`、`case:monitor-uncertain`、`l2.inflight`，正式限额、API 隔离、监控故障安全锁定和 decoder 退出 | Partial，确认目标生效资源与配置 |
+| 管理员 CLI 安全恢复 | Passed (Isolated Fixture) | `admin.case`、`admin.concurrent`、`admin.audit`、`case:admin-recovered`，单 API 的排空、拒绝条件和一次性审计恢复 | Partial，确认目标副本和防自动拉起 |
+| 紧急停用、恢复与回滚 | Passed (Isolated Fixture) | `l2.card.disabled`、`l2.inflight`、`l2.card.restored`、`l2.rollback`，覆盖两种停用、在途失败终态、重放及同构建回退 | Partial，确认目标停用覆盖和批准回退构建；跨构建为静态审计 |

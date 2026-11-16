@@ -25,3 +25,7 @@ Docker Desktop context `desktop-linux`，LinuxKit 6.12.76／aarch64／cgroup v2�
 应用容器通过 1536 MiB／256 PID／零 swap 的引导校验。媒体父组通过 512 MiB／96 PID／零 swap 的校验，decoder 使用正式 systemd unit（256 MiB／32 PID／零 swap），API 位于媒体组外，双 socket 权限与服务 UID 经过夹具校验。PG/RustFS 与应用共享同一 LinuxKit 虚拟机，数据库和存储容器未设置独立资源上限。API 为单实例测试子进程，正式媒体服务由 systemd 管理；该装配不能证明最终发布环境的外部 API 管理器、代理、部署拓扑和备份回退条件。
 
 原 `forge-live-output-media` 继续运行，其挂载、PG 和 RustFS 均排除在操作范围外。一次性夹具及内部网络已回收。本次解除的是本机等效演练的访问阻断，最终发布部署的配置及等效性仍待核对。
+
+## 2026-11-17｜收尾验证基线
+
+PR #32 已合并至 `450ce554ec8c87cbe994ed7e9e88b99869b67bc6`，[该 SHA 的 CI](https://github.com/mushui-crypto/forge-ai/actions/runs/43901822040) 已成功。原未推送提交 `46ecc6f` 的变更应用到基于该 main 的独立 worktree。收尾运行源码 SHA 为 `79882f364849cb048916c79abc38e26beedb4adf`，后续文档提交只补证据。测试镜像、单独 PG/RustFS 容器、专用内部网络、配置哈希、UID、socket 模式和生效 unit 属性见[收尾证据](evidence/closeout-fixture.jsonl)的环境记录与 `preflight`。无主机端口发布，无 PG/RustFS 主机目录绑定。发布目标仍缺配置快照及负责人；交接范围见[正式部署清单](08-production-deployment-checklist.md)。
