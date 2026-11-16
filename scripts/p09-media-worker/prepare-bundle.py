@@ -28,7 +28,7 @@ for name in ['sharp','@img/colour','detect-libc','semver','@img/sharp-linux-x64'
                 target.chmod(0o755 if item.mode & 0o111 else 0o644)
             else: raise ValueError('unsupported archive entry')
     manifest[name]={'version':entry['version'],'integrity':entry['integrity']}
-for file in ['runtime.py','decoder.mjs','verify.py']:
+for file in ['runtime.py','admin_recovery.py','decoder.mjs','verify.py']:
     shutil.copyfile(root/'scripts/p09-media-worker'/file,out/file)
 shutil.copyfile(root/'server/src/modules/workflow-runtime/image-decode.mjs',out/'image-decode.mjs')
 shutil.copytree(root/'scripts/p09-media-worker/units',out/'units')

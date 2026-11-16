@@ -14,6 +14,7 @@ import {WorkflowScheduler} from '../../../server/src/modules/workflow-runtime/sc
 import {stageMedia} from '../../../server/src/modules/workflow-runtime/output-staging.ts'
 import {S3StorageAdapter} from '../../../server/src/modules/storage/provider.ts'
 import {monotonicMs, observeWindow} from '../window/observe.mjs'
+import {testAdmin} from './admin.mjs'
 import {runRecovery} from '../window/recovery.mjs'
 import {createNodeRegistry} from '../../../src/infrastructure/repository/workflow-node-registry.ts'
 
@@ -32,6 +33,7 @@ const countOom=path=>Number(read(path).match(/^oom_kill (\d+)$/m)[1])
 const formalMode=process.env.FORGE_FORMAL_MODE??'formal'
 const ids=['normal','oom-before','oom-during','oom-repeat-1','oom-repeat-2','oom-repeat-3','crash','timeout','concurrent-a','concurrent-b','monitor-uncertain']
 
+if(formalMode==='admin')ids.push('admin-recovered','admin-blocked')
 if(formalMode.startsWith('recovery'))ids.push(...(formalMode==='recovery'?
   ['recovery-new','cancel','monitor-block-next']:formalMode==='recovery-limit'?
   ['limit-1','limit-2','limit-3','limit-4','limit-5','limit-6','limit-block-next']:['disconnect']))
@@ -187,6 +189,10 @@ test('HTTP Image Promotion through formal ingress and broker', {timeout:180000},
     assert.ok(completed.has(id),'Stop on failed formal scenario')
     // Keep the inherited manager start limit (5 starts in 10s) active.
     if(id!=='monitor-uncertain')await delay(2500)
+  }
+  if(formalMode==='admin'){
+    await testAdmin({t,f,phase,log,task,leaf,run,read,brokerEvents,slots,executionId,pool,projectId,storage,s3,bucket})
+    return
   }
   if(formalMode.startsWith('recovery')){
     await runRecovery({t,formalMode,f,storage,s3,bucket,slots,executionId,phase,health,unit,task,leaf,modeFile,base,run,read,

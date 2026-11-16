@@ -270,9 +270,18 @@ test('Output Cards preserve confirmed Workflow results in isolated PostgreSQL', 
     const createdImage=await promote(imageRef,{name:'保留旧图'})
     assert.equal(createdImage.status,201,JSON.stringify(createdImage.error))
     assert.equal((await promote(imageRef,{assetId:savedText.data.assetId,expectedRevision:2})).error.code,'ASSET_TYPE_MISMATCH')
-    const appendedImage=await promote(imageRef,{assetId:createdImage.data.assetId,expectedRevision:1})
+    const imageCommand={assetId:createdImage.data.assetId,expectedRevision:1}
+    const imageKey=randomUUID()
+    const appendedImage=await promote(imageRef,imageCommand,imageKey)
     assert.equal(appendedImage.status,201,JSON.stringify(appendedImage.error))
     assert.equal(appendedImage.data.versionNumber,2)
+    const replayedImage=await promote(imageRef,imageCommand,imageKey)
+    assert.equal(replayedImage.status,201,JSON.stringify(replayedImage.error))
+    assert.deepEqual(replayedImage.data,appendedImage.data)
+    const {rows:[versionCount]}=await pool.query(
+      'SELECT count(*)::int AS count FROM asset_versions WHERE project_id=$1 AND asset_id=$2',
+      [projectId,createdImage.data.assetId])
+    assert.equal(versionCount.count,2)
     const {rows:[imageMaterial]}=await pool.query(`
       SELECT m.storage_key,m.material_id,s.material_id AS source_material_id
       FROM asset_version_materials v JOIN material_metadata m USING(project_id,material_id)

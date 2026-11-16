@@ -382,7 +382,12 @@ def run_task(mode, conn, *, task=None, start=None):
         return max(0.001, deadline - time.monotonic())
 
     # Persistent marker also protects a new broker if the old one dies mid-task.
-    LATCH.touch(mode=0o600, exist_ok=False)
+    incident = None
+    if task is not None:
+        from admin_recovery import begin, update
+        incident = begin(task)
+    else:
+        LATCH.touch(mode=0o600, exist_ok=False)
     forced = None
     start_uncertain = True
     try:
@@ -401,7 +406,9 @@ def run_task(mode, conn, *, task=None, start=None):
             raise MonitorUnavailable('cgroup.kill missing')
         result.update(limits=limits, parent=before_parent, cgroup=str(DEC))
         observed.update(int(p) for p in limits['cgroup.procs'].split())
-        if task is not None:
+        if incident is not None:
+            update(incident, invocationId=invocation['InvocationID'], pids=sorted(observed),
+                   lastStartNs=time.monotonic_ns())
             event('promotion_decoder_started', taskId=task['taskId'], monotonicNs=time.monotonic_ns(),
                   invocationId=invocation['InvocationID'], decoderUnitPid=invocation['MainPID'], cgroup=str(DEC))
         if time.monotonic() < deadline:
@@ -489,6 +496,14 @@ def run_task(mode, conn, *, task=None, start=None):
         result.update(status='failed', reason='isolation_cleanup_failed')
         LATCH.touch(mode=0o600, exist_ok=True)
         event('isolation_cleanup_failed', detail=str(error)[:160])
+    if incident is not None and LATCH.exists():
+        update(incident, pids=sorted(observed), classification=failure_class(result),
+               reason=result.get('reason'), unitResult=result.get('unitResult',{}).get('Result'),
+               cleanupConfirmed='cleanupConfirmedMs' in result,
+               leafBefore=result.get('limits',{}).get('memory.events'),
+               leafLast=result.get('lastResources',{}).get('memory.events'),
+               parentBefore=result.get('beforeParent',{}).get('memory.events'),
+               parentAfter=result.get('afterParent',{}).get('memory.events'))
     stamp('elapsedMs')
     return result
 
@@ -537,8 +552,12 @@ def server(role):
             with conn:
                 conn.settimeout(35)
                 try:
-                    _, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                    pid, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
                     allowed = (pwd.getpwnam('forge-media-worker').pw_uid,) if broker else (api_uid,) if promotion else (0, os.getuid())
+                    if broker and uid == 0:
+                        from admin_recovery import admin
+                        send(conn, admin(receive(conn, 1024, time.monotonic()+4), conn, pid, uid))
+                        continue
                     if uid not in allowed:
                         raise PermissionError('peer denied')
                     task = receive(conn, 1024, time.monotonic() + EXECUTION_SECONDS)
