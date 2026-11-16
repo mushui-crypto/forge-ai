@@ -53,7 +53,7 @@ function parseBrief(value: unknown): Brief {
   return {intentText:string(brief.intentText,'创作需求',8000),fields,materialIds}
 }
 
-function parseTasks(value: unknown, finalize: boolean): ProductionTask[] {
+export function parseProductionTasks(value: unknown, finalize: boolean): ProductionTask[] {
   const tasks = array(value,80).map((item):ProductionTask=>{
     const task = object(item)
     const {phase,kind,required} = task
@@ -206,7 +206,7 @@ export class ProductionPlans {
       if (action === 'draft') {
         title = string(body.title,'计划名称',160,true)
         const brief = parseBrief(body.brief)
-        const tasks = parseTasks(body.tasks,false)
+        const tasks = parseProductionTasks(body.tasks,false)
         const addedMaterials = brief.materialIds.filter(materialId=>!draft.brief.materialIds.includes(materialId))
         await this.materials(addedMaterials,false)
         await this.workflows(tasks)
@@ -225,7 +225,7 @@ export class ProductionPlans {
         const confirmed = await this.confirmed(planId,briefRevision)
         if (!confirmed || canonical(confirmed)!==canonical(draft.brief)) return conflict('请先确认当前创作需求。')
         await this.materials(confirmed.materialIds,false)
-        const tasks = parseTasks(draft.tasks,true)
+        const tasks = parseProductionTasks(draft.tasks,true)
         if (!tasks.length) return invalid('请至少添加一个任务。')
         await this.workflows(tasks)
         const next = (headRevision ?? 0)+1
