@@ -52,9 +52,9 @@ export async function saveCanvasDraft(pool:Pool,client:PoolClient,input:{
   let resultSnapshot
   if(!image&&typeof body.prompt==='string'){
     if(!integration)throw new IdentityError('VALIDATION','此工作台尚未启用文本 Workflow。',503)
-    if(Object.keys(body).length!==2)throw invalid()
+    if(Object.keys(body).some(key=>!['expectedRevision','prompt','model'].includes(key)))throw invalid()
     resultSnapshot=await createCanvasTextWorkflow(service,repos,integration,id,id,actor.userId,key,
-      {prompt:body.prompt,expectedCanvasRevision:1})
+      {prompt:body.prompt,expectedCanvasRevision:1,...(body.model!==undefined?{model:body.model}:{})})
   }else{
     let upsert:unknown
     if(image){

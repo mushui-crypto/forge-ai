@@ -68,8 +68,8 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
         <CanvasTextWorkflowForm key={directSave.createdDefinition??'draft'} projectId={id} canvasId={id} revision={data.document.revision}
           ready={canvas.saveState==='Unsaved'||canvas.saveState==='Saved'} isSavePending={canvas.isSavePending}
           onReload={canvas.refreshConnections} onSaved={async result=>{await onSaved(result.canvas);setDefinitionId(result.definitionId)}}
-          initialSave={saved?undefined:async(prompt,key)=>{
-            const result=await directSave.command(()=>apiClient.post(draftPath,{expectedRevision:0,prompt},key))
+          initialSave={saved?undefined:async(prompt,key,model)=>{
+            const result=await directSave.command(()=>apiClient.post(draftPath,{expectedRevision:0,prompt,...(model?{model}:{})},key))
             if(!result.definitionId)throw Error('无法读取已保存的 Workflow。')
             return {...result,definitionId:result.definitionId}
           }}/>

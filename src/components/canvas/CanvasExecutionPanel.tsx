@@ -6,7 +6,7 @@ import { Button } from '../ui/button'
 import { Select } from '../ui/select'
 import { serverExecutionPort } from '../../app/service-access/execution-port'
 import { CanvasExecutionController, type RunCommand, type RunDetail } from '../../services/workflow/canvas-execution'
-import {CanvasTextOutputs} from './CanvasTextOutputs'
+import {CanvasWorkflowOutputs} from './CanvasWorkflowOutputs'
 import './canvas-execution.css'
 
 type ProjectionItem={sinkNodeId:string;outputId:string|null;objectId:string|null;
@@ -14,6 +14,7 @@ type ProjectionItem={sinkNodeId:string;outputId:string|null;objectId:string|null
 const nodeErrorLabels:Record<string,string>={
   dispatch_limit:'项目派发额度已用完',dependency_failed:'上游节点未完成',
   outcome_unknown:'派发结果未知，等待人工核查',blocked_by_recovery:'等待运行恢复',
+  model_calls_disabled:'图片或文本模型调用已关闭',model_concurrency_limit:'模型服务繁忙，请稍后再发起',
   provider_rejected:'模型服务拒绝了请求',input_validation:'节点输入无效或来源不可用',
   output_validation:'节点返回的结果无效',executor_unavailable:'节点执行能力不可用',
   authorization:'项目权限已失效',graph_contract:'节点配置或执行版本不匹配',
@@ -134,7 +135,10 @@ export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revis
   const detail=state.detail,done=detail?.nodes.filter(n=>['succeeded','failed','cancelled'].includes(n.status)).length??0
   const textGeneratorIds=new Set(detail?.definition?.nodes.filter(node=>node.type==='ai.text.generate@1').map(node=>node.id))
   const textNodeRuns=detail?.nodes.filter(node=>textGeneratorIds.has(node.nodeId)&&node.status==='succeeded').map(node=>node.id).sort().join(',')
+  const imageGeneratorIds=new Set(detail?.definition?.nodes.filter(node=>node.type==='ai.image.generate@1').map(node=>node.id))
+  const imageNodeRuns=detail?.nodes.filter(node=>imageGeneratorIds.has(node.nodeId)&&node.status==='succeeded').map(node=>node.id).sort().join(',')
   const issueRun=runStatus==='failed'||runStatus==='cancelled'||runStatus==='paused'
+  const imageGenerationActive=imageGeneratorIds.size>0&&detail?.execution.workflowId===group?.id&&!runSettled
   const reset=()=>{controller.invalidate();void controller.refresh()}
   return <details ref={disclosure} className="canvas-execution" onToggle={event=>{if(event.currentTarget.open)void controller.refresh()}}>
     <summary>Workflow 执行{detail&&<span className={`run-status run-${detail.execution.status}`}>{detail.execution.status}</span>}</summary>
@@ -151,7 +155,10 @@ export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revis
         {!group.valid&&<p role="alert">绑定异常：请先处理固定版本、缺失节点或整组版本冲突。</p>}
         {!state.canExecute&&<p>当前无法执行：请检查账号权限或浏览器存储状态。</p>}
         {!canvasSaved&&<p role="status">等待画布保存后再检查执行条件。</p>}
-        <div className="execution-actions"><Button className="ui-button" disabled={!canvasSaved||state.busy||!state.canExecute||!group.valid||!!state.pending} onClick={()=>void controller.check(command)}>检查执行条件</Button><Button className="ui-button primary" disabled={!canvasSaved||state.busy||!state.canExecute||!group.valid||!state.check||!!state.pending} onClick={()=>void controller.start(command)}><Play size={14}/>确认启动</Button></div>
+        <div className="execution-actions"><Button className="ui-button" disabled={!canvasSaved||state.busy||!state.canExecute||!group.valid||!!state.pending||imageGenerationActive} onClick={()=>void controller.check(command)}>检查执行条件</Button><Button className="ui-button primary" disabled={!canvasSaved||state.busy||!state.canExecute||!group.valid||!state.check||!!state.pending||imageGenerationActive} onClick={()=>{
+          if(imageGeneratorIds.size&&detail?.recoveryState==='outcome_unknown'&&!window.confirm('原运行结果待核查。确定发起一次新的图片生成？'))return
+          void controller.start(command)
+        }}><Play size={14}/>{imageGeneratorIds.size&&issueRun?'确认启动新生成':'确认启动'}</Button></div>
         {state.check&&<p role="status">检查通过 · v{state.check.definitionRevision} · {state.check.selectedNodeIds.length} 个节点</p>}
         {state.check?.dispatch&&<div role="status">
           <p>{state.check.dispatch.generatorCount} 个生成节点，最多派发 {state.check.dispatch.maximum} 次</p>
@@ -175,12 +182,18 @@ export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revis
         {issueRun&&<div className="execution-run-outcome" aria-label="运行结果与重试">
           <p>{(detail.committedOutputCount??0)>0?'已成功节点的已提交结果保留在运行历史。':
             detail.committedOutputCount===0?'本次运行没有已提交结果。':'可在运行历史查看已提交结果。'}</p>
-          <p>当前不支持重试此 Run 或单个节点。</p>
+          {imageGeneratorIds.size&&!wholeGraph&&runStatus==='failed'
+            ?<p>可重新检查执行条件，再确认启动新的生成。</p>
+            :<p>当前不支持重试此 Run 或单个节点。</p>}
         </div>}
-        {runSettled&&textNodeRuns&&<CanvasTextOutputs key={JSON.stringify([actorId,authEpoch,projectId,runId,textNodeRuns])}
+        {runSettled&&textNodeRuns&&<CanvasWorkflowOutputs key={JSON.stringify([actorId,authEpoch,projectId,runId,textNodeRuns])}
           projectId={projectId} actorId={actorId} runId={detail.execution.id} nodeRunIds={textNodeRuns}
           workflowName={detail.definition?.name??group?.name??'文本结果'} finishedAt={detail.execution.completedAt??detail.execution.createdAt}
           canPromote={state.canExecute&&runStatus==='succeeded'} onOpenAsset={onOpenAsset}/>}
+        {!wholeGraph&&runSettled&&imageNodeRuns&&<CanvasWorkflowOutputs image key={JSON.stringify([actorId,authEpoch,projectId,runId,imageNodeRuns])}
+          projectId={projectId} actorId={actorId} runId={detail.execution.id} nodeRunIds={imageNodeRuns}
+          workflowName={detail.definition?.name??group?.name??'图片结果'} finishedAt={detail.execution.completedAt??detail.execution.createdAt}
+          canPromote={state.canExecute&&runStatus==='succeeded'}/>}
         {wholeGraph&&runSettled&&<section aria-label="Canvas Output 状态">
           {runStatus!=='succeeded'&&outputs.length>0&&<p>部分完成 · 已保留 {outputs.length} 份生成结果</p>}
           {outputs.map((outputId,index)=><div key={outputId}>

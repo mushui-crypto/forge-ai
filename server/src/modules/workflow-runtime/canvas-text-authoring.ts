@@ -4,20 +4,21 @@ import {withWorkflowBinding} from '../../../../src/infrastructure/repository/wor
 import type {PostgresRepositorySet} from '../../persistence/postgres.ts'
 import {IdentityError} from '../identity/service.ts'
 import type {ServerModeService} from '../server-mode/service.ts'
-import {readTextTemplateInput,textTemplateDefinition,workflowTextTemplateId,type WorkflowTextIntegration} from './text-template.ts'
+import {readTextTemplateInput,textTemplateDefinition,workflowTextTemplateId,workflowImageTemplateId,type WorkflowTextIntegration} from './text-template.ts'
 
 /** Called inside the authorized Canvas write transaction and under its authoring lock. */
 export async function createCanvasTextWorkflow(service:ServerModeService,repos:PostgresRepositorySet,integration:WorkflowTextIntegration,
   projectId:string,canvasId:string,actorId:string,key:string,body:Record<string,unknown>){
-  const {expectedCanvasRevision,prompt:rawPrompt}=body
-  if(Object.keys(body).some(field=>field!=='expectedCanvasRevision'&&field!=='prompt'))
+  const {expectedCanvasRevision,prompt:rawPrompt,model}=body
+  const image=model!==undefined
+  if(Object.keys(body).some(field=>field!=='expectedCanvasRevision'&&field!=='prompt'&&field!=='model'))
     throw new IdentityError('VALIDATION','文本 Workflow 参数无效。',422)
   if(!Number.isSafeInteger(expectedCanvasRevision)||Number(expectedCanvasRevision)<1)
     throw new IdentityError('VALIDATION','画布版本无效。',422)
-  const {prompt}=readTextTemplateInput({prompt:rawPrompt,templateId:workflowTextTemplateId},integration.maxPromptBytes)
-  const receiptService='CanvasWorkflow',operationName='create-text'
+  const {prompt}=readTextTemplateInput({prompt:rawPrompt,templateId:image?workflowImageTemplateId:workflowTextTemplateId,...(image?{model}:{})},integration.maxPromptBytes,false,integration.imageModel)
+  const receiptService='CanvasWorkflow',operationName=image?'create-image':'create-text'
   const requestKey=JSON.stringify([actorId,canvasId,key])
-  const payloadHash=createHash('sha256').update(JSON.stringify([expectedCanvasRevision,prompt])).digest('hex')
+  const payloadHash=createHash('sha256').update(JSON.stringify([expectedCanvasRevision,prompt,...(image?[model]:[])])).digest('hex')
   const previous=await repos.journal.findReceipt(projectId,receiptService,operationName,requestKey)
   if(previous){
     if(previous.payload_hash!==payloadHash)throw new IdentityError('VALIDATION','保存命令已用于其他内容。',409)
@@ -27,7 +28,7 @@ export async function createCanvasTextWorkflow(service:ServerModeService,repos:P
   const canvas=await service.canvas(projectId,canvasId)
   if(canvas.document.revision!==expectedCanvasRevision)
     throw new IdentityError('VALIDATION','画布版本已变化，请重新读取。',409)
-  const definition=await service.saveWorkflowDefinition(projectId,{...textTemplateDefinition(integration,prompt),name:'文本生成'})
+  const definition=await service.saveWorkflowDefinition(projectId,{...textTemplateDefinition(integration,prompt,image?'image':false),name:image?'图片生成':'文本生成'})
   const width=192,height=88,left=80,spacing=240
   let y=80
   const neighbors=canvas.objects.filter(object=>
@@ -41,7 +42,7 @@ export async function createCanvasTextWorkflow(service:ServerModeService,repos:P
     const object:CanvasObject={
       id:randomUUID(),projectId,documentId:canvasId,kind:'text',
       position:{x:left+spacing*index,y},size:{width,height},
-      content:{name:index===0?'文本输入':'生成文本',text:''},
+      content:{name:index===0?'文本输入':(image?'生成图片':'生成文本'),text:''},
       references:[],source:{kind:'manual'},revision:1,
     }
     return withWorkflowBinding(object,{bindingVersion:1,workflowDefinitionId:definition.id,definitionRevision:definition.revision,nodeId:node.id})
