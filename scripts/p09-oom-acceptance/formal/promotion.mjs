@@ -14,6 +14,7 @@ import {WorkflowScheduler} from '../../../server/src/modules/workflow-runtime/sc
 import {stageMedia} from '../../../server/src/modules/workflow-runtime/output-staging.ts'
 import {S3StorageAdapter} from '../../../server/src/modules/storage/provider.ts'
 import {monotonicMs, observeWindow} from '../window/observe.mjs'
+import {testL2} from './l2.mjs'
 import {testAdmin} from './admin.mjs'
 import {runRecovery} from '../window/recovery.mjs'
 import {createNodeRegistry} from '../../../src/infrastructure/repository/workflow-node-registry.ts'
@@ -33,7 +34,8 @@ const countOom=path=>Number(read(path).match(/^oom_kill (\d+)$/m)[1])
 const formalMode=process.env.FORGE_FORMAL_MODE??'formal'
 const ids=['normal','oom-before','oom-during','oom-repeat-1','oom-repeat-2','oom-repeat-3','crash','timeout','concurrent-a','concurrent-b','monitor-uncertain']
 
-if(formalMode==='admin')ids.push('admin-recovered','admin-blocked')
+if(['admin','l2'].includes(formalMode))ids.push('admin-recovered','admin-blocked')
+if(formalMode==='l2')ids.push('l2-emergency','l2-rollback','l2-card-normal','l2-card-stop','l2-card-config','l2-card-inflight')
 if(formalMode.startsWith('recovery'))ids.push(...(formalMode==='recovery'?
   ['recovery-new','cancel','monitor-block-next']:formalMode==='recovery-limit'?
   ['limit-1','limit-2','limit-3','limit-4','limit-5','limit-6','limit-block-next']:['disconnect']))
@@ -113,7 +115,9 @@ test('HTTP Image Promotion through formal ingress and broker', {timeout:180000},
     (SELECT count(*) FROM asset_versions WHERE project_id=$1)::int AS versions,
     (SELECT count(*) FROM command_receipts WHERE project_id=$1 AND service='C02-04B-Promotion')::int AS receipts`,[projectId])).rows[0]
   async function phase(id, mode, expected, expectedStatus, intervene, options={}){
-    const activeApi=f.children.at(-1)
+    const activeApi=f.children.findLast(child=>child.exitCode===null&&child.signalCode===null&&
+      child.messages.some(message=>message.event==='ready'&&message.mode==='api'))
+    assert.ok(activeApi)
     const beforeWrites=await writes()
     const outputId=slots.find(slot=>slot.port_id===id).output_id
     const before=countOom(base+'/memory.events')
@@ -190,8 +194,10 @@ test('HTTP Image Promotion through formal ingress and broker', {timeout:180000},
     // Keep the inherited manager start limit (5 starts in 10s) active.
     if(id!=='monitor-uncertain')await delay(2500)
   }
-  if(formalMode==='admin'){
-    await testAdmin({t,f,phase,log,task,leaf,run,read,brokerEvents,slots,executionId,pool,projectId,storage,s3,bucket})
+  if(['admin','l2'].includes(formalMode)){
+    const context={t,f,phase,log,task,leaf,run,read,brokerEvents,slots,executionId,pool,projectId,storage,s3,bucket,health,socket,modeFile,unit,origin:'http://127.0.0.1:4173'}
+    await testAdmin(context)
+    if(formalMode==='l2')await testL2(context)
     return
   }
   if(formalMode.startsWith('recovery')){

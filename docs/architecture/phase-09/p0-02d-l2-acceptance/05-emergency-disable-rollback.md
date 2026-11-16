@@ -11,3 +11,7 @@
 | 回滚及失败回退 | 任一校验失败时保留入口停用并保留日志与数据；按已演练的部署流程回滚至批准的构建／配置，核对迁移兼容、已有版本、Receipt、对象及授权读。禁止以回退整库来掩盖部分提交。 |
 
 socket 缺失或不可达在代码中映射为 503；此行为与已提交 Receipt 回读可以并存。目标仍需实际运行两条发布基本路径并记录采用哪种停用方式、全部副本覆盖和恢复证据。 [Worker 适配器](../../../../server/src/modules/workflow-runtime/promotion-worker.ts)
+
+## 2026-11-17｜Mac 夹具实测范围
+
+在无活跃 decoder、无 latch 的夹具中执行专用 ingress 的 stop，确认 unit inactive 且 socket 消失。新普通 Image Output 503、无新 Worker 派发和写入；API 健康与固定版本读取持续可用，文本 Promotion 201。start 恢复 socket 后新图片 201。另将同构建 API 以无 socket 配置启动并确认新图片 503，然后恢复原 socket 配置再次启动，通过新请求 201 及同键重放验证配置回滚。未测试已进事务的请求排空、Output Card 停用或跨构建回退。 [演练事件](evidence/mac-fixture.jsonl)

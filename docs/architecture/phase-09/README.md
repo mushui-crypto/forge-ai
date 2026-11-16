@@ -1,5 +1,9 @@
 # P09｜Canvas × Workflow 架构与契约
 
+## 2026-11-17｜P0-02D Mac 等效夹具补证
+
+已完成一次性隔离夹具的业务烟测、CLI 恢复、ingress 停启及 API socket 配置回滚。Image Promotion 仍为 **Pending L2 Gate Review**，待最终部署配置确认和剩余停用／回退范围补证。 [更新后的验收矩阵](p0-02d-l2-acceptance/02-evidence-reuse-matrix.md)
+
 ## 2026-11-16｜P0-02D L2 最小验收
 
 Image Promotion **Pending L2 Gate Review**，建议 **No-Go**。目标环境未提供，已完成离线证据映射和 Runbook。生产发布授权待独立评审。 [目标审计](p0-02d-l2-acceptance/01-target-environment-audit.md) · [硬性门禁](p0-02d-l2-acceptance/02-evidence-reuse-matrix.md) · [发布建议](p0-02d-l2-acceptance/06-l2-release-decision.md)

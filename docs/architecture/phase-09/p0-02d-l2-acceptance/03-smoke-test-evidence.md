@@ -16,3 +16,11 @@
 - 本地 worktree 的 `sh -n scripts/p09-oom-acceptance/run-isolated.sh`、`sh -n scripts/p09-oom-acceptance/formal/setup.sh`、`node --check scripts/p09-d1-deployment-probe.mjs` 均退出 0。
 - runner 创建私有 Docker systemd／PG／RustFS，`admin` 验证隔离 CLI，`recovery` 含极端故障回归，本轮无需重新执行。 [runner](../../../../scripts/p09-oom-acceptance/run-isolated.sh)
 - D1 deployment probe 执行时会尝试创建测试 cgroup，只覆盖 D1 的开发探测路径。目标只读核对使用现有 unit 和 cgroup 状态。 [D1 探针](../../../../scripts/p09-d1-deployment-probe.mjs)
+
+## 2026-11-17｜授权的 Mac 等效夹具烟测
+
+仅在独立 P0-02D checkout 执行 `FORGE_OOM_TEST_IMAGE=forge-output-worker-systemd scripts/p09-oom-acceptance/run-isolated.sh l2`，采用已缓存 Linux 镜像和正式 systemd 装配。首轮发现只读源码挂载缺少 `node_modules` 子挂载点，未启动验收，补建本地忽略的空目录后复跑。有效运行 **6 passed / 0 failed / 0 skipped**，含父测试。
+
+合成 PNG Promotion 201，固定版读回，原地版本更新被拒，跨项目 GET/POST 404。两种断开路径中新图 503，13 张项目表与 RustFS 指纹不变，健康 200，旧固定版本可读。停用 ingress 期间合成文本 Run 和文本 Promotion 成功。恢复后的同键回放零新派发，模型调用 0。未重开 OOM，也未扩大到实际生产。
+
+[结构化证据](evidence/mac-fixture.jsonl)；受控本机原始日志位于 `/Users/dq/Desktop/forge-p002d-evidence/mac-fixture.log`，SHA-256 `ea012e0fde7b3f5ea3d829eb0c46c032ff9b9e96286daa465a262690e51bdd29`。
