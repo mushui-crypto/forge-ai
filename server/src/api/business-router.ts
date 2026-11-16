@@ -40,6 +40,7 @@ import { StorageError, StorageService } from '../modules/storage/service.ts'
 import { ServerAgentOrchestrator, AgentRuntimeError } from '../modules/agent-runtime/orchestrator.ts'
 import { AgentJobQueue } from '../modules/agent-runtime/job-queue.ts'
 import { WorkflowExecutionApi, WorkflowExecutionApiError } from '../modules/workflow-runtime/api.ts'
+import {createCanvasTextWorkflow} from '../modules/workflow-runtime/canvas-text-authoring.ts'
 import { readTextTemplateInput, textTemplateDefinition, workflowImageTextTemplateId, workflowTextTemplateId, type WorkflowTextIntegration } from '../modules/workflow-runtime/text-template.ts'
 import {readOutputContent} from '../modules/workflow-runtime/output-reader.ts'
 import {buildCardDownload,previewCanvasOutput,resolveCardExport} from '../modules/workflow-runtime/output-card-export.ts'
@@ -913,6 +914,21 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         await read('workflow.read')
         if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','Workflow input options not found.')
         result={images:await eligibleWorkflowImages(authorizationDb,projectId,tail[1]!)}
+      }
+      else if(tail[0]==='canvases'&&tail[2]==='workflow-authoring'&&tail[3]==='text'&&tail.length===4&&method==='GET'){
+        const role=await read('canvas.read','canvases',tail[1])
+        const integration=textForProject(projectId)
+        result=integration&&(role==='owner'||role==='editor')?{enabled:true,model:integration.model,maxPromptBytes:integration.maxPromptBytes}:{enabled:false}
+      }
+      else if(tail[0]==='canvases'&&tail[2]==='workflow-authoring'&&tail[3]==='text'&&tail.length===4&&method==='POST'){
+        result=await write('canvas.write','canvas-text-workflow',tail[1]!,async(service,repos,_audit,client)=>{
+          await authorization.authorizeProject(client,actor.userId,projectId,'workflow.write',true)
+          const integration=textForProject(projectId)
+          if(!integration)throw new BusinessApiError(503,'CAPABILITY_UNAVAILABLE','此项目尚未启用文本 Workflow。')
+          await client.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[projectId,tail[1]])
+          return createCanvasTextWorkflow(service,repos,integration,projectId,tail[1]!,actor.userId,key!,body)
+        })
+        status=201
       }
       else if(tail[0]==='canvases'&&tail[2]==='workflow-authoring'&&tail.length===3&&method==='GET'){
         const role=await read('canvas.read','canvases',tail[1])

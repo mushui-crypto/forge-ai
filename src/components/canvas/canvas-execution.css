@@ -29,3 +29,31 @@
 .execution-node-issue { display: grid; justify-items: start; gap: 4px; padding: 0 8px 8px; }
 .execution-node-issue code, .execution-node code { overflow-wrap: anywhere; color: #c1cad4; }
 .execution-node-issue .ui-button { width: auto; }
+
+.canvas-execution textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid #39434f;
+  border-radius: 4px;
+  background: #0b0f14;
+  color: #e5eaf0;
+  font-size: 13px;
+}
+.canvas-execution textarea:focus-visible { outline: 2px solid #f08a3c; outline-offset: 1px; }
+.canvas-side[data-panel="workflow"] .canvas-execution .execution-text-output {
+  display: block;
+  padding: 10px;
+  border: 1px solid #39434f;
+  border-radius: 4px;
+  color: #e5eaf0;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.canvas-execution-body { scrollbar-width: thin; scrollbar-color: #596675 transparent; }
+.execution-history .run-status { flex-shrink: 0; white-space: nowrap; }
+.execution-history .ui-button[aria-pressed="true"] { border-color: #6f96a1; background: #26343d; }
