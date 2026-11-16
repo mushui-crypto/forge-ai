@@ -24,7 +24,7 @@ test('D1 image validator rejects truncation, excessive dimensions and unsupporte
 })
 
 test('D1 additive migration and existing scheduler real PG regression',{timeout:120000},async t=>{
-  process.loadEnvFile(new URL('../.env.postgres',import.meta.url))
+  if(!process.env.DATABASE_URL_TEST)process.loadEnvFile(new URL('../.env.postgres',import.meta.url))
   const connection=process.env.DATABASE_URL_TEST
   assert.ok(connection,'DATABASE_URL_TEST is required; no skip')
   const url=new URL(connection)

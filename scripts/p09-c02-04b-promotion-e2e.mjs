@@ -3,10 +3,11 @@ import test from 'node:test'
 import {createHash,randomUUID} from 'node:crypto'
 import {createServer} from 'node:net'
 import {createServer as createHttpServer} from 'node:http'
-import {mkdtemp,rm} from 'node:fs/promises'
+import {setTimeout as delay} from 'node:timers/promises'
+import {mkdtemp,readFile,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {S3Client,PutObjectCommand,DeleteBucketCommand} from '@aws-sdk/client-s3'
+import {S3Client,PutObjectCommand,DeleteBucketCommand,ListObjectsV2Command} from '@aws-sdk/client-s3'
 import sharp from 'sharp'
 import {executionFixture,until} from './lib/p09-c02-03-fixture.mjs'
 import {config} from './lib/p09-b05-r1-fixture.mjs'
@@ -18,15 +19,19 @@ import {assertMediaIsolation} from '../server/src/modules/workflow-runtime/media
 import {S3StorageAdapter} from '../server/src/modules/storage/provider.ts'
 import {createNodeRegistry} from '../src/infrastructure/repository/workflow-node-registry.ts'
 
+const oom = process.env.FORGE_TEST_PROMOTION_OOM==='1'
+const isolation = oom ? await import('./p09-oom-acceptance/decoder-peer.mjs') : null
 const endpoint='http://127.0.0.1:9000'
 const credentials={accessKeyId:'forge-local-s3',secretAccessKey:'forge-local-only-secret'}
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex')
 
 test('C02-04B real PostgreSQL and RustFS with a test-only Worker protocol peer',{timeout:120000},async t=>{
+  if(isolation)await isolation.preflight()
   await assertMediaIsolation()
   const directory=await mkdtemp(join(tmpdir(),'forge-promotion-test-'))
   const socketPath=join(directory,'worker.sock')
-  let onVerified=async()=>{},replyStatus='verified',calls=0,workerTaskId
+  let onVerified=async()=>{},replyStatus='verified',calls=0,workerTaskId,inject=null,peerError
+  const stopInjection=new AbortController()
   const peer=createServer(socket=>{
     let buffer=Buffer.alloc(0)
     socket.on('error',()=>{})
@@ -43,11 +48,15 @@ test('C02-04B real PostgreSQL and RustFS with a test-only Worker protocol peer',
       try{
         assert.equal(bytes.length,identity.byteLength)
         assert.equal(sha(bytes),identity.sha256)
+        if(isolation && inject!==null){
+          socket.end(JSON.stringify({...identity,...await isolation.decodeInCgroup(identity,bytes,inject||null,stopInjection.signal)})+'\n')
+          return
+        }
         const image=await sharp(bytes).metadata()
         await onVerified()
         if(replyStatus==='disconnect'){socket.destroy();return}
         socket.end(JSON.stringify({...identity,status:replyStatus,width:image.width,height:image.height})+'\n')
-      }catch{socket.destroy()}
+      }catch(error){peerError=error;socket.destroy()}
     })
   })
   await new Promise(resolve=>peer.listen(socketPath,resolve))
@@ -64,7 +73,7 @@ test('C02-04B real PostgreSQL and RustFS with a test-only Worker protocol peer',
   let bucketReady=false
   t.after(async()=>{try{for(const key of keys)await storage.delete(key);if(bucketReady)await s3.send(new DeleteBucketCommand({Bucket:bucket}))}finally{storage.close();s3.destroy()}})
 
-  const ports=['png','jpeg','retry','timeout','corrupt','lost','client-timeout'].map(id=>({id,name:id,direction:'output',dataType:'material.image@1',required:true}))
+  const ports=['png','jpeg','retry','timeout','corrupt','lost','client-timeout'].concat(oom?['oom-before','oom-during','oom-repeat-1','oom-repeat-2','oom-repeat-3','oom-recovery']:[]).map(id=>({id,name:id,direction:'output',dataType:'material.image@1',required:true}))
   const manifest={...f.manifest,typeId:'test.d1.get@1',inputs:[],outputs:ports}
   const registry=createNodeRegistry([manifest]).value
   const definition={id:randomUUID(),projectId,revision:1,name:'D1 GET fixture',schemaVersion:2,
@@ -89,8 +98,8 @@ test('C02-04B real PostgreSQL and RustFS with a test-only Worker protocol peer',
   const binding=(await scheduler.queue.getSnapshot(projectId,job.execution_id)).snapshot.executionPlan.bindings[0]
   await scheduler.state.begin(job,worker,node.id,binding,{})
   const outputs=await stageMedia(pool,storage,job,worker,node.id,Object.fromEntries(ports.map(port=>[port.id,null])),
-    ports.map(port=>({portId:port.id,itemIndex:0,bytes:port.id==='jpeg'?jpeg:bytes,
-      mediaType:port.id==='jpeg'?'image/jpeg':'image/png'})))
+    ports.map(port=>({portId:port.id,itemIndex:0,bytes:['jpeg','oom-recovery'].includes(port.id)?jpeg:bytes,
+      mediaType:['jpeg','oom-recovery'].includes(port.id)?'image/jpeg':'image/png'})))
   await scheduler.state.commit(job,worker,node.id,outputs,null)
   await scheduler.state.finalize(job,worker,'succeeded')
   const executionId=created.result.execution.id
@@ -99,7 +108,7 @@ test('C02-04B real PostgreSQL and RustFS with a test-only Worker protocol peer',
   keys.push(...slots.map(slot=>slot.storage_key))
   const slot=id=>slots.find(slot=>slot.port_id===id)
   const path=id=>root+'/workflows/executions/'+executionId+'/outputs/'+slot(id).output_id+'/promote'
-  const promote=(id,actor=actors.owner,name=id)=>call(actor,path(id),'POST',{name,outputId:slot(id).output_id})
+  const promote=(id,actor=actors.owner,name=id,key)=>call(actor,path(id),'POST',{name,outputId:slot(id).output_id},key)
   const counts=async()=> (await pool.query(`SELECT
     (SELECT count(*) FROM assets WHERE project_id=$1)::int AS assets,
     (SELECT count(*) FROM asset_specifications WHERE project_id=$1)::int AS specifications,
@@ -115,7 +124,7 @@ test('C02-04B real PostgreSQL and RustFS with a test-only Worker protocol peer',
     assert.equal(response.data.material.sha256,slot(id).sha256)
     assert.equal(response.data.material.sizeBytes,Number(slot(id).byte_length))
     assert.deepEqual(response.data.version.actualMetadata,response.data.material.actual)
-    assert.equal(response.data.material.mediaType,id==='jpeg'?'image/jpeg':'image/png')
+    assert.equal(response.data.material.mediaType,['jpeg','oom-recovery'].includes(id)?'image/jpeg':'image/png')
     return response.data.version.id
   }
 
@@ -170,6 +179,126 @@ test('C02-04B real PostgreSQL and RustFS with a test-only Worker protocol peer',
     good(await promote('jpeg'),'jpeg')
     assert.equal((await promote('jpeg',actors.editor)).status,404,'receipt replay rechecks authorization')
   })
+
+  if(isolation)await t.test('isolated decoder kernel OOM with real API, PostgreSQL and RustFS',async()=>{
+    const api=f.children.at(-1)
+    const fixed=(await pool.query('SELECT id, asset_id FROM asset_versions WHERE project_id=$1 ORDER BY id',[projectId])).rows[0]
+    const versionPath=root+'/assets/'+fixed.asset_id+'/versions/'+fixed.id
+    const domainTables=['workflow_output_slots','workflow_executions','workflow_node_attempts','task_runs',
+      'material_metadata','assets','asset_specifications','asset_versions','asset_version_materials',
+      'material_references','command_receipts']
+    const snapshot=async()=>{
+      const rows={}
+      for(const table of domainTables){
+        rows[table]=(await pool.query('SELECT to_jsonb(t) AS row FROM '+table+' t WHERE project_id=$1 ORDER BY to_jsonb(t)',[projectId])).rows.map(r=>r.row)
+      }
+      const objects=(await s3.send(new ListObjectsV2Command({Bucket:bucket}))).Contents??[]
+      const refs=await Promise.all(objects.map(async ({Key,Size})=>({key:Key,size:Size,sha256:sha(await storage.readObject(Key,1024))})))
+      return {rows,refs}
+    }
+    const before=await snapshot()
+    const fingerprint=value=>Object.fromEntries(Object.entries(value.rows).map(([table,rows])=>
+      [table,{count:rows.length,sha256:sha(JSON.stringify(rows))}]))
+    const evidenceIds={projectId,executionId,bucket,fixed:{...fixed,assetRevision:before.rows.assets.find(row=>row.id===fixed.asset_id).revision},outputs:slots.map(row=>({
+      outputId:row.output_id,materialId:row.material_id,sha256:row.sha256,portId:row.port_id,objectKey:row.storage_key
+    }))}
+    isolation.record('snapshot.before',{...evidenceIds,tables:fingerprint(before),objects:before.refs})
+    const health='/api/v1/health'
+    const proc=async()=>({
+      pid:api.pid,exitCode:api.exitCode,signalCode:api.signalCode,
+      group:(await readFile('/proc/'+api.pid+'/cgroup','utf8')).trim(),
+      rssKiB:Number((await readFile('/proc/'+api.pid+'/status','utf8')).match(/^VmRSS:\s+(\d+)/m)[1])
+    })
+    const ops={health:async()=>({status:(await fetch(f.base+health,{signal:AbortSignal.timeout(500)})).status}),
+      outputs:()=>call(actors.owner,path('png').split('/outputs/')[0]+'/outputs'),
+      fixedVersion:()=>call(actors.owner,versionPath),
+      db:async()=>({status:(await pool.query({text:'SELECT 1 AS n',query_timeout:500})).rows[0].n})}
+    let stopping=false
+    let probeFailure
+    const sample=async(label,run)=>{
+      const start=performance.now()
+      try{
+        const {status}=await run()
+        const elapsedMs=performance.now()-start
+        const process=await proc()
+        isolation.record('probe',{label,status,start,elapsedMs,api:process})
+        assert.equal(process.exitCode,null)
+        assert.equal(process.signalCode,null)
+        assert.equal(process.group,'0::/supervisor')
+        assert.equal(status,label==='db'?1:200)
+      }catch(error){
+        isolation.record('probe.error',{label,start,elapsedMs:performance.now()-start,error:error.name})
+        probeFailure??=error
+        stopInjection.abort(error)
+      }
+    }
+    const probe=Promise.all(Object.entries(ops).map(async([label,run])=>{
+      while(!stopping){
+        await sample(label,run)
+        await delay(30)
+      }
+    }))
+    try{
+      await delay(180)
+      assert.ifError(probeFailure)
+      for(const [id,mode] of [['oom-before','before'],['oom-during','during'],
+        ['oom-repeat-1','during'],['oom-repeat-2','during'],['oom-repeat-3','during']]){
+        inject=mode
+        const key=randomUUID(), started=performance.now(), priorCalls=calls
+        const failure=await promote(id,actors.owner,id,key)
+        const requestId=failure.headers.get('x-request-id')
+        isolation.record('promotion.response',{id,key,requestId,taskId:workerTaskId,started,status:failure.status,error:failure.error?.code})
+        assert.ifError(peerError)
+        assert.ifError(probeFailure)
+        assert.equal(failure.status,503)
+        assert.equal(failure.error.code,'MEDIA_WORKER_UNAVAILABLE')
+        await until(()=>api.logs.includes(requestId),'API log')
+        const related=api.logs.split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line))
+          .filter(row=>row.requestId===requestId&&row.event?.startsWith('media.promotion.worker.'))
+        assert.deepEqual(related.map(row=>[row.event,row.taskId]),[
+          ['media.promotion.worker.dispatch',workerTaskId],['media.promotion.worker.failure',workerTaskId]])
+        isolation.record('api.worker',{records:related})
+        const after=await snapshot()
+        assert.deepEqual(after,before)
+        assert.equal((await pool.query("SELECT count(*)::int n FROM security_audit_events WHERE request_id=$1 AND result='success'",[requestId])).rows[0].n,0)
+        assert.equal(calls,priorCalls+1)
+        isolation.record('snapshot.after',{id,tables:fingerprint(after),objects:after.refs})
+      }
+      assert.ifError(probeFailure)
+      inject=''
+      const priorCalls=calls, started=performance.now(), key=randomUUID()
+      const response=await promote('oom-recovery',actors.owner,'oom-recovery',key)
+      const versionId=good(response,'oom-recovery')
+      assert.ifError(peerError)
+      const after=await snapshot()
+      const newVersion=after.rows.asset_versions.filter(row=>!before.rows.asset_versions.some(prior=>prior.id===row.id))
+      assert.deepEqual(newVersion.map(row=>row.id),[versionId])
+      const newReceipt=after.rows.command_receipts.filter(row=>!before.rows.command_receipts.some(prior=>prior.id===row.id))
+      assert.equal(newReceipt.length,1)
+      for(const table of domainTables){
+        const writes=['assets','asset_specifications','asset_versions','asset_version_materials','material_references','command_receipts'].includes(table)
+        assert.equal(after.rows[table].length,before.rows[table].length+Number(writes),table)
+      }
+      assert.equal(newReceipt[0].idempotency_key,slot('oom-recovery').output_id)
+      const withoutNew=Object.fromEntries(Object.entries(before.rows).map(([table,rows])=>
+        [table,after.rows[table].filter(row=>rows.some(prior=>JSON.stringify(prior)===JSON.stringify(row)))]))
+      assert.deepEqual({rows:withoutNew,refs:after.refs},before)
+      assert.equal(good(await promote('oom-recovery',actors.owner,'oom-recovery',key),'oom-recovery'),versionId)
+      assert.equal(calls,priorCalls+1)
+      assert.deepEqual(await snapshot(),after)
+      const {rows:[model]}=await pool.query("SELECT count(*)::int AS calls FROM agent_invocations WHERE project_id=$1 AND kind='model'",[projectId])
+      assert.equal(model.calls,0)
+      isolation.record('promotion.recovery',{requestId:response.headers.get('x-request-id'),taskId:workerTaskId,
+        started,status:response.status,versionId,receiptId:newReceipt[0].id,modelCalls:model.calls,tables:fingerprint(after),objects:after.refs})
+    }finally{
+      inject=null
+      stopping=true
+      await probe
+    }
+    assert.ifError(probeFailure)
+  })
+
+  if(oom)return
 
   await t.test('Worker success followed by version write failure rolls back and retries',async()=>{
     const before=await counts()
