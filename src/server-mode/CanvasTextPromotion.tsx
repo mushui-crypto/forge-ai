@@ -1,0 +1,111 @@
+import {useId,useRef,useState} from 'react'
+import {Dialog} from 'radix-ui'
+import {ApiClientError} from '@/api/client'
+import {Button} from '@/components/ui/button'
+import {
+  readTextPromotionIntent,submitTextPromotion,textOutputPromotionPath,textPromotionStorageKey,writeTextPromotionIntent,
+  type PromotedAsset,type TextPromotionIntent,
+} from './promotion-intent'
+
+export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowName,onOpenAsset}:{
+  projectId:string;actorId:string;runId:string;outputId:string;workflowName:string;onOpenAsset:(target:PromotedAsset)=>void
+}){
+  const route=textOutputPromotionPath(projectId,runId,outputId)
+  const storageKey=textPromotionStorageKey(actorId,route)
+  const formId=useId()
+  const [open,setOpen]=useState(false)
+  const [name,setName]=useState(()=> (workflowName.trim()||'文本结果').slice(0,160))
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState('')
+  const [intent,setIntent]=useState<TextPromotionIntent|null>(()=>{
+    try{return readTextPromotionIntent(sessionStorage,storageKey)}
+    catch{return null}
+  })
+  const submitting=useRef(false)
+  const completed=intent?.assetId&&intent.versionId?{assetId:intent.assetId,versionId:intent.versionId}:null
+
+  async function submit(){
+    if(submitting.current||completed||(!intent&&!name.trim()))return
+    submitting.current=true
+    setBusy(true)
+    setError('')
+    let command:TextPromotionIntent
+    try{
+      // Re-read the shared receipt before creating a key, including after a React remount.
+      command=readTextPromotionIntent(sessionStorage,storageKey)??{key:crypto.randomUUID(),name:name.trim()}
+      if(command.assetId&&command.versionId){
+        setIntent(command);setOpen(false);submitting.current=false;setBusy(false);return
+      }
+      writeTextPromotionIntent(sessionStorage,storageKey,command)
+      setIntent(command)
+    }catch{
+      setError('无法读取或保存恢复记录，请检查浏览器存储。')
+      submitting.current=false
+      setBusy(false)
+      return
+    }
+    try{
+      const result=await submitTextPromotion(route,outputId,command)
+      const confirmed={...command,...result}
+      setIntent(confirmed)
+      // The original command remains recoverable if updating the local receipt fails.
+      try{writeTextPromotionIntent(sessionStorage,storageKey,confirmed)}catch{/* keep the original command */}
+      setOpen(false)
+    }catch(reason){
+      if(reason instanceof ApiClientError){
+        if(reason.code==='VALIDATION'&&reason.status===422){
+          try{
+            sessionStorage.removeItem(storageKey)
+            setIntent(null)
+          }catch{/* keep the original intent if storage is unavailable */}
+          setError('资产名称无效，请修改后重试。')
+        }else if(reason.code==='INVALID_OUTPUT'){
+          setError('源文本不可读取，资产未保存。')
+        }else if([401,403,404].includes(reason.status)){
+          setError('输出不可用，或当前账号没有保存权限。')
+        }else if(reason.code==='IDEMPOTENCY_CONFLICT'){
+          setError('原保存命令已发生冲突，请重新打开结果核对。')
+        }else setError('保存未确认。请用原命令重试。')
+      }else setError('保存未确认。请用原命令重试。')
+    }finally{
+      submitting.current=false
+      setBusy(false)
+    }
+  }
+
+  if(completed)return <div className="execution-actions">
+    <span role="status">资产保存成功</span>
+    <Button variant="outline" onClick={()=>onOpenAsset(completed)}>查看资产</Button>
+  </div>
+
+  return <Dialog.Root open={open} onOpenChange={next=>{if(!submitting.current)setOpen(next)}}>
+    <div className="execution-actions">
+      <Dialog.Trigger asChild><Button variant="outline">{intent?'恢复保存':'保存为资产'}</Button></Dialog.Trigger>
+    </div>
+    <Dialog.Portal>
+      <Dialog.Overlay className="server-project-overlay"/>
+      <Dialog.Content className="server-card server-project-dialog output-card-dialog output-card-scroll-dialog output-card-promotion-dialog canvas-text-promotion-dialog"
+        aria-describedby={undefined} onEscapeKeyDown={event=>{if(submitting.current)event.preventDefault()}}
+        onInteractOutside={event=>{if(submitting.current)event.preventDefault()}}>
+        <header className="output-card-dialog-header"><Dialog.Title>保存为资产</Dialog.Title></header>
+        <form id={formId} className="output-card-dialog-body output-card-asset-form" onSubmit={event=>{event.preventDefault();void submit()}}>
+          <label>资产名称<input required maxLength={160} readOnly={busy||Boolean(intent)}
+            value={intent?.name??name} onChange={event=>setName(event.target.value)}/></label>
+          <dl className="canvas-promotion-source">
+            <div><dt>保存目标</dt><dd>创建新资产</dd></div>
+            <div><dt>Workflow</dt><dd>{workflowName}</dd></div>
+            <div><dt>Run</dt><dd>{runId}</dd></div>
+            <div><dt>Output</dt><dd>{outputId}</dd></div>
+          </dl>
+        </form>
+        <footer className="output-card-dialog-footer">
+          {error&&<p role="alert">{error}</p>}
+          <Dialog.Close asChild><Button type="button" variant="outline" disabled={busy}>取消</Button></Dialog.Close>
+          <Button type="submit" form={formId} disabled={busy||!(intent?.name??name).trim()}>
+            {busy?'正在保存…':intent?'重试原命令':'确认保存'}
+          </Button>
+        </footer>
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>
+}

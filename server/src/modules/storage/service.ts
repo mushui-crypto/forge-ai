@@ -176,5 +176,5 @@ export class StorageService {
     await client.query("UPDATE material_metadata SET payload=$3 WHERE project_id=$1 AND material_id=$2",[projectId,materialId,{...payload,storageState:'referenced'}])
     return {id,versionId,material:payload,createdAt}
   }
-  async versionMaterials(client:PoolClient,projectId:string,versionId:string){const rows=await client.query('SELECT id,version_id,material_id,snapshot,created_at FROM asset_version_materials WHERE project_id=$1 AND version_id=$2 ORDER BY created_at,id',[projectId,versionId]);return rows.rows}
+  static async versionMaterials(client:PoolClient,projectId:string,versionId:string){const rows=await client.query('SELECT id,version_id,material_id,snapshot,created_at FROM asset_version_materials WHERE project_id=$1 AND version_id=$2 ORDER BY created_at,id',[projectId,versionId]);return rows.rows}
 }

@@ -1,3 +1,4 @@
+import type {PromotedAsset} from './promotion-intent'
 import {useState} from 'react'
 import {apiClient} from '@/api/client'
 import {canvasObjectView} from '@/presentation/canvas-mapper'
@@ -13,8 +14,8 @@ export function emptyDirectCanvas(id:string):ConnectionCanvas{
   return {document:{id,projectId:id,revision:0,objectIds:[],createdAt:'',updatedAt:''},objects:[]}
 }
 
-export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack}:{
-  data:ConnectionCanvas;actorId:string;authEpoch:number;onSaved:(data:ConnectionCanvas)=>Promise<void>;onBack:()=>void
+export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}:{
+  data:ConnectionCanvas;actorId:string;authEpoch:number;onSaved:(data:ConnectionCanvas)=>Promise<void>;onBack:()=>void;onOpenAsset:(target:PromotedAsset)=>void
 }){
   const id=data.document.id
   const draftPath=`/api/v1/canvas-drafts/${encodeURIComponent(id)}` as const
@@ -48,10 +49,8 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack}:{
       return {ok:false,message:error instanceof Error?error.message:'无法保存图片。'}
     }
   }
-  function leave(){
-    if(canvas.isSavePending()&&!window.confirm('草稿还有未确认的保存。返回后未保存的内容可能丢失。'))return
-    onBack()
-  }
+  const canLeave=()=>!canvas.isSavePending()||window.confirm('草稿还有未确认的保存。离开后未保存的内容可能丢失。')
+  function leave(){if(canLeave())onBack()}
   const saveLabels={Unsaved:'尚未保存',Creating:'正在创建草稿',Pending:'等待保存',Saving:'正在保存',Saved:'已保存',Error:'保存未确认',Conflict:'版本冲突'}
   return <CanvasWorkspaceView project={{id,name,genre:'',style:''}} onNavigate={leave}
     canvas={{...canvas,importImage,connectionPort:saved?canvas.connectionPort:null}}
@@ -76,7 +75,7 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack}:{
           }}/>
         {saved&&<CanvasExecutionPanel projectId={id} canvasId={id} actorId={actorId} authEpoch={authEpoch}
           revision={data.document.revision} canvasSaved={canvas.saveState==='Saved'} onProjection={setProjection}
-          preferredDefinitionId={definitionId??directSave.createdDefinition}/>}
+          preferredDefinitionId={definitionId??directSave.createdDefinition} onOpenAsset={target=>{if(canLeave())onOpenAsset(target)}}/>}
       </>,
     }}/>
 }

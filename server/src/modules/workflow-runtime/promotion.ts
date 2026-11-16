@@ -4,7 +4,7 @@ import { ServerModeService } from '../server-mode/service.ts'
 import { MediaAdmission } from './media-admission.ts'
 import { mediaPolicy, mediaSha } from './output-staging.ts'
 import { reserveOutputQuota } from './output-quota.ts'
-import { outputDigest } from './outputs.ts'
+import { committedInlineText, outputDigest } from './outputs.ts'
 import { PROMOTION_MEDIA_MAX_BYTES, verifyPromotionMedia } from './promotion-worker.ts'
 import type { Json } from '../../../../src/infrastructure/repository/contract.ts'
 import type { ObjectStorageProvider } from '../storage/provider.ts'
@@ -172,9 +172,8 @@ async function commitPromotion(client:PoolClient,input:PromotionInput,service:Se
     material=source.material
   }else{
     if(row.data_type!=='text@1')throw new StorageError(422,'UNSUPPORTED_TYPE','Only Text and PNG/JPEG Outputs can be promoted.')
-    const port=row.binding?.manifest?.outputs?.find(item=>item.id===row.port_id)
-    const raw=row.outputs?.[row.port_id],value=port?.multiple&&Array.isArray(raw)?raw[row.item_index]:raw
-    if(typeof value!=='string'||input.card&&outputDigest(value)!==row.value_digest)throw new StorageError(422,'INVALID_OUTPUT','Text Output content is unavailable.')
+    const value=committedInlineText(row)
+    if(value===undefined)throw new StorageError(422,'INVALID_OUTPUT','Text Output content is unavailable.')
     const bytes=Buffer.from(value,'utf8'),materialId=randomUUID(),sha256=createHash('sha256').update(bytes).digest('hex')
     material={projectId:input.projectId,materialId,uri:`forge-material:///p/${Buffer.from(input.projectId).toString('base64url')}/${materialId}`,originalFileName:`${input.name.trim().replace(/[^\p{L}\p{N}_-]+/gu,'-').slice(0,80)||'material'}.txt`,mediaType:'text/plain',sizeBytes:bytes.byteLength,sha256,actual:{width:null,height:null,format:'txt',sizeBytes:bytes.byteLength},mock:row.simulation,state:'pinned',storageState:'referenced',createdAt:at,content:value}
     await client.query('INSERT INTO material_metadata(id,project_id,material_id,uri,sha256,size_bytes,payload) VALUES($1,$2,$1,$3,$4,$5,$6)',[materialId,input.projectId,material.uri,sha256,bytes.byteLength,material])

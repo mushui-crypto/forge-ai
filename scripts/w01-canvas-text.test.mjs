@@ -184,7 +184,7 @@ test('W01 ordinary Canvas Text authoring, committed output and safe execution', 
       await navigate(desktop)
       await create('桌面浏览器提示词')
       assert.equal(calls.length,1,'Creating the graph does not dispatch')
-      await click('检查执行条件')
+      await browser.activate('检查执行条件')
       await wait('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="确认启动"&&!b.disabled)','ready to run')
       await evaluate(`(() => {
         window.dropStartResponse=true
@@ -215,7 +215,7 @@ test('W01 ordinary Canvas Text authoring, committed output and safe execution', 
       assert.equal((await request(content,{actor:owner})).data.value,'合成结果 2\n第二行 Café')
       await request(content,{actor:viewer,status:404})
 
-      await click('检查执行条件')
+      await browser.activate('检查执行条件')
       await evaluate('window.dropTextRead=true')
       await click('确认启动')
       await wait(`document.querySelector('[aria-label="文本结果"] [role="alert"]')?.textContent.includes('读取文本结果失败')`,'failed committed output read')
@@ -236,7 +236,7 @@ test('W01 ordinary Canvas Text authoring, committed output and safe execution', 
       await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false})
       await navigate(narrow)
       await create('窄屏浏览器提示词')
-      await click('检查执行条件')
+      await browser.activate('检查执行条件')
       await wait('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="确认启动"&&!b.disabled)','narrow ready to run')
       await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='确认启动').focus()`)
       assert.equal(await evaluate('document.activeElement?.textContent.trim()'),'确认启动')

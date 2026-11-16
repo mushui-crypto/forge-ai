@@ -380,6 +380,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           const promoted=await promoteOutput({projectId,...source,executionId:source.executionId,actorId:actor.userId,requestId,idempotencyKey:key!,
             name,card:{id:cardId,version},target},fn=>withTransaction(pool,async({client})=>{
             await identity.lockActiveSession(client,session)
+            await authorization.authorizeProject(client,actor.userId,projectId,'workflow.read',true)
             await authorization.authorizeProject(client,actor.userId,projectId,'asset.write',true)
             return fn(client,new ServerModeService(createPostgresRepositories(pool,{client})))
           }),storageProvider??undefined) as {asset:{id:string};version:{id:string;versionNumber:number}}
@@ -740,7 +741,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       else if(tail[0]==='assets'&&tail.length===3&&tail[2]==='restore'&&method==='POST')result=await write('asset.write','asset',tail[1]!,service=>service.setAssetDeleted(projectId,tail[1]!,Number(body.expectedRevision),false))
       else if(tail[0]==='assets'&&tail.length===5&&tail[2]==='versions'&&tail[4]==='materials'&&method==='GET'){
         await read('asset.read','assets',tail[1]);if(!await authorization.authorizeResource(authorizationDb,projectId,'asset_versions',tail[3]!,tail[1]!))throw new BusinessApiError(404,'NOT_FOUND','AssetVersion not found in this project.')
-        result={materials:await storageRequired(storage).versionMaterials(readTransaction!,projectId,tail[3]!)}
+        result={materials:await StorageService.versionMaterials(readTransaction!,projectId,tail[3]!)}
       }
       else if(tail[0]==='assets'&&tail.length===5&&tail[2]==='versions'&&tail[4]==='materials'&&method==='POST'){
         result=await write('asset.write','asset-version-material',tail[3]!,async(_service,_repositories,_audit,client)=>{

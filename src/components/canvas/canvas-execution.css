@@ -57,3 +57,9 @@
 .canvas-execution-body { scrollbar-width: thin; scrollbar-color: #596675 transparent; }
 .execution-history .run-status { flex-shrink: 0; white-space: nowrap; }
 .execution-history .ui-button[aria-pressed="true"] { border-color: #6f96a1; background: #26343d; }
+
+.canvas-promotion-source { display:grid; gap:8px; margin:0; }
+.canvas-promotion-source > div { display:grid; grid-template-columns:5em minmax(0,1fr); gap:8px; }
+.canvas-promotion-source dd { margin:0; overflow-wrap:anywhere; }
+.canvas-text-promotion-dialog [role="alert"] { flex-basis:100%; }
+.canvas-text-result > p:first-child { display:flex; flex-wrap:wrap; gap:4px 8px; align-items:baseline; }
