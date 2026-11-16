@@ -1,5 +1,7 @@
 # Phase 09 验收状态与证据时间线｜2026-11-13
 
+> Image Promotion 当前状态见 [Phase 09 状态](README.md#2026-11-17image-promotion-当前状态)。以下为历史快照。
+
 > **2026-11-14 更新：** 当前 P0-02A **Passed**，P0-02B **Deferred**，生产图片 Promotion **Blocked**。D3 已通过正常 Server 真实 Provider 验收。下表与时间线为 2026-11-13 快照。 [现行逐项矩阵](p0-02-l1-personal-acceptance.md) · [D3](d3-normal-server-integration.md)
 
 2026-11-13 产品负责人批准将开发验收与生产发布门禁分开，结论复用已有证据，本轮未重测。下方证据时间线保留各轮原始结果。所有时间为 2026-11-13 上海时间（UTC+08:00）；原始日志保留各自的 UTC 或单调时钟。以测试事件和接线版本特征排序，不使用文件修改时间。

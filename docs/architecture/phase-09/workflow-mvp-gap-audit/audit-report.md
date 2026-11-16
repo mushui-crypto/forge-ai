@@ -1,5 +1,7 @@
 # Workflow MVP 缺口审查报告
 
+> 下方 Image Promotion 的 Blocked 记录属于本次缺口审查快照。当前开发、功能联调和正式发布状态见 [Phase 09 状态](../README.md#2026-11-17image-promotion-当前状态)。
+
 2026-11-16。GitHub `main` 为 `fb9c979a405c4b7a3df5a3fed6b4bfee5d341359`，[PR #22](https://github.com/mushui-crypto/forge-ai/pull/22) 已合并到该 SHA，[合并后 CI](https://github.com/mushui-crypto/forge-ai/actions/runs/43854503092) 成功。审查文档在独立 worktree 和 `codex/workflow-mvp-gap-audit` 分支。原混合工作区未编辑、清理或重置。
 
 ## 结论

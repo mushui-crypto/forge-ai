@@ -1,5 +1,9 @@
 # P0-02D｜L2 发布建议
 
+## 2026-11-17｜合并后状态
+
+[PR #33 已合并](https://github.com/mushui-crypto/forge-ai/pull/33)。**P0-02D 隔离工程验收 Completed**，Image Promotion 本地开发与功能联调 **Allowed**。**L2 正式生产发布 Pending Deployment**，目标部署等效性待核对，生产流量继续关闭，正式发布授权待批准。以下保留验收时的 No-Go 决策及理由。
+
 **建议 No-Go**。目标部署无法核验，前五项目前为 Partial，目标 CLI 恢复和紧急停用／恢复／回滚尚未验证。尚无本轮目标生产故障证据。Image Promotion 保持 **Pending L2 Gate Review**。建议与实际发布授权分开记录，本轮实际发布授权未授予。
 
 Go 需要七项硬门禁全部通过并明确用户范围与容量。Conditional Go 同样需要七项通过，可在经授权的早期用户与非硬性风险范围内发布。

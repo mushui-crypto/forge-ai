@@ -1,5 +1,7 @@
 # Workflow MVP 缺口
 
+> 下方 Image Promotion 的 Blocked 记录属于本次缺口审查快照。当前开发、功能联调和正式发布状态见 [Phase 09 状态](../README.md#2026-11-17image-promotion-当前状态)。
+
 ## P0 · Text-only 阻断（3 项）
 
 | 缺口 | 最小修复范围 | 规模 |

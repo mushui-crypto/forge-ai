@@ -1,5 +1,13 @@
 # Image Promotion V1.0 MVP Production Release Gate
 
+## 2026-11-17｜当前准入
+
+P0-02D 隔离工程验收 **Completed**，七项硬门禁均在指定夹具内通过，[PR #33](https://github.com/mushui-crypto/forge-ai/pull/33) 已合并。本地开发与功能联调 **Allowed**，可用于 P0-03。
+
+普通 Workflow Output 与已确认的 Output Card 共用服务端图片校验路径。本地联调使用 Linux API 和已装配的隔离 Worker，`FORGE_PROMOTION_WORKER_SOCKET` 指向可访问的绝对 Unix socket 路径。宿主 macOS API、缺失或不可达的 socket 继续对新图片资产化返回受控错误。会话、项目权限与 Worker 隔离继续适用。
+
+L2 正式生产发布 **Pending Deployment**。按[核对清单](p0-02d-l2-acceptance/08-production-deployment-checklist.md)验证目标配置等效性，记录正式发布授权后才可开放生产流量。下方保留原始门禁决策与证据快照。
+
 2026-11-16。V1.0 的发布目标为 **L2 MVP Production**。Image Promotion 当前为 **Pending L2 Gate Review**，本次证据快照的发布决策为 **No-Go**。P0-02C **Completed**，见已合并的 [PR #30](https://github.com/mushui-crypto/forge-ai/pull/30) 和[基线 CI](https://github.com/mushui-crypto/forge-ai/actions/runs/43897596196)。P0-02B 严格生产验收和 P0-02C 受控内测记录分别保留原始证据、测试缺口及历史结论。 [P0-02B 门禁](p0-02b-image-promotion/pr-b2/06-acceptance-matrix.md) · [P0-02C 门禁与证据](p0-02c-mvp-recovery/05-mvp-release-gate.md)
 
 ## 发布等级

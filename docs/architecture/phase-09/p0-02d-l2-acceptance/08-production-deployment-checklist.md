@@ -1,6 +1,6 @@
 # P0-02D｜正式部署核对清单
 
-Image Promotion 保持 **No-Go / Pending L2 Gate Review**。由发布负责人逐项填写实际部署证据。
+Image Promotion L2 正式生产发布为 **Pending Deployment**。由发布负责人逐项填写实际部署证据。获得正式发布授权前，生产流量继续关闭。历史 No-Go 结论见[发布决策记录](06-l2-release-decision.md)。
 
 | 项目 | 上线前需确认 |
 | --- | --- |

@@ -1,5 +1,7 @@
 # 当前用户流程
 
+> 下方 Image Promotion 的 Blocked 记录属于本次缺口审查快照。当前开发、功能联调和正式发布状态见 [Phase 09 状态](../README.md#2026-11-17image-promotion-当前状态)。
+
 审查基线为 GitHub `main` `fb9c979a405c4b7a3df5a3fed6b4bfee5d341359`。以下操作由源码还原，浏览器未复跑。普通入口指登录 Server Mode 后进入项目画布，使用 Workflow 面板启动绑定的 Definition。
 
 | 用户操作 | 当前可达路径 |

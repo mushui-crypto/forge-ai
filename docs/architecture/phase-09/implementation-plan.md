@@ -1,5 +1,11 @@
 # P09-B 至 P09-F｜实施计划
 
+## 2026-11-17｜Image Promotion 开发与发布门禁
+
+[P0-02D 隔离工程验收](p0-02d-l2-acceptance/02-evidence-reuse-matrix.md) **Completed**。Image Promotion 本地开发与功能联调 **Allowed**，P0-03 可复用现有 Workflow Output／Output Card → Promotion → AssetVersion 路径。使用本地 Linux 环境与现有隔离 Worker；真实付费模型调用沿用独立授权。
+
+L2 正式生产发布 **Pending Deployment**。P09-F 涉及 Image Promotion 时，须完成[正式部署核对](p0-02d-l2-acceptance/08-production-deployment-checklist.md)并取得正式发布授权后才可开放生产流量。此前各节的 Image Promotion 发布 **Blocked** 和 P0-02B 历史条件按对应时间点保留；当前准入适用 [L2 发布门禁](image-promotion-v1-mvp-production-release-gate.md)。
+
 [2026-11-15｜PR #5 后集成验证](post-pr5-integration.md)记录本地提交、隔离验证及仍生效的发布门禁。
 
 ## 2026-11-14｜现行实施优先级
