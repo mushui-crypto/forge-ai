@@ -1,6 +1,10 @@
 # P09｜Canvas × Workflow 架构与契约
 
-## 2026-11-14｜现行可靠性口径
+## 2026-11-16｜Image Promotion V1.0 发布准入
+
+V1.0 目标为 **L2 MVP Production**，Image Promotion **Pending L2 Gate Review**。P0-02C **Completed**，L3 Scale Production **Deferred**。下列旧可靠性口径和门禁结论保留为历史记录。 [L2 发布门禁](image-promotion-v1-mvp-production-release-gate.md)
+
+## 2026-11-14｜可靠性口径（历史）
 
 Phase 09 采用 **L1 Personal**。P0-02A **Passed**，当前必验已完成；P0-02B **Deferred**，生产图片 Promotion 发布 **Blocked**。D3 正常 Server 真实 Provider 已通过。以下 2026-11-13 状态供追溯。 [可靠性验收](p0-02-l1-personal-acceptance.md) · [D3](d3-normal-server-integration.md)
 
