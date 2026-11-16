@@ -1,3 +1,4 @@
+import { getProposal, insertProposal, type ProposalSnapshot } from '../production-plans/proposals.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { createPostgresRepositories, PersistenceError, withTransaction } from '../../persistence/postgres.ts'
@@ -17,6 +18,7 @@ type Preview=ReturnType<typeof validateProposal>&{briefRevision:number;requestId
 type WorkflowContext=Awaited<ReturnType<typeof productionWorkflowContext>>
 const serviceName='ProductionProposalPreview'
 const operationName='model-dispatch'
+const successOperation='proposal-committed'
 const cacheTtlMs=5*60_000
 const maxCache=128
 const maxContextBytes=96*1024
@@ -48,7 +50,7 @@ export class ProductionProposalPreview {
     }
   }
 
-  async generate(projectId:string,session:AuthenticatedSession,input:ProposalRequest,disconnect:AbortSignal){
+  async generate(projectId:string,session:AuthenticatedSession,input:ProposalRequest,disconnect:AbortSignal,persist=false){
     const timeout=AbortSignal.timeout(20_000),signal=AbortSignal.any([timeout,disconnect])
     const actorId=session.userId, scopedKey=JSON.stringify([projectId,actorId,input.requestId])
     const key=createHash('sha256').update(scopedKey).digest('hex')
@@ -56,6 +58,7 @@ export class ProductionProposalPreview {
       input.planId,input.baseRevision,input.operation,input.userInstruction,[...input.targetTaskIds].sort(),
     ])).digest('hex')
     const invocationId=randomUUID()
+    const proposalScope={projectId,planId:input.planId}
     const scope:ServerToolScope={projectId,actorId,taskId:invocationId,taskRunId:invocationId,idempotencyKey:key}
     const runTool=(client:PoolClient,tool:ServerToolName,parameters:unknown)=>this.registry.execute({
       tool,parameters,scope,client,service:new ServerModeService(createPostgresRepositories(this.pool,{client})),
@@ -66,7 +69,11 @@ export class ProductionProposalPreview {
       const prior=await repos.journal.findReceipt(projectId,serviceName,operationName,key)
       if(prior){
         if(prior.payload_hash!==fingerprint)throw proposalError(409,'IDEMPOTENCY_CONFLICT','Request ID already belongs to different input.')
-        const cached=this.previews.get(key)
+        const committed=await repos.journal.findReceipt(projectId,serviceName,successOperation,key)
+        if(committed?.result_snapshot.proposalId){
+          return {cached:await getProposal(client,proposalScope,String(committed.result_snapshot.proposalId))} as const
+        }
+        const cached=persist?undefined:this.previews.get(key)
         if(cached && cached.expires>Date.now())return {cached:cached.value} as const
         throw proposalError(409,'PROPOSAL_REQUEST_RESERVED','This request has already started. It will not be dispatched again; use a new request ID for a new preview.')
       }
@@ -117,6 +124,7 @@ export class ProductionProposalPreview {
         const refKey=JSON.stringify(ref)
         if(known.has(refKey))continue
         try{
+          if(persist)await client.query('SELECT id FROM workflow_definitions WHERE project_id=$1 AND id=$2 FOR SHARE',[projectId,ref.definitionId])
           const workflow=await runTool(client,'production_workflow.list',{mode:'revision',...ref}) as WorkflowContext
           if(!('item'in workflow)||!workflow.item||workflow.item.availability!=='active')
             throw proposalError(422,'PROPOSAL_WORKFLOW','A new Workflow reference is unavailable.')
@@ -127,8 +135,20 @@ export class ProductionProposalPreview {
         }
         known.add(refKey)
       }
-      return {...preview,briefRevision:started.plan.briefRevision,requestId:input.requestId}
+      const value={...preview,briefRevision:started.plan.briefRevision,requestId:input.requestId}
+      if(!persist)return value
+      signal.throwIfAborted()
+      const id=randomUUID()
+      const snapshot=withoutCredentials({...value,source:'agent',schemaVersion:1,createdBy:actorId,
+        contextFingerprint:createHash('sha256').update(started.context).digest('hex')}) as ProposalSnapshot
+      const record=await insertProposal(client,proposalScope,id,snapshot)
+      const repos=createPostgresRepositories(this.pool,{client})
+      const receipt=await repos.journal.recordReceipt(projectId,{id:randomUUID(),service:serviceName,operationName:successOperation,
+        idempotencyKey:key,payloadHash:fingerprint,resultSnapshot:{proposalId:id},actorId,committedAt:new Date().toISOString()})
+      if(receipt.replayed)throw proposalError(409,'PROPOSAL_REQUEST_RESERVED','Proposal request has already been committed.')
+      return record
     }).then(value=>{
+      if(persist)return value
       while(this.previews.size>=maxCache)this.previews.delete(this.previews.keys().next().value!)
       this.previews.set(key,{expires:Date.now()+cacheTtlMs,value})
       return value

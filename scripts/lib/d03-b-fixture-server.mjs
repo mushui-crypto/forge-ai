@@ -1,3 +1,4 @@
+import {TokenBoxAdapter} from '../../server/src/modules/agent-runtime/tokenbox-adapter.ts'
 import {ProductionBatchCoordinator} from '../../server/src/modules/production-plans/batches.ts'
 import {WorkflowExecutionApi} from '../../server/src/modules/workflow-runtime/api.ts'
 import {IdentityService} from '../../server/src/modules/identity/service.ts'
@@ -21,7 +22,17 @@ const fake=fakeRuntime('test')
 const config={environment:'test',corsOrigins:new Set(['http://127.0.0.1:4179']),maxBodyBytes:262144,
   sessionTtlSeconds:3600,sessionIdleSeconds:1800,registrationEnabled:true,loginFailureLimit:5,loginFailureWindowSeconds:60}
 const options={registry:fake.registry,simulation:true,productionTaskFixture:true}
-const api=createForgeApi(config,pool,options)
+const proposalAdapter=process.env.FORGE_D03_E03_CHROME==='true'?new TokenBoxAdapter({
+  FORGE_AI_ENABLED:'true',TOKENBOX_BASE_URL:'https://fixture.invalid',TOKENBOX_LLM_API_KEY:'fixture-placeholder',
+  TOKENBOX_LLM_MODEL_ID:'fixture-model',
+},async url=>{
+  assert.equal(String(url),'https://fixture.invalid/v1/chat/completions')
+  const proposal={summary:'Chrome suggestion',rationale:'Check the change before publishing.',warnings:['Check the brief'],assumptions:[],
+    changes:[{action:'update',targetTaskId:'manual',reason:'Make the intent explicit',proposedTask:{id:'manual',phase:'production',
+      kind:'manual',title:'Suggested title',instructions:'Read confirmed inputs',required:true,dependsOn:[],workflowRef:null}}]}
+  return Response.json({choices:[{message:{content:JSON.stringify(proposal)}}]})
+}):undefined
+const api=createForgeApi(config,pool,options,undefined,proposalAdapter,Boolean(proposalAdapter))
 const batch=startWorkerLoop(new ProductionBatchCoordinator(pool,new WorkflowExecutionApi(pool,new IdentityService(pool,config),options)),
   {intervalMs:50,onError:error=>console.error(error)})
 const worker=new WorkflowScheduler(pool,{executors:fake.executors,workerId:'d03-b-chrome',concurrency:1,leaseSeconds:5,heartbeatMs:100})

@@ -1,3 +1,4 @@
+import { getProposal, listProposals } from '../modules/production-plans/proposals.ts'
 import { ProductionProposalPreview } from '../modules/agent-runtime/production-proposal.ts'
 import { readProposalRequest } from '../modules/agent-runtime/proposal-contract.ts'
 import {productionCandidates,saveSelection,selectionHistory} from '../modules/production-plans/results.ts'
@@ -148,7 +149,14 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       const tail=parts.slice(4)
       if(tail[0]==='production-plans'){
         const [,planId,resource,version]=tail
-        if(method==='POST'&&resource==='proposal-preview'&&tail.length===3&&planId){
+        if(method==='GET'&&resource==='proposals'&&planId&&tail.length<=4){
+          const role=await read('production-plan.read')
+          if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','Production proposal unavailable.')
+          const after=new URL(request.url??path,'http://localhost').searchParams.get('after')
+          if(after!==null&&(!after||after.length>160))throw new BusinessApiError(422,'VALIDATION','Invalid proposal cursor.')
+          const scope={projectId,planId}
+          result=version?await getProposal(readTransaction!,scope,version):await listProposals(readTransaction!,scope,after)
+        }else if(method==='POST'&&(resource==='proposal-preview'||resource==='proposals'&&proposals)&&tail.length===3&&planId){
           await read('agent.execute')
           if(!proposals)throw new BusinessApiError(503,'PROPOSAL_FIXTURE_ONLY','Proposal preview requires an isolated Fixture.')
           const input=readProposalRequest(planId,body)
@@ -157,7 +165,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           const abort=()=>disconnect.abort()
           request.socket.once('close',abort)
           if(request.socket.destroyed)abort()
-          try{result=await proposals.generate(projectId,session,input,disconnect.signal)}
+          try{result=await proposals.generate(projectId,session,input,disconnect.signal,resource==='proposals')}
           finally{request.socket.removeListener('close',abort)}
         }else if(resource==='revisions'&&tail[4]==='batches'){
           const revision=Number(version)

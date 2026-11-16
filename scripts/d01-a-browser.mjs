@@ -87,7 +87,10 @@ try{
   const registration=await request('/auth/register','POST',{email:`d01-${crypto.randomUUID()}@example.test`,displayName:'D01 Fixture',password:'Forge-D01-Test-Password-42!'})
   const project=(await request('/projects','POST',{name:`D01 Fixture ${Date.now()}`})).project
   const root=`/projects/${project.id}`
-  if(process.env.FORGE_D03_D_CHROME==='true'){
+  if(process.env.FORGE_D03_E03_CHROME==='true'){
+    const {checkProductionProposals}=await import('./lib/d03-e03-management-chrome.mjs')
+    await checkProductionProposals({waitFor,evaluate,click,request,root,cdp,shot,project,registration})
+  }else if(process.env.FORGE_D03_D_CHROME==='true'){
     const {checkProductionResults}=await import('./lib/d03-d-management-chrome.mjs')
     await checkProductionResults({waitFor,evaluate,click,nativeValue,request,root,cdp,shot,project,registration})
   }else if(process.env.FORGE_D03_C_CHROME==='true'){
