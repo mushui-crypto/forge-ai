@@ -25,7 +25,9 @@ export function can(role: ProjectRole, action: ProjectAction): boolean {
 /** Server-derived project scope. Unknown projects and non-members share a 404 response. */
 export async function authorizeProject(pool: Pick<Pool, 'query'>, userId: string, projectId: string, action: ProjectAction, holdForWrite = false): Promise<ProjectRole> {
   const result = await pool.query<{ role: ProjectRole }>(
-    `SELECT role FROM project_memberships WHERE project_id=$1 AND user_id=$2 AND status='active'${holdForWrite ? ' FOR SHARE' : ''}`,
+    `SELECT m.role FROM project_memberships m JOIN projects p ON p.id=m.project_id
+     WHERE m.project_id=$1 AND m.user_id=$2 AND m.status='active'
+       AND (NOT (p.payload ? 'canvasDraftOwnerId') OR p.payload->>'canvasDraftOwnerId'=$2)${holdForWrite ? ' FOR SHARE OF m' : ''}`,
     [projectId, userId],
   )
   const role = result.rows[0]?.role

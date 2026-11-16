@@ -1,3 +1,4 @@
+import {useDirectCanvasSave} from './useDirectCanvasSave'
 import { canvasNodeLifetime, isCanvasGenerationNode } from '@/infrastructure/repository/canvas-generation'
 import { canvasResourcePreview } from '@/app/service-access/canvas-resources'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -10,9 +11,9 @@ import { canvasObjectInput, canvasObjectView, type CanvasObjectView } from '@/pr
 type Controller = ReturnType<typeof useCanvasController>
 const unavailable = async () => ({ ok: false as const, message: '请使用项目中的对应操作。' })
 
-export function useServerCanvasController({data,actorId,canEdit,onSaved}:{
-  data:ConnectionCanvas;actorId:string;canEdit:boolean;onSaved:(data?:ConnectionCanvas)=>Promise<void>
-}): Controller & {isSavePending:()=>boolean} {
+export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=false}:{
+  data:ConnectionCanvas;actorId:string;canEdit:boolean;direct?:boolean;onSaved:(data?:ConnectionCanvas)=>Promise<void>
+}): Controller & {isSavePending:()=>boolean;directSave:ReturnType<typeof useDirectCanvasSave>} {
   const {projectId,id}=data.document
   const path=`/api/v1/projects/${encodeURIComponent(projectId)}` as const
   const route=`${path}/canvases/${encodeURIComponent(id)}` as const
@@ -28,7 +29,9 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved}:{
   const pending=useRef(0)
   const objectIdMap=useRef<Record<string,string>>({})
   const active=useRef(true)
-  const isSavePending=useCallback(()=>pending.current>0,[])
+  const directSave=useDirectCanvasSave(direct,data,onSaved)
+  const regularSavePending=useCallback(()=>pending.current>0,[])
+  const isSavePending=direct?directSave.dirty:regularSavePending
   useEffect(()=>{active.current=true;return()=>{active.current=false}},[])
   useEffect(()=>{
     if(data.document.revision>=canonical.current.document.revision)canonical.current=data
@@ -56,6 +59,7 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved}:{
   const [workflowBindingError,setWorkflowBindingError]=useState('')
   const [bindingRefresh,setBindingRefresh]=useState(0)
   useEffect(()=>{
+    if(!data.document.revision)return
     const controller=new AbortController()
     setWorkflowBindingError('')
     void Promise.all([
@@ -86,6 +90,7 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved}:{
       return {...item,id:savedId}
     })
     const normalized=withIds.map(item=>item.parentId&&objectIdMap.current[item.parentId]?{...item,parentId:objectIdMap.current[item.parentId]}:item)
+    if(direct){directSave.persist(normalized);return}
     desired.current=normalized
     const wanted=new Set(normalized.map(item=>item.id))
     const deleteIds=previous.filter(item=>!wanted.has(item.id)).map(item=>item.id)
@@ -211,7 +216,7 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved}:{
     }
   }
   return {
-    document:data.document,isSavePending,objects,status:'ready',error,saveState,load,persist,readyProjectId:projectId,
+    document:data.document,isSavePending,directSave,objects,status:'ready',error:direct?directSave.error:error,saveState:direct?directSave.status:saveState,load,persist,readyProjectId:projectId,
     connectionPort:port,refreshConnections:load,workflowDefinitions,workflowBindings,workflowBindingError,retryWorkflowBindings:()=>setBindingRefresh(value=>value+1),objectIdMap:objectIdMap.current,
     bindWorkflowNode:({objectId,...input})=>binding(objectId,input),unbindWorkflowNode:objectId=>binding(objectId),
     async trashResource(assetId){
