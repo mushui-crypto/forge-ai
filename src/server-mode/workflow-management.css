@@ -2,6 +2,7 @@
 .d02-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .d02-columns{display:grid;grid-template-columns:minmax(250px,1fr) minmax(0,2fr);align-items:start;gap:16px}
 .d02-filters,.d02-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.d02-filters button[aria-pressed=true]{border-color:var(--orange);background:var(--raised)}
 .workflow-management .d02-search{display:flex;align-items:center;gap:7px;flex:1 1 150px;min-width:0}
 .d02-search input{flex:1;width:100%}
 .d02-search svg{flex:none;color:var(--muted)}

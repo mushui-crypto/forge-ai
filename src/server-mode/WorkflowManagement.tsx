@@ -117,9 +117,9 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun}:{
     <div className="d02-columns">
       <section className="server-card d02-list" aria-label="已保存 Workflow">
         <div className="d02-filters">
-          <label><input type="checkbox" checked={archived} disabled={busy||mode==='edit'||mode==='create'} onChange={event=>{
-            setArchived(event.target.checked);setMode(null);setAfter(null);setError('');setNotice('');onSelection({q:'',status:'',id:'',runId:''})
-          }}/> 已归档</label>
+          <Button variant="outline" size="sm" aria-pressed={archived} disabled={busy||mode==='edit'||mode==='create'} onClick={()=>{
+            setArchived(!archived);setMode(null);setAfter(null);setError('');setNotice('');onSelection({q:'',status:'',id:'',runId:''})
+          }}>已归档</Button>
           <label className="d02-search"><Search size={16} aria-hidden="true"/><input aria-label="搜索 Workflow 名称" placeholder="搜索名称" maxLength={160} value={selection.q} onChange={event=>filter({q:event.target.value})}/></label>
           <label><select aria-label="按最近运行状态筛选" value={selection.status} onChange={event=>filter({status:event.target.value})}><option value="">所有状态</option>{Object.entries(workflowStatusLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
         </div>

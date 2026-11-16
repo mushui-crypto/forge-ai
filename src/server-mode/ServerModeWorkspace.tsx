@@ -957,7 +957,6 @@ export default function ServerModeWorkspace() {
             {projectAssetCategories.map(([id,label])=><Button key={id} type="button" className="ui-button"
               aria-pressed={assetCategory===id} onClick={()=>setAssetCategory(id)}>{label}</Button>)}
           </div>}
-          {tab==='workflows'&&canDirect&&<TextWorkflowForm key={JSON.stringify([user.id,projectId,authEpoch])} path={path as `/api/v1/${string}`} onRun={finishTextRun}/>}
           {tab==='workflows'?<>
             <WorkflowManagement key={`${projectId}:${authEpoch}`} project={project} canEdit={canDirect}
               onCanvas={id=>{showTab('canvas');workflowCanvasTarget.current=id}} onRun={refreshWorkflowExecutions}/>
@@ -965,6 +964,7 @@ export default function ServerModeWorkspace() {
               <CloudWorkflowStudio key={projectId} project={project} refreshExecutions={refreshWorkflowExecutions}/>
             </details>}
           </>:tab!=='assets'&&tab!=='output'&&renderData()}
+          {tab==='workflows'&&canDirect&&<TextWorkflowForm key={JSON.stringify([user.id,projectId,authEpoch])} path={path as `/api/v1/${string}`} onRun={finishTextRun}/>}
           {tab==='workflows'&&renderWorkflowPromotions()}
           {tab==='workflows'&&canDirect&&workflowOutputTarget&&<CanvasOutputCardDialog projectId={projectId}
             source={{items:workflowOutputTarget}} opener={workflowOutputOpener.current} onClose={()=>setWorkflowOutputTarget(null)} onAdded={openOutputCard}/>}
