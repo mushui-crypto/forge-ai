@@ -1,5 +1,9 @@
 # P09｜Canvas × Workflow 架构与契约
 
+## 2026-11-16｜P0-02D L2 最小验收
+
+Image Promotion **Pending L2 Gate Review**，建议 **No-Go**。目标环境未提供，已完成离线证据映射和 Runbook。生产发布授权待独立评审。 [目标审计](p0-02d-l2-acceptance/01-target-environment-audit.md) · [硬性门禁](p0-02d-l2-acceptance/02-evidence-reuse-matrix.md) · [发布建议](p0-02d-l2-acceptance/06-l2-release-decision.md)
+
 ## 2026-11-16｜Image Promotion V1.0 发布准入
 
 V1.0 目标为 **L2 MVP Production**，Image Promotion **Pending L2 Gate Review**。P0-02C **Completed**，L3 Scale Production **Deferred**。下列旧可靠性口径和门禁结论保留为历史记录。 [L2 发布门禁](image-promotion-v1-mvp-production-release-gate.md)
