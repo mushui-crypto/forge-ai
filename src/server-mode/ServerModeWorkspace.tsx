@@ -13,6 +13,7 @@ import { ProjectDashboard } from './ProjectDashboard'
 import { Dialog, DropdownMenu } from 'radix-ui'
 import { ProjectGameOverview } from './ProjectGameOverview'
 import { demoCover } from './demo-covers'
+import { WorkflowManagement } from './WorkflowManagement'
 import { CloudWorkflowStudio } from './CloudWorkflowStudio'
 import { CloudExportWorkspace } from './CloudExportWorkspace'
 import { TextWorkflowForm } from './TextWorkflowForm'
@@ -425,7 +426,9 @@ export default function ServerModeWorkspace() {
     setDirectorTarget(null);setDirectorCanvas(null);setDirectorOpen(false);setAssetTarget(null);setMaterials([]);setUploads([]);setPreview(null);setUploadFile(null);setUploadId('')
     setNewName('');setContextDraft(null);setBusy(false);setTaskSelection('');setTaskDetails({});setError('')
   }
+  const workflowCanvasTarget=useRef<string|null>(null)
   function showTab(next:Tab, fromSidebar=false) {
+    workflowCanvasTarget.current=null
     setEditingProject(false)
     setWorkflowOutputTarget(null)
     setSelectedWorkflowOutputs(new Map())
@@ -520,7 +523,8 @@ export default function ServerModeWorkspace() {
   },[path,projectId,openCanvas])
   useEffect(()=>{
     if(directorCanvas||canvas||error||!availableCanvases)return
-    if(firstCanvasId)void openCanvas(firstCanvasId)
+    if(workflowCanvasTarget.current)void openCanvas(workflowCanvasTarget.current)
+    else if(firstCanvasId)void openCanvas(firstCanvasId)
     else if(canDirect)void provisionCanvas()
   },[availableCanvases,firstCanvasId,directorCanvas,canvas,error,openCanvas,canDirect,provisionCanvas])
   const displayedCanvasId=canvas?.document.id
@@ -953,8 +957,14 @@ export default function ServerModeWorkspace() {
             {projectAssetCategories.map(([id,label])=><Button key={id} type="button" className="ui-button"
               aria-pressed={assetCategory===id} onClick={()=>setAssetCategory(id)}>{label}</Button>)}
           </div>}
+          {tab==='workflows'?<>
+            <WorkflowManagement key={`${projectId}:${authEpoch}`} project={project} canEdit={canDirect}
+              onCanvas={id=>{showTab('canvas');workflowCanvasTarget.current=id}} onRun={refreshWorkflowExecutions}/>
+            {canDirect&&<details className="d02-legacy-tools"><summary>旧版 Workflow 编辑器</summary>
+              <CloudWorkflowStudio key={projectId} project={project} refreshExecutions={refreshWorkflowExecutions}/>
+            </details>}
+          </>:tab!=='assets'&&tab!=='output'&&renderData()}
           {tab==='workflows'&&canDirect&&<TextWorkflowForm key={JSON.stringify([user.id,projectId,authEpoch])} path={path as `/api/v1/${string}`} onRun={finishTextRun}/>}
-          {tab==='workflows'&&canDirect?<CloudWorkflowStudio key={projectId} project={project} refreshExecutions={refreshWorkflowExecutions}/>:tab!=='assets'&&tab!=='output'&&renderData()}
           {tab==='workflows'&&renderWorkflowPromotions()}
           {tab==='workflows'&&canDirect&&workflowOutputTarget&&<CanvasOutputCardDialog projectId={projectId}
             source={{items:workflowOutputTarget}} opener={workflowOutputOpener.current} onClose={()=>setWorkflowOutputTarget(null)} onAdded={openOutputCard}/>}

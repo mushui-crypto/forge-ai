@@ -1,0 +1,28 @@
+.workflow-management,.d02-detail{display:grid;gap:16px;min-width:0}
+.d02-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.d02-columns{display:grid;grid-template-columns:minmax(250px,1fr) minmax(0,2fr);align-items:start;gap:16px}
+.d02-filters,.d02-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.d02-filters button[aria-pressed=true]{border-color:var(--orange);background:var(--raised)}
+.workflow-management .d02-search{display:flex;align-items:center;gap:7px;flex:1 1 150px;min-width:0}
+.d02-search input{flex:1;width:100%}
+.d02-search svg{flex:none;color:var(--muted)}
+.workflow-management select{background:var(--raised);color:inherit;border:1px solid var(--line);border-radius:6px;padding:7px;max-width:100%}
+.d02-index,.d02-rows{list-style:none;padding:0;margin:8px 0}
+.d02-index button{display:grid;gap:5px;width:100%;padding:11px;text-align:left;color:inherit;background:transparent;border:1px solid transparent;border-bottom-color:var(--line);border-radius:5px}
+.d02-index button:hover{background:var(--raised)}
+.d02-index button[aria-pressed=true]{border-color:var(--orange);background:var(--raised)}
+.d02-index-title,.d02-rows li{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.d02-index-title strong,.d02-id{overflow-wrap:anywhere}
+.d02-meta{display:block;font-size:12px;color:var(--muted);line-height:1.5}
+.d02-section{border-top:1px solid var(--line);margin-top:16px;padding-top:12px}
+.d02-section h4,.d02-section h5{margin:0 0 8px}
+.d02-rows li{padding:8px 0;border-bottom:1px solid var(--line)}
+.d02-id{font-family:monospace;font-size:12px;white-space:pre-wrap}
+.d02-output-preview{display:block;max-width:100%;max-height:260px;object-fit:contain;margin-top:12px}
+.d02-legacy-tools{margin-top:18px}
+.d02-legacy-tools>summary{cursor:pointer}
+.d02-editor{border:0;padding:0;margin:0;display:grid;gap:12px;min-width:0}
+.d02-editor label,.d02-section form label{display:grid;gap:4px;min-width:0;max-width:100%}
+.d02-actions label{min-width:0;max-width:100%}
+.d02-node{display:grid;gap:8px;border:1px solid var(--line);border-radius:6px;padding:12px}
+@media(max-width:850px){.d02-columns{grid-template-columns:minmax(0,1fr)}}

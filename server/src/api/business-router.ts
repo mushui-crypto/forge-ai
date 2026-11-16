@@ -1,3 +1,4 @@
+import type {PersistedWorkflowDefinition} from '../../../src/infrastructure/repository/domain.ts'
 import {canvasImageSource} from '../modules/workflow-runtime/executor.ts'
 import {canvasProjectionStatus,maxCanvasOutputs,projectCanvasOutput} from '../modules/workflow-runtime/canvas-projection.ts'
 import {eligibleWorkflowImages} from '../modules/workflow-runtime/canvas-image-options.ts'
@@ -16,6 +17,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { Pool, PoolClient } from 'pg'
 import type { ServerConfig } from '../config/env.ts'
+import {listManagedWorkflows,listManagedRevisions,managedCanvasLocations,workflowCopyInput} from '../modules/workflow-runtime/management.ts'
 import { definitionProjection, relatedProjection, withoutCredentials } from '../modules/workflow-projection/response.ts'
 import type { ProjectAction, ProjectRole, ScopedResource } from '../modules/authorization/policy.ts'
 import { AuthorizationService } from '../modules/authorization/service.ts'
@@ -656,6 +658,51 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         await read('workflow.read')
         result={manifests:registry.manifests}
       }
+      else if(tail[0]==='workflows'&&tail[1]==='catalog'&&tail.length===2&&method==='GET'){
+        const role=await read('workflow.read')
+        result=await listManagedWorkflows(authorizationDb,projectId,role==='owner'||role==='editor',new URL(request.url||path,'http://localhost').searchParams)
+      }
+      else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===4&&method==='GET'&&['revisions','canvas-locations'].includes(tail[3]!)){
+        const role=await read('workflow.read','workflow_definitions',tail[2])
+        const query=new URL(request.url||path,'http://localhost').searchParams
+        if(tail[3]==='revisions')result=await listManagedRevisions(authorizationDb,projectId,tail[2]!,query)
+        else {
+          await read('canvas.read')
+          result=role==='owner'||role==='editor'?await managedCanvasLocations(authorizationDb,projectId,tail[2]!,query):{items:[]}
+        }
+      }
+      else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===4&&method==='POST'&&['copy','archive'].includes(tail[3]!)){
+        const definitionId=tail[2]!,copy=tail[3]==='copy',name=typeof body.name==='string'?body.name.trim():''
+        if(!Number.isSafeInteger(body.expectedRevision)||Number(body.expectedRevision)<1||
+          Object.keys(body).some(field=>field!=='expectedRevision'&&!(copy&&field==='name'))||
+          (copy&&(!name||name.length>160)))
+          throw new BusinessApiError(422,'VALIDATION','Invalid Workflow management command.')
+        result=await write('workflow.write','workflow-definition',definitionId,async(service,repositories,_audit,client)=>{
+          const operationName=copy?'workflow.copy':'workflow.archive'
+          const payloadHash=hash(JSON.stringify([actor.userId,definitionId,body.expectedRevision,name]))
+          await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[JSON.stringify([projectId,operationName,key])])
+          const previous=await repositories.journal.findReceipt(projectId,'ServerModeApi',operationName,key!)
+          if(previous){
+            if(previous.payload_hash!==payloadHash)throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','Idempotency key was reused with different input.')
+            return previous.result_snapshot
+          }
+          const {rows:[head]}=await client.query<{revision:number;archive_revision:number;archived_at:Date|null}>(
+            'SELECT revision,archive_revision,archived_at FROM workflow_definitions WHERE project_id=$1 AND id=$2 FOR UPDATE',[projectId,definitionId])
+          if(!head||head.archived_at)throw new BusinessApiError(404,'NOT_FOUND','Active Workflow definition not found in this project.')
+          if(head.revision!==body.expectedRevision)throw new BusinessApiError(409,'REVISION_CONFLICT','Workflow definition revision conflict.')
+          const source=await service.workflowDefinition(projectId,definitionId)
+          let definition:PersistedWorkflowDefinition=source
+          if(copy){
+            const input=workflowCopyInput(source,name)
+            if(input.nodes.some(node=>node.type==='asset.image@1'||node.type==='output.canvas@1'))
+              throw new BusinessApiError(422,'WORKFLOW_COPY_REQUIRES_REBINDING','Workflow has private asset or Canvas targets that cannot be copied.')
+            definition=await service.saveWorkflowDefinition(projectId,input)
+          }else await repositories.workflows.archiveDefinition(projectId,definitionId,head.archive_revision)
+          await repositories.journal.recordReceipt(projectId,{id:randomUUID(),service:'ServerModeApi',operationName,actorId:actor.userId,idempotencyKey:key!,payloadHash,resultSnapshot:definition,committedAt:new Date().toISOString()})
+          return definition
+        })
+        if(copy)status=201
+      }
       else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===2&&method==='GET'){await read('workflow.read');result={definitions:(await svc.listWorkflowDefinitions(projectId)).map(value=>definitionProjection(value,readRole))}}
       else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===3&&method==='GET'){
         await read('workflow.read','workflow_definitions',tail[2])
@@ -760,6 +807,10 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         else {const created=await workflowRuntime.create(projectId,actor.userId,session,key!,command,requestId,canvas);result={executionId:created.result.execution.id,replayed:created.result.replayed};status=created.status}
       }
       else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===2&&method==='GET'){if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);result=await workflowRuntime.list(projectId,actor.userId,new URL(request.url||path,'http://localhost').searchParams)}
+      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===3&&tail[2]==='preflight'&&method==='POST'){
+        if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true)
+        result=await workflowRuntime.preflight(projectId,actor.userId,body)
+      }
       else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===2&&method==='POST'){if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);const created=await workflowRuntime.create(projectId,actor.userId,session,key!,body,requestId);result={executionId:created.result.execution.id,jobId:created.result.job.id,taskRunId:created.result.execution.taskRunId,workflowId:created.result.execution.workflowDefinitionId,definitionRevision:created.result.execution.workflowRevision,status:created.result.execution.status,revision:1,selectedNodeIds:created.result.execution.nodeRuns.map(node=>node.nodeId),createdAt:created.result.execution.createdAt,pollUrl:`/api/v1/projects/${projectId}/workflows/executions/${created.result.execution.id}`,replayed:created.result.replayed};status=created.status}
       else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===3&&method==='GET'){if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);result=await workflowRuntime.detail(projectId,tail[2]!,actor.userId)}
       else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===4&&tail[3]==='nodes'&&method==='GET'){if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);result=await workflowRuntime.nodes(projectId,tail[2]!,actor.userId,new URL(request.url||path,'http://localhost').searchParams)}
