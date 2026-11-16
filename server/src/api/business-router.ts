@@ -1,5 +1,6 @@
+import {claimCanvasModelOperation, finishCanvasModelOperation, recordCanvasModelResult} from '../modules/server-mode/canvas-model-operation.ts'
 import sharp from 'sharp'
-import { TokenBoxAdapter } from '../modules/agent-runtime/tokenbox-adapter.ts'
+import { ModelProviderError, TokenBoxAdapter, isModelOutcomeUnknown } from '../modules/agent-runtime/tokenbox-adapter.ts'
 import { workflowNodeRegistry } from '../../../src/infrastructure/repository/workflow-node-registry.ts'
 import { getTokenBoxConfig } from '../../tokenbox-gateway.mjs'
 import {generateZipExport,readZipExport} from '../modules/server-mode/zip-export.ts'
@@ -65,10 +66,10 @@ function idempotency(request:IncomingMessage):string { const value=request.heade
 function storageRequired(service:StorageService|undefined):StorageService { if(!service)throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','Object storage is not configured on this server.',true);return service }
 
 /** Authenticated, scoped business APIs. Every write locks the active membership row through commit. */
-export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityService|undefined, config:AuthConfig,workflowOptions?:ConstructorParameters<typeof WorkflowExecutionApi>[2],d2?:WorkflowTextIntegration) {
+export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityService|undefined, config:AuthConfig,workflowOptions?:ConstructorParameters<typeof WorkflowExecutionApi>[2],d2?:WorkflowTextIntegration,adapter=new TokenBoxAdapter()) {
   if (workflowOptions && config.environment !== 'test') throw new Error('Workflow test injection requires environment=test.')
   const authorization=new AuthorizationService()
-  const agentRuntime=pool&&identity?new ServerAgentOrchestrator(pool,identity):undefined
+  const agentRuntime=pool&&identity?new ServerAgentOrchestrator(pool,identity,adapter):undefined
   const textForProject=(projectId:string)=>d2&&(d2.projectId===null||d2.projectId===projectId)?d2:undefined
   const workflowRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,d2?{registry:d2.registry,d2ProjectId:d2.projectId,simulation:d2.simulation}:workflowOptions):undefined
   const storageProvider=createStorageProviderFromEnvironment()
@@ -357,7 +358,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       else if(tail[0]==='canvases'&&tail.length===5&&tail[2]==='objects'&&tail[4]==='remove-background'&&method==='POST'){
         const canvasId=tail[1]!,objectId=tail[3]!,expectedRevision=Number(body.expectedRevision)
         await read('canvas.write','canvases',canvasId)
-        if(!Number.isSafeInteger(body.expectedRevision)||expectedRevision<1)throw new BusinessApiError(422,'VALIDATION','画布版本无效。')
+        if(Object.keys(body).some(field=>field!=='expectedRevision')||!Number.isSafeInteger(body.expectedRevision)||expectedRevision<1)throw new BusinessApiError(422,'VALIDATION','画布版本无效。')
         if(!storage)throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。')
         const loadTarget=async(service:ServerModeService)=>{
           const canvas=await service.canvas(projectId,canvasId)
@@ -378,36 +379,79 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           }
           return {target,content}
         }
-        const {content}=await loadTarget(svc)
-        const source=content.material
-        if(!source||typeof source!=='object'||Array.isArray(source)||typeof source.id!=='string')
-          throw new BusinessApiError(422,'VALIDATION','请选择已保存的图片图层。')
-        const client=await pool.connect()
-        let reference:Awaited<ReturnType<StorageService['readImage']>>
-        try{reference=await storage.readImage(client,projectId,source.id)}finally{client.release()}
-        let bytes:Uint8Array
-        try{
-          const edited=await new TokenBoxAdapter().image({projectId,taskId:requestId,reference,
-            prompt:'Remove only the background. Preserve the subject, framing, aspect ratio, and details. Return a PNG with a real transparent alpha channel. Do not draw a checkerboard or a solid background.'})
-          const image=sharp(edited.bytes,{limitInputPixels:16_777_216,failOn:'warning'})
-          const metadata=await image.metadata()
-          if(!metadata.hasAlpha)throw new Error('Missing alpha channel')
-          const {channels}=await image.stats()
-          if(channels.at(-1)!.min>=255||channels.at(-1)!.max===0)throw new Error('Missing transparent background or subject')
-          bytes=await image.png().toBuffer()
-        }catch{
-          throw new BusinessApiError(502,'BACKGROUND_REMOVAL_FAILED','未能生成带透明背景的图片，请重试。')
-        }
-        const saved=await write('canvas.write','canvas-remove-background',objectId,async(service,_repositories,_audit,transaction)=>{
-          const {target,content}=await loadTarget(service)
-          const material=await storage.saveGenerated(transaction,{projectId,fileName:'background-removed.png',mediaType:'image/png',bytes,
-            source:{operation:'remove-background',requestId,sourceMaterialId:source.id},owner:{type:'canvas_object',id:objectId}})
-          const canvas=await service.applyCanvas(projectId,canvasId,expectedRevision,{upsert:[{...target,
-            content:{...content,transparentImageMaterialId:material.materialId,material:{id:material.materialId,uri:material.uri,mediaType:material.mediaType,mock:false}}}],deleteIds:[]})
-          return {canvas,materialId:material.materialId}
+        const operation={projectId,actorId:actor.userId,canvasId,objectId,revision:expectedRevision,key:key!}
+        // Commit the claim before any provider I/O, under the same session and project checks as other writes.
+        const claim=await write('canvas.write','canvas-remove-background-claim',objectId,async(service,repositories,_audit,client)=>{
+          const claimed=await claimCanvasModelOperation(client,repositories.journal,operation)
+          if(claimed.kind==='claimed')await loadTarget(service)
+          return claimed
         })
-        await storage.markGeneratedCommitted(projectId,saved.materialId).catch(()=>{})
-        result=saved.canvas
+        if(claim.kind==='conflict')throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','该请求标识已用于不同的去背景操作。')
+        if(claim.kind==='unresolved')throw new BusinessApiError(409,'MODEL_OPERATION_FINAL','该版本的去背景请求已登记，请刷新画布查看结果。')
+        if(claim.kind==='replay'){
+          await storage.markGeneratedCommitted(projectId,claim.materialId).catch(()=>{})
+          result=claim.snapshot
+        }else{
+          const invocationId=claim.id
+          let dispatched=false
+          let edited:Awaited<ReturnType<TokenBoxAdapter['image']>>|undefined
+          try{
+            const {content}=await loadTarget(svc)
+            const source=content.material
+            if(!source||typeof source!=='object'||Array.isArray(source)||typeof source.id!=='string')
+              throw new BusinessApiError(422,'VALIDATION','请选择已保存的图片图层。')
+            const client=await pool.connect()
+            let reference:Awaited<ReturnType<StorageService['readImage']>>
+            try{reference=await storage.readImage(client,projectId,source.id)}finally{client.release()}
+            edited=await adapter.image({projectId,taskId:requestId,invocationId,source:'canvas.removeBackground',reference,
+              beforeDispatch:async()=>{
+                await withTransaction(pool,async({client})=>{
+                  await identity.lockActiveSession(client,session)
+                  await authorization.authorizeProject(client,actor.userId,projectId,'canvas.write',true)
+                  const dispatchService=new ServerModeService(createPostgresRepositories(pool,{client}),registry)
+                  await loadTarget(dispatchService)
+                })
+                dispatched=true
+              },
+              prompt:'Remove only the background. Preserve the subject, framing, aspect ratio, and details. Return a PNG with a real transparent alpha channel. Do not draw a checkerboard or a solid background.'})
+            const image=sharp(edited.bytes,{limitInputPixels:16_777_216,failOn:'warning'})
+            const metadata=await image.metadata()
+            if(!metadata.hasAlpha)throw new Error('Missing alpha channel')
+            const {channels}=await image.stats()
+            if(channels.at(-1)!.min>=255||channels.at(-1)!.max===0)throw new Error('Missing transparent background or subject')
+            const bytes=await image.png().toBuffer()
+            const modelResult=edited
+            const saved=await write('canvas.write','canvas-remove-background',objectId,async(service,repositories,_audit,client)=>{
+              const {target,content}=await loadTarget(service)
+              const material=await storage.saveGenerated(client,{projectId,fileName:'background-removed.png',mediaType:'image/png',bytes,
+                source:{operation:'remove-background',requestId,sourceMaterialId:source.id},owner:{type:'canvas_object',id:objectId}})
+              const canvas=await service.applyCanvas(projectId,canvasId,expectedRevision,{upsert:[{...target,
+                content:{...content,transparentImageMaterialId:material.materialId,material:{id:material.materialId,uri:material.uri,mediaType:material.mediaType,mock:false}}}],deleteIds:[]})
+              await finishCanvasModelOperation(client,projectId,invocationId,'succeeded',{model:modelResult.modelId,
+                requestId:modelResult.requestId,usage:modelResult.usage,materialId:material.materialId})
+              await recordCanvasModelResult(repositories.journal,operation,claim.payloadHash,canvas)
+              return {canvas,materialId:material.materialId}
+            })
+            await storage.markGeneratedCommitted(projectId,saved.materialId).catch(()=>{})
+            result=saved.canvas
+          }catch(error){
+            const providerError=error instanceof ModelProviderError?error:undefined
+            const blocked=providerError?.kind==='disabled'||providerError?.kind==='overloaded'
+            const knownUnsent=!dispatched||blocked||providerError?.kind==='not_configured'
+            const state=knownUnsent?'not_dispatched':edited||isModelOutcomeUnknown(error)?'outcome_unknown':'failed'
+            await withTransaction(pool,({client})=>finishCanvasModelOperation(client,projectId,invocationId,state,{
+              model:edited?.modelId??providerError?.modelId??null,
+              requestId:edited?.requestId??providerError?.requestId??null,
+              usage:edited?.usage??providerError?.usage??null,
+              errorCode:providerError?.kind??'canvas_result_unavailable',
+            })).catch(()=>{/* A durable pending claim still prevents another dispatch. */})
+            if(blocked)throw new BusinessApiError(providerError.kind==='overloaded'?429:503,
+              providerError.kind==='overloaded'?'MODEL_CONCURRENCY_LIMIT':'MODEL_CALLS_DISABLED','AI 模型调用当前不可用。')
+            if(!dispatched)throw error
+            if(state==='outcome_unknown')throw new BusinessApiError(409,'MODEL_OUTCOME_UNKNOWN','去背景结果暂无法确认，请刷新画布查看。')
+            throw new BusinessApiError(502,'BACKGROUND_REMOVAL_FAILED','未能生成带透明背景的图片。')
+          }
+        }
       }
       else if(tail[0]==='canvases'&&tail.length===2&&method==='PATCH'){
         result=await write('canvas.write','canvas',tail[1]!,async(service)=>{

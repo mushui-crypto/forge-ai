@@ -13,7 +13,7 @@ import { WorkflowScheduler } from './modules/workflow-runtime/scheduler.ts'
 import { ServerAgentRunner } from './modules/agent-runtime/runner.ts'
 import { TokenBoxAdapter } from './modules/agent-runtime/tokenbox-adapter.ts'
 import { getTokenBoxConfig } from '../tokenbox-gateway.mjs'
-import { createD2TextRuntime, type WorkflowTextProvider } from './modules/workflow-runtime/d2-text.ts'
+import { createD2TextRuntime, type WorkflowTextProvider, type WorkflowImagePolicy } from './modules/workflow-runtime/d2-text.ts'
 import type { Pool } from 'pg'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -62,7 +62,8 @@ const soulProjectId='be2b6ab1-625f-4839-98a5-c84e44f294bc'
 const textModel='gpt-6.1-sol'
 const textMaxPromptBytes=512
 
-export function createForgeServer(config = loadServerConfig(), injectedPool?: Pool, testText?: {provider:WorkflowTextProvider;projectId:string|null;dispatchLimit?:number;timeoutMs?:number}) {
+export function createForgeServer(config = loadServerConfig(), injectedPool?: Pool, testText?: {provider:WorkflowTextProvider;projectId:string|null;dispatchLimit?:number;timeoutMs?:number;image?:WorkflowImagePolicy},testAdapter?:TokenBoxAdapter) {
+  if(testAdapter&&(config.environment!=='test'||!injectedPool))throw new Error('Stub Adapter requires test environment and injected pool.')
   if(testText&&(config.environment!=='test'||!injectedPool))throw new Error('Stub Text requires test environment and injected pool.')
   const textEnabled=process.env.FORGE_WORKFLOW_TEXT_ENABLED==='true'
   const workerEnabled=process.env.FORGE_AGENT_RUNTIME_ENABLED!=='false'
@@ -71,9 +72,10 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
     const provider=getTokenBoxConfig()
     if(!provider.llm.configured||provider.llm.modelId!==textModel||!provider.baseUrl.startsWith('https://'))throw new Error('Workflow Text model configuration is invalid.')
   }
-  const adapter=new TokenBoxAdapter()
+  const adapter=testAdapter??new TokenBoxAdapter()
   const imageEnabled=liveText&&process.env.FORGE_WORKFLOW_IMAGE_ENABLED==='true'
   const imageModel=imageEnabled?getTokenBoxConfig().image:null
+  const testImage=testText?.image
   const imageLimit=Number(process.env.FORGE_WORKFLOW_IMAGE_PROJECT_DISPATCH_LIMIT??2)
   if(imageModel&&(!imageModel.configured||!Number.isSafeInteger(imageLimit)||imageLimit<1))throw new Error('Workflow Image model configuration is invalid.')
   const projectId=testText ? testText.projectId : process.env.FORGE_WORKFLOW_TEXT_ALL_PROJECTS==='true' ? null : soulProjectId
@@ -82,12 +84,12 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
   const d2=textEnabled&&(liveText||testText)?createD2TextRuntime(testText?.provider??adapter,{
     projectId,model:textModel,dispatchLimit,
     maxPromptBytes:textMaxPromptBytes,maxOutputTokens:256,timeoutMs:testText?.timeoutMs??90000,
-  },testText?'stub':'tokenbox',imageModel?{model:imageModel.modelId,dispatchLimit:imageLimit,generate:input=>adapter.image(input)}:undefined):undefined
+  },testText?'stub':'tokenbox',testImage??(imageModel?{model:imageModel.modelId,dispatchLimit:imageLimit,generate:input=>adapter.image({...input,source:'workflow.image',invocationId:input.taskId})}:undefined)):undefined
   const ownsPool = !injectedPool
   const pool: Pool | undefined = injectedPool || (config.databaseUrl ? createPostgresPool(config.databaseUrl) : undefined)
-  const api = createForgeApi(config,pool,undefined,d2?{registry:d2.registry,projectId,model:textModel,imageModel:imageModel?.modelId,maxPromptBytes:textMaxPromptBytes,simulation:Boolean(testText)}:undefined)
+  const api = createForgeApi(config,pool,undefined,d2?{registry:d2.registry,projectId,model:textModel,imageModel:testImage?.model??imageModel?.modelId,maxPromptBytes:textMaxPromptBytes,simulation:Boolean(testText)}:undefined,adapter)
   const runtimeEnabled = ownsPool && Boolean(pool) && workerEnabled
-  const runner = runtimeEnabled && pool ? new ServerAgentRunner(pool, new IdentityService(pool, config)) : undefined
+  const runner = runtimeEnabled && pool ? new ServerAgentRunner(pool, new IdentityService(pool, config),{provider:adapter}) : undefined
   const workflowRunner = (runtimeEnabled||Boolean(d2&&testText)) && pool ? new WorkflowScheduler(pool,{executors:d2?.executors,concurrency:Number(process.env.FORGE_WORKFLOW_CONCURRENCY??4)}) : undefined
   let workerTimer: ReturnType<typeof setTimeout> | undefined
   const pump = () => {

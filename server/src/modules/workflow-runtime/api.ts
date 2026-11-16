@@ -29,7 +29,7 @@ function deterministicId(seed:string):string{const bytes=createHash('sha256').up
 function record(value:unknown):value is Record<string,unknown>{return !!value&&typeof value==='object'&&!Array.isArray(value)}
 function exact(value:Record<string,unknown>,keys:string[]):boolean{return Object.keys(value).every(key=>keys.includes(key))}
 function fail(status:number,code:string,message:string):never{throw new WorkflowExecutionApiError(status,code,message)}
-function safeNodeError(value:string|null):string|null{if(!value)return null;return ['definitive','retryable','outcome_unknown','cancelled','dependency_failed'].includes(value)?value:'Execution detail is hidden.'}
+function safeNodeError(value:string|null):string|null{if(!value)return null;return ['definitive','retryable','outcome_unknown','cancelled','dependency_failed','model_calls_disabled','model_concurrency_limit','provider_rejected'].includes(value)?value:'Execution detail is hidden.'}
 function summary(execution:WorkflowExecution){return{id:execution.id,workflowId:execution.workflowDefinitionId,definitionRevision:execution.workflowRevision,status:execution.status,createdAt:execution.createdAt,completedAt:execution.completedAt,nodeCount:execution.nodeRuns.length}}
 function nodeView(node:WorkflowNodeRun,role:ProjectRole){return{id:node.id,nodeId:node.nodeId,status:node.status,attempts:node.attempts,...(role==='owner'||role==='editor'?{inputRefs:node.inputRefs,outputRefs:node.outputRefs}:{} ),error:safeNodeError(node.error)}}
 function encodeCursor(cursor:Cursor):string{return Buffer.from(JSON.stringify(cursor)).toString('base64url')}

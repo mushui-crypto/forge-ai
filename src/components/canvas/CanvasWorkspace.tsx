@@ -664,19 +664,23 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const commit=(next:CanvasObject[],before=objectsRef.current)=>{if(!canEdit)return;next=fitTextHeights(next,before);setPast(p=>[...p.slice(-39),clone(before)]);setFuture([]);objectsRef.current=next;setObjects(next);canvas.persist(next)}
  const undo=()=>{
   const entry=past.at(-1)
-  if(!entry||canvas.saveState!=='Saved')return
+  if(!entry||!canEdit||canvas.saveState!=='Saved')return
   if('connection' in entry){boardRef.current?.dispatchEvent(new CustomEvent('forge-connection-history',{detail:'undo'}));return}
-  const previous=Array.isArray(entry)?entry:applyDeletionHistory(objectsRef.current,entry,true)
-  setFuture(f=>[...f,Array.isArray(entry)?clone(objectsRef.current):entry]);setPast(p=>p.slice(0,-1))
-  objectsRef.current=previous;setObjects(previous);canvas.persist(previous);setSelected([]);setPanel('info')
+  const current=objectsRef.current
+  const snapshot=Array.isArray(entry)?clone(current):entry
+  const previous=Array.isArray(entry)?entry:applyDeletionHistory(current,entry,true)
+  setFuture(f=>[...f,snapshot]);setPast(p=>p.slice(0,-1))
+  objectsRef.current=previous;setObjects(previous);canvas.persist(previous,'history');setSelected([]);setPanel('info')
  }
  const redo=()=>{
   const entry=future.at(-1)
-  if(!entry||canvas.saveState!=='Saved')return
+  if(!entry||!canEdit||canvas.saveState!=='Saved')return
   if('connection' in entry){boardRef.current?.dispatchEvent(new CustomEvent('forge-connection-history',{detail:'redo'}));return}
-  const next=Array.isArray(entry)?entry:applyDeletionHistory(objectsRef.current,entry,false)
-  setPast(p=>[...p,Array.isArray(entry)?clone(objectsRef.current):entry]);setFuture(f=>f.slice(0,-1))
-  objectsRef.current=next;setObjects(next);canvas.persist(next);setSelected([])
+  const current=objectsRef.current
+  const snapshot=Array.isArray(entry)?clone(current):entry
+  const next=Array.isArray(entry)?entry:applyDeletionHistory(current,entry,false)
+  setPast(p=>[...p,snapshot]);setFuture(f=>f.slice(0,-1))
+  objectsRef.current=next;setObjects(next);canvas.persist(next,'history');setSelected([])
  }
  const [outputSubmitting,setOutputSubmitting]=useState<string|null>(null)
  const [sourceReview,setSourceReview]=useState<{id:string;loaded:boolean}|null>(null)
@@ -1449,7 +1453,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   return <div ref={workspaceRef} className={`canvas-workspace${rulersVisible?' has-rulers':''}`} style={{'--canvas-left-panel-width':`${leftPanelWidth}px`,'--canvas-right-panel-width':`${rightPanelWidth}px`} as CSSProperties} onKeyDown={handleKey} onPointerMoveCapture={e=>{if(e.pointerType==='mouse')pointerRef.current={x:e.clientX,y:e.clientY}}}>
   <div className="canvas-toast-stack">
   {server?.error&&<div className="canvas-toast" role="alert">{server.error}</div>}
-  {storageError&&<div className="toast" role="alert"><span>{storageError}</span>{(storageError||canvas.saveState==='Conflict'||canvas.saveState==='Error')&&<div className="button-row"><Button className="ui-button" onClick={()=>void canvas.load()}>重新读取画布</Button><small>重新读取将丢弃未保存的画布更改。</small></div>}</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='recovering'&&<div className="canvas-toast" role="status">正在恢复项目操作 · 已处理 {canvas.recovery.recovered}</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='completed'&&canvas.recovery.recovered>0&&<div className="canvas-toast" role="status">恢复完成 · {canvas.recovery.recovered} 项</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='failed'&&<div className="canvas-toast" role="alert"><strong>恢复失败，需要处理</strong>{canvas.recovery.failures.map((failure,index)=><div key={failure.operationId||index}><p>{failure.operationId||'恢复队列'}：{failure.message}</p>{failure.canRetainAgentAsset&&<Button className="ui-button" onClick={()=>void canvas.recovery.retainAgentAsset(failure.operationId)}>保留资产并结束关联</Button>}</div>)}<p>数据已保留，请检查素材与画布冲突后重试。</p><Button className="ui-button" onClick={canvas.recovery.retry}>重试恢复</Button></div>}
+  {storageError&&<div className="toast" role="alert"><span>{storageError}</span>{(storageError||canvas.saveState==='Conflict'||canvas.saveState==='Error')&&<div className="button-row"><Button className="ui-button" onClick={()=>{void canvas.load().then(()=>{setPast([]);setFuture([])})}}>重新读取画布</Button><small>重新读取将丢弃未保存的画布更改。</small></div>}</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='recovering'&&<div className="canvas-toast" role="status">正在恢复项目操作 · 已处理 {canvas.recovery.recovered}</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='completed'&&canvas.recovery.recovered>0&&<div className="canvas-toast" role="status">恢复完成 · {canvas.recovery.recovered} 项</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='failed'&&<div className="canvas-toast" role="alert"><strong>恢复失败，需要处理</strong>{canvas.recovery.failures.map((failure,index)=><div key={failure.operationId||index}><p>{failure.operationId||'恢复队列'}：{failure.message}</p>{failure.canRetainAgentAsset&&<Button className="ui-button" onClick={()=>void canvas.recovery.retainAgentAsset(failure.operationId)}>保留资产并结束关联</Button>}</div>)}<p>数据已保留，请检查素材与画布冲突后重试。</p><Button className="ui-button" onClick={canvas.recovery.retry}>重试恢复</Button></div>}
   {message&&<div className="canvas-toast" role="status">{message}</div>}
   </div>
   <div className={`canvas-layout ${inspectorOpen?'':'inspector-closed'} ${layersOpen?'':'layers-closed'}`}><div className="canvas-main"><ContextMenu.Root modal={false}><ContextMenu.Trigger asChild disabled={view!=='canvas'}><div className={`canvas-stage-scroll ${view==='compare'?'is-compare':''} ${isPanning?'is-panning':tool==='hand'?'is-hand-mode':drawingTool?'is-drawing-mode':''}`} ref={boardRef} tabIndex={-1} onContextMenu={event=>{

@@ -41,7 +41,7 @@ test('P08.5-D generated-asset pipeline persists verified RustFS bytes and formal
   const remainingImages=Promise.withResolvers()
   const sharp=(await import('sharp')).default
   const validPng=await sharp({create:{width:64,height:64,channels:3,background:'#f08a3c'}}).png().toBuffer()
-  const directorProvider=new TokenBoxAdapter({TOKENBOX_BASE_URL:'https://provider.invalid',TOKENBOX_LLM_API_KEY:'fixture',TOKENBOX_LLM_MODEL_ID:'fixture',TOKENBOX_IMAGE_API_KEY:'fixture',TOKENBOX_IMAGE_MODEL_ID:'fixture'},async (url,init)=>{
+  const directorProvider=new TokenBoxAdapter({FORGE_AI_ENABLED:'true',TOKENBOX_BASE_URL:'https://provider.invalid',TOKENBOX_LLM_API_KEY:'fixture',TOKENBOX_LLM_MODEL_ID:'fixture',TOKENBOX_IMAGE_API_KEY:'fixture',TOKENBOX_IMAGE_MODEL_ID:'fixture'},async (url,init)=>{
     if(url.endsWith('/images/generations')){
       if(imageCalls++!==2)await remainingImages.promise
       return Response.json({data:[{b64_json:validPng.toString('base64')}]})
@@ -79,7 +79,8 @@ test('P08.5-D generated-asset pipeline persists verified RustFS bytes and formal
       }
       await new Promise(resolve=>setTimeout(resolve,50))
     }
-    assert.equal(firstCandidate?.slotIndex,2)
+    assert.ok(firstCandidate)
+    assert.ok(pending.generation.slots.some((_,index)=>index===firstCandidate.slotIndex))
     const interimPreview=await request(`${path}/storage/materials/${firstCandidate.materialId}/preview`,actor)
     assert.equal(interimPreview.status,200)
     const premature=await request(`${canvasRoute}/generations/${turn.runId}`,{method:'POST',body:{ids:[firstCandidate.id]},...actor})
@@ -95,7 +96,8 @@ test('P08.5-D generated-asset pipeline persists verified RustFS bytes and formal
   const review=(await (await request(`${canvasRoute}/generations`,actor)).json()).data.runs[0]
   assert.equal(review.ready,true)
   assert.equal(review.candidates.length,4)
-  assert.deepEqual(review.candidates[2],firstCandidate)
+  assert.deepEqual(review.candidates.map(candidate=>candidate.slotIndex),[0,1,2,3])
+  assert.deepEqual(review.candidates[firstCandidate.slotIndex],firstCandidate)
   const ids=[review.candidates[0].id,review.candidates[2].id]
   const confirmation=await request(`${canvasRoute}/generations/${turn.runId}`,{method:'POST',body:{ids},...actor})
   assert.equal(confirmation.status,200,JSON.stringify(confirmation.status===200?{}:await confirmation.json()))
