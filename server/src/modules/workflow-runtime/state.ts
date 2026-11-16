@@ -122,18 +122,32 @@ export class WorkflowStateRepository {
       if(!taskRun||!operation)throw new NodeExecutionError('graph_contract')
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',['workflow-d2:'+job.project_id])
       const names=kind==='image'?['workflow.d2.image.tokenbox']:['workflow.d2.text.stub','workflow.d2.text.tokenbox']
-      const count=(await client.query<{total:number;same_run:number}>(
-        `SELECT count(*) FILTER(WHERE coalesce(payload->>'error','') NOT IN ('model_calls_disabled','model_concurrency_limit'))::int total,
-                count(*) FILTER(WHERE task_run_id=$2)::int same_run
-         FROM agent_invocations WHERE project_id=$1 AND payload->>'name'=ANY($3::text[])`,
-        [job.project_id,execution.taskRunId,names])).rows[0]!
-      if(count.same_run)throw new NodeExecutionError('outcome_unknown')
+      const node=execution.nodeRuns.find(run=>run.id===nodeRunId)
+      if(!node||node.status!=='running'||node.attempts!==operation.attempt)throw new NodeExecutionError('graph_contract')
+      const count=(await client.query<{total:number}>(`
+        SELECT count(*)::int total FROM agent_invocations
+        WHERE project_id=$1 AND payload->>'name'=ANY($2::text[])
+          AND coalesce(payload->>'error','') NOT IN ('model_calls_disabled','model_concurrency_limit')
+      `,[job.project_id,names])).rows[0]!
+      const prior=await client.query(`
+        SELECT 1 FROM agent_invocations i
+        LEFT JOIN workflow_output_operations o ON o.project_id=i.project_id AND o.operation_id=i.id
+        LEFT JOIN workflow_node_runs n ON n.project_id=i.project_id AND n.execution_id=$3
+          AND n.id=coalesce(o.node_run_id,i.payload->'input'->>'nodeRunId')
+        WHERE i.project_id=$1 AND i.payload->>'name'=ANY($2::text[])
+          AND (CASE WHEN $6='image'
+            THEN (coalesce(o.execution_id,i.payload->'input'->>'executionId')=$3 AND n.node_id=$4)
+              OR (i.task_run_id=$5 AND n.id IS NULL)
+            ELSE i.task_run_id=$5 END)
+        LIMIT 1
+      `,[job.project_id,names,job.execution_id,node.nodeId,execution.taskRunId,kind])
+      if(prior.rowCount)throw new NodeExecutionError('outcome_unknown')
       if(limit!==null&&count.total>=limit)throw new NodeExecutionError('definitive')
       const now=new Date().toISOString()
       await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{
         id:operationId,projectId:job.project_id,taskId:taskRun.task_id,taskRunId:execution.taskRunId,
         kind:'model',name:`workflow.d2.${kind}.${provider}`,status:'pending',provider,startedAt:now,completedAt:null,
-        input:{executionId:job.execution_id,nodeRunId,attempt:operation.attempt,operationId,simulation:provider==='stub'},
+        input:{executionId:job.execution_id,nodeId:node.nodeId,nodeRunId,attempt:operation.attempt,operationId,simulation:provider==='stub'},
       })
     }).catch((error: unknown) => {
       // Preserve a known pre-dispatch denial. Storage failures remain uncertain.

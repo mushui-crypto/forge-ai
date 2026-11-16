@@ -71,7 +71,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
   const authorization=new AuthorizationService()
   const agentRuntime=pool&&identity?new ServerAgentOrchestrator(pool,identity,adapter):undefined
   const textForProject=(projectId:string)=>d2&&(d2.projectId===null||d2.projectId===projectId)?d2:undefined
-  const workflowRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,d2?{registry:d2.registry,d2ProjectId:d2.projectId,simulation:d2.simulation}:workflowOptions):undefined
+  const workflowRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,d2?{registry:d2.registry,d2ProjectId:d2.projectId,simulation:d2.simulation,multiImageFixture:d2.multiImageFixture}:workflowOptions):undefined
   const storageProvider=createStorageProviderFromEnvironment()
   const storage=storageProvider?new StorageService(storageProvider,pool):undefined
   return async function handle(request:IncomingMessage,path:string,body:Record<string,unknown>,requestId:string):Promise<Result|null>{

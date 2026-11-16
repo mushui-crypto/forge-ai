@@ -13,6 +13,8 @@ import {createStorageProviderFromEnvironment} from '../server/src/modules/storag
 import {StorageService} from '../server/src/modules/storage/service.ts'
 import {createD2TextRuntime} from '../server/src/modules/workflow-runtime/d2-text.ts'
 
+import {WorkflowStateRepository} from '../server/src/modules/workflow-runtime/state.ts'
+
 const connectionString = process.env.FORGE_P09D_FIXTURE_DATABASE
 const origin = 'http://127.0.0.1:4173'
 const config = {environment:'test', corsOrigins:new Set([origin]), maxBodyBytes:65536, registrationEnabled:true,
@@ -69,13 +71,14 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
   const png=await sharp(Buffer.from([255,100,40,255,0,0,0,0,255,100,40,255,0,0,0,0]),{raw:{width:2,height:2,channels:4}}).png().toBuffer()
   const env={FORGE_AI_ENABLED:'true',FORGE_AI_MAX_CONCURRENT:'1',TOKENBOX_BASE_URL:'https://provider.invalid',
     TOKENBOX_LLM_API_KEY:'fixture-only-key',TOKENBOX_LLM_MODEL_ID:textModel,TOKENBOX_IMAGE_API_KEY:'fixture-only-key',TOKENBOX_IMAGE_MODEL_ID:imageModel}
-  let inFlight=0,peak=0, canvasId, block, failure, workflowFailure, directorCreatesImage=false, agentCreatesImage=false, losePlanStream=false
+  let inFlight=0,peak=0, canvasId, block, failure, workflowFailure, generationBlock, generationFailure, directorCreatesImage=false, agentCreatesImage=false, losePlanStream=false
   const calls=[],logs=[]
   const info=console.info
   console.info=value=>{const row=JSON.parse(value);if(row.event==='model.invocation') logs.push(row);else info(value)}
   t.after(()=>{console.info=info})
   const stub=async(url,req)=>{
     assert.ok(url.startsWith('https://provider.invalid/'))
+    const measuredGeneration=Boolean(generationBlock)
     calls.push(url)
     peak=Math.max(peak,++inFlight)
     try{
@@ -84,7 +87,13 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
         await block?.release.promise
         if(failure)throw failure
       }
-      if(url.includes('/images/'))return Response.json({data:[{b64_json:png.toString('base64')}],...(url.endsWith('/edits')?{usage}:{})},{headers:{'x-request-id':'fixture-image-request'}})
+      if(url.endsWith('/generations')){
+        if(generationFailure)return new Response('fixture error',{status:502})
+        if(generationBlock){
+          await generationBlock.release.promise
+        }
+      }
+      if(url.includes('/images/'))return Response.json({data:[{b64_json:png.toString('base64')}],...(url.endsWith('/edits')||measuredGeneration?{usage}:{})},{headers:{'x-request-id':'fixture-image-request'}})
       const body=JSON.parse(req.body)
       if(!body.stream){
         if(workflowFailure)return new Response('fixture error',{status:502,headers:{'x-request-id':'fixture-unknown-request'}})
@@ -102,7 +111,7 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
   }
   const adapter=new TokenBoxAdapter(env,stub)
   const modelImage={model:imageModel,dispatchLimit:1,generate: input=>adapter.image({...input,source:'workflow.image',invocationId:input.taskId})}
-  const workflow={provider:adapter,projectId:null,dispatchLimit:2,image:modelImage}
+  const workflow={provider:adapter,projectId:null,dispatchLimit:2,image:modelImage,multiImageFixture:true}
   let loseCanvasCommitAck=false
   const httpPool=new Proxy(pool,{get(target,key){
     if(key==='connect')return async()=>{
@@ -178,7 +187,7 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
   const submitDirector=actor=>expect(`${root}/conversations`,202,{actor,body:{canvasId,prompt:'Fixture director'}})
   const directorState=async id=>(await pool.query('SELECT state FROM server_agent_jobs WHERE project_id=$1 AND task_run_id=$2',[projectId,id])).rows[0].state
 
-  async function workflowDefinition(kind, fromCanvas=false){
+  async function workflowDefinition(kind, fromCanvas=false,count=1){
     const {registry}=createD2TextRuntime(adapter,{projectId:null,model:textModel,dispatchLimit:30,maxPromptBytes:512,maxOutputTokens:256,timeoutMs:1000},'stub',modelImage)
     const node=(id,type,parameters)=>{
       const manifest=registry.manifests.find(item=>item.typeId===type&&item.executable&&item.nodeSchemaVersion===1)
@@ -187,6 +196,11 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
     const definition={id:randomUUID(),projectId,revision:1,schemaVersion:2,name:'Fixture workflow',createdAt:new Date().toISOString(),
       nodes:[node('prompt','asset.text@1',{text:'Fixture prompt'}),node('generate',`ai.${kind}.generate@1`,{model:kind==='text'?textModel:imageModel})],
       edges:[{id:'e',relationType:'data',from:{nodeId:'prompt',portId:'text'},to:{nodeId:'generate',portId:'prompt'}}]}
+    for(let i=2;i<=count;i++){
+      const id='generate-'+i
+      definition.nodes.push(node(id,`ai.${kind}.generate@1`,{model:kind==='text'?textModel:imageModel}))
+      definition.edges.push({id:'e'+i,relationType:'data',from:{nodeId:'prompt',portId:'text'},to:{nodeId:id,portId:'prompt'}})
+    }
     await repos.workflows.saveDefinition(projectId,definition,null,{schemaVersion:2,registry})
     if(fromCanvas){
       const current=await expect(canvasPath,200,{actor:owner})
@@ -400,4 +414,87 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
     await expect(canvasPath,200,{actor:owner})
     assert.equal(calls.length,before)
   })
+  const imageInvocations=async id=>(await pool.query(
+    "SELECT id,status,model,usage,payload FROM agent_invocations WHERE project_id=$1 AND payload->'input'->>'executionId'=$2 AND payload->>'name'='workflow.d2.image.tokenbox'",[projectId,id])).rows
+  await t.test('D01-A scoped sibling images dispatch once each through Canvas preflight, HTTP and the Worker',async()=>{
+    modelImage.dispatchLimit=10
+    env.FORGE_AI_MAX_CONCURRENT='2'
+    const command=await workflowDefinition('image',true,2)
+    const path=canvasPath+'/workflow-executions',body={...command,expectedCanvasRevision:document.revision}
+    const fields={actor:owner,body,key:randomUUID()}
+    const startCalls=calls.length
+    assert.equal((await request(root+'/workflows/executions',{actor:owner,body:command})).status,422)
+    await expect(path+'/preflight',200,{actor:owner,body})
+    const foreign=(await expect('/api/v1/projects',201,{actor:outsider,body:{name:'Other D01 fixture'}})).project
+    const foreignRoot='/api/v1/projects/'+foreign.id
+    const foreignCanvas=await expect(foreignRoot+'/canvases',201,{actor:outsider,body:{}})
+    assert.equal((await request(foreignRoot+'/canvases/'+foreignCanvas.id+'/workflow-executions',
+      {actor:outsider,body:{...command,expectedCanvasRevision:foreignCanvas.revision}})).status,404)
+    assert.equal((await request(path,{...fields,actor:outsider})).status,404)
+    assert.equal(calls.length,startCalls)
+    generationBlock={release:Promise.withResolvers()}
+    let id
+    try{
+      id=(await expect(path,202,fields)).executionId
+      await until(()=>calls.length===startCalls+2,'both Image fixture requests entered')
+      const job=(await pool.query('SELECT * FROM server_workflow_jobs WHERE project_id=$1 AND execution_id=$2',[projectId,id])).rows[0]
+      const op=(await pool.query("SELECT i.id,i.payload->'input'->>'nodeRunId' AS node_run_id FROM agent_invocations i WHERE i.project_id=$1 AND i.payload->'input'->>'executionId'=$2",[projectId,id])).rows[0]
+      await assert.rejects(new WorkflowStateRepository(pool).reserveModelDispatch(job,job.lease_owner,op.node_run_id,op.id,10,'tokenbox','image'),
+        {classification:'outcome_unknown'})
+      assert.equal((await request(path,fields)).data.executionId,id)
+    }finally{generationBlock.release.resolve();generationBlock=undefined}
+    assert.equal(await workflowState(id),'completed',JSON.stringify(await request(root+'/workflows/executions/'+id+'/nodes',{actor:owner})))
+    assert.equal(calls.length-startCalls,2)
+    const rows=await imageInvocations(id)
+    assert.equal(rows.length,2)
+    assert.deepEqual(rows.map(row=>row.payload.input.nodeId).sort(),['generate','generate-2'])
+    assert.ok(rows.every(row=>row.status==='succeeded'&&row.model===imageModel&&row.usage.totalTokens===5&&row.id===row.payload.input.operationId))
+    assert.equal(new Set(rows.map(row=>row.payload.input.nodeRunId)).size,2)
+    assert.equal((await pool.query("SELECT 1 FROM workflow_output_slots WHERE project_id=$1 AND execution_id=$2 AND data_type='material.image@1'",[projectId,id])).rowCount,2)
+  })
+
+  await t.test('D01-A disabled, saturated and uncertain Image runs retain existing accounting and replay rules',async()=>{
+    const before=calls.length
+    const chargedCount=async()=>(await pool.query(`
+      SELECT count(*)::int total FROM agent_invocations WHERE project_id=$1 AND payload->>'name'='workflow.d2.image.tokenbox'
+        AND coalesce(payload->>'error','') NOT IN ('model_calls_disabled','model_concurrency_limit')
+    `,[projectId])).rows[0].total
+    const chargedBefore=await chargedCount()
+    modelImage.dispatchLimit=chargedBefore+1
+    env.FORGE_AI_ENABLED='false'
+    const disabled=await enqueue('image',{fromCanvas:true})
+    assert.equal(await workflowState(disabled.id),'failed')
+    assert.equal(calls.length,before)
+    assert.equal((await imageInvocations(disabled.id))[0].payload.error,'model_calls_disabled')
+    env.FORGE_AI_ENABLED='true'
+    env.FORGE_AI_MAX_CONCURRENT='1'
+    block={entered:Promise.withResolvers(),release:Promise.withResolvers()}
+    const held=adapter.image({projectId,taskId:randomUUID(),prompt:'Hold D01 fixture transport',
+      reference:{bytes:png,mediaType:'image/png'}})
+    try{
+      await block.entered.promise
+      const limited=await enqueue('image',{fromCanvas:true})
+      assert.equal(await workflowState(limited.id),'failed')
+      const rows=await imageInvocations(limited.id)
+      assert.equal(rows.length,1)
+      assert.equal(rows[0].payload.error,'model_concurrency_limit')
+      assert.equal(calls.length,before+1)
+    }finally{block.release.resolve();block=undefined}
+    await held
+    generationFailure=true
+    const uncertain=await enqueue('image',{fromCanvas:true})
+    assert.equal(await workflowState(uncertain.id),'outcome_unknown')
+    generationFailure=false
+    await close(server)
+    await start()
+    assert.equal((await request(uncertain.path,{actor:owner,key:uncertain.key,body:uncertain.body})).data.executionId,uncertain.id)
+    const retry=await request(root+'/workflows/executions/'+uncertain.id+'/retry',
+      {actor:owner,body:{expectedRevision:1,reuseSuccessfulOutputs:false}})
+    assert.equal(retry.error?.code,'OUTCOME_UNKNOWN')
+    const rows=await imageInvocations(uncertain.id)
+    assert.equal(rows.length,1)
+    assert.equal(rows[0].status,'outcome_unknown')
+    assert.equal(calls.length,before+2)
+  })
+
 })
