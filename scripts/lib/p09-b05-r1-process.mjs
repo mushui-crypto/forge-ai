@@ -1,3 +1,6 @@
+import {ProductionBatchCoordinator} from '../../server/src/modules/production-plans/batches.ts'
+import {WorkflowExecutionApi} from '../../server/src/modules/workflow-runtime/api.ts'
+import {IdentityService} from '../../server/src/modules/identity/service.ts'
 import {createNodeRegistry} from '../../src/infrastructure/repository/workflow-node-registry.ts'
 // Test launcher only. No production imports reference scripts/lib or this entry point.
 import { createServer } from 'node:http'
@@ -33,13 +36,19 @@ process.once('SIGTERM', () => { void close() })
 process.once('disconnect', () => { void close() })
 process.once('message', async message => {
   try {
-    if (message.environment !== 'test' || !['api', 'production-api', 'worker'].includes(message.mode)) throw new Error('Invalid R1 process mode')
+    if (message.environment !== 'test' || !['api', 'production-api', 'worker', 'batch'].includes(message.mode)) throw new Error('Invalid R1 process mode')
     const url = new URL(message.databaseUrl)
     const retainedD2 = !r2 && message.mode==='api' && Array.isArray(message.apiManifests) && url.port==='54330' && url.pathname==='/forge_ai_test'
     if (!['127.0.0.1', 'localhost'].includes(url.hostname) || (!retainedD2 && !(r2 ? /^\/forge_r2_[a-f0-9]{32}$/ : /^\/forge_r1_[a-f0-9]{32}$/).test(url.pathname)) || (r2 && url.port !== '54330')) throw new Error('R1 requires its own local database')
     pool = createPostgresPool(message.databaseUrl, { max: 6 })
     await pool.query('SELECT 1')
-    if (message.mode === 'worker') {
+    if(message.mode==='batch'){
+      if(r2||!message.productionTaskFixture)throw new Error('Batch mode requires Production Fixture.')
+      const runtime=new WorkflowExecutionApi(pool,new IdentityService(pool,config),
+        {registry:fakeRuntime('test').registry,simulation:true,productionTaskFixture:true})
+      loop=startWorkerLoop(new ProductionBatchCoordinator(pool,runtime),{intervalMs:40,onError:error=>report({event:'batch.error',message:error.message})})
+      report({event:'ready',mode:'batch'})
+    } else if (message.mode === 'worker') {
       const fake = fakeRuntime(message.environment, report)
       const workerId = `${r2 ? 'r2' : 'r1'}-worker-${process.pid}`
       const leaseSeconds = r2 ? 1 : 5, heartbeatMs = r2 ? 100 : 50
