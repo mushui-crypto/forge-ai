@@ -1,3 +1,5 @@
+import {canvasDraftId,readCanvasDraftOwner,saveCanvasDraft} from '../modules/server-mode/canvas-draft.ts'
+import {MembershipService} from '../modules/membership/service.ts'
 import { decideProposal, getProposalReview } from '../modules/production-plans/proposal-decisions.ts'
 import { getProposal, listProposals } from '../modules/production-plans/proposals.ts'
 import { ProductionProposalPreview } from '../modules/agent-runtime/production-proposal.ts'
@@ -97,7 +99,8 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
   const storageProvider=createStorageProviderFromEnvironment()
   const storage=storageProvider?new StorageService(storageProvider,pool):undefined
   return async function handle(request:IncomingMessage,path:string,body:Record<string,unknown>,requestId:string):Promise<Result|null>{
-    if(!isBusinessPath(path))return null
+    const draftRoute=path==='/api/v1/canvas-drafts'||path.startsWith('/api/v1/canvas-drafts/')
+    if(!draftRoute&&!isBusinessPath(path))return null
     const method=request.method||'GET'
     if(/^\/api\/v1\/projects\/[^/]+$/.test(path)&&!['GET','PATCH'].includes(method))return null
     let authenticatedUserId:string|undefined
@@ -106,7 +109,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
     try {
       if(!pool||!identity)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Server project storage is not configured.',true)
       const parts=path.split('/').filter(Boolean).map(decodeURIComponent),projectId=parts[3]
-      if(!projectId)throw new BusinessApiError(404,'NOT_FOUND','Resource not found.')
+      if(!draftRoute&&!projectId)throw new BusinessApiError(404,'NOT_FOUND','Resource not found.')
       const sessionToken=decodeCookie(cookie(request,sessionCookie(config.environment))),session=await identity.authenticate(sessionToken),auth=resolveAuthContext(session)
       if(!session||!auth)throw new BusinessApiError(401,'UNAUTHENTICATED','Sign in is required.')
       authenticatedUserId=auth.userId
@@ -115,6 +118,33 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         const originOk=typeof origin==='string'?config.corsOrigins.has(origin):typeof referer==='string'&&(()=>{try{return config.corsOrigins.has(new URL(referer).origin)}catch{return false}})()
         const csrf=request.headers['x-csrf-token'],csrfHeader=typeof csrf==='string'?csrf:undefined
         if(!originOk||!identity.verifyCsrf(session,csrfHeader)||decodeCookie(cookie(request,CSRF_COOKIE))!==csrfHeader)throw new BusinessApiError(403,'CSRF','A valid origin and CSRF token are required.')
+      }
+      if(draftRoute){
+        const actor={userId:auth.userId,email:auth.email}
+        const suffix=parts[4]
+        if(!projectId&&method==='GET')return {status:200,data:{drafts:await new MembershipService(pool).listProjects(actor,pool,true)}}
+        if(!projectId||!canvasDraftId.test(projectId))throw new BusinessApiError(404,'NOT_FOUND','草稿不存在。')
+        const integration=textForProject(projectId)
+        if(suffix==='capabilities'&&parts.length===5&&method==='GET')
+          return {status:200,data:integration?{enabled:true,model:integration.model,maxPromptBytes:integration.maxPromptBytes}:{enabled:false}}
+        if(!suffix&&method==='GET'){
+          const owner=await readCanvasDraftOwner(pool,projectId)
+          if(owner?.owner!==actor.userId)throw new BusinessApiError(404,'NOT_FOUND','草稿不存在。')
+          await authorization.authorizeProject(pool,actor.userId,projectId,'canvas.read')
+          return {status:200,data:await new ServerModeService(createPostgresRepositories(pool)).canvas(projectId,projectId)}
+        }
+        if(method==='POST'&&(!suffix||suffix==='image')&&parts.length===(suffix?5:4)){
+          const key=idempotency(request)
+          const data=await withTransaction(pool,async({client})=>{
+            await identity.lockActiveSession(client,session)
+            const active=await client.query("SELECT id FROM identity_users WHERE id=$1 AND status='active' FOR SHARE",[actor.userId])
+            if(!active.rowCount)throw new BusinessApiError(401,'UNAUTHENTICATED','Sign in is required.')
+            return saveCanvasDraft(pool,client,{id:projectId,actor,key,body,image:suffix==='image',integration,
+              storage:storageProvider?new StorageService(storageProvider):undefined})
+          })
+          return {status:201,data}
+        }
+        throw new BusinessApiError(404,'NOT_FOUND','草稿不存在。')
       }
       if(method==='GET'){
         const client=await pool.connect()
@@ -607,7 +637,18 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         }
       }
       else if(tail[0]==='canvases'&&tail.length===2&&method==='PATCH'){
-        result=await write('canvas.write','canvas',tail[1]!,async(service)=>{
+        result=await write('canvas.write','canvas',tail[1]!,async(service,repos,_audit,client)=>{
+          const isDraft=(await readCanvasDraftOwner(client,projectId))?.owner===actor.userId
+          const receiptKey=JSON.stringify([actor.userId,tail[1],key])
+          const payloadHash=isDraft?hash(JSON.stringify(body)):''
+          if(isDraft){
+            await client.query("SELECT pg_advisory_xact_lock(hashtextextended('canvas-draft:' || $1, 0))",[projectId])
+            const prior=await repos.journal.findReceipt(projectId,'CanvasDraft','patch',receiptKey)
+            if(prior){
+              if(prior.payload_hash!==payloadHash)throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','保存命令已用于其他编辑。')
+              return prior.result_snapshot
+            }
+          }
           const deletion=Array.isArray(body.deleteIds)?body.deleteIds.filter(value=>typeof value==='string') as string[]:[]
           if(Array.isArray(body.deleteIds)&&deletion.length!==body.deleteIds.length)throw new BusinessApiError(422,'VALIDATION','Canvas delete IDs are invalid.')
           for(const object of Array.isArray(body.upsert)?body.upsert as Record<string,unknown>[]:[]){
@@ -619,7 +660,10 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
             }
           }
           for(const objectId of deletion)if(!(await authorization.authorizeCanvasObjectUpsert(pool,projectId,tail[1]!,objectId)))throw new BusinessApiError(404,'NOT_FOUND','Canvas object not found in this project.')
-          return service.applyCanvas(projectId,tail[1]!,Number(body.expectedRevision),{upsert:body.upsert,deleteIds:deletion,objectIds:body.objectIds})
+          const saved=await service.applyCanvas(projectId,tail[1]!,Number(body.expectedRevision),{upsert:body.upsert,deleteIds:deletion,objectIds:body.objectIds})
+          if(isDraft)await repos.journal.recordReceipt(projectId,{id:randomUUID(),service:'CanvasDraft',operationName:'patch',
+            idempotencyKey:receiptKey,payloadHash,actorId:actor.userId,resultSnapshot:saved,committedAt:new Date().toISOString()})
+          return saved
         })
       }
       else if(tail[0]==='assets'&&tail.length===1&&method==='GET'){

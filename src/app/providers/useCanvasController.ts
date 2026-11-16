@@ -11,7 +11,7 @@ import type {AppAccess} from '../bootstrap/runtime.ts'
 import {canvasAgentTaskCommand} from '../../presentation/canvas-agent-task.ts'
 
 export type CanvasPersistIntent='edit'|'history'
-export type CanvasSaveState='Pending'|'Saving'|'Saved'|'Error'|'Conflict'
+export type CanvasSaveState='Unsaved'|'Creating'|'Pending'|'Saving'|'Saved'|'Error'|'Conflict'
 export type CanvasMaterialChoice={assetId:string;assetName:string;versionId:string;ref:MaterialRef;image:string}
 type MaterialView={url:string;status:'ready'|'missing'|'invalid'}
 const errorMessage=(error:unknown)=>error&&typeof error==='object'&&'message'in error&&typeof error.message==='string'?error.message:'素材读取失败。'

@@ -1,3 +1,4 @@
+import {DirectCanvas,emptyDirectCanvas} from './DirectCanvas'
 import {readWorkflowBinding} from "@/infrastructure/repository/workflow-binding"
 
 import {CanvasWorkflowAuthoring} from './CanvasWorkflowAuthoring'
@@ -294,6 +295,9 @@ export default function ServerModeWorkspace() {
     setPromotionStates(current=>({...current,[id]:state}))
   }
   const requestEpoch=useRef(0),[authEpoch,setAuthEpoch]=useState(0)
+  const [drafts,setDrafts]=useState<Project[]>([])
+  const [directCanvas,setDirectCanvas]=useState<ConnectionCanvas|null>(null)
+  const activeDraftRef=useRef<string|null>(null)
   const project=projects.find(item=>item.id===projectId) ?? null
   const path=useMemo(()=>projectId?`/api/v1/projects/${encodeURIComponent(projectId)}` as const:'', [projectId])
   const directorProjectScope=useMemo(()=>projects.filter(item=>item.id===projectId),[projects,projectId])
@@ -310,10 +314,20 @@ export default function ServerModeWorkspace() {
       const result=await apiClient.get<{user:User}>('/api/v1/auth/me')
       if(epoch!==requestEpoch.current)return
       setUser(result.user)
-      const list=await apiClient.get<{projects:Project[]}>('/api/v1/projects')
-      const available=list.projects.length?list:await apiClient.post<{projects:Project[]}>('/api/v1/projects/default',{})
+      const [available,personal]=await Promise.all([
+        apiClient.get<{projects:Project[]}>('/api/v1/projects'),
+        apiClient.get<{drafts:Project[]}>('/api/v1/canvas-drafts'),
+      ])
       if(epoch!==requestEpoch.current)return
       setProjects(available.projects)
+      setDrafts(personal.drafts)
+      const draftId=readActiveDraft(result.user.id)
+      if(draftId&&personal.drafts.some(draft=>draft.id===draftId)&&!new URLSearchParams(location.search).has('invite')){
+        const restored=await apiClient.get<ConnectionCanvas>(`/api/v1/canvas-drafts/${encodeURIComponent(draftId)}`)
+        if(epoch!==requestEpoch.current)return
+        activeDraftRef.current=draftId
+        setDirectCanvas(restored)
+      }
       const storedSubmission=readDirectorSubmission(result.user.id)
       const pending=storedSubmission&&available.projects.some(item=>item.id===storedSubmission.projectId)?storedSubmission:null
       if(storedSubmission&&!pending)clearDirectorSubmission(result.user.id)
@@ -338,13 +352,40 @@ export default function ServerModeWorkspace() {
     } catch(reason) {
       if(epoch!==requestEpoch.current)return
       if(reason instanceof ApiClientError && reason.status===401){
+        activeDraftRef.current=null;setDirectCanvas(null);setDrafts([])
         setUser(null);setProjects([]);setProjectId('');setTab(new URLSearchParams(location.search).has('invite')?'members':'projects');setHomePrompt('');setDirectorTarget(null);setDirectorOpen(false);setDirectorCanvas(null);setNewProjectOpen(false);setAssetTarget(null)
       }else{
         setError(reason instanceof Error ? reason.message : '读取项目失败。')
       }
     } finally {if(epoch===requestEpoch.current){setAuthEpoch(value=>value+1);setBusy(false)}}
   },[])
-  useEffect(()=>{void refresh();const hide=()=>{if(document.hidden){requestEpoch.current++;setData(null);setCanvas(null);setTaskDetails({});setWorkflowNames({})}else void refresh()};document.addEventListener('visibilitychange',hide);return()=>document.removeEventListener('visibilitychange',hide)},[refresh])
+  useEffect(()=>{void refresh()},[refresh])
+  useEffect(()=>{
+    const visibility=()=>{
+      const draftId=activeDraftRef.current
+      if(draftId){
+        if(document.hidden)return
+        const epoch=requestEpoch.current
+        const reset=()=>{
+          if(epoch!==requestEpoch.current||activeDraftRef.current!==draftId)return
+          activeDraftRef.current=null
+          setDirectCanvas(null)
+          setDrafts([])
+          void refresh()
+        }
+        void apiClient.get<{user:User}>('/api/v1/auth/me').then(session=>{
+          if(session.user.id!==user?.id)reset()
+        }).catch(reason=>{
+          if(reason instanceof ApiClientError&&reason.status===401)reset()
+        })
+        return
+      }
+      if(document.hidden){requestEpoch.current++;setData(null);setCanvas(null);setTaskDetails({});setWorkflowNames({})}
+      else void refresh()
+    }
+    document.addEventListener('visibilitychange',visibility)
+    return()=>document.removeEventListener('visibilitychange',visibility)
+  },[refresh,user?.id])
   const [workflowOutputRefresh,setWorkflowOutputRefresh]=useState(0)
   const refreshWorkflowExecutions=useCallback(async()=>{
     if(!path||tab!=='workflows')return
@@ -406,6 +447,38 @@ export default function ServerModeWorkspace() {
   const configuredModel=agentModels?.projectId===projectId?agentModels[generationType]:null
   const selectedModel=modelChoice===configuredModel?configuredModel??undefined:undefined
   const submitAuth=async(event:React.FormEvent)=>{event.preventDefault();setBusy(true);setError('');try{const body=authMode==='register'?{email,password,displayName}:{email:localLogin&&email.trim().toLowerCase()==='admin'?'admin@forge.example':email,password};await apiClient.post(`/api/v1/auth/${authMode}` as `/api/v1/${string}`,body);setTab(new URLSearchParams(location.search).has('invite')?'members':'projects');await refresh()}catch(reason){setError(reason instanceof Error?reason.message:'身份验证失败。')}finally{setBusy(false)}}
+  function readActiveDraft(userId:string){
+    try{return sessionStorage.getItem(`forge-server-active-draft:${userId}`)}
+    catch{return null}
+  }
+  function selectDraft(next:ConnectionCanvas|null){
+    activeDraftRef.current=next?.document.id??null
+    setDirectCanvas(next)
+    if(!user)return
+    try{
+      const key=`forge-server-active-draft:${user.id}`
+      if(next)sessionStorage.setItem(key,next.document.id)
+      else sessionStorage.removeItem(key)
+    }catch{/* The service still lists saved drafts after login. */}
+  }
+  function startDraft(){
+    setError('')
+    selectDraft(emptyDirectCanvas(crypto.randomUUID()))
+  }
+  async function openDraft(id:string){
+    const epoch=++requestEpoch.current
+    setBusy(true);setError('')
+    try{
+      const draft=await apiClient.get<ConnectionCanvas>(`/api/v1/canvas-drafts/${encodeURIComponent(id)}`)
+      if(epoch===requestEpoch.current)selectDraft(draft)
+    }catch{if(epoch===requestEpoch.current)setError('无法打开草稿，请重试。')}
+    finally{if(epoch===requestEpoch.current)setBusy(false)}
+  }
+  function leaveDraft(){
+    selectDraft(null)
+    showTab('projects')
+    void refresh()
+  }
   const createProject=async(name:string)=>{
     const {project}=await apiClient.post<{project:Omit<Project,'role'>}>('/api/v1/projects',{name})
     setProjects(current=>[{...project,role:'owner'},...current.filter(item=>item.id!==project.id)])
@@ -736,6 +809,11 @@ export default function ServerModeWorkspace() {
     </div>
   }
   if(!user)return <main className="server-auth-shell"><section className="server-auth-card"><a className="server-brand" href="/"><img src="/assets/forge-mark.svg" alt=""/>FORGE AI</a><h1>{authMode==='login'?'登录工作区':'创建账号'}</h1><form onSubmit={submitAuth} className="server-form"><label>{localLogin?'账号或邮箱':'邮箱'}<input type={localLogin?'text':'email'} autoComplete={localLogin?'username':'email'} value={email} onChange={event=>setEmail(event.target.value)} required/></label>{authMode==='register'&&<label>显示名称<input autoComplete="name" value={displayName} onChange={event=>setDisplayName(event.target.value)} required/></label>}<label>密码<input type="password" autoComplete={authMode==='login'?'current-password':'new-password'} value={password} onChange={event=>setPassword(event.target.value)} minLength={authMode==='register'?12:1} required/></label>{error&&<p className="server-error" role="alert">{error}</p>}<Button disabled={busy} className="ui-button primary">{busy?'请稍候…':authMode==='login'?'登录':'注册'}</Button></form><button className="server-text-button" onClick={()=>{setError('');setAuthMode(authMode==='login'?'register':'login')}}>{authMode==='login'?'创建新账号':'已有账号？登录'}</button><a className="server-local-link" href="/"><ArrowLeft size={14}/>返回首页</a></section></main>
+  if(directCanvas)return <DirectCanvas key={directCanvas.document.id} data={directCanvas} actorId={user.id} authEpoch={authEpoch}
+    onBack={leaveDraft} onSaved={async next=>{
+      if(activeDraftRef.current!==next.document.id)return
+      setDirectCanvas(current=>current&&current.document.id===next.document.id&&current.document.revision<=next.document.revision?next:current)
+    }}/>
   if(tab==='canvas'&&canvas&&project&&canvas.document.projectId===project.id){
     const retryCanvasChat=pendingHome?.projectId===projectId
     const history=<DirectorHistory compact projects={directorProjectScope} activeId={directorTarget?.conversationId}
@@ -868,6 +946,18 @@ export default function ServerModeWorkspace() {
       {error&&<div className="server-error" role="alert">{error}</div>}
       {(tab==='home'||tab==='library')&&library.error&&<p className="server-error" role="status">{library.error}</p>}
       {tab==='home'&&pendingHome&&pendingHome.projectId!==projectId&&<p role="status" className="server-note">请切换回待确认消息所属的项目后重试。</p>}
+      {(tab==='projects'||tab==='home')&&<section className="server-direct-creation" aria-label="直接创作">
+        <Button className="ui-button primary" disabled={busy} onClick={startDraft}><Plus size={16}/>开始创作</Button>
+        {drafts.length>0&&<div className="server-direct-drafts">
+          <h2>草稿</h2>
+          <ul>{drafts.map(draft=><li key={draft.id}>
+            <button type="button" disabled={busy} onClick={()=>void openDraft(draft.id)}>
+              <span>{draft.name}</span>
+              <time dateTime={draft.lastActivityAt??draft.updatedAt}>{new Date(draft.lastActivityAt??draft.updatedAt).toLocaleString('zh-CN')}</time>
+            </button>
+          </li>)}</ul>
+        </div>}
+      </section>}
       {tab==='home'&&<CreationHome projects={projects} projectId={projectId} assets={library.assets} prompt={pendingHome?.projectId===projectId?pendingHome.prompt:homePrompt}
         onTools={showTab} onPrompt={setHomePrompt} onSelect={id=>{if(id!==projectId)selectProject(id)}} onCreate={opener=>{newProjectOpener.current=opener;setNewProjectOpen(true)}} onProject={enterProject} onAsset={enterAsset} sending={sending} sendDisabled={!canDirect||!!pendingHome&&pendingHome.projectId!==projectId} retrying={pendingHome?.projectId===projectId} onSend={()=>void sendDirectorPrompt(homePrompt)}/>}
       <NewProjectDialog opener={newProjectOpener.current} open={newProjectOpen} onOpenChange={setNewProjectOpen} onCreate={createProject}/>

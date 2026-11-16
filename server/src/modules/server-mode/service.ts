@@ -56,8 +56,8 @@ export class ServerModeService {
   }
 
   async listCanvases(projectId: string): Promise<CanvasDocument[]> { return (await this.repos().canvases.listDocuments(projectId)).map(row => row.payload as CanvasDocument) }
-  async createCanvas(projectId: string): Promise<CanvasDocument> {
-    const at = now(), doc: CanvasDocument = { id: id(), projectId, revision: 1, objectIds: [], createdAt: at, updatedAt: at }
+  async createCanvas(projectId: string, canvasId: string = id()): Promise<CanvasDocument> {
+    const at = now(), doc: CanvasDocument = { id: canvasId, projectId, revision: 1, objectIds: [], createdAt: at, updatedAt: at }
     const row = await this.repos().canvases.getOrCreateDocument(projectId, doc as unknown as Record<string, unknown>)
     return row.payload as CanvasDocument
   }

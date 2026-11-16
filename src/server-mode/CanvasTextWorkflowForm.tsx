@@ -7,11 +7,13 @@ type Capability={enabled:false}|{enabled:true;model:string;maxPromptBytes:number
 type CreateTextWorkflow={prompt:string;expectedCanvasRevision:number}
 type SavedTextWorkflow={definitionId:string;canvas:ConnectionCanvas}
 
-export function CanvasTextWorkflowForm({projectId,canvasId,revision,ready,isSavePending,onSaved,onReload}:{
+export function CanvasTextWorkflowForm({projectId,canvasId,revision,ready,isSavePending,onSaved,onReload,initialSave}:{
   projectId:string;canvasId:string;revision:number;ready:boolean;isSavePending:()=>boolean
   onSaved:(value:SavedTextWorkflow)=>Promise<void>;onReload:()=>Promise<void>
+  initialSave?:(prompt:string,key:string)=>Promise<SavedTextWorkflow>
 }){
   const path=`/api/v1/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/workflow-authoring/text` as const
+  const capabilityPath=initialSave?`/api/v1/canvas-drafts/${encodeURIComponent(canvasId)}/capabilities` as const:path
   const disclosure=useRef<HTMLDetailsElement>(null)
   const pending=useRef<{key:string;body:CreateTextWorkflow}|null>(null)
   const submitting=useRef(false)
@@ -24,13 +26,13 @@ export function CanvasTextWorkflowForm({projectId,canvasId,revision,ready,isSave
   const [conflict,setConflict]=useState(false)
   useEffect(()=>{
     const abort=new AbortController()
-    void apiClient.get<Capability>(path,abort.signal).then(value=>{
+    void apiClient.get<Capability>(capabilityPath,abort.signal).then(value=>{
       if(!abort.signal.aborted)setCapability(value)
     }).catch(()=>{
       if(!abort.signal.aborted)setCapabilityError(true)
     })
     return ()=>abort.abort()
-  },[path,readAttempt])
+  },[capabilityPath,readAttempt])
   if(capability?.enabled===false||(!capability&&!capabilityError))return null
   const tooLong=capability?.enabled&&new TextEncoder().encode(prompt).length>capability.maxPromptBytes
   const canSave=Boolean(capability?.enabled&&ready&&!busy&&!conflict&&(pending.current||(prompt.trim()&&!tooLong)))
@@ -43,7 +45,7 @@ export function CanvasTextWorkflowForm({projectId,canvasId,revision,ready,isSave
     const intent=pending.current??{key:crypto.randomUUID(),body:{prompt,expectedCanvasRevision:revision}}
     pending.current=intent
     try{
-      const saved=await apiClient.post<SavedTextWorkflow>(path,intent.body,intent.key)
+      const saved=initialSave?await initialSave(intent.body.prompt,intent.key):await apiClient.post<SavedTextWorkflow>(path,intent.body,intent.key)
       pending.current=null
       setPrompt('')
       if(disclosure.current)disclosure.current.open=false

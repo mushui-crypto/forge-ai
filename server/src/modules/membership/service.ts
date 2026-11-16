@@ -52,9 +52,13 @@ export class MembershipService {
     })
   }
 
-  private async insertProject(client: PoolClient, actor: Actor, projectName: string, idempotencyKey?: string) {
-    const projectId=randomUUID(), contextId=randomUUID(), now=new Date().toISOString(), membershipId=randomUUID()
-    const project={id:projectId,name:projectName,currentContextId:contextId,currentGameSpecId:null,revision:1,createdAt:now,updatedAt:now}
+  async insertCanvasDraft(client: PoolClient, actor: Actor, draftId: string) {
+    return this.insertProject(client, actor, '未命名创作', undefined, draftId)
+  }
+
+  private async insertProject(client: PoolClient, actor: Actor, projectName: string, idempotencyKey?: string, draftId?: string) {
+    const projectId=draftId??randomUUID(), contextId=randomUUID(), now=new Date().toISOString(), membershipId=randomUUID()
+    const project={id:projectId,name:projectName,currentContextId:contextId,currentGameSpecId:null,revision:1,createdAt:now,updatedAt:now,...(draftId?{canvasDraftOwnerId:actor.userId}:{})}
     const result={project,membership:{id:membershipId,projectId,userId:actor.userId,role:'owner',status:'active',createdAt:now,updatedAt:now}}
     const inputHash=hash(JSON.stringify({userId:actor.userId,name:projectName})),service=`MembershipService:${actor.userId}`
     if (idempotencyKey) {
@@ -77,7 +81,7 @@ export class MembershipService {
     return result
   }
 
-  async listProjects(actor: Actor, client: Pool | PoolClient = this.pool) {
+  async listProjects(actor: Actor, client: Pool | PoolClient = this.pool, drafts = false) {
     const result = await client.query(`
       SELECT p.id,p.name,p.current_context_id,p.current_game_spec_id,p.revision,p.created_at,p.updated_at,m.role,
         GREATEST(
@@ -88,8 +92,10 @@ export class MembershipService {
           (SELECT max(coalesce(completed_at,created_at)) FROM workflow_executions WHERE project_id=p.id)
         ) AS last_activity_at
       FROM projects p JOIN project_memberships m ON m.project_id=p.id
-      WHERE m.user_id=$1 AND m.status='active' ORDER BY p.updated_at DESC,p.id
-    `, [actor.userId])
+      WHERE m.user_id=$1 AND m.status='active'
+        AND (CASE WHEN $2 THEN p.payload->>'canvasDraftOwnerId'=$1 ELSE NOT (p.payload ? 'canvasDraftOwnerId') END)
+      ORDER BY CASE WHEN $2 THEN GREATEST(p.updated_at,(SELECT max(updated_at) FROM canvas_documents WHERE project_id=p.id)) ELSE p.updated_at END DESC,p.id
+    `, [actor.userId,drafts])
     return result.rows.map(row => ({
       id: row.id, name: row.name, currentContextId: row.current_context_id,
       currentGameSpecId: row.current_game_spec_id, revision: row.revision, role: row.role,
@@ -101,7 +107,7 @@ export class MembershipService {
   async deleteProject(actor: Actor, projectId: string) {
     return this.transaction(async c=>{
       await this.lockProjectCreation(c, actor)
-      const project=await c.query('SELECT id FROM projects WHERE id=$1 FOR UPDATE',[projectId]);if(!project.rowCount)fail('NOT_FOUND','Project not found.',404)
+      const project=await c.query("SELECT id FROM projects WHERE id=$1 AND NOT (payload ? 'canvasDraftOwnerId') FOR UPDATE",[projectId]);if(!project.rowCount)fail('NOT_FOUND','Project not found.',404)
       const owner=await c.query("SELECT id FROM project_memberships WHERE project_id=$1 AND user_id=$2 AND role='owner' AND status='active' FOR UPDATE",[projectId,actor.userId]);if(!owner.rowCount)fail('NOT_FOUND','Project not found.',404)
       const history=await c.query('SELECT 1 FROM project_ownership_transfers WHERE project_id=$1 LIMIT 1',[projectId]);if(history.rowCount)fail('EMAIL_UNAVAILABLE','This project has ownership history and must be archived instead of hard-deleted.',409)
       const cloudFiles=await c.query("SELECT 1 FROM material_metadata WHERE project_id=$1 AND storage_key IS NOT NULL AND payload->>'storageState' IS DISTINCT FROM 'deleted' LIMIT 1",[projectId]);if(cloudFiles.rowCount)fail('EMAIL_UNAVAILABLE','Delete unreferenced cloud files before deleting this project.',409)
@@ -206,7 +212,7 @@ export class MembershipService {
 
   async transfer(actor: Actor, projectId: string, targetMembershipId: string) {
     return this.transaction(async c=>{
-      const project=await c.query('SELECT id FROM projects WHERE id=$1 FOR UPDATE',[projectId]);if(!project.rowCount)fail('NOT_FOUND','Project not found.',404)
+      const project=await c.query("SELECT id FROM projects WHERE id=$1 AND NOT (payload ? 'canvasDraftOwnerId') FOR UPDATE",[projectId]);if(!project.rowCount)fail('NOT_FOUND','Project not found.',404)
       const old=(await c.query<OwnerRow>("SELECT id,user_id FROM project_memberships WHERE project_id=$1 AND user_id=$2 AND role='owner' AND status='active' FOR UPDATE",[projectId,actor.userId])).rows[0];if(!old)fail('NOT_FOUND','This owner action is unavailable.',404)
       const next=(await c.query<MemberRow>("SELECT id,user_id,role,status FROM project_memberships WHERE id=$1 AND project_id=$2 AND status='active' FOR UPDATE",[targetMembershipId,projectId])).rows[0]
       if(!next||next.user_id===actor.userId)fail('VALIDATION','Choose another active project member.',400)
@@ -223,7 +229,7 @@ export class MembershipService {
     return r.rows.map(x=>({id:x.id,from:{userId:x.from_user_id,email:x.from_email,displayName:x.from_name},to:{userId:x.to_user_id,email:x.to_email,displayName:x.to_name},occurredAt:new Date(x.occurred_at).toISOString()}))
   }
 
-  async requireMember(userId:string,projectId:string):Promise<Role>{const r=await this.pool.query<{role:Role}>('SELECT role FROM project_memberships WHERE project_id=$1 AND user_id=$2 AND status=\'active\'',[projectId,userId]);if(!r.rowCount)fail('NOT_FOUND','Project not found.',404);return r.rows[0]!.role}
+  async requireMember(userId:string,projectId:string):Promise<Role>{const r=await this.pool.query<{role:Role}>('SELECT m.role FROM project_memberships m JOIN projects p ON p.id=m.project_id WHERE m.project_id=$1 AND m.user_id=$2 AND m.status=\'active\' AND NOT (p.payload ? \'canvasDraftOwnerId\')',[projectId,userId]);if(!r.rowCount)fail('NOT_FOUND','Project not found.',404);return r.rows[0]!.role}
   private async requireManager(userId:string,projectId:string):Promise<'owner'|'admin'>{const role=await this.requireMember(userId,projectId);if(role!=='owner'&&role!=='admin')fail('NOT_FOUND','This member action is unavailable.',404);return role as 'owner'|'admin'}
   private async transaction<T>(work:(client:PoolClient)=>Promise<T>):Promise<T>{const c=await this.pool.connect();try{await c.query('BEGIN');const value=await work(c);await c.query('COMMIT');return value}catch(e){await c.query('ROLLBACK');throw e}finally{c.release()}}
 }

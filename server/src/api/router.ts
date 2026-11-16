@@ -136,15 +136,17 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
       return true
     }
 
+    const draftImage=/^\/api\/v1\/canvas-drafts\/[0-9a-f-]{36}\/image$/.test(requestUrl.pathname)
+    const maxBodyBytes=draftImage?Math.max(config.maxBodyBytes,3*1024*1024):config.maxBodyBytes
     const declaredLength = Number(request.headers['content-length'] || 0)
-    if (Number.isFinite(declaredLength) && declaredLength > config.maxBodyBytes) {
+    if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
       send(response, 413, apiFailure('PAYLOAD_TOO_LARGE', 'Request body exceeds the configured limit.', requestId), requestId)
       logRequest(request, response, requestId, startedAt)
       return true
     }
     let bodyText = ''
     if (request.method !== 'GET' && request.method !== 'HEAD') {
-      const body = await readBoundedBody(request, config.maxBodyBytes)
+      const body = await readBoundedBody(request, maxBodyBytes)
       if (body === null) {
         send(response, 413, apiFailure('PAYLOAD_TOO_LARGE', 'Request body exceeds the configured limit.', requestId), requestId)
         logRequest(request, response, requestId, startedAt)
@@ -235,7 +237,7 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
 
     const rootProjectPath=/^\/api\/v1\/projects\/[^/]+$/.test(requestUrl.pathname)
     const businessPath = /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|conversations|tasks|runs|workflows|reviews|exports|storage|production-plans)(?:\/.*)?|$)/.test(requestUrl.pathname)&&(!rootProjectPath||['GET','PATCH'].includes(request.method||'GET'))
-    if (businessPath) {
+    if (businessPath||requestUrl.pathname==='/api/v1/canvas-drafts'||requestUrl.pathname.startsWith('/api/v1/canvas-drafts/')) {
       try {
         let body: Record<string, unknown> = {}
         if (bodyText.trim()) {

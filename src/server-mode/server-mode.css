@@ -130,3 +130,28 @@
  .director-run-controls{opacity:0;pointer-events:none}
  .server-director-messages article:hover .director-run-controls,.server-director-messages article:focus-within .director-run-controls{opacity:1;pointer-events:auto}
 }
+
+.server-direct-creation { display:grid; gap:14px; justify-items:start; margin-bottom:22px; min-width:0; }
+.server-direct-drafts { width:100%; max-width:640px; min-width:0; }
+.server-direct-drafts h2 { margin:0 0 6px; font-size:14px; }
+.server-direct-drafts ul { list-style:none; margin:0; padding:0; }
+.server-direct-drafts button {
+  display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px 12px; width:100%;
+  min-height:44px; padding:8px 0; text-align:left; border-bottom:1px solid #39434f;
+}
+.server-direct-drafts time { color:#a9b5c1; font-size:12px; }
+.canvas-direct-status {
+  max-width:100%; pointer-events:auto;
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; padding:4px 8px;
+  border:1px solid #39434f; border-radius:4px; background:#141b22; color:#e5eaf0; font-size:12px;
+}
+.canvas-direct-status button { text-decoration:underline; min-height:28px; }
+.canvas-direct-status [role="alert"] { color:#ffb1a4; }
+
+@media (max-width:600px) {
+  .canvas-workspace[data-direct-draft] .canvas-layout:not(.inspector-closed) .canvas-return-project { width:44px; }
+  .canvas-workspace[data-direct-draft] .canvas-layout:not(.inspector-closed) .canvas-return-project span {
+    position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
+  }
+  .canvas-workspace[data-direct-draft] .canvas-left-dock:has(.canvas-direct-status [role="alert"]) { z-index:10; }
+}
