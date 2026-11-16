@@ -14,7 +14,7 @@ import { resolveCanvasResource, useCanvasResources, type CanvasResource } from '
 import { AgentComposer } from './AgentComposer'
 import { LocalExecutionGate } from './CanvasExecutionPanel'
 import {WorkflowConnections} from './WorkflowConnections'
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type MouseEvent, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type MouseEvent, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { AlignLeft, AlignCenter, AlignRight, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceBetween, AlignStartHorizontal, AlignStartVertical, AlignVerticalSpaceBetween, FlipHorizontal2, FlipVertical2, RotateCwSquare, RotateCw } from 'lucide-react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Eye, EyeOff, Lock, Unlock, ChevronDown, ChevronRight, Circle, ClipboardPaste, Copy, Eraser, Expand, File, Group, ImageUp, Scan, ExternalLink, Hand, ImagePlus, Layers3, LayoutDashboard, LoaderCircle, Minus, MousePointer2, Move, PackagePlus, Pencil, Plus, Redo2, Ruler, Save, Sparkles, Square, Trash2, Type, Undo2, UserRound, Workflow, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -24,6 +24,9 @@ import { DotMatrix, type DotMatrixHandle } from './DotMatrix'
 import {useCanvasController} from '@/app/providers/useCanvasController'
 import {canvasTextDefaultSize,canvasTextPurposes,canvasTextFonts,canvasTextWeights,normalizeCanvasTextSize,normalizeCanvasTextMetric,type CanvasObjectView,type ImageFillMode,type ImageCrop} from '@/presentation/canvas-mapper'
 import {cropFromPlacement,cropImageEdge,imagePlacement,resizeImageFrame} from './image-geometry'
+import layersSelectedIcon from './icons/layers-selected.svg'
+import pointerSelectedIcon from './icons/pointer-selected.svg'
+import rulerSelectedIcon from './icons/ruler-selected.svg'
 import './canvas.css'
 
 type ResizeDirection = {x:number;y:number;label:string}
@@ -455,6 +458,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const cancelTextDraft=useRef(false)
  const [editingTextId,setEditingTextId]=useState<string|null>(null)
  const cancelTextEdit=useRef(false)
+ const selectedIconGradientId=useId()
  const [rulersOn,setRulersOn]=useState(true)
  const [zoom,setZoom]=useState(100)
  const [zoomDraft,setZoomDraft]=useState('100')
@@ -1569,7 +1573,17 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   if((e.metaKey||e.ctrlKey)&&!e.altKey&&['z','y'].includes(e.key.toLowerCase())){e.preventDefault();if(e.shiftKey||e.key.toLowerCase()==='y')redo();else undo()}else if((e.key==='Delete'||e.key==='Backspace')&&canEdit&&selected.length){e.preventDefault();deleteSelected()}else if(!(e.target instanceof HTMLButtonElement)&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)&&selected.length){e.preventDefault();const dx=e.key==='ArrowLeft'?-1:e.key==='ArrowRight'?1:0,dy=e.key==='ArrowUp'?-1:e.key==='ArrowDown'?1:0;const moved=new Set(familyIds(selected.filter(id=>!lockedIds.has(id))));commit(objectsRef.current.map(o=>moved.has(o.id)?{...o,x:o.x+dx*(e.shiftKey?10:1),y:o.y+dy*(e.shiftKey?10:1)}:o))}}
  if(canvas.status==='loading'||canvas.status==='ready'&&canvas.readyProjectId!==project.id)return <main className="canvas-workspace" role="status">正在读取画布…</main>
  if(canvas.status==='error')return <main className="canvas-workspace" role="alert"><p>{canvas.error}</p><Button className="ui-button" onClick={()=>void canvas.load()}>重试</Button></main>
-  return <div ref={workspaceRef} data-direct-draft={server?.directDraft||undefined} className={`canvas-workspace${rulersVisible?' has-rulers':''}`} style={{'--canvas-left-panel-width':`${leftPanelWidth}px`,'--canvas-right-panel-width':`${rightPanelWidth}px`} as CSSProperties} onKeyDown={handleKey} onPointerMoveCapture={e=>{if(e.pointerType==='mouse')pointerRef.current={x:e.clientX,y:e.clientY}}}>
+  return <div ref={workspaceRef} data-direct-draft={server?.directDraft||undefined} className={`canvas-workspace${rulersVisible?' has-rulers':''}`} style={{'--canvas-left-panel-width':`${leftPanelWidth}px`,'--canvas-right-panel-width':`${rightPanelWidth}px`,'--canvas-selected-icon-stroke':'url("#'+selectedIconGradientId+'")'} as CSSProperties} onKeyDown={handleKey} onPointerMoveCapture={e=>{if(e.pointerType==='mouse')pointerRef.current={x:e.clientX,y:e.clientY}}}>
+  <svg className="canvas-icon-defs" width="0" height="0" aria-hidden="true" focusable="false">
+   <defs>
+    <linearGradient id={selectedIconGradientId} gradientUnits="userSpaceOnUse" x2="24" y2="11">
+     <stop offset="0%" stopColor="var(--canvas-accent-orange)"/>
+     <stop offset="35%" stopColor="var(--canvas-accent-peach)"/>
+     <stop offset="65.385%" stopColor="var(--canvas-accent-ice)"/>
+     <stop offset="100%" stopColor="var(--canvas-accent-cyan)"/>
+    </linearGradient>
+   </defs>
+  </svg>
   <div className="canvas-toast-stack">
   {server?.error&&<div className="canvas-toast" role="alert">{server.error}</div>}
   {storageError&&!server?.directDraft&&<div className="toast" role="alert"><span>{storageError}</span>{(storageError||canvas.saveState==='Conflict'||canvas.saveState==='Error')&&<div className="button-row"><Button className="ui-button" onClick={()=>{void canvas.load().then(()=>{setPast([]);setFuture([])})}}>重新读取画布</Button><small>重新读取将丢弃未保存的画布更改。</small></div>}</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='recovering'&&<div className="canvas-toast" role="status">正在恢复项目操作 · 已处理 {canvas.recovery.recovered}</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='completed'&&canvas.recovery.recovered>0&&<div className="canvas-toast" role="status">恢复完成 · {canvas.recovery.recovered} 项</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='failed'&&<div className="canvas-toast" role="alert"><strong>恢复失败，需要处理</strong>{canvas.recovery.failures.map((failure,index)=><div key={failure.operationId||index}><p>{failure.operationId||'恢复队列'}：{failure.message}</p>{failure.canRetainAgentAsset&&<Button className="ui-button" onClick={()=>void canvas.recovery.retainAgentAsset(failure.operationId)}>保留资产并结束关联</Button>}</div>)}<p>数据已保留，请检查素材与画布冲突后重试。</p><Button className="ui-button" onClick={canvas.recovery.retry}>重试恢复</Button></div>}
@@ -1974,8 +1988,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     if(id&&!selected.includes(id))setSelected([id])
    }}>
     <nav className="canvas-left-rail" aria-label="画布左栏">
-     <button type="button" aria-label="切换到图层" aria-pressed={!resourcesOpen} onClick={showLayers}><Layers3 size={16}/>图层</button>
-     <button type="button" aria-label="切换到资源" aria-pressed={resourcesOpen} onClick={showResources}><ImagePlus size={16}/>资源</button>
+     <button type="button" aria-label="切换到图层" aria-pressed={!resourcesOpen} onClick={showLayers}><span className="canvas-rail-icon">{resourcesOpen?<Layers3 size={16}/>:<img src={layersSelectedIcon} alt=""/>}</span>图层</button>
+     <button type="button" aria-label="切换到资源" aria-pressed={resourcesOpen} onClick={showResources}><span className="canvas-rail-icon"><ImagePlus size={16}/></span>资源</button>
     </nav>
    {resourcesOpen?<CanvasResourceLibrary projectId={server?project.id:undefined} items={resourceItems} selected={resourceSelection} query={resourceQuery}
     onQuery={setResourceQuery} onToggle={id=>setResourceSelection(values=>values.includes(id)?values.filter(value=>value!==id):[...values,id])}
@@ -2043,23 +2057,23 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    </ContextMenu.Root>}
   </div><div className="canvas-ai-dock"><div className="canvas-tools" aria-label="画布工具">
    <div className="canvas-tool-group" role="group" aria-label="选择与视图">
-    <button className={tool==='select'?'active':''} onClick={()=>setTool('select')} title="选择 (V)" aria-keyshortcuts="V" aria-label="选择"><MousePointer2 size={17}/></button>
-    <button onClick={()=>setRulersOn(v=>!v)} className={rulersOn?'active':''} title="标尺" aria-label="切换标尺" aria-pressed={rulersOn}><Ruler size={17}/></button>
-    <button className={tool==='hand'?'active':''} onClick={()=>setTool('hand')} title="平移 (H)" aria-keyshortcuts="H" aria-label="平移"><Hand size={17}/></button>
+    <button aria-pressed={tool==='select'} onClick={()=>setTool('select')} title="选择 (V)" aria-keyshortcuts="V" aria-label="选择">{tool==='select'?<img src={pointerSelectedIcon} alt=""/>:<MousePointer2 size={17}/>}</button>
+    <button onClick={()=>setRulersOn(v=>!v)} title="标尺" aria-label="切换标尺" aria-pressed={rulersOn}>{rulersOn?<img src={rulerSelectedIcon} alt=""/>:<Ruler size={17}/>}</button>
+    <button aria-pressed={tool==='hand'} onClick={()=>setTool('hand')} title="平移 (H)" aria-keyshortcuts="H" aria-label="平移"><Hand size={17}/></button>
    </div>
    <div className="canvas-tool-group" role="group" aria-label="插入对象">
     <button onClick={event=>openImport(event.currentTarget)} title="添加图片" aria-label="添加图片"><ImagePlus size={17}/></button>
-    <button disabled={!canEdit} className={tool==='frame'?'active':''} onClick={()=>setTool(tool==='frame'?'select':'frame')} title="画框工具 (F)" aria-keyshortcuts="F" aria-label="画框工具"><Expand size={17}/></button>
-    <button disabled={!canEdit} className={tool==='rectangle'?'active':''} onClick={()=>setTool(tool==='rectangle'?'select':'rectangle')} title="矩形工具 (R)" aria-keyshortcuts="R" aria-label="矩形工具"><Square size={17}/></button>
-    <button disabled={!canEdit} className={tool==='ellipse'?'active':''} onClick={()=>setTool(tool==='ellipse'?'select':'ellipse')} title="椭圆工具 (O)" aria-keyshortcuts="O" aria-label="椭圆工具"><Circle size={17}/></button>
-    <button disabled={!canEdit} className={tool==='pen'?'active':''} onClick={()=>setTool(tool==='pen'?'select':'pen')} title="钢笔路径 (P)" aria-keyshortcuts="P" aria-label="钢笔路径"><Pencil size={17}/></button>
-    <button disabled={!canEdit} className={tool==='text'?'active':''} aria-pressed={tool==='text'} onClick={()=>setTool(tool==='text'?'select':'text')} title="文本 (T)" aria-keyshortcuts="T" aria-label="添加画布文本"><Type size={17}/></button>
+    <button disabled={!canEdit} aria-pressed={tool==='frame'} onClick={()=>setTool(tool==='frame'?'select':'frame')} title="画框工具 (F)" aria-keyshortcuts="F" aria-label="画框工具"><Expand size={17}/></button>
+    <button disabled={!canEdit} aria-pressed={tool==='rectangle'} onClick={()=>setTool(tool==='rectangle'?'select':'rectangle')} title="矩形工具 (R)" aria-keyshortcuts="R" aria-label="矩形工具"><Square size={17}/></button>
+    <button disabled={!canEdit} aria-pressed={tool==='ellipse'} onClick={()=>setTool(tool==='ellipse'?'select':'ellipse')} title="椭圆工具 (O)" aria-keyshortcuts="O" aria-label="椭圆工具"><Circle size={17}/></button>
+    <button disabled={!canEdit} aria-pressed={tool==='pen'} onClick={()=>setTool(tool==='pen'?'select':'pen')} title="钢笔路径 (P)" aria-keyshortcuts="P" aria-label="钢笔路径"><Pencil size={17}/></button>
+    <button disabled={!canEdit} aria-pressed={tool==='text'} onClick={()=>setTool(tool==='text'?'select':'text')} title="文本 (T)" aria-keyshortcuts="T" aria-label="添加画布文本"><Type size={17}/></button>
     <button disabled={!canEdit} onClick={addNote} title="新建便笺" aria-label="新建便笺"><Plus size={17}/></button>
    </div>
    {!server?.directDraft&&<div className="canvas-tool-group" role="group" aria-label="版本与创作">
-    <button onClick={()=>{openPanel('compare');setView(view==='compare'?'canvas':'compare')}} title="版本探索" aria-label="版本探索"><Layers3 size={17}/></button>
+    <button aria-pressed={view==='compare'} onClick={()=>{openPanel('compare');setView(view==='compare'?'canvas':'compare')}} title="版本探索" aria-label="版本探索"><Layers3 size={17}/></button>
     <button type="button" title="AI 生成" aria-label="AI 生成" aria-expanded={composerOpen} aria-controls={composerOpen?'canvas-ai-composer':undefined}
-     className={composerOpen?'active':''} onClick={()=>setComposerOpen(open=>!open)}>
+     onClick={()=>setComposerOpen(open=>!open)}>
      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" aria-hidden="true">
       <path d="M8 2.5 9.5 7 14 8.5 9.5 10 8 14.5 6.5 10 2 8.5 6.5 7Z"/>
       <path d="M15 10.5 16 13.5 19 14.5 16 15.5 15 18.5 14 15.5 11 14.5 14 13.5Z"/>
@@ -2097,7 +2111,11 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    setSidebarMessage(message?.querySelector('p')?.textContent??'')
   }} className={`canvas-side ${inspectorOpen?'':'closed'}`} data-panel={panel} aria-label="画布信息与属性">
    <button className="canvas-icon canvas-panel-close" onClick={()=>{setInspectorOpen(false);server?.onDirectorToggle?.(false)}} aria-label="关闭右侧面板" title="关闭右侧面板"><X size={15}/></button>
-   <nav className="canvas-inspector-tabs" role="group" aria-label="右侧面板"><button aria-pressed={panel==='properties'} className={panel==='properties'?'active':''} onClick={()=>setPanel('properties')}>属性</button>{!server?.directDraft&&<button aria-pressed={panel==='agent'} className={panel==='agent'?'active':''} onClick={()=>setPanel('agent')}>Agent 对话</button>}<button aria-pressed={panel==='workflow'} className={panel==='workflow'?'active':''} onClick={()=>openPanel('workflow')}>Workflow</button></nav><div className="canvas-side-body">
+   <nav className="canvas-inspector-tabs" role="group" aria-label="右侧面板">
+    <button aria-pressed={panel==='properties'} onClick={()=>setPanel('properties')}><span>属性</span></button>
+    {!server?.directDraft&&<button aria-pressed={panel==='agent'} onClick={()=>setPanel('agent')}><span>Agent 对话</span></button>}
+    <button aria-pressed={panel==='workflow'} onClick={()=>openPanel('workflow')}><span>Workflow</span></button>
+   </nav><div className="canvas-side-body">
    {panel==='info'&&<div className="canvas-side-section"><h3>画布内容</h3><div className="canvas-info-row"><span><ImagePlus size={16}/> 图像</span><span>{objects.filter(o=>o.image).length}</span></div><div className="canvas-info-row"><span><Type size={16}/> 文本</span><span>{objects.filter(o=>o.text).length}</span></div><div className="canvas-info-row"><span><Layers3 size={16}/> 分组</span><span>{new Set(objects.map(o=>o.group).filter(x=>x!=='note')).size}</span></div></div>}
    {panel==='workflow'&&view==='canvas'&&canvas.connectionPort&&<div className="canvas-side-section" ref={setFlowList}/>}
    {panel==='workflow'&&selectedObject&&!multiSelection&&<div className="canvas-side-section canvas-workflow-binding"><h3>Workflow 节点</h3>{canvas.workflowBindingError&&<><p role="alert">{canvas.workflowBindingError}</p><Button className="ui-button canvas-wide" onClick={()=>void canvas.retryWorkflowBindings()}>重新读取节点</Button></>}{selectedBinding?<><p className="canvas-binding-status">{selectedBinding.status==='valid'?'已绑定':selectedBinding.status==='node_removed'?'固定版本中节点缺失':'固定版本不可用'} · {selectedBinding.definitionName||'Workflow'} / {selectedBinding.nodeId} · v{selectedBinding.definitionRevision}</p>{selectedBinding.updateAvailable&&<p className="canvas-binding-status" role="status">新版本 v{selectedBinding.latestDefinitionRevision} 可用，当前绑定保持 v{selectedBinding.definitionRevision}</p>}<Button className="ui-button canvas-wide" disabled={bindingBusy||!canEdit||canvas.saveState!=='Saved'} onClick={()=>void changeWorkflowBinding()}>解除绑定</Button></>:<><label className="canvas-field">Definition<Select label="选择 Workflow Definition" value={bindingDefinitionId} onValueChange={value=>{setBindingDefinitionId(value);setBindingNodeId('')}} placeholder="选择 Definition" options={[...canvas.workflowDefinitions.map(definition=>({value:definition.id,label:`${definition.name} · v${definition.revision}`}))]}/></label>{bindingDefinitionId&&<label className="canvas-field">节点<Select label="选择 Workflow Node" value={bindingNodeId} onValueChange={setBindingNodeId} placeholder="选择节点" options={[...definitionNodes.map(node=>({value:node.id,label:`${node.id} · ${node.type}`}))]}/></label>}<Button className="ui-button primary canvas-wide" disabled={bindingBusy||!canEdit||!selectedDefinition||!definitionNodes.some(node=>node.id===bindingNodeId)||canvas.saveState!=='Saved'} onClick={()=>void changeWorkflowBinding()}>绑定节点</Button></>}</div>}

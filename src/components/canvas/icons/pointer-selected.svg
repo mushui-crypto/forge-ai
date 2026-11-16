@@ -1,0 +1,17 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="17" height="17" viewBox="0 0 17 17" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="Icon">
+<g id="Vector">
+<use xlink:href="#stroke0_0_118" stroke="#68DBE4"/>
+<use xlink:href="#stroke0_0_118" stroke="url(#paint0_linear_0_118)"/>
+</g>
+</g>
+<defs>
+<linearGradient id="paint0_linear_0_118" x1="2.83064" y1="2.83064" x2="16.2619" y2="4.65371" gradientUnits="userSpaceOnUse">
+<stop stop-color="#F08A3C"/>
+<stop offset="0.35" stop-color="#FFE0B6"/>
+<stop offset="0.653846" stop-color="#99F3FF"/>
+<stop offset="1" stop-color="#37C6D9"/>
+</linearGradient>
+<path id="stroke0_0_118" d="M2.85954 3.32067C2.83159 3.25615 2.82367 3.18472 2.83683 3.11564C2.84999 3.04657 2.88361 2.98305 2.93333 2.93333C2.98305 2.88361 3.04657 2.84999 3.11564 2.83683C3.18472 2.82367 3.25615 2.83159 3.32067 2.85954L14.654 7.46371C14.7229 7.49178 14.7812 7.54085 14.8207 7.60395C14.8601 7.66704 14.8787 7.74096 14.8738 7.81521C14.8688 7.88946 14.8406 7.96026 14.7932 8.01758C14.7457 8.07489 14.6814 8.1158 14.6094 8.1345L10.2715 9.25367C10.0265 9.31668 9.80271 9.44418 9.62358 9.62294C9.44445 9.80169 9.31648 10.0252 9.25296 10.2701L8.1345 14.6094C8.1158 14.6814 8.07489 14.7457 8.01758 14.7932C7.96026 14.8406 7.88946 14.8688 7.81521 14.8738C7.74096 14.8787 7.66704 14.8601 7.60395 14.8207C7.54085 14.7812 7.49178 14.7229 7.46371 14.654L2.85954 3.32067Z" stroke-linecap="round" stroke-linejoin="round"/>
+</defs>
+</svg>
