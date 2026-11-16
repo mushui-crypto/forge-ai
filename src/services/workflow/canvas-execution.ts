@@ -2,9 +2,9 @@ import type { WorkflowBindingProjection } from '../../infrastructure/repository/
 
 export type RunSummary = {id:string;workflowId:string;definitionRevision:number;status:string;createdAt:string;nodeCount:number}
 export type RunNode = {id:string;nodeId:string;status:string;attempts:number;error:string|null;outputs?:unknown}
-export type RunDetail = {execution:RunSummary;revision:number;canCancel:boolean;cancelRequested:boolean;recoveryState:string;workerActive:boolean;mode:string;nodes:RunNode[]}
+export type RunDetail = {execution:RunSummary;revision:number;canCancel:boolean;cancelRequested:boolean;recoveryState:string;workerActive:boolean;mode:string;nodes:RunNode[];definition?:{nodes:{id:string;type:string}[]};committedOutputCount?:number}
 export type RunCommand = {definitionId:string;definitionRevision:number;scope:{kind:'all'|'single'|'dependencies';nodeIds:string[]};inputs:{nodeId:string;portId:string;assetId:string;versionId:string}[];modelOverrides:never[];expectedCanvasRevision:number}
-export type ExecutionCheck = {definitionId:string;definitionRevision:number;selectedNodeIds:string[];mode:string}
+export type ExecutionCheck = {definitionId:string;definitionRevision:number;selectedNodeIds:string[];mode:string;dispatch?:{generatorCount:number;maximum:number;media:{kind:'text'|'image';maximum:number;limit:number|null;available:number|null}[];mayPartiallyComplete:boolean}}
 export type ExecutionGroup = {id:string;revision:number;name:string;nodes:string[];valid:boolean;updateAvailable:boolean}
 export function executionGroups(bindings:WorkflowBindingProjection[]):ExecutionGroup[] {
   const groups=new Map<string,ExecutionGroup>()

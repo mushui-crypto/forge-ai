@@ -9,7 +9,7 @@ import { Select } from '../ui/select'
 import type { CanvasObjectView } from '../../presentation/canvas-mapper'
 import type { WorkflowDefinitionV2 } from '../../infrastructure/repository/domain'
 import { readWorkflowBinding, type WorkflowBinding } from '../../infrastructure/repository/workflow-binding'
-import { applyConnectionChange, browserConnectionJournal, createConnectionCoordinator, type ConnectionChange, type ConnectionEdge, type ConnectionPort } from '../../services/workflow/canvas-connections'
+import { applyConnectionChange, browserConnectionJournal, createConnectionCoordinator, type ConnectionChange, type ConnectionEdge, type ConnectionPort, type ConnectionJournal } from '../../services/workflow/canvas-connections'
 import './workflow-connections.css'
 
 type Projection = { registry?:NodeRegistry; upgrades?: {id:string;revision:number}[]; definitions: WorkflowDefinitionV2[]; bindings: Map<string, WorkflowBinding> }
@@ -34,7 +34,7 @@ function ConnectionLight({path}:{path:string}) {
  </g>
 }
 type WorkflowInput=NonNullable<NonNullable<CanvasObjectView['references']>[number]['workflowInput']>
-type Props = { workflowVisible?:boolean; flowList?:HTMLElement|null; allObjects?:CanvasObjectView[]; onSelectFlow?: (ids:string[])=>void; onConnectWorkflowInput?:(source:string,target:string,input:WorkflowInput,replaceTarget?:string)=>void; onCreateOutput?:(output:CanvasOutputRequest,type:CanvasGeneration['type'],prompt:string)=>Promise<void>; lockedIds?:ReadonlySet<string>; hoveredId?:string; zoom?:number; showAnchors?:boolean; onReferenceChange?:(source:string,target:string,remove?:boolean,replacement?:string)=>void; port: ConnectionPort; objects: CanvasObjectView[]; selected: string[]; revision: number; enabled: boolean; board: RefObject<HTMLDivElement | null>; onSaved: () => Promise<void>; onHistory?: (direction:'new'|'undo'|'redo'|'reset')=>void; onRequestHistory?: (direction:'undo'|'redo')=>void }
+type Props = { workflowVisible?:boolean; draftOnly?:boolean; draftJournal?:ConnectionJournal; flowList?:HTMLElement|null; allObjects?:CanvasObjectView[]; onSelectFlow?: (ids:string[])=>void; onConnectWorkflowInput?:(source:string,target:string,input:WorkflowInput,replaceTarget?:string)=>void; onCreateOutput?:(output:CanvasOutputRequest,type:CanvasGeneration['type'],prompt:string)=>Promise<void>; lockedIds?:ReadonlySet<string>; hoveredId?:string; zoom?:number; showAnchors?:boolean; onReferenceChange?:(source:string,target:string,remove?:boolean,replacement?:string)=>void; port: ConnectionPort; objects: CanvasObjectView[]; selected: string[]; revision: number; enabled: boolean; board: RefObject<HTMLDivElement | null>; onSaved: () => Promise<void>; onHistory?: (direction:'new'|'undo'|'redo'|'reset')=>void; onRequestHistory?: (direction:'undo'|'redo')=>void }
 const names = { reference: 'Reference · 引用', dependency: 'Dependency · 执行顺序', data: 'Data · 数据流' }
 export function connectionCurve(a: {x:number;y:number}, b: {x:number;y:number}, lane=0,side:Side='right',scale=1) {
   const bend=Math.max(65,Math.abs(b.x-a.x)*0.45)+lane*24
@@ -82,7 +82,7 @@ function groupFlows(edges:FlowEdge[],labels:Map<string,string>){
   }
   return flows
 }
-export function WorkflowConnections({port,objects,selected,revision,enabled,board,onSaved,onHistory,onRequestHistory,lockedIds,hoveredId,zoom=1,showAnchors=true,onReferenceChange,onCreateOutput,onConnectWorkflowInput,workflowVisible,flowList,allObjects=objects,onSelectFlow}:Props) {
+export function WorkflowConnections({port,objects,selected,revision,enabled,board,onSaved,onHistory,onRequestHistory,lockedIds,hoveredId,zoom=1,showAnchors=true,onReferenceChange,onCreateOutput,onConnectWorkflowInput,workflowVisible,draftOnly=false,draftJournal,flowList,allObjects=objects,onSelectFlow}:Props) {
   const markerId = useId()
   const inverseZoom = 1 / zoom
   const [inputPicker,setInputPicker]=useState<{source:string;target:string;definitionId:string;nodeId:string;replaceTarget?:string}|null>(null)
@@ -101,7 +101,7 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
   const [past,setPast]=useState<ConnectionChange[]>([]),[future,setFuture]=useState<ConnectionChange[]>([])
   const pendingHistory=useRef<'new'|'undo'|'redo'>('new')
   const active=useRef(true),generation=useRef(0),saving=useRef(false),svg=useRef<SVGSVGElement>(null),panel=useRef<HTMLDivElement>(null)
-  const journal=useMemo(()=>browserConnectionJournal(port.scope,localStorage),[port.scope])
+  const journal=useMemo(()=>draftJournal??browserConnectionJournal(port.scope,localStorage),[port.scope,draftJournal])
   const coordinator=useMemo(()=>createConnectionCoordinator(port,journal,()=>active.current),[port,journal])
   useEffect(()=>{active.current=true;return()=>{active.current=false;generation.current++}},[])
   const reload=useCallback(async()=>{
@@ -175,7 +175,7 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
   async function save(change:ConnectionChange,history:'new'|'undo'|'redo'|'retry'='new'){
     if(saving.current||!enabled||!port.canEdit)return
     if(history!=='retry')pendingHistory.current=history
-    saving.current=true;setBusy(true);setError('');setNotice('正在保存连接并升级当前画布…')
+    saving.current=true;setBusy(true);setError('');setNotice(draftOnly?'正在更新草稿连接…':'正在保存连接并升级当前画布…')
     try {
       const upgrading=history==='retry'&&journal.read()?.upgradeOnly
       const result=history==='retry'?await coordinator.retry():await coordinator.run(change)
@@ -187,7 +187,7 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
       else {setPast(p=>[...p.slice(-39),result]);setFuture([])}
       if(!upgrading)onHistory?.(direction)
       setDraft(null);setPending(false);await onSaved();await reload()
-      if(active.current)setNotice('连接已保存，当前画布绑定已升级。')
+      if(active.current)setNotice(draftOnly?'草稿连接已更新。':'连接已保存，当前画布绑定已升级。')
     }catch(cause){if(active.current){setError(cause instanceof Error?cause.message:'保存失败。');let operation;try{operation=journal.read()}catch{/* Keep corrupt context and report original failure. */}setPending(!!operation);setNotice(operation?.targetRevision?'Definition 已保存，画布仍保持原版本。请重试升级。':'连接尚未提交，请重试或重新加载。')}}
     finally{saving.current=false;if(active.current)setBusy(false)}
   }
@@ -319,7 +319,9 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
       {/* Draw in screen pixels while keeping the SVG origin attached to the canvas. */}
       <g transform={`scale(${inverseZoom})`}>
       {projection.definitions.flatMap(d=>d.edges.map((edge,index)=>{
-        const p=endpoints(edge,d.id);if(!p||!showEdge(p.source.id,p.target.id))return null
+        const p=endpoints(edge,d.id)
+        const showCanvasWorkflow=draftOnly||workflowVisible&&d.nodes.some(node=>node.type==='output.canvas@1')
+        if(!p||(!showCanvasWorkflow&&!showEdge(p.source.id,p.target.id)))return null
         const lane=d.edges.slice(0,index).filter(e=>[edge.from.nodeId,edge.to.nodeId].includes(e.from.nodeId)&&[edge.from.nodeId,edge.to.nodeId].includes(e.to.nodeId)).length
         const path=connectionCurve(p.a,p.b,lane,'right',zoom),isSelected=draft?.edge.id===edge.id
         const key=`${d.id}:${edge.id}`,source=p.source
@@ -504,7 +506,7 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
         <p>{draft.edge.relationType==='reference'?'仅引用，不调度、不传值。':draft.edge.relationType==='dependency'?'控制执行顺序，不传递数据。':'传递端口数据，并建立执行依赖。'}</p>
         {draft.edge.relationType==='data'&&<>{(['from','to'] as const).map(side=>{const node=draft.definition.nodes.find(n=>n.id===draft.edge[side].nodeId);return <label key={side}>{side==='from'?'输出端口':'输入端口'}<Select label={side==='from'?'输出端口':'输入端口'} disabled={!available} value={draft.edge[side].portId??''} placeholder="选择端口" options={(side==='from'?node?.outputs:node?.inputs)?.map(p=>({value:p.id,label:`${p.name} · ${p.dataType}`}))??[]} onValueChange={portId=>setDraft({...draft,edge:{...draft.edge,[side]:{...draft.edge[side],portId}}})}/></label>})}</>}
         {validation&&validation!=='连接没有变化。'&&<p className="connection-validation" role="status">{validation}</p>}
-        {port.canEdit&&<><Button className="ui-button primary" disabled={!available||!!validation} onClick={()=>void save({definitionId:draft.definition.id,before:draft.before,after:draft.edge})}>{busy?'保存中…':'保存连接并升级当前画布'}</Button>{draft.before&&<Button className="ui-button" disabled={!available} onClick={()=>void save({definitionId:draft.definition.id,before:draft.before,after:null})}><Trash2 size={14}/>删除连接</Button>}</>}
+        {port.canEdit&&<><Button className="ui-button primary" disabled={!available||!!validation} onClick={()=>void save({definitionId:draft.definition.id,before:draft.before,after:draft.edge})}>{busy?'保存中…':draftOnly?'应用到草稿':'保存连接并升级当前画布'}</Button>{draft.before&&<Button className="ui-button" disabled={!available} onClick={()=>void save({definitionId:draft.definition.id,before:draft.before,after:null})}><Trash2 size={14}/>删除连接</Button>}</>}
       </section>}
       {(error||pending||notice)&&<section className="connection-feedback" aria-live="polite">{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}{pending&&<><p>未完成的操作已保留。</p><Button className="ui-button primary" disabled={busy||!enabled||!port.canEdit} onClick={()=>{const op=journal.read();if(op)void save(op.change,'retry')}}>重试连接保存</Button><Button className="ui-button" disabled={busy} onClick={()=>{journal.clear();setPending(false);setDraft(null);setError('');setNotice('已结束恢复；已保存的 Definition 历史保持不变。');void reload()}}>保留历史并结束恢复</Button></>}<Button className="ui-button" disabled={busy} onClick={()=>{setDraft(null);setError('');setNotice('');void reload()}}>重新加载连接</Button></section>}
     </div>,stage)}

@@ -1,4 +1,5 @@
 import {isMultiReferenceGenerator,validateMultiReferenceSources} from './multi-reference.ts'
+import { prepareCanvasProjection } from './canvas-projection.ts'
 import { captureCanvasInputs, type CanvasInput } from './canvas-inputs.ts'
 import type { WorkflowDefinitionV2 } from '../../../../src/infrastructure/repository/domain.ts'
 import { CanvasExecutionGuardError, checkCanvasExecution, type CanvasExecutionGuard } from './canvas-binding.ts'
@@ -55,6 +56,7 @@ export class WorkflowPersistence {
       await beforeCreate?.(client)
       if(input.canvasGuard){
         await checkCanvasExecution(client,execution.projectId,input.canvasGuard,execution.definitionSnapshot,true)
+        await prepareCanvasProjection(this.pool,client,execution,input.canvasGuard.canvasId,input.canvasGuard.expectedCanvasRevision)
         const frozen=await captureCanvasInputs(client,execution.projectId,input.canvasGuard.canvasId,snapshot.normalizedGraph as WorkflowDefinitionV2,execution.nodeRuns.map(node=>node.nodeId),true)
         const graph=snapshot.normalizedGraph as WorkflowDefinitionV2
         if(graph.nodes.filter(isMultiReferenceGenerator).some(node=>!validateMultiReferenceSources(graph,node.id,frozen)))

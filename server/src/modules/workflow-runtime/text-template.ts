@@ -12,6 +12,7 @@ export type WorkflowTextIntegration = {
   maxPromptBytes: number
   simulation: boolean
   multiImageFixture?: boolean
+  dispatchLimits?: {text:number|null;image:number|null}
 }
 
 export function readTextTemplateInput(body: Record<string, unknown>, maxPromptBytes: number, imageEnabled=false) {

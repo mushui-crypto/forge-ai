@@ -1,6 +1,8 @@
 import {ModelProviderError} from '../agent-runtime/tokenbox-adapter.ts'
 import {hasMultipleGenerators} from './generation-policy.ts'
 import {fixtureMultiReference,isMultiReferenceGenerator,orderedReferenceSources,validateMultiReferenceSources} from './multi-reference.ts'
+import { withTransaction } from '../../persistence/postgres.ts'
+import { getCanvasOutputNodes,projectCanvasOutput,recoverCanvasProjections } from './canvas-projection.ts'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { createNodeRegistry, workflowNodeRegistry } from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
@@ -25,6 +27,7 @@ export class WorkflowScheduler {
   private readonly pool:Pool
   private readonly outputStorage:ObjectStorageProvider|undefined
   private stopped=false
+  private nextProjectionRecovery=0
   private readonly active=new Set<Promise<boolean>>()
   private readonly controllers=new Set<AbortController>()
   constructor(pool:Pool,options:{workerId?:string;executors?:NodeExecutorRegistry;concurrency?:number;leaseSeconds?:number;heartbeatMs?:number;outputStorage?:ObjectStorageProvider}={}) {
@@ -47,6 +50,12 @@ export class WorkflowScheduler {
   }
   private async consume(projectId?:string):Promise<boolean>{
     await this.queue.recoverExpired(projectId)
+    if(this.stopped)return false
+    if(Date.now()>=this.nextProjectionRecovery){
+      this.nextProjectionRecovery=Date.now()+2000
+      try{await recoverCanvasProjections(this.pool,projectId)}
+      catch{console.warn(JSON.stringify({event:'workflow.canvas-projection.recovery_unavailable'}))}
+    }
     if(this.stopped)return false
     const job=await this.queue.claim(this.workerId,projectId)
     if(!job)return false
@@ -84,6 +93,8 @@ export class WorkflowScheduler {
       // A DB error after dispatch must never be converted into a retryable node failure.
       const status=error instanceof NodeExecutionError ? error.classification==='outcome_unknown'?'paused':error.classification==='cancelled'?'cancelled':'failed':error instanceof Error&&error.name==='PersistenceError'?'failed':'paused'
       await this.state.finalize(job,this.workerId,status)
+      const {execution}=await this.state.read(job)
+      if(hasMultipleGenerators(execution.definitionSnapshot))await this.projectSinks(job,execution.definitionSnapshot)
     } finally {clearInterval(timer);this.controllers.delete(controller)}
     return true
   }
@@ -234,6 +245,16 @@ export class WorkflowScheduler {
       }
     } catch(error){controller.abort();await Promise.allSettled(active.values());throw failure??error}
     await this.state.finalize(job,this.workerId,'succeeded')
+    await this.projectSinks(job,graph)
   }
-
+  private async projectSinks(job:WorkflowJob,graph:Parameters<typeof getCanvasOutputNodes>[0]){
+    for(const sink of getCanvasOutputNodes(graph)){
+      try{
+        await withTransaction(this.pool,({client})=>projectCanvasOutput(this.pool,client,job.project_id,job.execution_id,job.actor_id,undefined,sink.id))
+      }catch{
+        // Run history retains the committed slot. The projection endpoint can safely retry.
+        console.warn(JSON.stringify({event:'workflow.canvas-projection.pending',executionId:job.execution_id,sinkNodeId:sink.id}))
+      }
+    }
+  }
 }

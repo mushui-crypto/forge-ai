@@ -13,7 +13,7 @@ import {createStorageProviderFromEnvironment} from '../server/src/modules/storag
 import {StorageService} from '../server/src/modules/storage/service.ts'
 import {createD2TextRuntime} from '../server/src/modules/workflow-runtime/d2-text.ts'
 
-import {WorkflowStateRepository} from '../server/src/modules/workflow-runtime/state.ts'
+import {WorkflowLeaseLost,WorkflowStateRepository} from '../server/src/modules/workflow-runtime/state.ts'
 
 const connectionString = process.env.FORGE_P09D_FIXTURE_DATABASE
 const origin = 'http://127.0.0.1:4173'
@@ -555,6 +555,82 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
       upsert:[{...savedSource,content:{...savedSource.content,text:'Edited after the Run'}}]}})
     const frozen=(await pool.query('SELECT payload FROM workflow_execution_snapshots WHERE project_id=$1 AND execution_id=$2',[projectId,id])).rows[0].payload
     assert.deepEqual(frozen,snap)
+  })
+
+  await t.test('D01-C independent sinks recover committed outputs after interrupted projection and detect a changed target',async()=>{
+    env.FORGE_AI_MAX_CONCURRENT='2'
+    const authoring=canvasPath+'/workflow-authoring'
+    const cap=await expect(authoring,200,{actor:owner})
+    const current=await expect(canvasPath,200,{actor:owner})
+    const targetId=randomUUID()
+    const target={...current.objects.find(o=>o.id===objectId),id:targetId,references:[]}
+    const seeded=await expect(canvasPath,200,{actor:owner,method:'PATCH',
+      body:{expectedRevision:current.document.revision,deleteIds:[],upsert:[target]}})
+    const node=(type,version,parameters)=>{
+      const manifest=cap.manifests.find(m=>m.typeId===type&&m.nodeSchemaVersion===version)
+      assert.ok(manifest,type)
+      return {id:randomUUID(),type,nodeSchemaVersion:version,registryVersion:manifest.registryVersion,parameters}
+    }
+    const bound=seeded.objects.find(o=>o.id===targetId)
+    const nodes=[node('asset.text@1',1,{text:'D01 C fixture'}),node('asset.image@1',2,{}),
+      node('ai.image.generate@1',2,{model:imageModel}),node('ai.image.generate@1',2,{model:imageModel}),
+      node('output.canvas@1',1,{canvasId,strategy:'auto'}),
+      node('output.canvas@1',1,{canvasId,strategy:'history'}),
+      node('output.canvas@1',1,{canvasId,strategy:'target',targetId,targetRevision:bound.revision})]
+    const edge=(from,out,to,input)=>({id:randomUUID(),relationType:'data',from:{nodeId:nodes[from].id,portId:out},to:{nodeId:nodes[to].id,portId:input}})
+    const edges=[edge(0,'text',2,'prompt'),edge(1,'image',2,'reference'),edge(0,'text',3,'prompt'),
+      edge(2,'image',3,'reference'),edge(2,'image',4,'image'),edge(3,'image',5,'image'),edge(3,'image',6,'image')]
+    const saved=await expect(authoring,200,{actor:owner,body:{
+      name:'D01 two generators and three sinks',nodes,edges,imageObjectId:objectId,expectedCanvasRevision:seeded.document.revision}})
+    const body={definitionId:saved.definition.id,definitionRevision:saved.definition.revision,scope:{kind:'all',nodeIds:[]},inputs:[],
+      modelOverrides:[],expectedCanvasRevision:saved.canvas.document.revision}
+    const gate=Promise.withResolvers(), release=Promise.withResolvers()
+    const finalize=WorkflowStateRepository.prototype.finalize
+    const before=calls.length
+    let id
+    WorkflowStateRepository.prototype.finalize=async function(job,workerId,status){
+      await finalize.call(this,job,workerId,status)
+      if(status==='succeeded'&&job.project_id===projectId){
+        gate.resolve(job.execution_id)
+        await release.promise
+        throw new WorkflowLeaseLost()
+      }
+    }
+    try{
+      id=(await expect(canvasPath+'/workflow-executions',202,{actor:owner,body})).executionId
+      assert.equal(await Promise.race([gate.promise,delay(5000).then(()=>null)]),id)
+      const pending=await expect(canvasPath+'/workflow-executions/'+id+'/projection',200,{actor:owner})
+      assert.ok(pending.items.every(item=>item.status==='pending'&&item.outputId))
+      const after=await expect(canvasPath,200,{actor:owner})
+      const edited=after.objects.find(o=>o.id===targetId)
+      await expect(canvasPath,200,{actor:owner,method:'PATCH',body:{expectedRevision:after.document.revision,deleteIds:[],
+        upsert:[{...edited,position:{...edited.position,x:edited.position.x+50}}]}})
+    }finally{
+      WorkflowStateRepository.prototype.finalize=finalize
+      release.resolve()
+    }
+    const path=canvasPath+'/workflow-executions/'+id+'/projection'
+    const recovered=await until(async()=>{
+      const state=await expect(path,200,{actor:owner})
+      return state.items.every(item=>item.status!=='pending')?state:null
+    },'all sink recovery decisions')
+    const [auto,history,conflict]=nodes.slice(4).map(node=>recovered.items.find(item=>item.sinkNodeId===node.id))
+    assert.deepEqual([auto.status,history.status,conflict.status],['projected','history','conflict'])
+    assert.notEqual(auto.outputId,history.outputId)
+    assert.equal(history.outputId,conflict.outputId)
+    const images=await imageInvocations(id)
+    assert.equal(images.length,2)
+    assert.equal(auto.sourceNodeRunId,images.find(row=>row.payload.input.nodeId===nodes[2].id).payload.input.nodeRunId)
+    assert.equal(history.sourceNodeRunId,images.find(row=>row.payload.input.nodeId===nodes[3].id).payload.input.nodeRunId)
+    const refreshed=await expect(canvasPath,200,{actor:owner})
+    assert.ok(refreshed.objects.some(o=>o.id===auto.objectId&&o.source.workflowExecutionId===id))
+    assert.equal(refreshed.objects.find(o=>o.id===targetId).position.x,bound.position.x+50)
+    const replay=await expect(path,200,{actor:owner,body:{sinkNodeId:auto.sinkNodeId}})
+    assert.equal(replay.objectId,auto.objectId)
+    assert.equal((await request(path,{actor:owner,body:{sinkNodeId:conflict.sinkNodeId}})).status,409)
+    assert.equal((await request(path,{actor:outsider})).status,404)
+    assert.equal(calls.length-before,2)
+    assert.equal((await imageInvocations(id)).length,2)
   })
 
 })
