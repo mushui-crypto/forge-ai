@@ -1,3 +1,4 @@
+import { imagePromotionFailure, imagePromotionRunning } from './image-promotion-feedback'
 import {DirectCanvas,emptyDirectCanvas} from './DirectCanvas'
 import {readWorkflowBinding} from "@/infrastructure/repository/workflow-binding"
 
@@ -94,11 +95,6 @@ type PromotionState =
 const promotionFailureMessages:Record<string,string>={
   OUTPUT_UNAVAILABLE:'源媒体不可用或完整性验证失败。',
   MEDIA_PROMOTION_UNAVAILABLE:'媒体存储或配额尚未就绪。',
-  MEDIA_WORKER_BUSY:'媒体验证服务繁忙，请稍后重试。',
-  MEDIA_WORKER_UNAVAILABLE:'媒体验证服务暂不可用。',
-  MEDIA_WORKER_TIMEOUT:'媒体验证超时，请重试。',
-  MEDIA_WORKER_QUARANTINED:'媒体验证服务处于隔离状态。',
-  MEDIA_WORKER_REJECTED:'媒体验证未通过。',
   MEDIA_QUOTA_EXCEEDED:'项目或工作流媒体配额已用尽。',
   NOT_FOUND:'输出不可用，或当前账号没有保存权限。',
   IDEMPOTENCY_CONFLICT:'此输出已用其他参数保存，请刷新页面查看。',
@@ -246,6 +242,7 @@ function WorkflowOutputRows({executionId,outputNodeRunId,path,userId,names,setNa
           :<Button className="ui-button primary" disabled={pending||!names[id]?.trim()} onClick={()=>{if(!assetId)onPromote(executionId,id)}}>
             {state?.status==='submitting'?<><LoaderCircle aria-hidden="true" className="motion-safe:animate-spin"/>正在保存…</>:state?.status==='failed'?'重试':'另存为资产'}
           </Button>}
+        {state?.status==='submitting'&&<small className="server-output-feedback" role="status">{imagePromotionRunning}</small>}
         {state?.status==='confirming'&&<small className="server-output-feedback" role="status">{state.checking?'正在确认结果…':'结果待确认'}</small>}
         {state?.status==='failed'&&<small className="server-output-feedback" role="alert">{state.message}</small>}
       </>}
@@ -687,7 +684,7 @@ export default function ServerModeWorkspace() {
       setPromotionState(outputId,{status:'succeeded',assetId:saved.asset.id})
     }catch(reason){
       if(reason instanceof ApiClientError&&reason.status>0&&!['INVALID_RESPONSE','HTTP_ERROR','INTERNAL_ERROR','INTERNAL','UNAVAILABLE'].includes(reason.code)&&![502,504].includes(reason.status)){
-        setPromotionState(outputId,{status:'failed',message:promotionFailureMessages[reason.code]??`${reason.message}（${reason.code}）`})
+        setPromotionState(outputId,{status:'failed',message:imagePromotionFailure(reason.code)??promotionFailureMessages[reason.code]??'图片保存失败，请检查资产后再重试。'})
       }else{
         setPromotionState(outputId,{status:'confirming',checking:false})
         void confirmPromotion(executionId,outputId)
@@ -1120,7 +1117,7 @@ export default function ServerModeWorkspace() {
           {tab==='workflows'&&canDirect&&workflowOutputTarget&&<CanvasOutputCardDialog projectId={projectId}
             source={{items:workflowOutputTarget}} opener={workflowOutputOpener.current} onClose={()=>setWorkflowOutputTarget(null)} onAdded={openOutputCard}/>}
           {tab==='output'&&canDirect&&<section className="server-card">
-            <WorkflowOutputCards projectPath={path} initialCardId={activeOutputCard?.projectId===projectId?activeOutputCard.id:undefined}
+            <WorkflowOutputCards projectPath={path} userId={user.id} initialCardId={activeOutputCard?.projectId===projectId?activeOutputCard.id:undefined}
               key={JSON.stringify([user.id,projectId,authEpoch])}/>
           </section>}
           {tab==='assets'&&<div className="server-asset-columns">

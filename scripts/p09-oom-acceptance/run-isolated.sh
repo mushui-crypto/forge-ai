@@ -3,10 +3,10 @@ set -eu
 cd "$(dirname "$0")/../.."
 project="forge-p002b-$(date +%s)-$$"
 mode=${1:-oom}
-case "$mode" in oom|regression|formal|window|recovery|recovery-limit|recovery-disconnect) ;; *) exit 2 ;; esac
+case "$mode" in oom|regression|formal|window|admin|recovery|recovery-limit|recovery-disconnect) ;; *) exit 2 ;; esac
 image=${FORGE_OOM_TEST_IMAGE:-forge-p002b-audit}
 dockerfile=scripts/docker/d1-linux.Dockerfile
-if [ "$mode" = formal ] || [ "$mode" = window ] || [ "${mode#recovery}" != "$mode" ]; then
+if [ "$mode" = formal ] || [ "$mode" = window ] || [ "$mode" = admin ] || [ "${mode#recovery}" != "$mode" ]; then
   image=${FORGE_OOM_TEST_IMAGE:-forge-p002b-formal}
   dockerfile=scripts/p09-oom-acceptance/formal/Dockerfile
 fi
@@ -41,7 +41,7 @@ w03_db="forge_w03_fixture_$(openssl rand -hex 8)"
 if [ "$mode" = regression ]; then
   docker exec "$project-db" createdb -U forge_ai "$w03_db"
 fi
-if [ "$mode" = formal ] || [ "$mode" = window ] || [ "${mode#recovery}" != "$mode" ]; then
+if [ "$mode" = formal ] || [ "$mode" = window ] || [ "$mode" = admin ] || [ "${mode#recovery}" != "$mode" ]; then
   docker run -d --name "$project-test" --network "$project" --privileged --cgroupns private \
     --memory 1536m --memory-swap 1536m --pids-limit 256 --tmpfs /run --tmpfs /tmp \
     -v "$PWD:/workspace:ro" -v /workspace/node_modules \
@@ -91,7 +91,7 @@ docker run --rm --name "$project-test" --network "$project" --privileged --cgrou
         scripts/p09-c02-04a-promotion.test.mjs scripts/p09-d1-output.test.mjs \
         scripts/w03-output-promotion.test.mjs scripts/p09-d2-text.test.mjs \
         scripts/p09-d3-normal-server.test.mjs scripts/p085-c3-authorization.test.mjs \
-        scripts/p085-d-asset-api.test.mjs
+        scripts/p085-d-asset-api.test.mjs scripts/workflow-output-cards.test.mjs
     else
       exit 2
     fi

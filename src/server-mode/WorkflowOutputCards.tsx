@@ -109,7 +109,7 @@ async function downloadOutput(path: ApiPath, mime: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export function WorkflowOutputCards({ projectPath, initialCardId }: { projectPath: string; initialCardId?:string }) {
+export function WorkflowOutputCards({ projectPath, userId, initialCardId }: { projectPath: string; userId: string; initialCardId?:string }) {
   const root = `${projectPath}/workflows/output-cards` as ApiPath
   const [cards, setCards] = useState<Card[]>([])
   const [cardId, setCardId] = useState(initialCardId ?? '')
@@ -310,7 +310,7 @@ export function WorkflowOutputCards({ projectPath, initialCardId }: { projectPat
                 deliver(`${cardPath}/versions/${snapshot.version}/items/${encodeURIComponent(item.outputId)}/download`, item.mediaType ?? 'text/plain')
               }>下载</Button>
               {item.executionId!==null&&<OutputCardAssetDialog path={`${cardPath}/versions/${snapshot.version}/items/${encodeURIComponent(item.outputId)}/promote`}
-                projectPath={projectPath} image={item.dataType === 'material.image@1'} disabled={busy}
+                projectPath={projectPath} userId={userId} image={item.dataType === 'material.image@1'} disabled={busy}
                 onSaved={version => setStatus(`已保存为资产版本 ${version}`)} />}
             </div>}
             onRemove={snapshot || busy ? undefined : () => void perform(() => save(current.items.filter(value => value.outputId !== item.outputId), '已移除引用'))} />)}

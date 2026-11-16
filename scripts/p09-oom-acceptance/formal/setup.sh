@@ -26,7 +26,7 @@ install -d -o root -g forge-media-decoder -m 0750 /var/lib/forge-media-qualifica
 install -d /var/lib/forge-media-qualification/other-task /run/forge-media-worker
 # The unchanged decoder unit marks this path inaccessible. Ensure it exists.
 install -m 000 /dev/null /run/docker.sock
-install -m 0644 scripts/p09-media-worker/runtime.py scripts/p09-media-worker/decoder.mjs \
+install -m 0644 scripts/p09-media-worker/runtime.py scripts/p09-media-worker/admin_recovery.py scripts/p09-media-worker/decoder.mjs \
   server/src/modules/workflow-runtime/image-decode.mjs scripts/p09-oom-acceptance/formal/injection.mjs "$base"
 cp -a /workspace/node_modules "$base/node_modules"
 if [ ! -x /usr/bin/node ]; then ln -s "$(command -v node)" /usr/bin/node; fi

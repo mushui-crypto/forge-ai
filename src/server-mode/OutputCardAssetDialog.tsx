@@ -1,3 +1,5 @@
+import { imageCardPromotionStorageKey, readImageCardPromotionIntent, retainImageCardPromotionIntent, type ImageCardPromotionIntent } from './image-card-promotion-intent'
+import { imagePromotionFailure, imagePromotionRunning } from './image-promotion-feedback'
 import { useEffect, useId, useState } from 'react'
 import { Dialog } from 'radix-ui'
 import { apiClient, ApiClientError } from '@/api/client'
@@ -8,8 +10,8 @@ type ApiPath = `/api/v1/${string}`
 type Asset = { id: string; name: string; type: string; revision: number }
 type Promotion = { assetId: string; versionId: string; versionNumber: number }
 
-export function OutputCardAssetDialog({ path, projectPath, image, disabled, onSaved }: {
-  path: ApiPath; projectPath: string; image: boolean; disabled: boolean; onSaved: (version: number) => void
+export function OutputCardAssetDialog({ path, projectPath, userId, image, disabled, onSaved }: {
+  path: ApiPath; projectPath: string; userId: string; image: boolean; disabled: boolean; onSaved: (version: number) => void
 }) {
   const formId = useId()
   const [open, setOpen] = useState(false)
@@ -20,6 +22,9 @@ export function OutputCardAssetDialog({ path, projectPath, image, disabled, onSa
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
+  const [pendingIntent, setPendingIntent] = useState<ImageCardPromotionIntent | null>(null)
+  const [intentUnavailable, setIntentUnavailable] = useState(false)
+  const intentScope = imageCardPromotionStorageKey(userId, path)
   useEffect(() => {
     if (!open || destination !== 'existing') return
     const controller = new AbortController()
@@ -35,6 +40,15 @@ export function OutputCardAssetDialog({ path, projectPath, image, disabled, onSa
   return <Dialog.Root open={open} onOpenChange={value => {
     if (busy) return
     setOpen(value)
+    if (value && image) {
+      try {
+        setPendingIntent(readImageCardPromotionIntent(sessionStorage, intentScope))
+        setIntentUnavailable(false)
+      } catch {
+        setIntentUnavailable(true)
+        setError('无法读取此前的保存请求。请先检查资产。')
+      }
+    }
     if (!value) {
       setName('')
       setDestination('new')
@@ -53,13 +67,20 @@ export function OutputCardAssetDialog({ path, projectPath, image, disabled, onSa
         </header>
         <form id={formId} className="output-card-asset-form output-card-dialog-body" onSubmit={async event => {
           event.preventDefault()
-          if (busy || (destination === 'new' ? !name.trim() : !target)) return
+          if (busy || intentUnavailable || (!pendingIntent && (destination === 'new' ? !name.trim() : !target))) return
           setBusy(true)
           setError('')
           try {
-            const result = await apiClient.post<Promotion>(path, destination === 'new'
+            const body = pendingIntent?.body ?? (destination === 'new'
               ? { name: name.trim() }
-              : { assetId: target!.id, expectedRevision: target!.revision }, undefined, { timeoutMs: 90000 })
+              : { assetId: target!.id, expectedRevision: target!.revision })
+            const intent = image ? retainImageCardPromotionIntent(sessionStorage, intentScope, body) : null
+            if (intent) setPendingIntent(intent)
+            const result = await apiClient.post<Promotion>(path, intent?.body ?? body, intent?.key, { timeoutMs: 90000 })
+            if (image) {
+              sessionStorage.removeItem(intentScope)
+              setPendingIntent(null)
+            }
             setOpen(false)
             setName('')
             setAssetId('')
@@ -69,10 +90,21 @@ export function OutputCardAssetDialog({ path, projectPath, image, disabled, onSa
           } catch (cause) {
             setError(cause instanceof ApiClientError && cause.code === 'ASSET_REVISION_CONFLICT'
               ? '目标资产已更新，请刷新资产列表后重新选择。'
-              : '保存失败，请重试。')
-            if (cause instanceof ApiClientError && cause.code === 'ASSET_REVISION_CONFLICT') setAssetId('')
+              : image && cause instanceof ApiClientError
+                ? imagePromotionFailure(cause.code) ?? '保存结果未确认，请检查资产后再重试。'
+                : image ? '保存结果未确认，请检查资产后再重试。' : '保存失败，请重试。')
+            if (cause instanceof ApiClientError && cause.code === 'ASSET_REVISION_CONFLICT') {
+              setAssetId('')
+              if (image) {
+                try {
+                  sessionStorage.removeItem(intentScope)
+                  setPendingIntent(null)
+                } catch { setIntentUnavailable(true) }
+              }
+            }
           } finally { setBusy(false) }
         }}>
+          {pendingIntent ? !busy && <p role="status">此前的保存结果待确认。继续保存将使用原请求。</p> : <>
           <label>保存到
             <Select label="保存到" value={destination} disabled={busy}
               options={[{ value: 'new', label: '新建资产' }, { value: 'existing', label: '已有资产的新版本' }]}
@@ -93,17 +125,19 @@ export function OutputCardAssetDialog({ path, projectPath, image, disabled, onSa
                 <span>{asset.name}</span>
               </label>)}
             </fieldset>}
+          </>}
         </form>
         <footer className="output-card-dialog-footer">
+          {image && busy && <p role="status">{imagePromotionRunning}</p>}
           {error && <p role="alert">{error}</p>}
-          {error && destination === 'existing' && <Button type="button" className="ui-button" disabled={busy} onClick={() => {
+          {error && !pendingIntent && destination === 'existing' && <Button type="button" className="ui-button" disabled={busy} onClick={() => {
             setError('')
             setAssetId('')
             setAssets(null)
             setRetry(value => value + 1)
           }}>刷新资产列表</Button>}
-          <Button type="submit" form={formId} className="ui-button primary" disabled={busy || (destination === 'new' ? !name.trim() : !target)}>
-            {busy ? '正在保存…' : '保存'}
+          <Button type="submit" form={formId} className="ui-button primary" disabled={busy || intentUnavailable || (!pendingIntent && (destination === 'new' ? !name.trim() : !target))}>
+            {busy ? '正在保存…' : pendingIntent ? '继续保存' : '保存'}
           </Button>
         </footer>
       </Dialog.Content>
