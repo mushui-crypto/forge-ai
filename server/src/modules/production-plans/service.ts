@@ -1,3 +1,4 @@
+import {appliedProposalSources,freezeRevisionLineage} from './lineage.ts'
 import {createHash, randomUUID} from 'node:crypto'
 import type {PoolClient} from 'pg'
 import {briefFields, productionPhases, type Brief, type Draft, type PlanSummary, type ProductionTask} from '../../../../src/production/domain.ts'
@@ -160,6 +161,18 @@ export class ProductionPlans {
     return rows[0] ?? missing()
   }
 
+  async draftLineage(id:string){
+    const {rows}=await this.db.query<{draft_version:number}>(
+      'SELECT draft_version FROM production_plans WHERE project_id=$1 AND id=$2 FOR SHARE',[this.projectId,id])
+    const plan=rows[0]??missing()
+    return {draftVersion:plan.draft_version,...await appliedProposalSources(this.db,this.projectId,id,plan.draft_version)}
+  }
+
+  async revisionLineage(id:string,revision:number){
+    const row=await this.revisions(id,revision,true)
+    return {revision,lineage:row.snapshot.lineage??null}
+  }
+
   private async materials(ids: string[], lock: boolean) {
     if (!ids.length) return
     const {rowCount} = await this.db.query(`SELECT material_id FROM material_metadata
@@ -229,9 +242,12 @@ export class ProductionPlans {
         if (!tasks.length) return invalid('请至少添加一个任务。')
         await this.validateWorkflowReferences(tasks)
         const next = (headRevision ?? 0)+1
+        const sources=await appliedProposalSources(this.db,this.projectId,planId,plan.draft_version)
+        const publishedAt=(await this.db.query<{now:Date}>('SELECT now()')).rows[0]!.now.toISOString()
+        const lineage=freezeRevisionLineage({...sources,tasks,draftVersion:plan.draft_version,publishedBy:actor,publishedAt})
         await this.db.query(`INSERT INTO production_plan_revisions(project_id,plan_id,revision,parent_revision,brief_revision,snapshot)
           VALUES($1,$2,$3,$4,$5,$6)`,[this.projectId,planId,next,headRevision,briefRevision,
-          {schemaVersion:1,title,tasks,brief:confirmed,createdBy:actor}])
+          {schemaVersion:1,title,tasks,brief:confirmed,createdBy:actor,lineage}])
         headRevision = next
       }
       draftVersion = plan.draft_version+1

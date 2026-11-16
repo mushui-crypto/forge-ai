@@ -1,3 +1,4 @@
+import {fingerprint} from './lineage.ts'
 import {createHash,randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import type {PoolClient} from 'pg'
@@ -67,7 +68,14 @@ async function targetDraft(db:PoolClient,scope:Scope,plan:Plan,proposal:Proposal
   catch(error){if(error instanceof ProductionPlanError&&error.code==='NOT_FOUND')
     return fail(409,'PROPOSAL_STALE_WORKFLOW','Workflow 固定版本不可用或已归档。')
     throw error}
-  return {...plan.draft,tasks:validated}
+  const draft={...plan.draft,tasks:validated}
+  const after=new Map(validated.map(task=>[task.id,task]))
+  const changes=checked.changes.map(change=>{
+    const alias=aliases.has(change.taskId)?change.taskId:null
+    const taskId=aliases.get(change.taskId)??change.taskId
+    return {taskId,alias,before:change.before,after:after.get(taskId)??null}
+  })
+  return {draft,changes}
 }
 
 export async function getProposalReview(db:PoolClient,scope:Scope,enabled:boolean){
@@ -86,29 +94,38 @@ export async function decideProposal(db:PoolClient,repos:PostgresRepositorySet,s
   if(action==='apply'?(Object.keys(body).length!==1||!revision(body.expectedDraftVersion)):Object.keys(body).length!==0)
     return fail(422,'PROPOSAL_INPUT','审核请求字段无效。')
   const service='ProductionProposalDecision',operation='decision'
-  const receiptKey=hash([actor,key]),fingerprint=hash([scope.planId,scope.proposalId,action,body.expectedDraftVersion??null])
+  const receiptKey=hash([actor,key]),payloadHash=hash([scope.planId,scope.proposalId,action,body.expectedDraftVersion??null])
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[JSON.stringify([scope.projectId,service,receiptKey])])
   const prior=await repos.journal.findReceipt(scope.projectId,service,operation,receiptKey)
   if(prior){
-    if(prior.payload_hash!==fingerprint)return fail(409,'IDEMPOTENCY_CONFLICT','请求键已用于其他审核操作。')
-    return {...prior.result_snapshot,replayed:true}
+    if(prior.payload_hash!==payloadHash)return fail(409,'IDEMPOTENCY_CONFLICT','请求键已用于其他审核操作。')
+    const {lineage,...previous}=prior.result_snapshot
+    void lineage
+    return {...previous,replayed:true}
   }
   const {plan,proposal}=await load(db,scope,true)
   if(proposal.decision)return fail(409,'PROPOSAL_ALREADY_DECIDED','此建议已审核。')
   let draftVersion:null|number=null
+  let applied:Awaited<ReturnType<typeof targetDraft>>|null=null
   if(action==='apply'){
     if(plan.draft_version!==body.expectedDraftVersion)return fail(409,'PROPOSAL_DRAFT_VERSION','草稿已更新，请重新读取。')
-    const draft=await targetDraft(db,scope,plan,proposal)
+    applied=await targetDraft(db,scope,plan,proposal)
     draftVersion=plan.draft_version+1
     await db.query('UPDATE production_plans SET draft=$3,draft_version=$4,updated_at=now() WHERE project_id=$1 AND id=$2',
-      [scope.projectId,scope.planId,draft,draftVersion])
+      [scope.projectId,scope.planId,applied.draft,draftVersion])
   }
   const status=action==='apply'?'applied':'rejected'
   const {rows}=await db.query<{decided_at:Date}>(`UPDATE production_plan_proposals SET decision=$4,decided_by=$5,decided_at=now()
     WHERE project_id=$1 AND plan_id=$2 AND id=$3 AND decision IS NULL RETURNING decided_at`,[...args(scope),status,actor])
   if(!rows[0])return fail(409,'PROPOSAL_ALREADY_DECIDED','此建议已审核。')
   const result={id:scope.proposalId,status,decisionActor:actor,decisionTime:rows[0].decided_at.toISOString(),draftVersion}
-  await repos.journal.recordReceipt(scope.projectId,{id:randomUUID(),service,operationName:operation,idempotencyKey:receiptKey,
-    payloadHash:fingerprint,resultSnapshot:result,actorId:actor,committedAt:result.decisionTime})
+  const decisionId=randomUUID()
+  const lineage=applied&&draftVersion!==null?{
+    schemaVersion:1,planId:scope.planId,proposalId:scope.proposalId,baseRevision:proposal.base_revision,
+    briefRevision:proposal.brief_revision,decisionId,actorId:actor,decidedAt:result.decisionTime,draftVersion,
+    beforeFingerprint:fingerprint(plan.draft),appliedFingerprint:fingerprint(applied.draft),changes:applied.changes,
+  }:null
+  await repos.journal.recordReceipt(scope.projectId,{id:decisionId,service,operationName:operation,idempotencyKey:receiptKey,
+    payloadHash,resultSnapshot:lineage?{...result,lineage}:result,actorId:actor,committedAt:result.decisionTime})
   return {...result,replayed:false}
 }

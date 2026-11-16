@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 
 export async function checkProductionProposals({waitFor,evaluate,click,request,root,cdp,shot,project,registration}){
-  const review=process.env.FORGE_D03_E04_CHROME==='true'
-  const title=review?'E04 Chrome Plan':'E03 Chrome Plan'
+  const lineage=process.env.FORGE_D03_E05_CHROME==='true'
+  const review=lineage||process.env.FORGE_D03_E04_CHROME==='true'
+  const title=lineage?'E05 Chrome Plan':review?'E04 Chrome Plan':'E03 Chrome Plan'
   const {id}=await request(root+'/production-plans','POST',{title})
   const path=root+'/production-plans/'+id
   const task={id:'manual',phase:'production',kind:'manual',title:'Original title',instructions:'',required:true,dependsOn:[],workflowRef:null}
@@ -70,6 +71,31 @@ export async function checkProductionProposals({waitFor,evaluate,click,request,r
     await click('确认拒绝建议')
     await waitFor("document.querySelector('.production-proposal-review [role=status]')?.textContent.startsWith('已拒绝')")
     console.log('E04 Chrome: Enter, Space, focus, apply, reload, stale, rejection and 390px verified')
+    if(lineage){
+      await cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false})
+      await click('保存正式版本')
+      await waitFor("[...document.querySelectorAll('.production-toolbar select option')].some(option=>option.value==='2')")
+      async function openLineage(){
+        await evaluate(`(()=>{const select=document.querySelector('.production-toolbar select');select.value='2';select.dispatchEvent(new Event('change',{bubbles:true}))})()`)
+        await waitFor("!!document.querySelector('.production-lineage details summary')")
+        await evaluate("document.querySelector('.production-lineage details summary').click()")
+        await waitFor("document.querySelector('.production-lineage').textContent.includes('与采纳时一致')")
+        assert.equal(await evaluate("document.querySelector('.production-lineage').textContent.includes('Suggested title')"),true)
+      }
+      await openLineage()
+      await shot('e05-lineage-desktop')
+      await open('已采纳')
+      await openLineage()
+      await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false})
+      await waitFor('window.innerWidth===390')
+      assert.equal(await evaluate("(()=>{const el=document.querySelector('.production-lineage');return el.scrollWidth<=el.clientWidth+1})()"),true)
+      await evaluate("document.querySelector('.production-lineage').scrollIntoView({block:'center'})")
+      await shot('e05-lineage-390')
+      await click('查看原建议')
+      await waitFor("document.querySelector('.production-proposals .production-proposal-columns')?.textContent.includes('Suggested title')")
+      assert.equal(await evaluate("document.activeElement===document.querySelector('.production-proposals summary')"),true)
+      console.log('E05 Chrome: explicit publication, lineage reload, Proposal jump and 390px verified')
+    }
     return
   }
   await open()
