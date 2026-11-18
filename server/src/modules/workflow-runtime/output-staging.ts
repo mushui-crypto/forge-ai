@@ -1,4 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto'
+import {setTimeout as delay} from 'node:timers/promises'
 import type {Pool} from 'pg'
 import {withTransaction} from '../../persistence/postgres.ts'
 import type {WorkflowJob} from './persistence.ts'
@@ -17,6 +18,31 @@ export function mediaPolicy(){
   const run=Number(process.env.FORGE_OUTPUT_RUN_MEDIA_BYTES),project=Number(process.env.FORGE_OUTPUT_PROJECT_MEDIA_BYTES),staged=Number(process.env.FORGE_OUTPUT_PROJECT_STAGING_BYTES)
   if(![run,project,staged].every(n=>Number.isSafeInteger(n)&&n>0)||run>500*1024*1024||project>5*1024**3)return null
   return{run,project,staged}
+}
+export async function verifyStoredOutput(
+  provider:Required<Pick<ObjectStorageProvider,'readObject'>>,
+  entry:MediaEntry,
+  signal?:AbortSignal,
+  decode=decodeOutputImage,
+):Promise<void>{
+  const bytes=await provider.readObject(entry.key,50*1024*1024)
+  if(bytes.byteLength!==entry.byteLength||mediaSha(bytes)!==entry.sha256)
+    throw new NodeExecutionError('output_validation')
+  for(let attempt=0;;attempt++){
+    if(signal?.aborted)throw new NodeExecutionError('cancelled')
+    try{
+      const decoded=await decode(bytes,signal)
+      if(decoded.mediaType!==entry.mediaType)throw new NodeExecutionError('output_validation')
+      Object.assign(entry,decoded)
+      return
+    }catch(error){
+      if(attempt>=2||!(error instanceof NodeExecutionError)||error.classification!=='executor_unavailable')throw error
+      // Retry only verification of the same verified bytes, never the provider dispatch.
+      console.warn(JSON.stringify({event:'workflow.output.verification_retry',attempt:attempt+1,reason:error.classification}))
+      try{await delay(100*(attempt+1),undefined,{signal})}
+      catch{throw new NodeExecutionError('cancelled')}
+    }
+  }
 }
 export async function stageMedia(pool:Pool,provider:ObjectStorageProvider|undefined,job:WorkflowJob,worker:string,nodeRunId:string,outputs:PortValues,media:OutputMedia[],signal?:AbortSignal){
   const policy=mediaPolicy();if(!provider?.readObject||!policy)throw new NodeExecutionError('executor_unavailable')
@@ -37,7 +63,13 @@ export async function stageMedia(pool:Pool,provider:ObjectStorageProvider|undefi
     const manifest=createOutputManifest(attempt.binding.manifest.outputs,transformed)
     const updated=await client.query("UPDATE workflow_output_operations SET staging_payload=$4,state='frozen',manifest_state='frozen',manifest=$5,manifest_digest=$6,updated_at=now() WHERE project_id=$1 AND node_run_id=$2 AND original_attempt_token=$3 AND state='intended' RETURNING operation_id",[job.project_id,nodeRunId,job.fencing_token,{outputs:transformed,media:entries,digest:outputDigest(transformed)},manifest,outputDigest(manifest)]);if(updated.rowCount!==1)throw new NodeExecutionError('graph_contract')
   })
-  for(let i=0;i<entries.length;i++){const e=entries[i]!;try{await provider.putObject(e.key,media[i]!.bytes,e.mediaType)}catch{const existing=await provider.readObject(e.key,50*1024*1024);if(mediaSha(existing)!==e.sha256)throw new NodeExecutionError('output_validation')}const b=await provider.readObject(e.key,50*1024*1024);if(b.byteLength!==e.byteLength||mediaSha(b)!==e.sha256)throw new NodeExecutionError('output_validation');const decoded=await decodeOutputImage(b,signal);if(decoded.mediaType!==e.mediaType)throw new NodeExecutionError('output_validation');Object.assign(e,decoded)}
+  for(const [index,entry] of entries.entries()){
+    try{await provider.putObject(entry.key,media[index]!.bytes,entry.mediaType)}
+    catch{
+      // A lost PUT acknowledgement is safe to reconcile against the frozen digest.
+    }
+    await verifyStoredOutput({readObject:provider.readObject.bind(provider)},entry,signal)
+  }
   await withTransaction(pool,async({client})=>{const result=await client.query("UPDATE workflow_output_operations o SET state='staged',staging_payload=$6,updated_at=now() FROM server_workflow_jobs j WHERE o.project_id=$1 AND o.node_run_id=$2 AND j.id=$3 AND j.project_id=o.project_id AND j.state='running' AND j.lease_owner=$4 AND j.fencing_token=$5 AND j.lease_expires_at>now() AND o.original_attempt_token=$5 AND o.state='frozen'",[job.project_id,nodeRunId,job.id,worker,job.fencing_token,{outputs:transformed,media:entries,digest:outputDigest(transformed)}]);if(result.rowCount!==1)throw new NodeExecutionError('outcome_unknown')})
   return transformed
 }

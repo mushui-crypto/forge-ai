@@ -215,3 +215,37 @@ test('saving a Canvas generation stage preserves its main prompt connection, inc
   assert.deepEqual(saveCanvasMainPromptLink(savedSecond,'main','second',Boolean(savedSecond)),[])
   assert.equal(saveCanvasMainPromptLink(savedSecond,'main','second',true)[0].to.nodeId,'second')
 })
+
+test('decoder exit checks accept a vanished Linux process but reject unreadable status',async()=>{
+  const {decoderHasExited}=await import('../server/src/modules/workflow-runtime/media.ts')
+  for(const code of ['ENOENT','ESRCH','EACCES']){
+    const result=await decoderHasExited(123,async()=>{throw Object.assign(Error('proc status'),{code})})
+    assert.equal(result,code!=='EACCES')
+  }
+  assert.equal(await decoderHasExited(123,async()=> 'State:\tZ (zombie)'),true)
+  assert.equal(await decoderHasExited(123,async()=> 'State:\tR (running)'),false)
+})
+
+test('durable output retries decoder availability on the same bytes and rejects invalid output',async()=>{
+  const {verifyStoredOutput,mediaSha}=await import('../server/src/modules/workflow-runtime/output-staging.ts')
+  const {NodeExecutionError}=await import('../server/src/modules/workflow-runtime/executor.ts')
+  const bytes=Buffer.from([137,80,78,71])
+  const entry={key:'private/frozen-result',byteLength:bytes.byteLength,sha256:mediaSha(bytes),mediaType:'image/png',width:0,height:0}
+  let reads=0,attempts=0
+  const storage={readObject:async()=>{reads++;return bytes}}
+  await verifyStoredOutput(storage,entry,undefined,async data=>{
+    assert.equal(data,bytes)
+    if(++attempts===1)throw new NodeExecutionError('executor_unavailable')
+    return {mediaType:'image/png',width:1024,height:1024}
+  })
+  assert.equal(reads,1)
+  assert.equal(attempts,2)
+  assert.equal(entry.width,1024)
+  await assert.rejects(verifyStoredOutput(storage,{...entry,sha256:'wrong'},undefined,async()=>assert.fail('must not decode corrupt bytes')),
+    {classification:'output_validation'})
+  await assert.rejects(verifyStoredOutput(storage,entry,undefined,async()=>{
+    attempts++
+    throw new NodeExecutionError('output_validation')
+  }),{classification:'output_validation'})
+  assert.equal(attempts,3)
+})
