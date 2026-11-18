@@ -15,6 +15,7 @@
   .ui-button:not(.primary,[data-variant="ghost"],[data-variant="link"],[data-variant="destructive"])
 ):hover:not(:disabled) {
   border-color: var(--color-text-secondary);
+  background: color-mix(in srgb, var(--color-text-primary) 7%, transparent);
 }
 
 .ui-button.danger:not(.primary) {

@@ -16,7 +16,7 @@ const nodeErrorLabels:Record<string,string>={
   dispatch_limit:'项目派发额度已用完',dependency_failed:'上游节点未完成',
   outcome_unknown:'派发结果未知，等待人工核查',blocked_by_recovery:'等待运行恢复',
   model_calls_disabled:'图片或文本模型调用已关闭',model_concurrency_limit:'模型服务繁忙，请稍后再发起',
-  provider_rejected:'模型服务拒绝了请求',input_validation:'节点输入无效或来源不可用',
+  provider_rejected:'模型服务拒绝了请求',prompt_too_long:'合并后的提示词太长。请缩短相连的文本，或让上游节点输出更简短的内容。',input_validation:'节点输入无效或来源不可用',
   output_validation:'节点返回的结果无效',executor_unavailable:'节点执行能力不可用',
   authorization:'项目权限已失效',graph_contract:'节点配置或执行版本不匹配',
   transient:'执行服务暂时不可用',retryable:'执行服务暂时不可用',
@@ -24,7 +24,7 @@ const nodeErrorLabels:Record<string,string>={
 }
 const canvasNodeTitles:Record<string,string>={
   'asset.text@1':'Text Input','asset.image@1':'Image Input','ai.image.generate@1':'AI Generate',
-  'ai.text.generate@1':'AI Generate','output.canvas@1':'Canvas Output',
+  'ai.text.generate@1':'生成文本','ai.image.describe@1':'生成文本','output.canvas@1':'Canvas Output',
 }
 function frozenNodeName(run:RunDetail,nodeId:string,wholeGraph:boolean){
   const nodes=run.definition?.nodes??[]
@@ -135,7 +135,7 @@ export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revis
   const command:RunCommand={definitionId:state.definitionId,definitionRevision:group?.revision??0,scope:{kind:wholeGraph?'all':scope,nodeIds:wholeGraph||scope==='all'?[]:nodeId?[nodeId]:[]},inputs:[],modelOverrides:[],expectedCanvasRevision:revision}
   const detail=state.detail,done=detail?.nodes.filter(n=>['succeeded','failed','cancelled'].includes(n.status)).length??0
   const refreshedImages=useRef('')
-  const textGeneratorIds=new Set(detail?.definition?.nodes.filter(node=>node.type==='ai.text.generate@1').map(node=>node.id))
+  const textGeneratorIds=new Set(detail?.definition?.nodes.filter(node=>node.type==='ai.text.generate@1'||node.type==='ai.image.describe@1').map(node=>node.id))
   const textNodeRuns=detail?.nodes.filter(node=>textGeneratorIds.has(node.nodeId)&&node.status==='succeeded').map(node=>node.id).sort().join(',')
   const imageGeneratorIds=new Set(detail?.definition?.nodes.filter(node=>node.type==='ai.image.generate@1').map(node=>node.id))
   const imageNodeRuns=detail?.nodes.filter(node=>imageGeneratorIds.has(node.nodeId)&&node.status==='succeeded').map(node=>node.id).sort().join(',')

@@ -30,7 +30,10 @@ export function readTextTemplateInput(body: Record<string, unknown>, maxPromptBy
 export function textTemplateDefinition(integration: WorkflowTextIntegration, prompt: string, mode: boolean | 'image'=false) {
   const version = `forge-workflow-d2-${integration.simulation ? 'stub' : 'tokenbox'}-v1`
   function node(id: string, type: string, parameters: Record<string, string>) {
-    const manifest = integration.registry.resolve(type, 1, version)
+    const unified=integration.registry.manifests.find(item=>item.typeId===type&&item.executable&&
+      (type==='ai.image.generate@1'&&item.inputs.some(port=>port.id==='reference'&&!port.required)||
+       type==='ai.text.generate@1'&&item.inputs.some(port=>port.id==='image')))
+    const manifest = unified??integration.registry.resolve(type, 1, version)
     if (!manifest?.executable) throw new WorkflowExecutionApiError(503, 'CAPABILITY_UNAVAILABLE', 'Text template is unavailable.')
     return { id, type, nodeSchemaVersion: manifest.nodeSchemaVersion, registryVersion: manifest.registryVersion, parameters, inputs: manifest.inputs, outputs: manifest.outputs }
   }

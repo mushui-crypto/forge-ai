@@ -47,7 +47,7 @@ export type WorkflowPort = { id:string; name:string; direction:'input'|'output';
 export type WorkflowEdgeV2 = { id:string; from:{nodeId:string;portId:string|null}; to:{nodeId:string;portId:string|null}; relationType:'data'|'dependency'|'reference' }
 export type WorkflowDefinitionV2 = DeepReadonly<{
   id:string; projectId:string; revision:number; schemaVersion:2; name:string; createdAt:string
-  nodes:{id:string;type:string;parameters:Json;nodeSchemaVersion:number;registryVersion:string;inputs:WorkflowPort[];outputs:WorkflowPort[]}[]
+  nodes:{id:string;type:string;name?:string;parameters:Json;nodeSchemaVersion:number;registryVersion:string;inputs:WorkflowPort[];outputs:WorkflowPort[]}[]
   edges:WorkflowEdgeV2[]
 }>
 export type PersistedWorkflowDefinition = WorkflowDefinitionV1 | WorkflowDefinitionV2

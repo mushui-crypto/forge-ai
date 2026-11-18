@@ -84,7 +84,9 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
   const d2=textEnabled&&(liveText||testText)?createD2TextRuntime(testText?.provider??adapter,{
     projectId,model:textModel,dispatchLimit,
     maxPromptBytes:textMaxPromptBytes,maxOutputTokens:256,timeoutMs:testText?.timeoutMs??90000,
-  },testText?'stub':'tokenbox',testImage??(imageModel?{model:imageModel.modelId,dispatchLimit:imageLimit,referenceImages:true,generate:input=>adapter.image({...input,source:'workflow.image',invocationId:input.taskId})}:undefined)):undefined
+  },testText?'stub':'tokenbox',testImage??(imageModel?{model:imageModel.modelId,dispatchLimit:imageLimit,referenceImages:true,
+    orderedReferences:process.env.FORGE_WORKFLOW_IMAGE_MULTI_REFERENCE_ENABLED==='true',
+    generate:input=>adapter.image({...input,source:'workflow.image',invocationId:input.taskId})}:undefined)):undefined
   const ownsPool = !injectedPool
   const pool: Pool | undefined = injectedPool || (config.databaseUrl ? createPostgresPool(config.databaseUrl) : undefined)
   const api = createForgeApi(config,pool,undefined,d2?{registry:d2.registry,projectId,model:textModel,imageModel:testImage?.model??imageModel?.modelId,maxPromptBytes:textMaxPromptBytes,dispatchLimits:{text:dispatchLimit,image:testImage?.dispatchLimit??(imageModel?imageLimit:null)},simulation:Boolean(testText),multiImageFixture:testText?.multiImageFixture}:undefined,adapter,Boolean(testAdapter))

@@ -847,14 +847,6 @@
   padding: var(--space-4);
 }
 
-.app-shell .server-material-top {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--space-8);
-  padding-inline-end: var(--space-8);
-}
-
 .app-shell .server-material-linked-tag {
   flex: none;
   padding-inline: var(--space-2);
@@ -865,7 +857,7 @@
   line-height: var(--space-6);
 }
 
-.app-shell .server-material-row:not(:has(.server-material-top)) .server-material-meta {
+.app-shell .server-material-list[data-view="list"] .server-material-meta {
   padding-inline-end: var(--space-8);
 }
 
@@ -1181,8 +1173,13 @@
 
 .server-project-editor-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2);
+}
+
+.server-project-editor-delete {
+  margin-inline-end: auto;
 }
 
 .app-shell :is(.project-dashboard-stats,.project-dashboard) {
@@ -1404,33 +1401,70 @@
   object-fit: contain;
 }
 
-.app-shell .server-material-list[data-view="grid"] .server-material-row:has(.server-material-thumbnail) {
-  grid-template-rows: auto;
+.app-shell .server-material-list[data-view="grid"] .server-material-row {
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+}
+
+.app-shell .server-material-list[data-view="grid"] .server-material-row:is(:hover,:focus-within,:has(.server-material-more[data-state="open"])) {
+  background: var(--color-surface);
+  border-color: var(--workspace-glass-border);
 }
 
 .app-shell .server-material-list[data-view="grid"] .server-material-thumbnail {
-  aspect-ratio: 4 / 3;
+  aspect-ratio: 1;
+  border-radius: var(--radius-md);
 }
 
-.app-shell .server-material-list[data-view="grid"] .server-material-row:has(.server-material-thumbnail) .server-material-meta {
-  padding-inline-end: 0;
+.app-shell .server-material-list[data-view="grid"] .server-material-meta {
+  padding: var(--space-1) var(--space-1) var(--space-3);
 }
 
-.app-shell .server-material-list[data-view="grid"] .server-material-row:has(.server-material-thumbnail) .server-material-more.ui-button {
-  background: var(--color-background);
+.app-shell .server-material-list[data-view="grid"] .server-material-meta strong {
+  font-size: var(--font-size-sm);
+  line-height: var(--space-6);
 }
 
-.app-shell .server-material-list[data-view="list"] .server-material-row:has(.server-material-thumbnail) {
-  grid-template-columns: 48px minmax(0, 1fr);
+.app-shell .server-material-list[data-view="grid"] .server-material-more.ui-button {
+  color: var(--color-text-primary);
+  background: var(--color-surface);
+  border-color: var(--workspace-glass-border);
+  border-radius: 50%;
+}
+
+@media (hover: hover) {
+  .app-shell .server-material-list[data-view="grid"] .server-material-row:not(:hover):not(:focus-within) .server-material-more.ui-button:not([data-state="open"]) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+.app-shell .server-material-list[data-view="grid"] .server-material-linked-tag {
+  position: absolute;
+  inset: var(--space-4) auto auto var(--space-4);
+  background: var(--color-surface);
+  border: 1px solid var(--workspace-glass-border);
+  pointer-events: none;
+}
+
+.app-shell .server-material-list[data-view="list"] .server-material-row {
+  grid-template-columns: 64px minmax(0, 1fr);
   align-items: center;
 }
 
 .app-shell .server-material-list[data-view="list"] .server-material-thumbnail {
-  grid-row: 1 / span 2;
-  height: 48px;
+  height: 64px;
 }
 
-.app-shell .server-material-list[data-view="list"] .server-material-row:has(.server-material-thumbnail) .server-material-meta {
-  grid-column: 2;
+.app-shell .server-material-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.app-shell .server-material-name .server-material-linked-tag {
+  color: var(--color-text-primary);
 }

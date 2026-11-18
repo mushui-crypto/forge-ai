@@ -8,9 +8,10 @@ type Capability={enabled:false}|{enabled:true;model:string;imageModel?:string;ma
 type CreateTextWorkflow={prompt:string;expectedCanvasRevision:number;model?:string}
 type SavedTextWorkflow={definitionId:string;canvas:ConnectionCanvas}
 
-export function CanvasTextWorkflowForm({projectId,canvasId,revision,ready,isSavePending,onSaved,onReload,initialSave}:{
+export function CanvasTextWorkflowForm({projectId,canvasId,revision,ready,isSavePending,onSaved,onReload,onOpenGraph,initialSave}:{
   projectId:string;canvasId:string;revision:number;ready:boolean;isSavePending:()=>boolean
   onSaved:(value:SavedTextWorkflow)=>Promise<void>;onReload:()=>Promise<void>
+  onOpenGraph?:()=>void
   initialSave?:(prompt:string,key:string,model?:string)=>Promise<SavedTextWorkflow>
 }){
   const path=`/api/v1/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/workflow-authoring/text` as const
@@ -86,6 +87,8 @@ export function CanvasTextWorkflowForm({projectId,canvasId,revision,ready,isSave
         {tooLong&&<p role="status">提示词最多 {capability.maxPromptBytes} UTF-8 字节。</p>}
         {error&&<p className="execution-error" role="alert">{error}</p>}
         <div className="execution-actions">
+          {onOpenGraph&&<Button type="button" variant="outline" data-canvas-workflow-graph disabled={!ready||busy||Boolean(pending.current)}
+            onClick={()=>{if(!isSavePending())onOpenGraph()}}>打开流程编辑器</Button>}
           {conflict?<Button type="button" disabled={busy} onClick={async()=>{
             setBusy(true)
             try{await onReload();setConflict(false);setError('')}

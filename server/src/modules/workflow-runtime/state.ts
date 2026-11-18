@@ -6,6 +6,7 @@ import { createPostgresRepositories, PersistenceError, withTransaction, type DbE
 import type { WorkflowExecution, TaskRun } from '../../../../src/infrastructure/repository/domain.ts'
 import type { WorkflowJob } from './persistence.ts'
 import { isCanvasImageSource, NodeExecutionError, type ExecutorBinding, type PortValues, type NodeErrorClass, type WorkflowModelResult } from './executor.ts'
+import {isAssetImageSource} from './asset-image-source.ts'
 import { prepareOutputOperation, publishInlineOutputs,createOutputManifest,outputDigest } from './outputs.ts'
 
 export class WorkflowLeaseLost extends Error {}
@@ -178,7 +179,7 @@ export class WorkflowStateRepository {
       const current=await this.lock(client,job,workerId);if(current.cancel_requested_at)throw new NodeExecutionError('cancelled')
       const attempt=(await client.query<{binding:ExecutorBinding}>('SELECT binding FROM workflow_node_attempts WHERE project_id=$1 AND node_run_id=$2 AND fencing_token=$3 AND state=\'running\'',[job.project_id,nodeRunId,job.fencing_token])).rows[0]
       if(!attempt)throw new WorkflowLeaseLost()
-      const manifest=createOutputManifest(attempt.binding.manifest.outputs,outputs,isCanvasImageSource(attempt.binding))
+      const manifest=createOutputManifest(attempt.binding.manifest.outputs,outputs,isCanvasImageSource(attempt.binding)||isAssetImageSource(attempt.binding))
       const r=await client.query("UPDATE workflow_output_operations SET manifest_state='frozen',manifest=$4,manifest_digest=$5,staging_payload=$6,state='staged',updated_at=now() WHERE project_id=$1 AND node_run_id=$2 AND original_attempt_token=$3 AND manifest_state='open'",[job.project_id,nodeRunId,job.fencing_token,manifest,outputDigest(manifest),{outputs,media:[],digest:outputDigest(outputs)}]);if(r.rowCount!==1)throw new NodeExecutionError('graph_contract')
       if(modelResult)await this.finishModelDispatch(client,job,nodeRunId,modelResult,'succeeded')
     })

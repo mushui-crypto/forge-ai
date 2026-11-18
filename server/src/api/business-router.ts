@@ -97,7 +97,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
   const authorization=new AuthorizationService()
   const agentRuntime=pool&&identity?new ServerAgentOrchestrator(pool,identity,adapter):undefined
   const textForProject=(projectId:string)=>d2&&(d2.projectId===null||d2.projectId===projectId)?d2:undefined
-  const workflowRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,d2?{registry:d2.registry,d2ProjectId:d2.projectId,d2ImageModel:d2.imageModel,dispatchLimits:d2.dispatchLimits,simulation:d2.simulation,multiImageFixture:d2.multiImageFixture}:workflowOptions):undefined
+  const workflowRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,d2?{registry:d2.registry,d2ProjectId:d2.projectId,d2ImageModel:d2.imageModel,maxPromptBytes:d2.maxPromptBytes,dispatchLimits:d2.dispatchLimits,simulation:d2.simulation,multiImageFixture:d2.multiImageFixture}:workflowOptions):undefined
   const storageProvider=createStorageProviderFromEnvironment()
   const storage=storageProvider?new StorageService(storageProvider,pool):undefined
   const agentModels=()=>{
@@ -875,7 +875,13 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       }
       else if(tail[0]==='workflows'&&tail[1]==='node-manifests'&&tail.length===2&&method==='GET'){
         await read('workflow.read')
-        result={manifests:registry.manifests}
+        const integration=textForProject(projectId)
+        result={manifests:registry.manifests,maxPromptBytes:integration?.maxPromptBytes,models:{
+          text:integration?[integration.model]:[],
+          vision:integration?.registry.manifests.some(item=>item.typeId==='ai.text.generate@1'&&item.executable&&
+            item.inputs.some(port=>port.id==='image'))?[integration.model]:[],
+          image:integration?.imageModel?[integration.imageModel]:[],
+        }}
       }
       else if(tail[0]==='workflows'&&tail[1]==='catalog'&&tail.length===2&&method==='GET'){
         const role=await read('workflow.read')
@@ -936,13 +942,17 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[JSON.stringify([projectId,'workflow.create',key])])
           const previous=await repositories.journal.findReceipt(projectId,'ServerModeApi','workflow.create',key!)
           if(previous){if(previous.payload_hash!==hash(inputHash))throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','Idempotency key was reused with different input.');return previous.result_snapshot}
-          if(body.placeOnCanvas===true){
+          const canvasId=typeof body.placeOnCanvas==='string'?body.placeOnCanvas:undefined
+          if(body.placeOnCanvas===true||canvasId!==undefined){
             if(body.id!==undefined||body.schemaVersion!==2)throw new BusinessApiError(422,'VALIDATION','请使用新版 Workflow 创建画布节点。')
+            if(canvasId!==undefined&&(!canvasId||!Number.isSafeInteger(body.expectedCanvasRevision)||Number(body.expectedCanvasRevision)<1))
+              throw new BusinessApiError(422,'VALIDATION','画布或画布版本无效。')
             await authorization.authorizeProject(client,actor.userId,projectId,'canvas.write',true)
           }
           const definition=await service.saveWorkflowDefinition(projectId,body)
-          const saved=body.placeOnCanvas===true&&'schemaVersion' in definition&&definition.schemaVersion===2
-            ?{...definition,canvasId:await placeImageWorkflow(service,client,registry,projectId,definition)}:definition
+          const saved=(body.placeOnCanvas===true||canvasId!==undefined)&&'schemaVersion' in definition&&definition.schemaVersion===2
+            ?{...definition,canvasId:await placeImageWorkflow(service,client,registry,projectId,definition,canvasId,undefined,
+              canvasId!==undefined?body.expectedCanvasRevision:undefined)}:definition
           await repositories.journal.recordReceipt(projectId,{id:randomUUID(),service:'ServerModeApi',operationName:'workflow.create',actorId:actor.userId,idempotencyKey:key!,payloadHash:hash(inputHash),resultSnapshot:saved,committedAt:new Date().toISOString()})
           return saved
         });status=201
@@ -1135,7 +1145,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       await finishRead(false)
       const mapped=pgError(error)
       if(pool&&mapped.status===404){try{const segment=path.split('/')[4];await new SecurityAuditService(pool).record({actorId:authenticatedUserId,projectId:segment,action:'authorization.denied',resourceType:'project-resource',resourceId:undefined,result:'denied',requestId})}catch{ /* Denial audit failure does not reveal scope or change the safe 404. */}}
-      return {status:mapped.status,error:path.includes('/workflows/')?new BusinessApiError(mapped.status,mapped.code,'Workflow request could not be completed.',mapped.retryable,mapped.retryAfterSeconds):mapped}
+      return {status:mapped.status,error:path.includes('/workflows/')&&mapped.code!=='PROMPT_TOO_LONG'?new BusinessApiError(mapped.status,mapped.code,'Workflow request could not be completed.',mapped.retryable,mapped.retryAfterSeconds):mapped}
     }
   }
 }
