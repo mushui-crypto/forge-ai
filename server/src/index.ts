@@ -1,3 +1,4 @@
+import { supportsImageSizeSelection } from '../../src/infrastructure/repository/workflow-image-sizes.ts'
 import { createReadStream, existsSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
@@ -60,7 +61,7 @@ function staticHandler(publicDir: string) {
 
 const soulProjectId='be2b6ab1-625f-4839-98a5-c84e44f294bc'
 const textModel='gpt-6.1-sol'
-const textMaxPromptBytes=512
+const textMaxPromptBytes=8192
 
 export function createForgeServer(config = loadServerConfig(), injectedPool?: Pool, testText?: {provider:WorkflowTextProvider;projectId:string|null;dispatchLimit?:number;timeoutMs?:number;image?:WorkflowImagePolicy;multiImageFixture?:boolean},testAdapter?:TokenBoxAdapter) {
   if(testAdapter&&(config.environment!=='test'||!injectedPool))throw new Error('Stub Adapter requires test environment and injected pool.')
@@ -85,6 +86,7 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
     projectId,model:textModel,dispatchLimit,
     maxPromptBytes:textMaxPromptBytes,maxOutputTokens:256,timeoutMs:testText?.timeoutMs??90000,
   },testText?'stub':'tokenbox',testImage??(imageModel?{model:imageModel.modelId,dispatchLimit:imageLimit,referenceImages:true,
+    resolutionSelection:supportsImageSizeSelection(imageModel.modelId),
     orderedReferences:process.env.FORGE_WORKFLOW_IMAGE_MULTI_REFERENCE_ENABLED==='true',
     generate:input=>adapter.image({...input,source:'workflow.image',invocationId:input.taskId})}:undefined)):undefined
   const ownsPool = !injectedPool

@@ -97,7 +97,7 @@ export async function managedCanvasLocations(db:DbExecutor,projectId:string,defi
 // deliberately absent, so the existing graph validator refuses incomplete copies.
 export function workflowCopyInput(source:PersistedWorkflowDefinition,name:string) {
   const safe=withoutCredentials(source) as PersistedWorkflowDefinition
-  const portable=new Set(['text','name','model','label'])
+  const portable=new Set(['text','name','model','label','size'])
   return {
     name,
     schemaVersion:'schemaVersion' in safe?safe.schemaVersion:1,

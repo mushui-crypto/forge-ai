@@ -1,3 +1,4 @@
+import {isWorkflowImageSize,type WorkflowImageSize} from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import {fixtureMultiReference,validReferenceSize} from './multi-reference.ts'
 import {assetImageSource} from './asset-image-source.ts'
 import {createHash} from 'node:crypto'
@@ -13,9 +14,10 @@ export type WorkflowImagePolicy = {
   model:string
   dispatchLimit:number
   referenceImages?:boolean
+  resolutionSelection?:boolean
   orderedReferences?:boolean
   fixtureOrderedReferences?:boolean
-  generate(input:{projectId:string;taskId:string;prompt:string;reference?:VerifiedImageInput;references?:readonly VerifiedImageInput[];signal:AbortSignal}):Promise<{
+  generate(input:{projectId:string;taskId:string;prompt:string;size?:WorkflowImageSize;reference?:VerifiedImageInput;references?:readonly VerifiedImageInput[];signal:AbortSignal}):Promise<{
     bytes:Uint8Array;modelId:string;requestId:string|null;usage:{inputTokens:number|null;outputTokens:number|null;totalTokens:number|null}
   }>
 }
@@ -134,7 +136,13 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
       `forge-workflow-d2-${providerId}-generation-v2`
     return {...item,registryVersion,adapterVersion:registryVersion}
   })
-  manifests.unshift(...current)
+  const sizedImages=image?.resolutionSelection?current.filter(item=>item.typeId==='ai.image.generate@1').map(item=>{
+    const registryVersion=item.registryVersion.replace(/-v2$/,'-v3')
+    const properties={...item.configSchema.properties,size:{type:'string' as const}}
+    return {...item,registryVersion,adapterVersion:registryVersion,
+      configSchema:{id:`${registryVersion}/image/config`,digest:createHash('sha256').update(JSON.stringify(properties)).digest('hex'),properties}}
+  }):[]
+  manifests.unshift(...sizedImages,...current)
   const registry=createNodeRegistry([...workflowNodeRegistry.manifests,...manifests])
   if(!registry.ok)throw new Error('Invalid D2 registry.')
   const makeExecutor=(manifest:NodeManifest):NodeExecutor=>({
@@ -142,7 +150,7 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
     executorId:manifest.executorId!,executorVersion:manifest.adapterVersion!,inputSchema:manifest.inputs,outputSchema:manifest.outputs,
     async execute(context):ReturnType<NodeExecutor['execute']>{
       if(limits.projectId!==null&&context.projectId!==limits.projectId)throw new NodeExecutionError('authorization')
-      const parameters=context.parameters as {text?:unknown;model?:unknown}
+      const parameters=context.parameters as {text?:unknown;model?:unknown;size?:unknown}
       if(manifest.typeId===canvasOutputType)return {outputs:{}}
       if(manifest.registryVersion===assetImageSource.registryVersion){
         if(!context.readAssetImage)throw new NodeExecutionError('executor_unavailable')
@@ -171,6 +179,9 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
       const input=context.inputs.prompt
       let prompt=joinWorkflowPrompts(input)
       if(manifest.typeId==='ai.image.generate@1'){
+        const size=parameters.size
+        if(size!==undefined&&(!manifest.configSchema.properties.size||!isWorkflowImageSize(size)))
+          throw new NodeExecutionError('input_validation')
         const allowsMany=manifest.inputs.some(port=>port.id==='reference'&&port.multiple)
         const reference=manifest.nodeSchemaVersion===2&&!allowsMany?context.verifiedImageInput?.('reference'):undefined
         const references=allowsMany?context.verifiedImageInputs?.('reference')??[]:[]
@@ -188,7 +199,7 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
         await context.reserveModelDispatch(image.dispatchLimit,'tokenbox','image')
         if(context.signal.aborted)throw new NodeExecutionError('cancelled')
         const signal=AbortSignal.any([context.signal,AbortSignal.timeout(180000)])
-        const result=await image.generate({projectId:context.projectId,taskId:context.operationId,prompt,signal,...(reference?{reference}:references.length?{references}:{})})
+        const result=await image.generate({projectId:context.projectId,taskId:context.operationId,prompt,signal,...(size?{size}:{}),...(reference?{reference}:references.length?{references}:{})})
         if(signal.aborted)throw new NodeExecutionError('outcome_unknown')
         recordResult(context,{...result,model:result.modelId},image.model)
         const b=result.bytes

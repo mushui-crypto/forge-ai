@@ -1,3 +1,4 @@
+import { supportsImageSizeSelection, type WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import {EmptyState} from '@/components/ui/empty-state'
 import { imagePromotionFailure } from './image-promotion-feedback'
 import {DirectCanvas,emptyDirectCanvas} from './DirectCanvas'
@@ -257,6 +258,7 @@ export default function ServerModeWorkspace() {
   const [agentModels,setAgentModels]=useState<{projectId:string;text:string|null;image:string|null}|null>(null)
   const [modelChoice,setModelChoice]=useState<string>('auto')
   const [aspectRatio,setAspectRatio]=useState('1:1')
+  const [imageSize,setImageSize]=useState<WorkflowImageSize>()
   const [referenceImage,setReferenceImage]=useState<{id:string;name:string;canvasId:string}|null>(null)
   const [generationType,setGenerationType]=useState<GenerationType>('image')
   const [imageCount,setImageCount]=useState(1)
@@ -558,7 +560,7 @@ export default function ServerModeWorkspace() {
     submittingDirector.current=true;setSending(true);setError('')
     try{
       const retry=pendingHome&&pendingHome.projectId===projectId
-      const next=await submitDirector(user.id,{projectId,prompt:retry?pendingHome.prompt:prompt.trim(),canvasId:retry?pendingHome.canvasId:canvasId,imageCount:retry?pendingHome.imageCount:canvasId&&generationType==='image'?imageCount:undefined,generationType:retry?pendingHome.generationType:canvasId?generationType:undefined,modelId:retry?pendingHome.modelId:canvasId?selectedModel:undefined,aspectRatio:retry?pendingHome.aspectRatio:canvasId&&generationType==='image'?aspectRatio:undefined,output:retry?pendingHome.output:undefined,referenceObjectId:retry?pendingHome.referenceObjectId:generationType==='image'&&referenceImage?.canvasId===canvasId?referenceImage?.id:undefined})
+      const next=await submitDirector(user.id,{projectId,prompt:retry?pendingHome.prompt:prompt.trim(),canvasId:retry?pendingHome.canvasId:canvasId,imageCount:retry?pendingHome.imageCount:canvasId&&generationType==='image'?imageCount:undefined,generationType:retry?pendingHome.generationType:canvasId?generationType:undefined,modelId:retry?pendingHome.modelId:canvasId?selectedModel:undefined,aspectRatio:retry?pendingHome.aspectRatio:canvasId&&generationType==='image'?aspectRatio:undefined,imageSize:retry?pendingHome.imageSize:canvasId&&generationType==='image'&&supportsImageSizeSelection(configuredModel)?imageSize:undefined,output:retry?pendingHome.output:undefined,referenceObjectId:retry?pendingHome.referenceObjectId:generationType==='image'&&referenceImage?.canvasId===canvasId?referenceImage?.id:undefined})
       setHomePrompt('');setReferenceImage(null);openDirector(next);setDirectorRevision(value=>value+1)
     }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。')}
     finally{submittingDirector.current=false;setSending(false)}
@@ -836,13 +838,13 @@ export default function ServerModeWorkspace() {
     const currentReference=referenceImage?.canvasId===canvas.document.id?referenceImage:null
     const modelControl=<DirectorModelControl selectedModel={selectedModel} configuredModel={configuredModel}
       onChange={setModelChoice} disabled={!canDirect||retryCanvasChat}/>
-    const composerOptions={modelControl,aspectRatio,onAspectRatioChange:setAspectRatio,referenceImage:currentReference,onClearReference:()=>setReferenceImage(null)}
+    const composerOptions={modelControl,imageSize,onImageSizeChange:supportsImageSizeSelection(configuredModel)?setImageSize:undefined,aspectRatio,onAspectRatioChange:setAspectRatio,referenceImage:currentReference,onClearReference:()=>setReferenceImage(null)}
     const director=<div className="server-director-panel" aria-label="Game Director">
           {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} compact modelId={selectedModel} generationType={generationType} onGenerationTypeChange={setGenerationType} imageCount={imageCount} onImageCountChange={setImageCount} composerActions={history} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect}
             onSubmitted={()=>{setReferenceImage(null);setDirectorRevision(value=>value+1)}} onCompleted={refreshDirectorCanvas}/>
             :<div className="canvas-agent-new">
               <p>{canDirect?'想在这个项目里做什么？':'当前项目为只读。'}</p>
-              {canDirect?<AgentComposer {...composerOptions} generationType={retryCanvasChat?pendingHome.generationType:generationType} onGenerationTypeChange={setGenerationType} imageCount={retryCanvasChat?pendingHome.imageCount:imageCount} onImageCountChange={setImageCount} actions={history} label="新对话需求" value={retryCanvasChat?pendingHome.prompt:homePrompt} onChange={setHomePrompt} readOnly={retryCanvasChat}
+              {canDirect?<AgentComposer {...composerOptions} imageSize={retryCanvasChat?pendingHome.imageSize:imageSize} generationType={retryCanvasChat?pendingHome.generationType:generationType} onGenerationTypeChange={setGenerationType} imageCount={retryCanvasChat?pendingHome.imageCount:imageCount} onImageCountChange={setImageCount} actions={history} label="新对话需求" value={retryCanvasChat?pendingHome.prompt:homePrompt} onChange={setHomePrompt} readOnly={retryCanvasChat}
                 onSend={()=>void sendDirectorPrompt(retryCanvasChat?pendingHome.prompt:homePrompt,canvas.document.id)} disabled={sending||(!retryCanvasChat&&!homePrompt.trim())}
                 sendLabel={sending?'发送中…':retryCanvasChat?'重试发送':'发送'}/>:history}
             </div>}

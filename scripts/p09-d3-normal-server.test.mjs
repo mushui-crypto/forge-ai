@@ -70,10 +70,10 @@ test('D3 template API through normal Server with Stub and isolated PostgreSQL', 
   assert.equal(calls, 0)
 
   await start(true)
-  assert.deepEqual((await request(owner, path)).data, { enabled: true, templates: [{ id: input.templateId, maxPromptBytes: 512 }] })
+  assert.deepEqual((await request(owner, path)).data, { enabled: true, templates: [{ id: input.templateId, maxPromptBytes: 8192 }] })
   assert.equal((await request(null, path, input)).status, 401)
   assert.equal((await run(viewer)).status, 404)
-  assert.equal((await request(owner, path, { ...input, prompt: '魂'.repeat(171) })).status, 422)
+  assert.equal((await request(owner, path, { ...input, prompt: '魂'.repeat(2731) })).status, 422)
   assert.equal((await request(owner, path, { ...input, model: 'other' })).status, 422)
   const other = await fixture.call(owner, '/api/v1/projects', 'POST', { name: 'Outside allowlist' })
   assert.equal(other.status, 201)

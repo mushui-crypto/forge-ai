@@ -1,3 +1,4 @@
+import { isWorkflowImageSize, supportsImageSizeSelection, type WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import { canvasInputSeparator, collectCanvasInputs } from './canvas-inputs.ts'
 import { canvasNodeLifetime, readCanvasReferenceSelection, isCanvasGenerationNode, parseCanvasRatio, readCanvasOutputDraft, reserveCanvasGeneration } from '../../../../src/infrastructure/repository/canvas-generation.ts'
 import { getTokenBoxConfig } from '../../../tokenbox-gateway.mjs'
@@ -17,7 +18,7 @@ export class DirectorService {
   private readonly identity:IdentityService
   constructor(pool:Pool,identity:IdentityService) { this.pool=pool;this.identity=identity }
 
-  async submit(input:{projectId:string;conversationId?:string;canvasId?:unknown;prompt:unknown;imageCount?:unknown;generationType?:unknown;modelId?:unknown;referenceObjectId?:unknown;aspectRatio?:unknown;output?:unknown;actorId:string;session:AuthenticatedSession;key:string;requestId:string}) {
+  async submit(input:{projectId:string;conversationId?:string;canvasId?:unknown;prompt:unknown;imageCount?:unknown;generationType?:unknown;modelId?:unknown;referenceObjectId?:unknown;aspectRatio?:unknown;imageSize?:unknown;output?:unknown;actorId:string;session:AuthenticatedSession;key:string;requestId:string}) {
     const {projectId,actorId}=input
     const prompt=typeof input.prompt==='string'?input.prompt.trim():''
     if(!prompt||prompt.length>12000||input.canvasId!==undefined&&(typeof input.canvasId!=='string'||!input.canvasId||input.canvasId.length>160))
@@ -38,6 +39,13 @@ export class DirectorService {
     const referenceObjectId=input.referenceObjectId
     if(referenceObjectId!==undefined&&(generationType!=='image'||typeof referenceObjectId!=='string'||!referenceObjectId||referenceObjectId.length>160))
       throw new AgentRuntimeError(422,'VALIDATION','请选择当前画布上的图片。')
+    const imageSize=input.imageSize
+    if(imageSize!==undefined){
+      const imageModel=getTokenBoxConfig().image
+      if(generationType!=='image'||!isWorkflowImageSize(imageSize)||!imageModel.configured||
+        !supportsImageSizeSelection(modelId??imageModel.modelId))
+        throw new AgentRuntimeError(422,'VALIDATION','所选分辨率当前不可用，请重新选择。')
+    }
     const aspectRatio=input.aspectRatio
     const ratio=aspectRatio===undefined?1:parseCanvasRatio(aspectRatio)
     if(ratio===null)throw new AgentRuntimeError(422,'VALIDATION','图片比例需在 1:4 至 4:1 之间。')
@@ -46,7 +54,7 @@ export class DirectorService {
       output.sourceId.length>160||output.targetId!==undefined&&(typeof output.targetId!=='string'||!output.targetId||output.targetId.length>160)||typeof output.x!=='number'||!Number.isFinite(output.x)||
       output.retryRunId!==undefined&&(!output.targetId||typeof output.retryRunId!=='string'||!output.retryRunId||output.retryRunId.length>160)||output.replaceRunId!==undefined&&(!output.targetId||typeof output.replaceRunId!=='string'||!output.replaceRunId||output.replaceRunId.length>160||!Number.isSafeInteger(output.expectedCanvasRevision))||output.expectedCanvasRevision!==undefined&&(!output.targetId||!Number.isSafeInteger(output.expectedCanvasRevision))||typeof output.y!=='number'||!Number.isFinite(output.y)||!generationType||imageCount!==1))
       throw new AgentRuntimeError(422,'VALIDATION','生成输出需要来源图层、有效位置和生成类型。')
-    const digest=createHash('sha256').update(JSON.stringify([input.conversationId??null,input.canvasId??null,prompt,...(imageCount===1?[]:[imageCount]),...(generationType?[generationType]:[]),...(modelId?[modelId]:[]),...(referenceObjectId?[referenceObjectId]:[]),...(aspectRatio?[aspectRatio]:[]),...(output?[[output.sourceId,output.x,output.y,...(output.targetId?[output.targetId]:[]),...(output.retryRunId?[output.retryRunId]:[]),...(output.replaceRunId?[output.replaceRunId]:[]),...(output.expectedCanvasRevision!==undefined?[output.expectedCanvasRevision]:[])]]:[])])).digest('hex')
+    const digest=createHash('sha256').update(JSON.stringify([input.conversationId??null,input.canvasId??null,prompt,...(imageCount===1?[]:[imageCount]),...(generationType?[generationType]:[]),...(modelId?[modelId]:[]),...(referenceObjectId?[referenceObjectId]:[]),...(aspectRatio?[aspectRatio]:[]),...(imageSize?[{imageSize}]:[]),...(output?[[output.sourceId,output.x,output.y,...(output.targetId?[output.targetId]:[]),...(output.retryRunId?[output.retryRunId]:[]),...(output.replaceRunId?[output.replaceRunId]:[]),...(output.expectedCanvasRevision!==undefined?[output.expectedCanvasRevision]:[])]]:[])])).digest('hex')
     const serviceKey=`GameDirector:${actorId}`,operation='conversation.submit'
     return withTransaction(this.pool,async({client})=>{
       await this.identity.lockActiveSession(client,input.session)
@@ -76,6 +84,7 @@ export class DirectorService {
       }
       let referenceMaterialId:string|undefined
       let selectedModelId=modelId
+      let selectedImageSize=imageSize
       let request=prompt
       let fixedInputs:{canvasRevision:number;sources:{id:string;revision:number}[]}|undefined
       if(referenceObjectId){
@@ -118,9 +127,9 @@ export class DirectorService {
             if(latest?.runId!==output.retryRunId||!['failed','cancelled'].includes(latest.state)||
               (latest.referenceSourceId??undefined)!==referenceSourceId)
               throw new AgentRuntimeError(409,'RETRY_UNAVAILABLE','该任务无法安全重试。')
-            const previous=await client.query<{prompt:string;referenceMaterialId?:string;modelId?:string;fixedInputs?:typeof fixedInputs}>(`
+            const previous=await client.query<{prompt:string;referenceMaterialId?:string;modelId?:string;imageSize?:WorkflowImageSize;fixedInputs?:typeof fixedInputs}>(`
               SELECT m.content AS prompt,d.payload->'director'->>'referenceMaterialId' AS "referenceMaterialId",
-                d.payload->'director'->>'modelId' AS "modelId",d.payload->'director'->'fixedInputs' AS "fixedInputs"
+                d.payload->'director'->>'modelId' AS "modelId",d.payload->'director'->>'imageSize' AS "imageSize",d.payload->'director'->'fixedInputs' AS "fixedInputs"
               FROM server_agent_jobs j JOIN agent_run_details d ON d.project_id=j.project_id AND d.task_run_id=j.task_run_id
               JOIN agent_conversation_runs l ON l.project_id=j.project_id AND l.task_run_id=j.task_run_id
               JOIN agent_messages m ON m.id=l.message_id AND m.project_id=j.project_id
@@ -133,6 +142,7 @@ export class DirectorService {
             request=snapshot.prompt
             referenceMaterialId=snapshot.referenceMaterialId??undefined
             selectedModelId=snapshot.modelId??undefined
+            selectedImageSize=snapshot.imageSize??undefined
             fixedInputs=snapshot.fixedInputs??undefined
           }else{
             const sources=fixed.objects.filter(object=>object.id!==target.id&&object.references.some(ref=>ref.objectId===target.id))
@@ -167,7 +177,7 @@ export class DirectorService {
       await repos.tasks.saveRun(projectId,run)
       await repos.agentRunDetails.save(projectId,task.id,runId,{
         schemaVersion:1,projectId,taskId:task.id,taskRunId:runId,createdAt:at,runtimeMode:'tokenbox',
-        director:{conversationId:conversation.id,canvasId:conversation.canvasId,imageCount,generationType,modelId:selectedModelId,...(aspectRatio?{aspectRatio}:{}),...(referenceMaterialId?{referenceMaterialId}:{}),...(generation?{generation}:{}),...(fixedInputs?{fixedInputs}:{})},
+        director:{conversationId:conversation.id,canvasId:conversation.canvasId,imageCount,generationType,modelId:selectedModelId,...(selectedImageSize?{imageSize:selectedImageSize}:{}),...(aspectRatio?{aspectRatio}:{}),...(referenceMaterialId?{referenceMaterialId}:{}),...(generation?{generation}:{}),...(fixedInputs?{fixedInputs}:{})},
       })
       if(generation?.targetObjectId&&referenceMaterialId){
         const available=await client.query(`SELECT 1 FROM material_metadata WHERE project_id=$1 AND material_id=$2
