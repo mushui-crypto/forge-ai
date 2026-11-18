@@ -446,7 +446,7 @@ export default function ServerModeWorkspace() {
   },[user,path,projectId,directorOpen])
   const configuredModel=agentModels?.projectId===projectId?agentModels[generationType]:null
   const selectedModel=modelChoice===configuredModel?configuredModel??undefined:undefined
-  const submitAuth=async(event:React.FormEvent)=>{event.preventDefault();setBusy(true);setError('');try{const body=authMode==='register'?{email,password,displayName}:{email:localLogin&&email.trim().toLowerCase()==='admin'?'admin@forge.example':email,password};await apiClient.post(`/api/v1/auth/${authMode}` as `/api/v1/${string}`,body);await refresh();setTab(new URLSearchParams(location.search).has('invite')?'members':'home')}catch(reason){setError(reason instanceof Error?reason.message:'身份验证失败。')}finally{setBusy(false)}}
+  const submitAuth=async(event:React.FormEvent)=>{event.preventDefault();setBusy(true);setError('');try{const body=authMode==='register'?{email,password,displayName}:{email:localLogin&&email.trim().toLowerCase()==='admin'?'admin@forge.example':email,password};await apiClient.post(`/api/v1/auth/${authMode}` as `/api/v1/${string}`,body);if(authMode==='login'&&new URLSearchParams(location.search).get('next')==='admin'){location.assign('/admin');return}await refresh();setTab(new URLSearchParams(location.search).has('invite')?'members':'home')}catch(reason){setError(reason instanceof Error?reason.message:'身份验证失败。')}finally{setBusy(false)}}
   function readActiveDraft(userId:string){
     try{return sessionStorage.getItem(`forge-server-active-draft:${userId}`)}
     catch{return null}

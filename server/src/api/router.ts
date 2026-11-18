@@ -210,6 +210,24 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
           if (!session) throw new IdentityError('UNAUTHENTICATED', 'Sign in is required.', 401)
           response.setHeader('set-cookie', `${CSRF_COOKIE}=${encodeURIComponent(session.csrfToken)}; ${cookieAttributes(config.environment, (Date.parse(session.expiresAt) - Date.now()) / 1000, false)}`)
           send(response, 200, apiSuccess({ user: session.user, csrfToken: session.csrfToken, expiresAt: session.expiresAt }, requestId), requestId)
+        } else if (method === 'GET' && pathname === `${AUTH_PREFIX}/site-admin`) {
+          response.setHeader('cache-control', 'no-store')
+          const session = await identity.authenticate(token)
+          if (!session) throw new IdentityError('UNAUTHENTICATED', '请先登录。', 401)
+          const adminIds = (process.env.FORGE_SITE_ADMIN_USER_IDS ?? '').split(',').map(id => id.trim())
+          if (!adminIds.includes(session.user.id)) {
+            send(response, 403, apiFailure('FORBIDDEN', '需要站点管理员权限。', requestId), requestId)
+            logRequest(request, response, requestId, startedAt)
+            return true
+          }
+          const page = Number(requestUrl.searchParams.get('page') ?? 1)
+          if (!Number.isSafeInteger(page) || page < 1 || page > 100000) throw new IdentityError('VALIDATION', '页码无效。', 400)
+          const limit = 25
+          const [counts, users] = await Promise.all([
+            pool!.query('SELECT (SELECT count(*)::int FROM identity_users) AS users, (SELECT count(*)::int FROM projects) AS projects'),
+            pool!.query('SELECT id, email, display_name, status, created_at FROM identity_users ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2', [limit, (page - 1) * limit]),
+          ])
+          send(response, 200, apiSuccess({ counts: counts.rows[0], users: users.rows, page, limit, registrationEnabled: config.registrationEnabled }, requestId), requestId)
         } else if (method === 'GET' && pathname === `${AUTH_PREFIX}/sessions`) {
           const session = await identity.authenticate(token)
           const auth = resolveAuthContext(session)
