@@ -40,6 +40,7 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
   if(image?.referenceImages&&imageManifest){
     manifests.push({
       ...imageManifest,
+      title:'图生图',
       nodeSchemaVersion:2,
       registryVersion:'forge-workflow-d2-tokenbox-reference-v1',
       adapterVersion:'forge-workflow-d2-tokenbox-reference-v1',
@@ -53,7 +54,7 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
       inputs:[...imageManifest.inputs,{id:'reference',name:'reference',direction:'input',dataType:'material.image@1',required:true,multiple:true}],
     })
   }
-  if(image?.referenceImages){
+  if(image?.referenceImages&&providerId==='stub'){
     const text=manifests.find(item=>item.typeId==='asset.text@1')!
     manifests.push({
       ...text,nodeSchemaVersion:2,registryVersion:canvasImageSource.registryVersion,adapterVersion:canvasImageSource.registryVersion,
@@ -70,7 +71,7 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
       configSchema:{id:'asset.image@1/config/2',digest:'44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',properties},
     })
   }
-  if(image?.referenceImages){
+  if(image?.referenceImages&&providerId==='stub'){
     manifests.push({
       typeId:canvasOutputType,nodeSchemaVersion:1,category:'output',title:'Canvas Output',
       registryVersion:canvasImageSource.registryVersion,adapterVersion:canvasImageSource.registryVersion,

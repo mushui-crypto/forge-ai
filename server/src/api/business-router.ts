@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+import { isCanvasGenerationNode } from '../../../src/infrastructure/repository/canvas-generation.ts'
 import {canvasDraftId,readCanvasDraftOwner,saveCanvasDraft} from '../modules/server-mode/canvas-draft.ts'
 import {MembershipService} from '../modules/membership/service.ts'
 import { decideProposal, getProposalReview } from '../modules/production-plans/proposal-decisions.ts'
@@ -13,7 +15,7 @@ import type {PersistedWorkflowDefinition} from '../../../src/infrastructure/repo
 import {canvasImageSource} from '../modules/workflow-runtime/executor.ts'
 import {canvasProjectionStatus,maxCanvasOutputs,projectCanvasOutput} from '../modules/workflow-runtime/canvas-projection.ts'
 import {eligibleWorkflowImages} from '../modules/workflow-runtime/canvas-image-options.ts'
-import { saveCanvasWorkflow } from '../modules/workflow-runtime/canvas-authoring.ts'
+import { placeImageWorkflow, saveCanvasWorkflow } from '../modules/workflow-runtime/canvas-authoring.ts'
 import {fixtureMultiReference} from '../modules/workflow-runtime/multi-reference.ts'
 import {workflowGenerationLimit} from '../modules/workflow-runtime/generation-policy.ts'
 import {claimCanvasModelOperation, finishCanvasModelOperation, recordCanvasModelResult} from '../modules/server-mode/canvas-model-operation.ts'
@@ -98,6 +100,10 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
   const workflowRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,d2?{registry:d2.registry,d2ProjectId:d2.projectId,d2ImageModel:d2.imageModel,dispatchLimits:d2.dispatchLimits,simulation:d2.simulation,multiImageFixture:d2.multiImageFixture}:workflowOptions):undefined
   const storageProvider=createStorageProviderFromEnvironment()
   const storage=storageProvider?new StorageService(storageProvider,pool):undefined
+  const agentModels=()=>{
+    const {llm,image}=getTokenBoxConfig()
+    return {text:llm.configured?llm.modelId:null,image:image.configured&&storage?image.modelId:null}
+  }
   const imageModelFor=(integration:WorkflowTextIntegration|undefined)=>storage?integration?.imageModel:undefined
   const canvasWorkflowCapability=(integration:WorkflowTextIntegration|undefined)=>integration
     ?{enabled:true,model:integration.model,maxPromptBytes:integration.maxPromptBytes,...(imageModelFor(integration)?{imageModel:integration.imageModel}:{})}
@@ -129,10 +135,10 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         if(!projectId&&method==='GET')return {status:200,data:{drafts:await new MembershipService(pool).listProjects(actor,pool,true)}}
         if(!projectId||!canvasDraftId.test(projectId))throw new BusinessApiError(404,'NOT_FOUND','草稿不存在。')
         const integration=textForProject(projectId)
-        if(suffix==='capabilities'&&parts.length===5&&method==='GET'){
+        if((suffix==='capabilities'||suffix==='agent-models')&&parts.length===5&&method==='GET'){
           const owner=await readCanvasDraftOwner(pool,projectId)
           if(owner&&owner.owner!==actor.userId)throw new BusinessApiError(404,'NOT_FOUND','草稿不存在。')
-          return {status:200,data:canvasWorkflowCapability(integration)}
+          return {status:200,data:suffix==='agent-models'?agentModels():canvasWorkflowCapability(integration)}
         }
         if(!suffix&&method==='GET'){
           const owner=await readCanvasDraftOwner(pool,projectId)
@@ -546,8 +552,12 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           return service.unbindCanvasWorkflowNode(projectId,tail[1]!,body.expectedRevision,tail[3]!)
         })
       }
-      else if(tail[0]==='canvases'&&tail.length===5&&tail[2]==='objects'&&tail[4]==='remove-background'&&method==='POST'){
+      else if(tail[0]==='canvases'&&tail.length===5&&tail[2]==='objects'&&(tail[4]==='remove-background'||tail[4]==='text-to-image')&&method==='POST'){
         const canvasId=tail[1]!,objectId=tail[3]!,expectedRevision=Number(body.expectedRevision)
+        const textToImage=tail[4]==='text-to-image'
+        const kind=textToImage?'text-image':'background'
+        const operationLabel=textToImage?'文本转图片':'去背景'
+        const resourceType=textToImage?'canvas-text-to-image':'canvas-remove-background'
         await read('canvas.write','canvases',canvasId)
         if(Object.keys(body).some(field=>field!=='expectedRevision')||!Number.isSafeInteger(body.expectedRevision)||expectedRevision<1)throw new BusinessApiError(422,'VALIDATION','画布版本无效。')
         if(!storage)throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。')
@@ -556,29 +566,32 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           if(canvas.document.revision!==expectedRevision)throw new BusinessApiError(409,'CANVAS_REVISION_CONFLICT','画布已更新，请刷新后重试。')
           const target=canvas.objects.find(object=>object.id===objectId)
           const content=target?.content
-          if(!target||!content||typeof content!=='object'||Array.isArray(content))throw new BusinessApiError(404,'NOT_FOUND','图片图层已不存在。')
+          if(!target||!content||typeof content!=='object'||Array.isArray(content))throw new BusinessApiError(404,'NOT_FOUND','图层已不存在。')
           const layers=new Map(canvas.objects.map(object=>[object.id,object.content]))
           const visited=new Set<string>()
           let layer=content
           while(true){
-            if(layer.locked===true)throw new BusinessApiError(409,'LAYER_LOCKED','图片图层已锁定。')
+            if(layer.locked===true)throw new BusinessApiError(409,'LAYER_LOCKED','图层已锁定。')
             if(typeof layer.parentId!=='string'||visited.has(layer.parentId))break
             visited.add(layer.parentId)
             const parent=layers.get(layer.parentId)
             if(!parent||typeof parent!=='object'||Array.isArray(parent))break
             layer=parent
           }
-          return {target,content}
+          const prompt=typeof content.text==='string'?content.text.trim():''
+          if(textToImage&&(target.kind!=='text'||!prompt||prompt.length>12000||content.workflowBinding||isCanvasGenerationNode(content)))
+            throw new BusinessApiError(422,'VALIDATION','请选择未绑定工作流且包含有效文本的图层。')
+          return {target,content,prompt,objectIds:canvas.document.objectIds}
         }
-        const operation={projectId,actorId:actor.userId,canvasId,objectId,revision:expectedRevision,key:key!}
+        const operation={projectId,actorId:actor.userId,canvasId,objectId,revision:expectedRevision,key:key!,kind} as const
         // Commit the claim before any provider I/O, under the same session and project checks as other writes.
-        const claim=await write('canvas.write','canvas-remove-background-claim',objectId,async(service,repositories,_audit,client)=>{
+        const claim=await write('canvas.write',`${resourceType}-claim`,objectId,async(service,repositories,_audit,client)=>{
           const claimed=await claimCanvasModelOperation(client,repositories.journal,operation)
           if(claimed.kind==='claimed')await loadTarget(service)
           return claimed
         })
-        if(claim.kind==='conflict')throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','该请求标识已用于不同的去背景操作。')
-        if(claim.kind==='unresolved')throw new BusinessApiError(409,'MODEL_OPERATION_FINAL','该版本的去背景请求已登记，请刷新画布查看结果。')
+        if(claim.kind==='conflict')throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT',`该请求标识已用于不同的${operationLabel}操作。`)
+        if(claim.kind==='unresolved')throw new BusinessApiError(409,'MODEL_OPERATION_FINAL',`该版本的${operationLabel}请求已登记，请刷新画布查看结果。`)
         if(claim.kind==='replay'){
           await storage.markGeneratedCommitted(projectId,claim.materialId).catch(()=>{})
           result=claim.snapshot
@@ -587,14 +600,18 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           let dispatched=false
           let edited:Awaited<ReturnType<TokenBoxAdapter['image']>>|undefined
           try{
-            const {content}=await loadTarget(svc)
+            const {content,prompt}=await loadTarget(svc)
             const source=content.material
-            if(!source||typeof source!=='object'||Array.isArray(source)||typeof source.id!=='string')
-              throw new BusinessApiError(422,'VALIDATION','请选择已保存的图片图层。')
-            const client=await pool.connect()
-            let reference:Awaited<ReturnType<StorageService['readImage']>>
-            try{reference=await storage.readImage(client,projectId,source.id)}finally{client.release()}
-            edited=await adapter.image({projectId,taskId:requestId,invocationId,source:'canvas.removeBackground',reference,
+            let reference:Awaited<ReturnType<StorageService['readImage']>>|undefined
+            let sourceMaterialId:string|undefined
+            if(!textToImage){
+              if(!source||typeof source!=='object'||Array.isArray(source)||typeof source.id!=='string')
+                throw new BusinessApiError(422,'VALIDATION','请选择已保存的图片图层。')
+              sourceMaterialId=source.id
+              const client=await pool.connect()
+              try{reference=await storage.readImage(client,projectId,sourceMaterialId)}finally{client.release()}
+            }
+            edited=await adapter.image({projectId,taskId:requestId,invocationId,source:textToImage?'canvas.textToImage':'canvas.removeBackground',reference,
               beforeDispatch:async()=>{
                 await withTransaction(pool,async({client})=>{
                   await identity.lockActiveSession(client,session)
@@ -604,22 +621,27 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
                 })
                 dispatched=true
               },
-              prompt:'Remove only the background. Preserve the subject, framing, aspect ratio, and details. Return a PNG with a real transparent alpha channel. Do not draw a checkerboard or a solid background.'})
+              prompt:textToImage?prompt:'Remove only the background. Preserve the subject, framing, aspect ratio, and details. Return a PNG with a real transparent alpha channel. Do not draw a checkerboard or a solid background.'})
             const image=sharp(edited.bytes,{limitInputPixels:16_777_216,failOn:'warning'})
-            const metadata=await image.metadata()
-            if(!metadata.hasAlpha)throw new Error('Missing alpha channel')
-            const {channels}=await image.stats()
-            if(channels.at(-1)!.min>=255||channels.at(-1)!.max===0)throw new Error('Missing transparent background or subject')
+            if(!textToImage){
+              const metadata=await image.metadata()
+              if(!metadata.hasAlpha)throw new Error('Missing alpha channel')
+              const {channels}=await image.stats()
+              if(channels.at(-1)!.min>=255||channels.at(-1)!.max===0)throw new Error('Missing transparent background or subject')
+            }
             const bytes=await image.png().toBuffer()
             const modelResult=edited
-            const saved=await write('canvas.write','canvas-remove-background',objectId,async(service,repositories,_audit,client)=>{
-              const {target,content}=await loadTarget(service)
-              const material=await storage.saveGenerated(client,{projectId,fileName:'background-removed.png',mediaType:'image/png',bytes,
-                source:{operation:'remove-background',requestId,sourceMaterialId:source.id},owner:{type:'canvas_object',id:objectId}})
+            const saved=await write('canvas.write',resourceType,objectId,async(service,repositories,_audit,client)=>{
+              const {target,content,objectIds}=await loadTarget(service)
+              const material=await storage.saveGenerated(client,{projectId,fileName:textToImage?'text-to-image.png':'background-removed.png',mediaType:'image/png',bytes,
+                source:{operation:tail[4],requestId,...(sourceMaterialId?{sourceMaterialId}:{})},owner:{type:'canvas_object',id:objectId}})
+              const ref={id:material.materialId,uri:material.uri,mediaType:material.mediaType,mock:false}
+              const nextContent=textToImage?{...Object.fromEntries(Object.entries(content).filter(([field])=>!field.startsWith('text'))),
+                imageFillMode:'fit',material:ref}:{...content,transparentImageMaterialId:material.materialId,material:ref}
               const canvas=await service.applyCanvas(projectId,canvasId,expectedRevision,{upsert:[{...target,
-                content:{...content,transparentImageMaterialId:material.materialId,material:{id:material.materialId,uri:material.uri,mediaType:material.mediaType,mock:false}}}],deleteIds:[]})
+                kind:textToImage?'image':target.kind,content:nextContent}],deleteIds:[],objectIds:textToImage?objectIds:undefined})
               await finishCanvasModelOperation(client,projectId,invocationId,'succeeded',{model:modelResult.modelId,
-                requestId:modelResult.requestId,usage:modelResult.usage,materialId:material.materialId})
+                requestId:modelResult.requestId,usage:modelResult.usage,materialId:material.materialId},kind)
               await recordCanvasModelResult(repositories.journal,operation,claim.payloadHash,canvas)
               return {canvas,materialId:material.materialId}
             })
@@ -635,11 +657,12 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
               requestId:edited?.requestId??providerError?.requestId??null,
               usage:edited?.usage??providerError?.usage??null,
               errorCode:providerError?.kind??'canvas_result_unavailable',
-            })).catch(()=>{/* A durable pending claim still prevents another dispatch. */})
+            },kind)).catch(()=>{/* A durable pending claim still prevents another dispatch. */})
             if(blocked)throw new BusinessApiError(providerError.kind==='overloaded'?429:503,
               providerError.kind==='overloaded'?'MODEL_CONCURRENCY_LIMIT':'MODEL_CALLS_DISABLED','AI 模型调用当前不可用。')
             if(!dispatched)throw error
-            if(state==='outcome_unknown')throw new BusinessApiError(409,'MODEL_OUTCOME_UNKNOWN','去背景结果暂无法确认，请刷新画布查看。')
+            if(state==='outcome_unknown')throw new BusinessApiError(409,'MODEL_OUTCOME_UNKNOWN',`${operationLabel}结果暂无法确认，请刷新画布查看。`)
+            if(textToImage)throw new BusinessApiError(502,'TEXT_IMAGE_FAILED','未能生成图片，原文本未修改。')
             throw new BusinessApiError(502,'BACKGROUND_REMOVAL_FAILED','未能生成带透明背景的图片。')
           }
         }
@@ -812,8 +835,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       }
       else if(tail[0]==='agent-models'&&tail.length===1&&method==='GET'){
         await read('agent.read')
-        const {llm,image}=getTokenBoxConfig()
-        result={text:llm.configured?llm.modelId:null,image:image.configured&&storage?image.modelId:null}
+        result=agentModels()
       }
       else if(tail[0]==='conversations'&&method==='GET'&&tail.length<=2){
         await read('agent.read')
@@ -910,12 +932,19 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       }
       else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===2&&method==='POST'){
         const inputHash=JSON.stringify(body)
-        result=await write('workflow.write','workflow-definition',null,async(service,repositories)=>{
+        result=await write('workflow.write','workflow-definition',null,async(service,repositories,_audit,client)=>{
+          await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[JSON.stringify([projectId,'workflow.create',key])])
           const previous=await repositories.journal.findReceipt(projectId,'ServerModeApi','workflow.create',key!)
           if(previous){if(previous.payload_hash!==hash(inputHash))throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','Idempotency key was reused with different input.');return previous.result_snapshot}
+          if(body.placeOnCanvas===true){
+            if(body.id!==undefined||body.schemaVersion!==2)throw new BusinessApiError(422,'VALIDATION','请使用新版 Workflow 创建画布节点。')
+            await authorization.authorizeProject(client,actor.userId,projectId,'canvas.write',true)
+          }
           const definition=await service.saveWorkflowDefinition(projectId,body)
-          await repositories.journal.recordReceipt(projectId,{id:randomUUID(),service:'ServerModeApi',operationName:'workflow.create',actorId:actor.userId,idempotencyKey:key!,payloadHash:hash(inputHash),resultSnapshot:definition,committedAt:new Date().toISOString()})
-          return definition
+          const saved=body.placeOnCanvas===true&&'schemaVersion' in definition&&definition.schemaVersion===2
+            ?{...definition,canvasId:await placeImageWorkflow(service,client,registry,projectId,definition)}:definition
+          await repositories.journal.recordReceipt(projectId,{id:randomUUID(),service:'ServerModeApi',operationName:'workflow.create',actorId:actor.userId,idempotencyKey:key!,payloadHash:hash(inputHash),resultSnapshot:saved,committedAt:new Date().toISOString()})
+          return saved
         });status=201
       }
       else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===3&&method==='PATCH'){
@@ -924,9 +953,25 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[JSON.stringify([projectId,operationName,key])])
           const previous=await repositories.journal.findReceipt(projectId,'ServerModeApi',operationName,key!)
           if(previous){if(previous.payload_hash!==payloadHash)throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','Idempotency key was reused with different input.');return previous.result_snapshot}
+          const canvasId=typeof body.placeOnCanvas==='string'?body.placeOnCanvas:undefined
+          let previousRevision:number|undefined
+          if(canvasId){
+            await authorization.authorizeProject(client,actor.userId,projectId,'canvas.write',true)
+            const current=await service.workflowDefinition(projectId,tail[2]!)
+            if(!('schemaVersion' in current)||current.schemaVersion!==2||current.revision!==body.expectedRevision||
+              !Array.isArray(body.nodes)||!Array.isArray(body.edges)||
+              !current.nodes.every(node=>(body.nodes as unknown[]).some(item=>isDeepStrictEqual(item,node)))||
+              !current.edges.every(edge=>(body.edges as unknown[]).some(item=>isDeepStrictEqual(item,edge))))
+              throw new BusinessApiError(409,'WORKFLOW_CHANGED','只可向当前画布 Workflow 追加变体。')
+            await client.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[projectId,'place-image-workflow'])
+            await client.query('SELECT id FROM canvas_documents WHERE project_id=$1 AND id=$2 FOR UPDATE',[projectId,canvasId])
+            previousRevision=current.revision
+          }
           const definition=await service.saveWorkflowDefinition(projectId,{...body,id:tail[2]})
-          await repositories.journal.recordReceipt(projectId,{id:randomUUID(),service:'ServerModeApi',operationName,actorId:actor.userId,idempotencyKey:key!,payloadHash,resultSnapshot:definition,committedAt:new Date().toISOString()})
-          return definition
+          const saved=canvasId&&'schemaVersion' in definition&&definition.schemaVersion===2
+            ?{...definition,canvasId:await placeImageWorkflow(service,client,registry,projectId,definition,canvasId,previousRevision)}:definition
+          await repositories.journal.recordReceipt(projectId,{id:randomUUID(),service:'ServerModeApi',operationName,actorId:actor.userId,idempotencyKey:key!,payloadHash,resultSnapshot:saved,committedAt:new Date().toISOString()})
+          return saved
         })
       }
       else if(tail[0]==='workflows'&&tail[1]==='text-runs'&&tail.length===2&&method==='GET'){
@@ -1079,7 +1124,11 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         })
       }
       else throw new BusinessApiError(404,'NOT_FOUND','API route not found.')
-      if(method!=='GET'&&tail[0]==='workflows'&&tail[1]==='definitions')result=definitionProjection(result,'owner')
+      if(method!=='GET'&&tail[0]==='workflows'&&tail[1]==='definitions'){
+        const projected=definitionProjection(result,'owner')
+        const canvasId=(result as {canvasId?:unknown}|null)?.canvasId
+        result=typeof canvasId==='string'?{...projected,canvasId}:projected
+      }
       await finishRead(true)
       return {status,data:['workflows','tasks','runs'].includes(tail[0]??'')?withoutCredentials(result):result}
     } catch(error) {

@@ -1,3 +1,4 @@
+import {EmptyState} from '@/components/ui/empty-state'
 import {useState} from 'react'
 import {apiClient} from '@/api/client'
 import {Button} from '@/components/ui/button'
@@ -63,7 +64,7 @@ function Results({path,projectId,current}:{path:ProductionApiPath;projectId:stri
     {notice&&<p role="status">{notice}</p>}
     {(error||candidates.error||history.error||older.error)&&<p className="server-error" role="alert">{error||candidates.error||history.error||older.error}</p>}
     {candidates.loading&&<p role="status">正在读取成果…</p>}
-    {candidates.data?.items.length===0&&<p>当前页没有可读取的已确认成果。</p>}
+    {candidates.data?.items.length===0&&<EmptyState compact title="暂无已确认成果"/>}
     <ul className="production-candidates">{candidates.data?.items.map(item=>{
       const choice=selected.find(entry=>entry.outputId===item.outputId)
       return <li key={item.outputId}>
@@ -92,7 +93,7 @@ function Results({path,projectId,current}:{path:ProductionApiPath;projectId:stri
       <Button className="ui-button" disabled={busy} onClick={()=>candidates.retry()}>刷新成果</Button>
     </div>
     <h4>当前选择</h4>
-    {selected.length===0&&<p>尚未选用成果。</p>}
+    {selected.length===0&&<EmptyState compact title="尚未选用成果"/>}
     {!!selected.length&&<ul>{selected.map(choice=><li key={choice.outputId}>
       {roleLabel[choice.role]} · {title(choice.outputId)}
       {current&&<Button className="ui-button" disabled={busy} onClick={()=>setRole(choice.outputId,null)}>移除</Button>}
@@ -104,7 +105,7 @@ function Results({path,projectId,current}:{path:ProductionApiPath;projectId:stri
     </div>}
     <details>
       <summary>选择历史</summary>
-      {!versions?.versions.length&&<p>暂无选择记录。</p>}
+      {versions?.versions.length===0&&<EmptyState compact title="暂无选择记录"/>}
       <ol>{versions?.versions.map(version=><li key={version.revision}>
         <strong>选择 v{version.revision} · {operations[version.operation]}</strong>
         <p>{new Date(version.createdAt).toLocaleString('zh-CN')} · {version.actorId}</p>

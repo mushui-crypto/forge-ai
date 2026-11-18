@@ -1,3 +1,4 @@
+import {EmptyState} from '@/components/ui/empty-state'
 import { useEffect, useState } from 'react'
 import { ArrowRight, Box, Boxes, Clock, Workflow } from 'lucide-react'
 import { apiClient } from '@/api/client'
@@ -101,7 +102,7 @@ export function ProjectDashboard({projectId, updatedAt, context, onNavigate, onE
           <button type="button" className="project-dashboard-row" onClick={()=>onNavigate(item.type,item.id)}>
             <span><strong>{item.name}</strong><small>{item.label}</small></span><small><UpdatedAt value={item.date}/></small>
           </button>
-        </li>)}</ul>:<p>{!data?'正在读取…':data.canvases&&data.assets?'暂无编辑记录':'暂无法读取编辑记录'}</p>}
+        </li>)}</ul>:(!data?<p>正在读取…</p>:data.canvases&&data.assets?<EmptyState compact title="暂无编辑记录"/>:<p>暂无法读取编辑记录</p>)}
       </section>
       <section className="server-card">
         <h2>任务与工作流</h2>
@@ -110,7 +111,7 @@ export function ProjectDashboard({projectId, updatedAt, context, onNavigate, onE
             <span><strong>{item.name}</strong><small>{item.label}</small></span>
             <span className="project-dashboard-status" data-status={item.status}>{item.status?statuses[item.status]??item.status:'暂无运行状态'}</span>
           </button>
-        </li>)}</ul>:<p>{!data?'正在读取…':data.tasks&&data.executions?'暂无任务或运行记录':'暂无法读取任务或运行记录'}</p>}
+        </li>)}</ul>:(!data?<p>正在读取…</p>:data.tasks&&data.executions?<EmptyState compact title="暂无任务或运行记录"/>:<p>暂无法读取任务或运行记录</p>)}
       </section>
       <section className="server-card">
         <header><h2>资产概览</h2><Button variant="outline" className="ui-button" onClick={()=>onNavigate('assets')}>查看资产<ArrowRight size={14}/></Button></header>
@@ -121,7 +122,7 @@ export function ProjectDashboard({projectId, updatedAt, context, onNavigate, onE
           <button type="button" className="project-dashboard-row" onClick={()=>onNavigate('assets',asset.id)}>
             <strong>{asset.name}</strong><small><UpdatedAt value={asset.updatedAt}/></small>
           </button>
-        </li>)}</ul>:<p>{!data?'正在读取…':data.assets?'暂无项目资产':'暂无法读取项目资产'}</p>}
+        </li>)}</ul>:(!data?<p>正在读取…</p>:data.assets?<EmptyState compact title="暂无项目资产"/>:<p>暂无法读取项目资产</p>)}
       </section>
       <section className="server-card">
         <header><h2>项目上下文</h2>{onEdit&&<Button variant="outline" className="ui-button" onClick={onEdit}>编辑</Button>}</header>

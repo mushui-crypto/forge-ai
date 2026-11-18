@@ -1,3 +1,4 @@
+import {EmptyState} from '@/components/ui/empty-state'
 import {RevisionLineagePanel} from './RevisionLineagePanel'
 import {ProductionProposals} from './ProductionProposals'
 import {ProductionResults} from './ProductionResults'
@@ -59,20 +60,21 @@ export function ProductionPlansWorkspace({projectId,userId,canEdit,onAssets}:Pro
 
   const active = plans?.find(plan=>plan.id===selected) ?? plans?.[0]
   return <section className="production-plans" aria-labelledby="production-heading">
-    <header className="production-header">
-      <div><h2 id="production-heading">制作计划</h2>
+    <header className="production-header project-module-header">
+      <h2 id="production-heading">制作计划</h2>
+      <div className="production-header-controls">
         {plans?.length ? <label>切换计划<select value={active?.id??''} onChange={event=>select(event.target.value)}>
           {plans.map(plan=><option key={plan.id} value={plan.id}>{plan.title}</option>)}
         </select></label> : null}
-      </div>
       {canEdit&&<form onSubmit={event=>{event.preventDefault();void create()}}>
         <label>新计划名称<input value={newTitle} maxLength={160} onChange={event=>setNewTitle(event.target.value)} required/></label>
         <Button type="submit" className="ui-button primary" disabled={creating||!newTitle.trim()}>{creating?'正在创建…':'新建计划'}</Button>
       </form>}
+      </div>
     </header>
     {error&&<p role="alert" className="server-error">{error} <Button className="ui-button" onClick={()=>{setError('');setReload(reload+1)}}>重试读取</Button></p>}
     {!plans&&!error&&<p role="status">正在读取制作计划…</p>}
-    {plans&&!plans.length&&<p role="status">{canEdit?'新建计划后即可填写创作需求。':'当前项目还没有制作计划。'}</p>}
+    {plans&&!plans.length&&!error&&<EmptyState title="暂无制作计划"/>}
     {active&&<PlanEditor key={active.id} path={`${route}/${encodeURIComponent(active.id)}`} projectId={projectId} canEdit={canEdit}
       onAssets={onAssets} onChanged={plan=>setPlans(current=>current?.map(item=>item.id===plan.id?plan:item)??null)}/>}
   </section>
@@ -225,7 +227,7 @@ function PlanEditor({path,projectId,canEdit,onAssets,onChanged}:Omit<Props,'user
     {!plan&&!error&&<p role="status">正在读取计划详情…</p>}
     {plan&&<>
       <div className="production-toolbar">
-        <div><strong>{plan.title}</strong><span>{plan.head_revision? `正式版本 v${plan.head_revision}`:'尚未保存正式版本'}</span></div>
+        <div className="production-plan-title"><strong>{plan.title}</strong><span>{plan.head_revision? `正式版本 v${plan.head_revision}`:'尚未保存正式版本'}</span></div>
         <label>历史版本<select value={history?.revision??''} disabled={busy} onChange={event=>{
           const revision=event.target.value
           if(!revision){setHistory(null);return}

@@ -66,7 +66,7 @@ try{
   await fill('textarea[aria-label="创作需求"]',prompt)
   await click('.server-composer button.primary')
   await wait(()=>evaluate("document.querySelector('.server-director-thread')?.textContent.includes('Forge ready')"),'right panel opens with persisted prompt')
-  assert.equal(await evaluate("document.querySelector('.canvas-layer-project-details strong')?.textContent"),'D4-R2 Chrome')
+  assert.equal(await evaluate("document.querySelector('.canvas-project-label')?.textContent"),'D4-R2 Chrome')
   await wait(()=>evaluate("!!document.querySelector('.canvas-workspace .canvas-world')&&!!document.querySelector('#canvas-inspector .server-director-thread')&&!!document.querySelector('.canvas-tools')"),'open existing Canvas and AI Chat panel')
   const destination=await evaluate(`JSON.parse(sessionStorage.getItem('forge-director-target:'+${JSON.stringify(register.data.user.id)}))`)
   assert.equal(destination.projectId,other.data.project.id)
@@ -95,7 +95,7 @@ try{
   await evaluate("[...document.querySelectorAll('.server-global-nav button')].find(button=>button.textContent==='Game Agent').click()")
   await wait(()=>evaluate("document.querySelector('.server-director-history')?.textContent.includes('D4-R2 Chrome')"),'global history grouped by project')
   await evaluate("[...document.querySelectorAll('.server-director-history button')].find(button=>button.textContent.includes('Forge ready')).click()")
-  await wait(()=>evaluate("document.querySelector('.server-director-panel')&&document.querySelector('.canvas-layer-project-details strong')?.textContent==='D4-R2 Chrome'"),'history opens owning project')
+  await wait(()=>evaluate("document.querySelector('.server-director-panel')&&document.querySelector('.canvas-project-label')?.textContent==='D4-R2 Chrome'"),'history opens owning project')
   const secondPrompt='Add one standalone text object containing exactly Moon Forge to the current Canvas. Read project context first, then add the object.'
   await wait(()=>evaluate("!!document.querySelector('textarea[aria-label=\"继续对话\"]')"),'continue existing conversation')
   await fill('textarea[aria-label="继续对话"]',secondPrompt)

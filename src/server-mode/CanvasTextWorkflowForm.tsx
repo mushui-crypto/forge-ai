@@ -83,7 +83,6 @@ export function CanvasTextWorkflowForm({projectId,canvasId,revision,ready,isSave
         <label className="canvas-field">提示词
           <textarea value={prompt} onChange={event=>setPrompt(event.target.value)} readOnly={busy||Boolean(pending.current)} rows={3} />
         </label>
-        {!capability.imageModel&&<p>模型 {capability.model}</p>}
         {tooLong&&<p role="status">提示词最多 {capability.maxPromptBytes} UTF-8 字节。</p>}
         {error&&<p className="execution-error" role="alert">{error}</p>}
         <div className="execution-actions">

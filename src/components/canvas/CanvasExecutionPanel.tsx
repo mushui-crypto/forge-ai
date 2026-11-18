@@ -1,3 +1,4 @@
+import {EmptyState} from '@/components/ui/empty-state'
 import type {PromotedAsset} from '@/server-mode/promotion-intent'
 import {ApiClientError,apiClient} from '@/api/client'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -5,7 +6,7 @@ import { Play, RefreshCw, Square } from 'lucide-react'
 import { Button } from '../ui/button'
 import { Select } from '../ui/select'
 import { serverExecutionPort } from '../../app/service-access/execution-port'
-import { CanvasExecutionController, type RunCommand, type RunDetail } from '../../services/workflow/canvas-execution'
+import { CanvasExecutionController, displayedWorkflowNodeStatus, runStatusLabels, type RunCommand, type RunDetail } from '../../services/workflow/canvas-execution'
 import {CanvasWorkflowOutputs} from './CanvasWorkflowOutputs'
 import './canvas-execution.css'
 
@@ -21,17 +22,17 @@ const nodeErrorLabels:Record<string,string>={
   transient:'执行服务暂时不可用',retryable:'执行服务暂时不可用',
   definitive:'节点执行失败',cancelled:'节点已取消',
 }
-const nodeStatusLabels:Record<string,string>={pending:'等待',running:'运行中',succeeded:'成功',failed:'失败',
-  cancelled:'已取消',awaiting_review:'等待审核',outcome_unknown:'结果未知',paused:'已暂停',needs_revision:'待修订'}
 const canvasNodeTitles:Record<string,string>={
   'asset.text@1':'Text Input','asset.image@1':'Image Input','ai.image.generate@1':'AI Generate',
   'ai.text.generate@1':'AI Generate','output.canvas@1':'Canvas Output',
 }
-function frozenNodeName(run:RunDetail,nodeId:string){
+function frozenNodeName(run:RunDetail,nodeId:string,wholeGraph:boolean){
   const nodes=run.definition?.nodes??[]
   const node=nodes.find(item=>item.id===nodeId)
   if(!node)return 'Workflow 节点'
-  const title=canvasNodeTitles[node.type]??node.type
+  const title=!wholeGraph&&node.type==='ai.image.generate@1'
+    ?node.nodeSchemaVersion===1?'文生图':node.nodeSchemaVersion&&node.nodeSchemaVersion>=2?'图生图':'图片生成'
+    :canvasNodeTitles[node.type]??node.type
   const peers=nodes.filter(item=>item.type===node.type)
   return peers.length>1?`${title} ${peers.indexOf(node)+1}`:title
 }
@@ -133,25 +134,35 @@ export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revis
   const nodeId=group?.nodes.includes(target)?target:group?.nodes[0]??''
   const command:RunCommand={definitionId:state.definitionId,definitionRevision:group?.revision??0,scope:{kind:wholeGraph?'all':scope,nodeIds:wholeGraph||scope==='all'?[]:nodeId?[nodeId]:[]},inputs:[],modelOverrides:[],expectedCanvasRevision:revision}
   const detail=state.detail,done=detail?.nodes.filter(n=>['succeeded','failed','cancelled'].includes(n.status)).length??0
+  const refreshedImages=useRef('')
   const textGeneratorIds=new Set(detail?.definition?.nodes.filter(node=>node.type==='ai.text.generate@1').map(node=>node.id))
   const textNodeRuns=detail?.nodes.filter(node=>textGeneratorIds.has(node.nodeId)&&node.status==='succeeded').map(node=>node.id).sort().join(',')
   const imageGeneratorIds=new Set(detail?.definition?.nodes.filter(node=>node.type==='ai.image.generate@1').map(node=>node.id))
   const imageNodeRuns=detail?.nodes.filter(node=>imageGeneratorIds.has(node.nodeId)&&node.status==='succeeded').map(node=>node.id).sort().join(',')
+  const imageProgress=detail?.nodes.filter(node=>imageGeneratorIds.has(node.nodeId))??[]
+  const imageDone=imageProgress.filter(node=>node.status==='succeeded').length
+  const refreshKey=runId&&imageProgress.length&&!wholeGraph?runId+':'+(imageNodeRuns??''):''
+  useEffect(()=>{
+    if(!canvasSaved||!refreshKey||!onCanvasProjected||refreshedImages.current===refreshKey)return
+    refreshedImages.current=refreshKey
+    void onCanvasProjected().catch(()=>{if(refreshedImages.current===refreshKey)refreshedImages.current=''})
+  },[canvasSaved,refreshKey,onCanvasProjected])
+  const nodeOrder=new Map(detail?.definition?.nodes.map((node,index)=>[node.id,index]))
+  const orderedNodes=detail?.nodes.slice().sort((a,b)=>(nodeOrder.get(a.nodeId)??Infinity)-(nodeOrder.get(b.nodeId)??Infinity))
   const issueRun=runStatus==='failed'||runStatus==='cancelled'||runStatus==='paused'
   const imageGenerationActive=imageGeneratorIds.size>0&&detail?.execution.workflowId===group?.id&&!runSettled
   const reset=()=>{controller.invalidate();void controller.refresh()}
   return <details ref={disclosure} className="canvas-execution" onToggle={event=>{if(event.currentTarget.open)void controller.refresh()}}>
-    <summary>Workflow 执行{detail&&<span className={`run-status run-${detail.execution.status}`}>{detail.execution.status}</span>}</summary>
+    <summary>Workflow 执行{detail&&<span className={`run-status run-${detail.execution.status}`}>{runStatusLabels[detail.execution.status]??detail.execution.status}</span>}</summary>
     <div className="canvas-execution-body">
-      <div className="execution-heading"><strong>{state.mode==='simulation'?'Simulation / Fake Execution':'Server Workflow Runtime'}</strong><Button className="ui-button" aria-label="刷新运行状态" disabled={state.busy} onClick={()=>void controller.refresh()}><RefreshCw size={14}/>刷新</Button></div>
-      {state.mode==='simulation'&&<p>{wholeGraph?'图片与调用均来自测试 fixture。':'测试执行使用模拟模型。'}</p>}
-      {state.loading?<p role="status">正在读取 Workflow 与运行记录…</p>:!group?<p>此画布尚未绑定 Workflow 节点。先完成绑定后再运行。</p>:<>
+      <div className="execution-heading"> {state.mode==='simulation'&&<strong>Simulation / Fake Execution</strong>}<Button className="ui-button" aria-label="刷新运行状态" disabled={state.busy} onClick={()=>void controller.refresh()}><RefreshCw size={14}/>刷新</Button></div>
+      {state.loading?<p role="status">正在读取 Workflow 与运行记录…</p>:!group?<EmptyState compact title="尚未绑定 Workflow 节点"/>:<>
         <div className="execution-fields">
           <label>Workflow<Select label="执行 Workflow" value={group.id} disabled={state.busy||!!state.pending} onValueChange={id=>{controller.selectDefinition(id);setTarget('');setExpanded(null)}} options={state.groups.map(g=>({value:g.id,label:`${g.name} · v${g.revision}`}))}/></label>
           {!wholeGraph&&<label>执行范围<Select label="执行范围" value={scope} disabled={state.busy||!!state.pending} onValueChange={value=>{setScope(value as typeof scope);reset()}} options={[{value:'all',label:'全部节点'},{value:'single',label:'仅所选节点'},{value:'dependencies',label:'所选节点及依赖'}]}/></label>}
           {!wholeGraph&&scope!=='all'&&<label>节点<Select label="执行目标节点" value={nodeId} disabled={state.busy||!!state.pending} onValueChange={id=>{setTarget(id);reset()}} options={group.nodes.map(id=>({value:id,label:id}))}/></label>}
         </div>
-        <p>固定 Definition Revision <strong>v{group.revision}</strong>{group.updateAvailable?' · 有新版本，当前绑定保持有效。':''}</p>
+        {group.updateAvailable&&<p role="status">有新版本 · 当前绑定 v{group.revision}</p>}
         {!group.valid&&<p role="alert">绑定异常：请先处理固定版本、缺失节点或整组版本冲突。</p>}
         {!state.canExecute&&<p>当前无法执行：请检查账号权限或浏览器存储状态。</p>}
         {!canvasSaved&&<p role="status">等待画布保存后再检查执行条件。</p>}
@@ -165,27 +176,24 @@ export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revis
           <ul>{state.check.dispatch.media.filter(item=>item.maximum>0).map(item=><li key={item.kind}>
             {item.kind==='image'?'图像':'文本'}最多 {item.maximum} 次 · {item.available===null?'没有已报告的项目上限':`项目剩余 ${item.available} / ${item.limit} 次`}
           </li>)}</ul>
-          {state.check.dispatch.mayPartiallyComplete&&<p>当前额度可能只能完成部分节点。Worker 会在每次派发前重新检查。</p>}
+          {state.check.dispatch.mayPartiallyComplete&&<p>当前额度可能只能完成部分节点。</p>}
         </div>}
       </>}
-      {state.pending&&<div className="execution-recovery"><p>启动结果尚未确认。使用原命令键查询或恢复，不创建第二个任务。</p><Button className="ui-button" disabled={state.busy||!state.canExecute} onClick={()=>void controller.recover()}>恢复启动命令</Button></div>}
+      {state.pending&&<div className="execution-recovery"><p>启动结果尚未确认。</p><Button className="ui-button" disabled={state.busy||!state.canExecute} onClick={()=>void controller.recover()}>恢复启动命令</Button></div>}
       {state.error&&<p className="execution-error" role="alert">{state.error}</p>}
       {detail&&<section className="execution-current" aria-label="当前 Workflow Run">
-        <div className="execution-heading"><strong className={`run-status run-${detail.execution.status}`}>{detail.execution.status}</strong><span>v{detail.execution.definitionRevision}</span></div>
+        <div className="execution-heading"><strong className={`run-status run-${detail.execution.status}`}>{runStatusLabels[detail.execution.status]??detail.execution.status}</strong><span>v{detail.execution.definitionRevision}</span></div>
         <p className="execution-run-id">Run {detail.execution.id}</p>
-        {group&&detail.execution.definitionRevision!==group.revision&&<p>历史运行版本与当前绑定不同，不在画布节点上覆盖当前状态。</p>}
-        <progress value={done} max={Math.max(1,detail.nodes.length)} aria-label="Workflow 执行进度"/><span aria-live="polite">{done} / {detail.nodes.length} 个节点已结束</span>
+        {group&&detail.execution.definitionRevision!==group.revision&&<p>运行版本与当前绑定不同。</p>}
+        <progress value={imageProgress.length?imageDone:done} max={Math.max(1,imageProgress.length||detail.nodes.length)} aria-label={imageProgress.length?'图片生成进度':'Workflow 执行进度'}/><span aria-live="polite">
+          {imageProgress.length?<>{imageDone} / {imageProgress.length} 张图片已生成</>:<>{done} / {detail.nodes.length} 个节点已结束</>}
+        </span>
         {detail.cancelRequested&&!runSettled&&<p role="status">已请求取消，等待 Worker 确认停止。</p>}
         {detail.recoveryState==='outcome_unknown'&&<p role="alert">执行结果未知，需人工核查；禁止自动重放。</p>}
-        {detail.execution.status==='pending'&&!detail.workerActive&&<p>等待 Worker 接管。长时间未推进时请检查服务状态。</p>}
+        {detail.execution.status==='pending'&&!detail.workerActive&&<p>等待执行器。</p>}
         <div className="execution-actions"><Button className="ui-button" disabled={state.busy||!detail.canCancel||detail.cancelRequested} onClick={()=>void controller.cancel()}><Square size={14}/>取消运行</Button></div>
-        {issueRun&&<div className="execution-run-outcome" aria-label="运行结果与重试">
-          <p>{(detail.committedOutputCount??0)>0?'已成功节点的已提交结果保留在运行历史。':
-            detail.committedOutputCount===0?'本次运行没有已提交结果。':'可在运行历史查看已提交结果。'}</p>
-          {imageGeneratorIds.size&&!wholeGraph&&runStatus==='failed'
-            ?<p>可重新检查执行条件，再确认启动新的生成。</p>
-            :<p>当前不支持重试此 Run 或单个节点。</p>}
-        </div>}
+        {issueRun&&imageGeneratorIds.size>0&&!wholeGraph&&!imageNodeRuns&&<p>本次未生成图片</p>}
+        {issueRun&&(wholeGraph||!imageGeneratorIds.size)&&Boolean(detail.committedOutputCount)&&<p>已保留 {detail.committedOutputCount} 份结果</p>}
         {runSettled&&textNodeRuns&&<CanvasWorkflowOutputs key={JSON.stringify([actorId,authEpoch,projectId,runId,textNodeRuns])}
           projectId={projectId} actorId={actorId} runId={detail.execution.id} nodeRunIds={textNodeRuns}
           workflowName={detail.definition?.name??group?.name??'文本结果'} finishedAt={detail.execution.completedAt??detail.execution.createdAt}
@@ -212,15 +220,16 @@ export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revis
           </li>)}</ul>
           {projectionStatus?.id===runId&&<p role="status">{projectionStatus?.message}</p>}
         </section>}
-        <ul className="execution-nodes">{detail.nodes.map(node=>{
+        <ul className="execution-nodes">{orderedNodes?.map(node=>{
           const boundNode=resolveCanvasNode?.(detail,node.nodeId)
-          const name=boundNode?.name??frozenNodeName(detail,node.nodeId)
+          const name=boundNode?.name??frozenNodeName(detail,node.nodeId,wholeGraph)
+          const status=displayedWorkflowNodeStatus(detail,node)
           const reason=node.error?nodeErrorLabels[node.error]??'执行详情不可用':
             node.status==='failed'?'节点执行失败':node.status==='cancelled'&&runStatus==='cancelled'?'节点已取消':null
           const showDetails=expanded===node.id
           return <li key={node.id} className="execution-node">
             <Button className="ui-button" aria-expanded={showDetails} onClick={()=>setExpanded(showDetails?null:node.id)}>
-              <span>{name}</span><span className={`run-status run-${node.status}`}>{nodeStatusLabels[node.status]??node.status}</span>
+              <span>{name}</span><span className={`run-status run-${status}`}>{runStatusLabels[status]??status}</span>
             </Button>
             {reason&&<div className="execution-node-issue">
               <p>{reason}</p><code aria-label="节点 ID">{node.nodeId}</code>
@@ -236,11 +245,11 @@ export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revis
           </li>
         })}</ul>
       </section>}
-      <section aria-label="Workflow 运行历史"><h4>运行历史</h4>{!state.history.length?<p>暂无运行记录。</p>:<ul className="execution-history">{state.history.map(run=><li key={run.id}><Button className="ui-button" aria-pressed={state.executionId===run.id} disabled={state.busy} onClick={()=>{controller.selectRun(run.id);setExpanded(null)}}><span>v{run.definitionRevision} · {new Date(run.createdAt).toLocaleString()}</span><span className={`run-status run-${run.status}`}>{run.status}</span></Button></li>)}</ul>}{state.nextCursor&&<Button className="ui-button" disabled={state.busy} onClick={()=>void controller.more()}>更多运行记录</Button>}</section>
+      <section aria-label="Workflow 运行历史"><h4>运行历史</h4>{!state.history.length?<EmptyState compact title="暂无运行记录"/>:<ul className="execution-history">{state.history.map(run=><li key={run.id}><Button className="ui-button" aria-pressed={state.executionId===run.id} disabled={state.busy} onClick={()=>{controller.selectRun(run.id);setExpanded(null)}}><span>v{run.definitionRevision} · {new Date(run.createdAt).toLocaleString()}</span><span className={`run-status run-${run.status}`}>{runStatusLabels[run.status]??run.status}</span></Button></li>)}</ul>}{state.nextCursor&&<Button className="ui-button" disabled={state.busy} onClick={()=>void controller.more()}>更多运行记录</Button>}</section>
     </div>
   </details>
 }
 
-export function LocalExecutionGate({bound}:{bound:boolean}) {
-  return <details className="canvas-execution local-execution-gate"><summary>Workflow 执行</summary><div className="canvas-execution-body"><p>{bound?'Local Mode 不支持 Definition v2 执行。绑定与编辑仍可使用；运行需要 Server Workflow Runtime。':'先绑定 Workflow 节点；Local Mode 不支持 Definition v2 执行。'}</p><Button className="ui-button" disabled>启动运行 · Local 不支持</Button></div></details>
+export function LocalExecutionGate() {
+  return <details className="canvas-execution local-execution-gate"><summary>Workflow 执行</summary><div className="canvas-execution-body"><p>本地模式不支持执行 Workflow。</p></div></details>
 }

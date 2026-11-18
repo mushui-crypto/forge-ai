@@ -3,6 +3,7 @@ import {fixtureMultiReference,isMultiReferenceGenerator} from './multi-reference
 import {createHash,randomUUID} from 'node:crypto'
 import type {CanvasObject,WorkflowDefinitionV2,WorkflowPort} from '../../../../src/infrastructure/repository/domain.ts'
 import {withWorkflowBinding,readWorkflowBinding} from '../../../../src/infrastructure/repository/workflow-binding.ts'
+import {resolveWorkflowDependencies} from '../../../../src/infrastructure/repository/workflow-graph.ts'
 import type {NodeRegistry} from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
 import {eligibleWorkflowImages} from './canvas-image-options.ts'
 import type {DbExecutor,PostgresRepositorySet} from '../../persistence/postgres.ts'
@@ -88,8 +89,40 @@ export async function saveCanvasWorkflow(service:ServerModeService,repos:Postgre
     }
   }
   const saved=await service.saveWorkflowDefinition(projectId,{id:definitionId,expectedRevision,schemaVersion:2,name:name.trim(),nodes:definitionNodes,edges})
-  const placed=definitionNodes.map((node,index)=>{
-    const previous=canvas.objects.find(object=>object.id===node.id)
+  const dependencies=resolveWorkflowDependencies(saved,registry)
+  if(!dependencies.ok)throw invalid()
+  const {order,upstream,downstream}=dependencies.value
+  const columns=new Map<string,number>(),remaining=new Map<string,number>()
+  for(const id of order){
+    columns.set(id,Math.max(0,...upstream[id]!.map(parent=>(columns.get(parent)??0)+1)))
+  }
+  for(const id of order.slice().reverse()){
+    remaining.set(id,Math.max(0,...downstream[id]!.map(child=>(remaining.get(child)??0)+1)))
+  }
+  const lanes=new Map<number,number>()
+  const positions=new Map<string,{x:number;y:number}>()
+  const placedObjects=new Map(canvas.objects.map(object=>[object.id,object]))
+  const layoutOrder=definitionNodes.slice().sort((a,b)=>(remaining.get(b.id)??0)-(remaining.get(a.id)??0))
+  const spacing=272,width=192,height=88,laneHeight=144
+  const occupied=canvas.objects
+  const right=80+spacing*Math.max(0,...columns.values())+width
+  const baseline=definitionId?80:occupied.reduce((y,object)=>
+    object.position.x<right+24&&object.position.x+object.size.width>56
+      ?Math.max(y,object.position.y+object.size.height+48):y,80)
+  for(const node of layoutOrder){
+    const column=columns.get(node.id)!
+    const x=80+spacing*column
+    let lane=lanes.get(column)??0
+    if(!placedObjects.has(node.id)){
+      while(occupied.some(object=>x<object.position.x+object.size.width+24&&
+        x+width+24>object.position.x&&baseline+lane*laneHeight<object.position.y+object.size.height+24&&
+        baseline+lane*laneHeight+height+24>object.position.y))lane++
+    }
+    positions.set(node.id,{x,y:baseline+lane*laneHeight})
+    lanes.set(column,lane+1)
+  }
+  const placed=definitionNodes.map(node=>{
+    const previous=placedObjects.get(node.id)
     if(previous&&readWorkflowBinding(previous)?.workflowDefinitionId!==definitionId)throw invalid()
     const name=types.indexOf(node.type)===2&&generators.length>1
       ?`AI Generate ${generators.findIndex(item=>item.id===node.id)+1}`
@@ -99,7 +132,7 @@ export async function saveCanvasWorkflow(service:ServerModeService,repos:Postgre
       node.type==='ai.image.generate@1'&&typeof priorContent.name==='string'&&/^AI Generate(?: [1-4])?$/.test(priorContent.name)
     const object:CanvasObject=previous?(rename?{...previous,content:{...priorContent,name}}:previous):{
       id:node.id,projectId,documentId:canvasId,kind:'text' as const,
-      position:{x:80+240*(index%2),y:80+140*Math.floor(index/2)},size:{width:192,height:88},
+      position:positions.get(node.id)!,size:{width,height},
       content:{name,text:''},references:[],
       source:{kind:'manual' as const},revision:1,
     }
@@ -125,4 +158,57 @@ export async function saveCanvasWorkflow(service:ServerModeService,repos:Postgre
   await repos.journal.recordReceipt(projectId,{id:randomUUID(),service:receiptService,operationName,idempotencyKey:requestKey,
     payloadHash,actorId,resultSnapshot,committedAt:new Date().toISOString()})
   return resultSnapshot
+}
+
+
+export async function placeImageWorkflow(service:ServerModeService,db:DbExecutor,registry:NodeRegistry,
+  projectId:string,definition:WorkflowDefinitionV2,canvasId?:string,previousRevision?:number){
+  if(!definition.nodes.some(node=>node.type==='ai.image.generate@1')||getCanvasOutputNodes(definition).length)
+    throw new IdentityError('VALIDATION','此 Workflow 无法自动放到画布。',422)
+  const graph=resolveWorkflowDependencies(definition,registry)
+  if(!graph.ok)throw new IdentityError('VALIDATION','Workflow 连线无效。',422)
+  await db.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[projectId,'place-image-workflow'])
+  const documentId=canvasId??((await service.listCanvases(projectId))[0]??await service.createCanvas(projectId)).id
+  await db.query('SELECT id FROM canvas_documents WHERE project_id=$1 AND id=$2 FOR UPDATE',[projectId,documentId])
+  const canvas=await service.canvas(projectId,documentId)
+  const {order,upstream,downstream}=graph.value
+  const columns=new Map<string,number>()
+  for(const id of order)columns.set(id,Math.max(0,...upstream[id]!.map(parent=>(columns.get(parent)??0)+1)))
+  const bound=new Map<string,CanvasObject>()
+  for(const object of canvas.objects){
+    const binding=readWorkflowBinding(object)
+    if(binding?.workflowDefinitionId!==definition.id)continue
+    if(binding.definitionRevision!==previousRevision||bound.has(binding.nodeId)||
+      !definition.nodes.some(node=>node.id===binding.nodeId))
+      throw new IdentityError('VALIDATION','画布绑定已变化。请刷新后重试。',409)
+    bound.set(binding.nodeId,object)
+  }
+  if(previousRevision&&!bound.size)throw new IdentityError('VALIDATION','画布绑定已变化。请刷新后重试。',409)
+  const width=224,height=96,spacing=304,lane=288
+  const baseline=bound.size?Math.min(...[...bound.values()].map(object=>object.position.y)):
+    canvas.objects.reduce((y,object)=>Math.max(y,object.position.y+object.size.height+64),80)
+  const origin=bound.size?Math.min(...[...bound].map(([id,object])=>object.position.x-(columns.get(id)??0)*spacing)):80
+  const occupied=canvas.objects.slice()
+  const layoutOrder=definition.nodes.slice().sort((a,b)=>downstream[b.id]!.length-downstream[a.id]!.length)
+  const upsert=layoutOrder.map(node=>{
+    let object=bound.get(node.id)
+    if(!object){
+      const title=node.type==='ai.image.generate@1'?(node.nodeSchemaVersion===1?'文生图':'图生图'):
+        node.type==='asset.text@1'?'文本输入':registry.resolve(node.type,node.nodeSchemaVersion,node.registryVersion)?.title??node.type
+      const params=node.parameters
+      const prompt=node.type==='asset.text@1'&&params&&typeof params==='object'&&'text' in params&&typeof params.text==='string'?params.text:''
+      const x=origin+columns.get(node.id)!*spacing
+      let y=baseline
+      while(occupied.some(item=>x<item.position.x+item.size.width+32&&x+width+32>item.position.x&&
+        y<item.position.y+Math.max(item.size.height,lane-32)+32&&y+height+32>item.position.y))y+=lane
+      object={id:randomUUID(),projectId,documentId,kind:'text',position:{x,y},size:{width,height},
+        content:{name:title,text:prompt||title,textMode:'canvas',textSizing:'auto-height'},
+        references:[],source:{kind:'manual'},revision:1}
+      occupied.push(object)
+    }
+    return withWorkflowBinding(object,{bindingVersion:1,workflowDefinitionId:definition.id,definitionRevision:definition.revision,nodeId:node.id})
+  })
+  await service.applyCanvas(projectId,documentId,canvas.document.revision,{upsert,deleteIds:[],
+    objectIds:[...canvas.document.objectIds,...upsert.filter(object=>!bound.has(readWorkflowBinding(object)!.nodeId)).map(object=>object.id)]})
+  return documentId
 }

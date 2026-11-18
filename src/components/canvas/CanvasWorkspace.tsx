@@ -1,9 +1,11 @@
+import { displayedWorkflowNodeStatus, runStatusLabels } from '@/services/workflow/canvas-execution'
 import { assetCategoryOptions, classifyProjectAsset } from '@/presentation/project-asset-categories'
 import {ApiClientError} from '@/api/client'
 import {readCanvasReferenceSelection,resolveCanvasGenerationSources,isCanvasGenerationNode,readCanvasOutputDraft,type CanvasNodeRun,type CanvasOutputRequest} from '@/infrastructure/repository/canvas-generation'
 import { CanvasImagePrompt, type CanvasImageAction } from './CanvasImageActions'
 import { CanvasGenerationStatus } from './CanvasGenerationStatus'
 import { CanvasGenerationOverlay } from './CanvasGenerationOverlay'
+import { useWorkflowImagePreviews } from './useWorkflowImagePreviews'
 import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
 import { AlertDialog, ContextMenu, Dialog, DropdownMenu, Popover } from 'radix-ui'
 import { CanvasPanelResizeHandle } from './CanvasPanelResizeHandle'
@@ -426,9 +428,10 @@ export function CanvasWorkspace(props:Props){
 
 export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  canvas:ReturnType<typeof useCanvasController>&{isSavePending?:()=>boolean}
- server?:{directDraft?:boolean;draftStatus?:ReactNode;onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
+ server?:{directDraft?:boolean;draftStatus?:ReactNode;draftFeedback?:ReactNode;onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onTextToImage?:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
 }){
- const canEdit=server?.canEdit??true
+ const [textImageId,setTextImageId]=useState<string|null>(null)
+ const canEdit=(server?.canEdit??true)&&!textImageId
  useEffect(()=>{
   if(!server?.directDraft)return
   const warn=(event:BeforeUnloadEvent)=>{
@@ -570,6 +573,13 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const hiddenIds=new Set(layerFamily(objects,objects.filter(object=>object.hidden).map(object=>object.id)).map(object=>object.id))
  const lockedIds=new Set(layerFamily(objects,objects.filter(object=>object.locked).map(object=>object.id)).map(object=>object.id))
  const visibleObjects=objects.filter(object=>!hiddenIds.has(object.id)&&object.container!=='group')
+ const projectedRun=server?.projection
+ const workflowImages=useWorkflowImagePreviews(project.id,projectedRun)
+ const autoHeightText=(object:CanvasObject)=>object.textSizing==='auto-height'||(
+  object.textSizing===undefined&&!object.container&&!object.shape&&!object.image&&!object.material&&
+  (object.domainKind==='text'||object.text!==undefined)&&
+  canvas.workflowBindings.some(binding=>binding.objectId===object.id&&binding.status==='valid')
+ )
  const [textHeights,setTextHeights]=useState<Record<string,number>>({})
  useLayoutEffect(()=>{
   if(view!=='canvas')return
@@ -588,7 +598,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   const observer=new ResizeObserver(update)
   editors.forEach(editor=>observer.observe(editor,{box:'border-box'}))
   return()=>observer.disconnect()
- },[objects,view,editingTextId])
+ },[objects,view,editingTextId,canvas.workflowBindings,workflowImages])
  const [outputBoxes,setOutputBoxes]=useState<Record<string,{x:number;y:number;width:number;height:number}>>({})
  useLayoutEffect(()=>{
   if(view!=='canvas')return
@@ -611,8 +621,33 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   cards.forEach(card=>observer.observe(card,{box:'border-box'}))
   return()=>observer.disconnect()
  },[objects,view,zoom])
+ const currentRunDefinition=canvas.workflowDefinitions.find(definition=>definition.id===projectedRun?.execution.workflowId)
+ const sameRunGraph=(()=>{
+  if(!projectedRun?.definition?.edges||!currentRunDefinition||!('schemaVersion' in currentRunDefinition)||
+   currentRunDefinition.schemaVersion!==2)return false
+  const edgeKeys=(edges:typeof currentRunDefinition.edges)=>edges.map(edge=>JSON.stringify([
+   edge.relationType,edge.from.nodeId,edge.from.portId,edge.to.nodeId,edge.to.portId,
+  ])).sort()
+  return JSON.stringify(currentRunDefinition.nodes)===JSON.stringify(projectedRun.definition.nodes)&&
+   JSON.stringify(edgeKeys(currentRunDefinition.edges))===JSON.stringify(edgeKeys(projectedRun.definition.edges))
+ })()
+ const executionNode=(id:string)=>{
+  const binding=canvas.workflowBindings.find(item=>item.objectId===id)
+  if(!binding||!projectedRun||projectedRun.execution.workflowId!==binding.workflowDefinitionId)return
+  const sameRevision=projectedRun.execution.definitionRevision===binding.definitionRevision
+  const equivalentRevision=sameRunGraph&&currentRunDefinition?.revision===binding.definitionRevision
+  return sameRevision||equivalentRevision?projectedRun.nodes.find(node=>node.nodeId===binding.nodeId):undefined
+ }
+ const workflowResultFor=(object:CanvasObject)=>{
+  if(object.domainKind==='image'&&object.image||object.fillHidden||object.fillRemoved||object.container||object.gameHtml||object.shape||
+   editingTextId===object.id||readCanvasOutputDraft(object.domainContent))return undefined
+  const node=executionNode(object.id)
+  return node?.status==='succeeded'?workflowImages?.[node.id]:undefined
+ }
  const displayObject=(object:CanvasObject):CanvasObject=>{
-  if(object.textSizing==='auto-height'&&textHeights[object.id]!==undefined)return {...object,height:textHeights[object.id]}
+  const image=workflowResultFor(object)
+  if(image)return {...object,height:Math.max(1,object.width/image.aspect)}
+  if(autoHeightText(object)&&textHeights[object.id]!==undefined)return {...object,height:textHeights[object.id]}
   const box=outputBoxes[object.id]
   if(!box||!readCanvasOutputDraft(object.domainContent))return object
   // The card rotates around the saved layer center, even when its display box grows.
@@ -630,6 +665,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const selectedObjects=objects.filter(object=>selected.includes(object.id)&&!hiddenIds.has(object.id))
  const editableSelectionCount = rootLayers(objects,selectedObjects.map(object=>object.id)).filter(object=>!lockedIds.has(object.id)).length
  const selectedObject=selectedObjects.find(object=>object.id===selected[0])??selectedObjects[0]
+ const selectedWorkflowImage=selectedObject?workflowResultFor(selectedObject):undefined
  const selectedFamily=selectedObject?layerFamily(objects,[selectedObject.id]):[]
  const transformDisabled=!canEdit||selectedFamily.some(object=>lockedIds.has(object.id))
  const flipDisabled=selectedFamily.some(object=>readCanvasOutputDraft(object.domainContent))
@@ -692,12 +728,6 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  }
  useEffect(()=>{if(selectedBinding){setBindingDefinitionId(selectedBinding.workflowDefinitionId);setBindingNodeId(selectedBinding.nodeId)}else{setBindingDefinitionId('');setBindingNodeId('')}},[selectedBinding?.workflowDefinitionId,selectedBinding?.nodeId,selectedObject?.id])
  const resultObjects=objects.filter(o=>o.result)
- const executionNode=(id:string)=>{
-  const binding=canvas.workflowBindings.find(item=>item.objectId===id)
-  const run=server?.projection
-  return binding&&run&&run.execution.workflowId===binding.workflowDefinitionId&&run.execution.definitionRevision===binding.definitionRevision
-    ?run.nodes.find(node=>node.nodeId===binding.nodeId):undefined
- }
  const referenced=objects.filter(o=>reference.includes(o.id))
  useEffect(()=>{if(!message)return;const timer=window.setTimeout(()=>setMessage(''),3500);return()=>window.clearTimeout(timer)},[message])
  const familyIds=(ids:string[])=>layerFamily(objectsRef.current,ids).map(item=>item.id)
@@ -757,9 +787,9 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const fitTextHeights=(next:CanvasObject[],before:CanvasObject[])=>{
   const previous=new Map(before.map(object=>[object.id,object]))
   return next.map(object=>{
-   if(object.textSizing!=='auto-height')return object
+   if(!autoHeightText(object)||workflowResultFor(object))return object
    const old=previous.get(object.id)
-   if(old?.textSizing===object.textSizing&&old.width===object.width&&old.text===object.text&&
+   if(old&&old.textSizing===object.textSizing&&old.width===object.width&&old.text===object.text&&
     old.textFontSize===object.textFontSize&&old.textFontWeight===object.textFontWeight&&
     old.textFont===object.textFont&&old.textLineHeight===object.textLineHeight&&old.textLetterSpacing===object.textLetterSpacing){
     return object.height===old.height?object:{...object,height:old.height}
@@ -1001,9 +1031,10 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     commit([...objectsRef.current,{...object,parentId:parent?.id}]);setSelected([id]);openPanel('properties')
    }
   }}setTool('select');return}const d=drag.current;if(!d)return;if(d.changed&&d.mode!=='pan')commit(objectsRef.current,d.before);drag.current=null}
- const renderResizeHandles=(object?:CanvasObject,box?:{x:number;y:number;width:number;height:number})=>
-  (workflowConnectMode?resizeCorners:[...resizeCorners,...resizeEdges]).filter(direction=>object?.textSizing!=='auto-height'||direction.x).map(direction=>{
-   const effectiveDirection=object?.textSizing==='auto-height'?{...direction,y:0}:direction
+ const renderResizeHandles=(object?:CanvasObject,box?:{x:number;y:number;width:number;height:number})=>{
+  const automaticHeight=!!(object&&(autoHeightText(object)||workflowResultFor(object)))
+  return (workflowConnectMode?resizeCorners:[...resizeCorners,...resizeEdges]).filter(direction=>!automaticHeight||direction.x).map(direction=>{
+   const effectiveDirection=automaticHeight?{...direction,y:0}:direction
    const x=direction.x*resizeFlip.x,y=direction.y*resizeFlip.y
    const horizontal=(x*(object?.flippedX?-1:1)+1)/2,vertical=(y*(object?.flippedY?-1:1)+1)/2
    const angle=Math.atan2(effectiveDirection.y*resizeFlip.y,x)+(object?.rotation??0)*Math.PI/180
@@ -1014,6 +1045,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     onPointerDown={event=>startDrag(event,'resize',object?.id,effectiveDirection)}
     onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={()=>{if(!cancelLayerDrag())endDrag()}}/>
   })
+ }
  const [hoveredLayerId,setHoveredLayerId]=useState<string|null>(null)
  const hoveredLayer=tool==='select'&&view==='canvas'&&!marqueeRect&&!isPanning&&!renamingLayer
   ?objects.find(object=>object.id===hoveredLayerId&&!hiddenIds.has(object.id)):undefined
@@ -1300,11 +1332,11 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   const rotation='rotation' in transform?transform.rotation:
    'turn' in transform?normalizeRotation(previous+transform.turn):undefined
   if(previous===rotation)return
-  const bounds=current.container==='group'?displayedBoundsFor(current):current.textSizing==='auto-height'?displayObject(current):current
+  const bounds=current.container==='group'?displayedBoundsFor(current):displayObject(current)
   const pivot={x:bounds.x+bounds.width/2,y:bounds.y+bounds.height/2}
   const operation='flip' in transform?transform:{turn:((rotation??previous)-previous)%360}
   const changes=new Map(family.map(object=>{
-   const shown=object.textSizing==='auto-height'?displayObject(object):object
+   const shown=displayObject(object)
    const next=transformLayer(shown,pivot,operation)
    return [object.id,{...next,x:object.x+(next.x-shown.x),y:object.y+(next.y-shown.y),
     ...(object.id===current.id&&rotation!==undefined?{rotation}:{})}]
@@ -1436,12 +1468,32 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   }catch(error){setMessage(error instanceof Error?error.message:'保存资产失败。')}
   finally{setAssetSaving(false)}
  }
- const generateFromText=(object:CanvasObject)=>{
-  if(!object.text?.trim())return
-  setPrompt(object.text)
-  setReference([])
-  setComposerOpen(true)
-  requestAnimationFrame(()=>workspaceRef.current?.querySelector<HTMLTextAreaElement>('[aria-label="画布创作指令"]')?.focus())
+ const canConvertText=Boolean(server?.onTextToImage&&canvas.document&&canvas.saveState==='Saved'&&canEdit&&
+  textShortcut?.text?.trim()&&!lockedIds.has(textShortcut.id)&&!isCanvasGenerationNode(textShortcut.domainContent)&&
+  !canvas.workflowBindings.some(binding=>binding.objectId===textShortcut.id))
+ const generateFromText=async(object:CanvasObject)=>{
+  if(!server){
+   if(!object.text?.trim())return
+   setPrompt(object.text)
+   setReference([])
+   setComposerOpen(true)
+   requestAnimationFrame(()=>workspaceRef.current?.querySelector<HTMLTextAreaElement>('[aria-label="画布创作指令"]')?.focus())
+   return
+  }
+  if(!server?.onTextToImage||!canvas.document||!canConvertText||canvas.isSavePending?.()||imageActionRequest.current)return
+  imageActionRequest.current=true
+  setTextImageId(object.id)
+  setImageAction(null)
+  setMessage('正在根据文本生成图片…')
+  const before=clone(objectsRef.current)
+  try{
+   const result=await server.onTextToImage(object.id,canvas.document.revision)
+   await server.onGeneratedCanvasSaved(result)
+   setPast(p=>[...p.slice(-39),before])
+   setFuture([])
+   setMessage('已替换为图片，可撤销。')
+  }catch(error){setMessage(error instanceof Error?error.message:'生成失败，请重试。')}
+  finally{imageActionRequest.current=false;setTextImageId(null)}
  }
  const applyAgent=()=>{const ids=selected.length?selected:objectsRef.current.filter(o=>o.group==='concept').map(o=>o.id);const chosen=objectsRef.current.filter(o=>ids.includes(o.id));const next=objectsRef.current.map(o=>{const index=chosen.findIndex(x=>x.id===o.id);return index<0?o:{...o,x:330+(index%2)*300,y:68+Math.floor(index/2)*260}});commit(next);setAgentPreview(false);setMessage('已应用排列，可撤销')}
  const agentIds=selected.length?selected:objects.filter(o=>o.group==='concept').map(o=>o.id)
@@ -1650,7 +1702,9 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      const outputBox=outputDraft?outputBoxes[o.id]:undefined
      const textLayer=isTextLayer(o)
      const imageLayer=!outputDraft&&isImageLayer(o)
-     const canEditText=textLayer&&canEdit&&!lockedIds.has(o.id)
+     const workflowImage=workflowResultFor(o)
+     const nodeStatus=node&&projectedRun?displayedWorkflowNodeStatus(projectedRun,node):undefined
+     const canEditText=!workflowImage&&textLayer&&canEdit&&!lockedIds.has(o.id)
      const editText=canEditText&&editingTextId===o.id&&tool==='select'
      const beginTextEdit=()=>{
       if(!canEditText||tool!=='select')return false
@@ -1738,7 +1792,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       setCropEditor({id:o.id,aspect:image.naturalWidth/image.naturalHeight})
       return true
      }
-     return <div key={o.id} className={`canvas-object ${o.width===0?'is-zero-width':''} ${o.height===0?'is-zero-height':''} ${o.container==='frame'?'canvas-frame':''} ${o.gameHtml?'canvas-game-object':''} ${outputDraft&&o.group==='note'?'canvas-note':''} ${textLayer?'canvas-object-text':''} ${textLayer&&o.textSizing==='auto-height'?'canvas-text-auto':''} ${imageLayer&&o.image?'canvas-object-image':''} ${o.shape?`canvas-object-${o.shape}`:''} ${selected.includes(o.id)?'selected':''} ${isAssetMarked(o)?'canvas-saved-asset':''} ${agentPreview&&agentIds.includes(o.id)?'agent-selected':''}`} data-canvas-object-id={o.id} data-text-valign={textLayer&&o.textSizing!=='auto-height'?o.textVerticalAlign:undefined} style={{left:o.x+50,top:o.y+68,width:o.width,height:o.textSizing==='auto-height'?displayObject(o).height:o.height,opacity:o.opacity/100,transform:o.rotation||o.flippedX||o.flippedY?`rotate(${o.rotation??0}deg) scale(${o.flippedX?-1:1}, ${o.flippedY?-1:1})`:undefined,...(textLayer?{backgroundColor:textSurface??'transparent'}:transparentImage?{backgroundColor:'transparent'}:{})}} role="button" tabIndex={0} aria-label={`${o.name}，${o.gameHtml?'可玩游戏预览':o.result?'画布结果':'画布对象'}`} aria-pressed={selected.includes(o.id)} onKeyDown={e=>{
+     return <div key={o.id} className={`canvas-object ${o.width===0?'is-zero-width':''} ${o.height===0?'is-zero-height':''} ${o.container==='frame'?'canvas-frame':''} ${o.gameHtml?'canvas-game-object':''} ${outputDraft&&o.group==='note'?'canvas-note':''} ${textLayer?'canvas-object-text':''} ${textLayer&&autoHeightText(o)&&!workflowImage?'canvas-text-auto':''} ${imageLayer&&o.image?'canvas-object-image':''} ${o.shape?`canvas-object-${o.shape}`:''} ${selected.includes(o.id)?'selected':''} ${isAssetMarked(o)?'canvas-saved-asset':''} ${agentPreview&&agentIds.includes(o.id)?'agent-selected':''}`} data-canvas-object-id={o.id} data-text-valign={textLayer&&!autoHeightText(o)?o.textVerticalAlign:undefined} style={{left:o.x+50,top:o.y+68,width:o.width,height:workflowImage||autoHeightText(o)?displayObject(o).height:o.height,opacity:o.opacity/100,transform:o.rotation||o.flippedX||o.flippedY?`rotate(${o.rotation??0}deg) scale(${o.flippedX?-1:1}, ${o.flippedY?-1:1})`:undefined,...(textLayer?{backgroundColor:textSurface??'transparent'}:transparentImage?{backgroundColor:'transparent'}:{})}} role="button" tabIndex={0} aria-label={`${o.name}，${o.gameHtml?'可玩游戏预览':o.result?'画布结果':'画布对象'}`} aria-pressed={selected.includes(o.id)} onKeyDown={e=>{
       if(e.target!==e.currentTarget||(e.key!=='Enter'&&e.key!==' '))return
       e.preventDefault()
       if(e.key==='Enter'&&selected.includes(o.id)&&tool==='select'){
@@ -1750,7 +1804,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       if(event.target instanceof Element&&event.target.closest('.canvas-resize,.canvas-crop-editor,button'))return
       if(beginTextEdit()||openImageCrop(event.currentTarget))event.stopPropagation()
      }} onPointerDown={e=>tool==='select'?startDrag(e,'move',pickLayer(o.id,e.altKey)):tool==='hand'?startDrag(e,'pan'):undefined} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={()=>{if(!cancelLayerDrag())endDrag()}}>
-     {outputDraft?<div className="canvas-output-draft" style={{'--canvas-output-layout-width':`${o.width}px`} as CSSProperties}>
+     {workflowImage?<img className="canvas-workflow-image" src={workflowImage.src} alt={o.name+'的生成结果'} draggable={false}/>:outputDraft?<div className="canvas-output-draft" style={{'--canvas-output-layout-width':`${o.width}px`} as CSSProperties}>
       <strong>生成节点 · {outputDraft.type==='image'?'图片':'文本'}</strong>
       {loading?<div className="canvas-generation-skeleton" aria-hidden="true"><i/><i/></div>:<>
        <small>{missingReference?'所选参考图已不可用，请重新选择':waiting?'等待来源结果':
@@ -1823,7 +1877,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
          {needsReview&&sourceReview.loaded&&<Button size="sm" onClick={()=>{setSourceReview(null);setSourceDetailId(null)}}>已核对来源</Button>}
         </Popover.Content>
        </Popover.Portal>
-      </Popover.Root>}{canEdit&&tool==='select'&&selected.length===1&&selected[0]===o.id&&!lockedIds.has(o.id)&&liveCropEditor?.id!==o.id&&renderResizeHandles(o,outputBox)}{node&&<span className={`canvas-node-run run-${node.status}`} aria-label={`节点执行状态 ${node.nodeId}`}>{node.status}</span>}</div>})}
+      </Popover.Root>}{canEdit&&tool==='select'&&selected.length===1&&selected[0]===o.id&&!lockedIds.has(o.id)&&liveCropEditor?.id!==o.id&&renderResizeHandles(o,outputBox)}{node&&nodeStatus&&!workflowImage&&<span className={`canvas-node-run run-${nodeStatus}`} aria-label={`节点执行状态 ${node.nodeId}`}>{runStatusLabels[nodeStatus]??nodeStatus}</span>}</div>})}
     {gameGenerating&&!objects.some(object=>object.gameHtml)&&<div className="canvas-game-loading canvas-game-object" role="status"><GameGenerationAnimation/></div>}{shapeDraft&&<div className={`canvas-object canvas-shape-preview ${shapeDraft.textMode==='canvas'?'canvas-text-preview':`canvas-object-${shapeDraft.shape}`}`} style={{left:shapeDraft.x+50,top:shapeDraft.y+68,width:shapeDraft.width,height:shapeDraft.height}}>{!shapeDraft.textMode&&<div className="canvas-shape" style={{backgroundColor:`color-mix(in srgb, ${shapeDraft.shapeFill} ${shapeDraft.shapeFillOpacity}%, transparent)`,borderColor:shapeDraft.shapeStroke,borderWidth:shapeDraft.shapeStrokeWidth,borderRadius:shapeDraft.shape==='ellipse'?'50%':shapeDraft.cornerRadius}}/>}</div>}{agentPreview&&<><div className="agent-preview-chip"><Sparkles size={13}/> Agent 建议 · 排列 {agentIds.length} 个对象</div>{agentTargets.map((o,i)=><div key={o.id} className="agent-target" style={{left:380+(i%2)*300,top:136+Math.floor(i/2)*260,width:o.width,height:o.height}}><span>{o.name}</span></div>)}</>}
     {textDraft&&textDraft.projectId===project.id&&textDraft.documentId===canvas.document?.id&&canEdit&&<textarea
      className="canvas-text-draft canvas-text-edit" aria-label="输入新图层文本" autoFocus
@@ -1892,8 +1946,10 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      {textShortcut?<>
       <button type="button" title="添加为资产" aria-label="添加为资产"
        disabled={resourceDisabled||assetSaving||!textShortcut.text?.trim()} onClick={event=>openSave(event.currentTarget)}><Save size={15}/></button>
-      <button type="button" title="文本转图片" aria-label="文本转图片" aria-expanded={composerOpen}
-       disabled={!canEdit||imageSubmitting||!textShortcut.text?.trim()} onClick={()=>generateFromText(textShortcut)}><Sparkles size={15}/></button>
+      {(!server||server.onTextToImage)&&<button type="button" title={textImageId?'正在生成图片':'文本转图片'} aria-label="文本转图片" aria-busy={textImageId===textShortcut.id}
+       disabled={server?!canConvertText:!canEdit||imageSubmitting||!textShortcut.text?.trim()} onClick={()=>void generateFromText(textShortcut)}>
+       {textImageId===textShortcut.id?<LoaderCircle size={15} className="canvas-generation-spinner"/>:<Sparkles size={15}/>}
+      </button>}
      </>:imageShortcut?<>
       <button disabled={resourceDisabled||!assetCandidates.length||assetSaving} onClick={isAssetMarked(imageShortcut)?removeImageAsset:event=>openSave(event.currentTarget)} aria-label={isAssetMarked(imageShortcut)?'移除资产':'添加为资产'}>{isAssetMarked(imageShortcut)?<Trash2 size={15}/>:<Save size={15}/>}</button>
       <button disabled={!canUseImageAgent||removingBackground} onClick={event=>{
@@ -1978,8 +2034,14 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    {!server?.directDraft&&<div className="canvas-topbar-menu-wrap"><button className={jumpMenuOpen?'active':''} onClick={()=>{setJumpMenuOpen(value=>!value);setAccountMenuOpen(false)}} aria-expanded={jumpMenuOpen}><ExternalLink size={15}/>跳转<ChevronDown size={13}/></button>{jumpMenuOpen&&<div className="canvas-topbar-menu" role="menu" aria-label="页面跳转"><button role="menuitem" onClick={()=>onNavigate('dashboard')}><LayoutDashboard size={15}/>工作台首页</button><button role="menuitem" onClick={()=>onNavigate('projects')}><Layers3 size={15}/>项目概览</button><button role="menuitem" onClick={()=>onNavigate('context')}><Move size={15}/>项目上下文</button><button role="menuitem" onClick={()=>onNavigate('workflow')}><Workflow size={15}/>Workflow</button><button role="menuitem" onClick={()=>onNavigate('review')}><Check size={15}/>审核</button></div>}</div>}
    {!server&&<div className="canvas-topbar-menu-wrap"><button className="canvas-topbar-account" onClick={()=>{setAccountMenuOpen(value=>!value);setJumpMenuOpen(false)}} aria-expanded={accountMenuOpen} title="FORGE AI · 个人工作空间"><span>F</span><b>FORGE AI</b><ChevronDown size={13}/></button>{accountMenuOpen&&<div className="canvas-topbar-menu canvas-account-menu" role="menu" aria-label="账号信息"><div className="canvas-account-summary"><i>F</i><span><strong>FORGE AI</strong><small>个人工作空间</small></span></div><button role="menuitem" onClick={()=>onNavigate('dashboard')}><UserRound size={15}/>工作空间</button></div>}</div>}
   </div>{rulersVisible&&<CanvasRulers camera={camera} zoom={zoom}/>}<DotMatrix ref={hoverDotsRef}/><div className="canvas-left-dock">
-   <Button variant="ghost" className="canvas-return-project" onClick={()=>onNavigate(project.id?'context':'dashboard')}><ArrowLeft size={16}/><span>{project.id&&!server?.directDraft?'返回项目':'返回工作台'}</span></Button>
-   {server?.draftStatus}
+   <div className="canvas-project-context">
+    <Button variant="ghost" className="canvas-return-project" onClick={()=>onNavigate(project.id?'context':'dashboard')}><ArrowLeft size={16}/><span>{project.id&&!server?.directDraft?'返回项目':'返回工作台'}</span></Button>
+    <div className="canvas-project-identity">
+     <strong className="canvas-project-label" title={[project.name||'自由画布',projectMetadata].filter(Boolean).join(' · ')}>{project.name||'自由画布'}</strong>
+     {server?.draftStatus}
+    </div>
+   </div>
+   {server?.draftFeedback}
    {(layersOpen||resourcesOpen)&&<ContextMenu.Root modal={false}><ContextMenu.Trigger asChild>
    <div className="canvas-left-panel" onContextMenu={event=>{
     const target=event.target as HTMLElement
@@ -1996,14 +2058,10 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     onAdd={()=>void addResources(resourceSelection)} onClose={()=>setResourcesOpen(false)} onDragStart={dragResource} onDragEnd={()=>{resourceDrag.current=[]}}
     loading={canLoadServerResources&&!serverResources} error={resourceError||serverResources?.error||''} disabled={resourceDisabled} onDelete={canEdit?requestResourceDelete:undefined}/>
    :layersOpen&&<aside id="canvas-layers" className="canvas-layers" aria-label="图层">
-    <header className="canvas-layer-project">
-     <div className="canvas-layer-project-details">
-      <strong>{project.name||'自由画布'}</strong>
-      {projectMetadata&&<span>{projectMetadata}</span>}
-     </div>
+    <header className="canvas-layers-header">
+     <h2 className="canvas-layers-title">图层</h2>
      <button className="canvas-icon canvas-panel-close" onClick={()=>setLayersOpen(false)} aria-label="收起图层面板" title="收起图层面板"><X size={15}/></button>
     </header>
-    <h2 className="canvas-layers-title">图层</h2>
     <div className="canvas-layers-list">
      {visibleLayerRows.map(({object,depth})=><div className="canvas-layer-row" data-layer-id={object.id} style={{paddingInlineStart:Math.min(depth,5)*9}} key={object.id} draggable={canEdit&&!lockedIds.has(object.id)&&renamingLayer?.id!==object.id}
         onDragStart={event=>{layerDrag.current=object.id;event.dataTransfer.setData('application/x-forge-layer',object.id);event.dataTransfer.effectAllowed='move'}}
@@ -2024,7 +2082,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
          onKeyDown={event=>{if(event.key==='F2'){event.preventDefault();startLayerRename(object.id,'sidebar')}}} aria-pressed={selected.includes(object.id)} onClick={event=>{
          setSelected(current=>event.shiftKey?current.includes(object.id)?current.filter(id=>id!==object.id):[...current,object.id]:[object.id]);openSelectionPanel()
         }}>
-         {object.container?<Layers3 size={14}/>:object.shape?<Square size={14}/>:object.image?<ImagePlus size={14}/>:<Type size={14}/>}
+         {object.container?<Layers3 size={14}/>:object.shape?<Square size={14}/>:(object.image||workflowResultFor(object))?<ImagePlus size={14}/>:<Type size={14}/>}
          <span>{object.name}</span>
         </button>}
         <button className="canvas-icon" disabled={!canEdit} aria-label={`${object.locked?'解锁':'锁定'} ${object.name}`} onClick={()=>patch(object.id,{locked:!object.locked})}>{object.locked?<Lock size={12}/>:<Unlock size={12}/>}</button>
@@ -2113,14 +2171,14 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    <button className="canvas-icon canvas-panel-close" onClick={()=>{setInspectorOpen(false);server?.onDirectorToggle?.(false)}} aria-label="关闭右侧面板" title="关闭右侧面板"><X size={15}/></button>
    <nav className="canvas-inspector-tabs" role="group" aria-label="右侧面板">
     <button aria-pressed={panel==='properties'} onClick={()=>setPanel('properties')}><span>属性</span></button>
-    {!server?.directDraft&&<button aria-pressed={panel==='agent'} onClick={()=>setPanel('agent')}><span>Agent 对话</span></button>}
+    {(!server?.directDraft||server.director)&&<button aria-pressed={panel==='agent'} onClick={()=>setPanel('agent')}><span>Agent 对话</span></button>}
     <button aria-pressed={panel==='workflow'} onClick={()=>openPanel('workflow')}><span>Workflow</span></button>
    </nav><div className="canvas-side-body">
    {panel==='info'&&<div className="canvas-side-section"><h3>画布内容</h3><div className="canvas-info-row"><span><ImagePlus size={16}/> 图像</span><span>{objects.filter(o=>o.image).length}</span></div><div className="canvas-info-row"><span><Type size={16}/> 文本</span><span>{objects.filter(o=>o.text).length}</span></div><div className="canvas-info-row"><span><Layers3 size={16}/> 分组</span><span>{new Set(objects.map(o=>o.group).filter(x=>x!=='note')).size}</span></div></div>}
    {panel==='workflow'&&view==='canvas'&&canvas.connectionPort&&<div className="canvas-side-section" ref={setFlowList}/>}
    {panel==='workflow'&&selectedObject&&!multiSelection&&<div className="canvas-side-section canvas-workflow-binding"><h3>Workflow 节点</h3>{canvas.workflowBindingError&&<><p role="alert">{canvas.workflowBindingError}</p><Button className="ui-button canvas-wide" onClick={()=>void canvas.retryWorkflowBindings()}>重新读取节点</Button></>}{selectedBinding?<><p className="canvas-binding-status">{selectedBinding.status==='valid'?'已绑定':selectedBinding.status==='node_removed'?'固定版本中节点缺失':'固定版本不可用'} · {selectedBinding.definitionName||'Workflow'} / {selectedBinding.nodeId} · v{selectedBinding.definitionRevision}</p>{selectedBinding.updateAvailable&&<p className="canvas-binding-status" role="status">新版本 v{selectedBinding.latestDefinitionRevision} 可用，当前绑定保持 v{selectedBinding.definitionRevision}</p>}<Button className="ui-button canvas-wide" disabled={bindingBusy||!canEdit||canvas.saveState!=='Saved'} onClick={()=>void changeWorkflowBinding()}>解除绑定</Button></>:<><label className="canvas-field">Definition<Select label="选择 Workflow Definition" value={bindingDefinitionId} onValueChange={value=>{setBindingDefinitionId(value);setBindingNodeId('')}} placeholder="选择 Definition" options={[...canvas.workflowDefinitions.map(definition=>({value:definition.id,label:`${definition.name} · v${definition.revision}`}))]}/></label>{bindingDefinitionId&&<label className="canvas-field">节点<Select label="选择 Workflow Node" value={bindingNodeId} onValueChange={setBindingNodeId} placeholder="选择节点" options={[...definitionNodes.map(node=>({value:node.id,label:`${node.id} · ${node.type}`}))]}/></label>}<Button className="ui-button primary canvas-wide" disabled={bindingBusy||!canEdit||!selectedDefinition||!definitionNodes.some(node=>node.id===bindingNodeId)||canvas.saveState!=='Saved'} onClick={()=>void changeWorkflowBinding()}>绑定节点</Button></>}</div>}
    <div className="canvas-side-section canvas-execution-section" hidden={panel!=='workflow'}>
-    {server?server.execution:<LocalExecutionGate bound={canvas.workflowBindings.length>0}/>}
+    {server?server.execution:<LocalExecutionGate/>}
    </div>
 
    {panel==='properties'&&multiSelection&&<div className="canvas-side-section">
@@ -2150,7 +2208,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      setSaveType('角色');setSaveCategory('graphics');setBatchAssets(assetCandidates)
     }}>添加进资产{multiSelection&&` · ${assetCandidates.length}`}</Button>
    </div>}
-   {panel==='properties'&&!multiSelection&&<>{selectedObject?<><div className="canvas-side-section object-summary">{selectedObject.image&&<img src={selectedObject.image} alt=""/>}<div><strong>{selected.length>1?`已选择 ${selected.length} 个对象`:selectedObject.name}</strong><p>{selectedObject.materialStatus==='missing'?'素材缺失':selectedObject.materialStatus==='invalid'?'素材校验失败':selectedObject.shape?'图形':isTextLayer(selectedObject)?'画布文本':selectedObject.gameHtml?'可玩游戏原型 · 画布对象':selectedObject.result?'图像 · 画布结果':'图像 · 参考素材'}</p></div></div><div className="canvas-side-section">
+   {panel==='properties'&&!multiSelection&&<>{selectedObject?<><div className="canvas-side-section object-summary">{(selectedWorkflowImage||selectedObject.image)&&<img src={selectedWorkflowImage?.src??selectedObject.image} alt=""/>}<div><strong>{selected.length>1?`已选择 ${selected.length} 个对象`:selectedObject.name}</strong><p>{selectedWorkflowImage?'图像 · Workflow 结果':selectedObject.materialStatus==='missing'?'素材缺失':selectedObject.materialStatus==='invalid'?'素材校验失败':selectedObject.shape?'图形':isTextLayer(selectedObject)?'画布文本':selectedObject.gameHtml?'可玩游戏原型 · 画布对象':selectedObject.result?'图像 · 画布结果':'图像 · 参考素材'}</p></div></div><div className="canvas-side-section">
     <h3>位置</h3>
     <div className="canvas-position-caption">对齐</div>
     <div className="canvas-arrangement-controls canvas-property-alignment">
@@ -2187,7 +2245,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     <fieldset disabled={!canEdit||lockedIds.has(selectedObject.id)} className={`canvas-position${isImageLayer(selectedObject)?' canvas-position-with-ratio':''}`}>
      {(['width','height'] as const).map(field=><label key={field} className="canvas-inline-field">
       <span>{field==='width'?'宽':'高'}</span><CanvasNumberField label={field==='width'?'宽度':'高度'}
-       value={selectedObject[field]} precision={2} readOnly={field==='height'&&selectedObject.textSizing==='auto-height'} onValueChange={value=>{
+       value={field==='height'?displayObject(selectedObject).height:selectedObject.width} precision={2} readOnly={field==='height'&&(!!selectedWorkflowImage||autoHeightText(selectedObject))} onValueChange={value=>{
         const normalized=Math.round(value*100)/100
         if(selectedObject.imageRatioLocked&&selectedObject.width>0&&selectedObject.height>0){
          const scale=Math.max(normalized/selectedObject[field],1/selectedObject.width,1/selectedObject.height)
@@ -2201,14 +2259,14 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       {selectedObject.imageRatioLocked?<Lock size={14}/>:<Unlock size={14}/>}
      </button>}
     </fieldset>
-    {isTextLayer(selectedObject)&&<div className="canvas-text-sizing">
-     <Select label="文本框尺寸" value={selectedObject.textSizing??'fixed'}
+    {!selectedWorkflowImage&&isTextLayer(selectedObject)&&<div className="canvas-text-sizing">
+     <Select label="文本框尺寸" value={autoHeightText(selectedObject)?'auto-height':'fixed'}
       disabled={!canEdit||lockedIds.has(selectedObject.id)}
       options={[{value:'auto-height',label:'自动高度'},{value:'fixed',label:'固定尺寸'}]}
       onValueChange={value=>patch(selectedObject.id,value==='auto-height'?{textSizing:'auto-height'}:
        {textSizing:'fixed',height:displayObject(selectedObject).height})}/>
     </div>}</div>
-    {isTextLayer(selectedObject)&&<CanvasTypographyControls key={selectedObject.id} layer={selectedObject}
+    {!selectedWorkflowImage&&isTextLayer(selectedObject)&&<CanvasTypographyControls key={selectedObject.id} layer={selectedObject}
      disabled={!canEdit||lockedIds.has(selectedObject.id)} onChange={changes=>patch(selectedObject.id,changes)}/>}
     <fieldset className="canvas-side-section canvas-appearance" disabled={!canEdit||lockedIds.has(selectedObject.id)}>
      <h3>外观</h3>
@@ -2218,7 +2276,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       <label className="canvas-inline-field"><span>圆角</span><CanvasNumberField label="圆角半径" value={selectedObject.cornerRadius??0}
        onValueChange={cornerRadius=>patch(selectedObject.id,{cornerRadius:Math.max(0,Math.min(100,cornerRadius))})}/><span>px</span></label>}
     </fieldset>
-    {!selectedObject.container&&!readCanvasOutputDraft(selectedObject.domainContent)&&(selectedObject.shape||isTextLayer(selectedObject)||isImageLayer(selectedObject))&&(()=>{
+    {!selectedWorkflowImage&&!selectedObject.container&&!readCanvasOutputDraft(selectedObject.domainContent)&&(selectedObject.shape||isTextLayer(selectedObject)||isImageLayer(selectedObject))&&(()=>{
     const layer=selectedObject
     const text=isTextLayer(layer), image=isImageLayer(layer)
     const fill=layer.shape!=='pen'&&!(text?layer.textFillRemoved:layer.fillRemoved)
@@ -2269,7 +2327,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       </>}
      </fieldset>
     </>
-   })()}<div className="canvas-side-section"><h3>排列</h3><div className="canvas-arrange"><button onClick={duplicate} title="复制" aria-label="复制对象"><Copy size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([...objectsRef.current.filter(o=>o.id!==item.id),item])}} title="置于顶层" aria-label="置于顶层"><ArrowUp size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([item,...objectsRef.current.filter(o=>o.id!==item.id)])}} title="置于底层" aria-label="置于底层"><ArrowDown size={16}/></button><button onClick={deleteSelected} title="删除" aria-label="删除对象"><Trash2 size={16}/></button></div>{isImageLayer(selectedObject)&&<Button className="ui-button canvas-wide" disabled={!canReplace} onClick={event=>openReplace(event.currentTarget)}><ImagePlus size={14}/>替换图片</Button>}</div><div className="canvas-side-section"><h3>图层</h3><p>{groups[selectedObject.group]} / {selectedObject.name}</p>{isTextLayer(selectedObject)&&<>
+   })()}<div className="canvas-side-section"><h3>排列</h3><div className="canvas-arrange"><button onClick={duplicate} title="复制" aria-label="复制对象"><Copy size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([...objectsRef.current.filter(o=>o.id!==item.id),item])}} title="置于顶层" aria-label="置于顶层"><ArrowUp size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([item,...objectsRef.current.filter(o=>o.id!==item.id)])}} title="置于底层" aria-label="置于底层"><ArrowDown size={16}/></button><button onClick={deleteSelected} title="删除" aria-label="删除对象"><Trash2 size={16}/></button></div>{isImageLayer(selectedObject)&&<Button className="ui-button canvas-wide" disabled={!canReplace} onClick={event=>openReplace(event.currentTarget)}><ImagePlus size={14}/>替换图片</Button>}</div><div className="canvas-side-section"><h3>图层</h3><p>{selectedWorkflowImage?'Workflow 结果':groups[selectedObject.group]} / {selectedObject.name}</p>{!selectedWorkflowImage&&isTextLayer(selectedObject)&&<>
  <div className="canvas-note-properties">
   <label className="canvas-field">用途<Select label="便签用途" options={canvasTextPurposes.map(purpose=>({...purpose}))} value={selectedObject.textPurpose??'none'} disabled={!canEdit||lockedIds.has(selectedObject.id)} onValueChange={value=>{
    const purpose=canvasTextPurposes.find(option=>option.value===value)

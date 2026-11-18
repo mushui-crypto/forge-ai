@@ -1,3 +1,4 @@
+import {EmptyState} from '@/components/ui/empty-state'
 import {useEffect, useRef, useState} from 'react'
 import {useServiceAccess} from '@/app/providers/ServiceProvider'
 import type {AppAccess} from '@/app/bootstrap/runtime'
@@ -64,7 +65,7 @@ export default function ReviewWorkspace({projectId}:{projectId:string}) {
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {loading?<p role="status">正在读取审核记录…</p>:<div className="review-layout"><Panel><PanelHeader><h2>审核队列 · {visible.length}</h2></PanelHeader>
     <PanelContent>{visible.map(r=><button key={r.id} className={'queue-item '+(r.id===row?.id?'selected':'')} aria-pressed={r.id===row?.id} onClick={()=>select(r.id)}><strong>{r.workflowExecutionId?'工作流审核':'任务审核'} · {statuses[r.status]}</strong><small>{date(r.createdAt)} · {r.id.slice(-8)}</small></button>)}
-    {!visible.length&&<p className="empty">当前项目没有符合条件的审核记录。</p>}</PanelContent></Panel>
+    {!visible.length&&<EmptyState title="没有符合条件的审核记录"/>}</PanelContent></Panel>
     {row&&access&&<ReviewDetail key={row.id} access={access} row={row} onCommit={(message,status)=>{setNotice(message);setFilter(status);select(row.id);refresh(n=>n+1)}}/>}</div>}
   </main>
 }

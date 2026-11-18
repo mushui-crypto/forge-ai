@@ -1,3 +1,4 @@
+import {EmptyState} from '@/components/ui/empty-state'
 import {useEffect,useState} from 'react'
 import {apiClient} from '@/api/client'
 import {Button} from '@/components/ui/button'
@@ -74,7 +75,7 @@ function RunHistory({path,taskTitle,projectId,current}:{path:ProductionApiPath;t
     {canCheck&&optionsError&&<p role="status">{optionsError}</p>}
     {error&&<p className="server-error" role="alert">{error}</p>}
     {!history&&!error&&<p role="status">正在读取运行记录…</p>}
-    {history?.runs.length===0&&<p role="status">暂无运行记录</p>}
+    {history?.runs.length===0&&<EmptyState compact title="暂无运行记录"/>}
     {!!history?.runs.length&&<ul>
       {history.runs.map(run=><li key={run.executionId}>
         <strong>{run.unresolved?'待核对':states[run.jobState]??run.status}</strong> · Workflow v{run.definitionRevision} · <time dateTime={run.createdAt}>{new Date(run.createdAt).toLocaleString('zh-CN')}</time>

@@ -1,3 +1,4 @@
+import { publishBoundImage } from './bound-images.ts'
 import {hasMultipleGenerators} from './generation-policy.ts'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
@@ -146,12 +147,10 @@ export class WorkflowStateRepository {
         LEFT JOIN workflow_node_runs n ON n.project_id=i.project_id AND n.execution_id=$3
           AND n.id=coalesce(o.node_run_id,i.payload->'input'->>'nodeRunId')
         WHERE i.project_id=$1 AND i.payload->>'name'=ANY($2::text[])
-          AND (CASE WHEN $6='image'
-            THEN (coalesce(o.execution_id,i.payload->'input'->>'executionId')=$3 AND n.node_id=$4)
-              OR (i.task_run_id=$5 AND n.id IS NULL)
-            ELSE i.task_run_id=$5 END)
+          AND ((coalesce(o.execution_id,i.payload->'input'->>'executionId')=$3 AND n.node_id=$4)
+            OR (i.task_run_id=$5 AND n.id IS NULL))
         LIMIT 1
-      `,[job.project_id,names,job.execution_id,node.nodeId,execution.taskRunId,kind])
+      `,[job.project_id,names,job.execution_id,node.nodeId,execution.taskRunId])
       if(prior.rowCount)throw new NodeExecutionError('outcome_unknown')
       if(limit!==null&&count.total>=limit)throw new NodeExecutionError('definitive')
       const now=new Date().toISOString()
@@ -230,6 +229,8 @@ export class WorkflowStateRepository {
         if(!authorized.rowCount)throw new NodeExecutionError('authorization')
         if(!outputs)throw new NodeExecutionError('output_validation')
         await publishInlineOutputs(client,{projectId:job.project_id,executionId:job.execution_id,nodeRunId:n.id,attempt:n.attempts,token:originalToken,outputs})
+        if(e.definitionSnapshot.nodes.some(item=>item.id===n.nodeId&&item.type==='ai.image.generate@1'))
+          await publishBoundImage(this.pool,client,e,n)
       }
       const updated=await client.query("UPDATE workflow_node_attempts SET state=$5,outputs=$6,error_class=$7,completed_at=CASE WHEN $5='outcome_unknown' THEN NULL ELSE now() END WHERE project_id=$1 AND node_run_id=$2 AND attempt=$3 AND fencing_token=$4 AND state='running' RETURNING attempt",[job.project_id,n.id,n.attempts,originalToken,status,status==='succeeded'?outputs:null,error])
       if(!updated.rowCount)throw new WorkflowLeaseLost()

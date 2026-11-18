@@ -1,3 +1,4 @@
+import {EmptyState} from '@/components/ui/empty-state'
 import { useEffect, useRef, useState } from 'react'
 import { Download } from 'lucide-react'
 import { apiClient } from '@/api/client'
@@ -61,17 +62,18 @@ export function TextExportPanel({path,canExport,records,onSaved}:Props){
   const selected=versions.find(version=>version.id===versionId)
   const visible=records.filter(record=>record.sourceSnapshot?.length===1&&record.sourceSnapshot[0].version.material.mediaType==='text/plain')
   return <section className="server-card server-text-export" aria-label="Text Export">
-    <h3>导出 Text</h3>
+    <header className="project-module-header"><h2>导出</h2></header>
     {canExport&&<form onSubmit={event=>{event.preventDefault();void create()}}>
       <label>Text 资产<select aria-label="Text 资产" value={assetId} disabled={busy||loading} onChange={event=>{setAssetId(event.target.value);intent.current=null;setError('')}}><option value="">{loading?'正在读取…':'选择资产'}</option>{assets.map(asset=><option key={asset.id} value={asset.id}>{asset.name}</option>)}</select></label>
       <label>固定版本<select aria-label="固定版本" value={versionId} disabled={busy||!assetId} onChange={event=>{setVersionId(event.target.value);intent.current=null;setError('')}}><option value="">选择版本</option>{versions.map(version=><option key={version.id} value={version.id}>v{version.versionNumber}{version.material.mock?' · Simulation':''}</option>)}</select></label>
       <Button className="ui-button primary" disabled={busy||!selected}>{busy?'处理中…':'导出 .txt'}</Button>
     </form>}
     {selected?.material.mock&&<p className="server-text-simulation">Simulation · 模拟来源</p>}
-    {!loading&&!assets.length&&canExport&&<p>暂无 Text 资产，请先将 Workflow 的 Text 输出另存为资产。</p>}
+    {!loading&&!assets.length&&canExport&&!error&&<EmptyState compact title="暂无可导出的文本资产"/>}
     {!canExport&&<p>当前角色仅可查看导出记录。</p>}
     {error&&<p className="server-error" role="alert">{error}</p>}
     <p role="status" aria-live="polite">{notice}</p>
+    {!loading&&!error&&!visible.length&&(!canExport||!!assets.length)&&<EmptyState title="暂无导出记录"/>}
     <div className="server-text-export-results">{visible.map(record=>{const source=record.sourceSnapshot[0];return <article key={record.id} className="server-text-export-result"><div><strong>{record.file?.fileName??source.asset.name}</strong><p>v{source.version.versionNumber} · {statuses[record.status]??record.status}{source.version.material.mock?' · Simulation':''}{record.file?` · ${record.file.sizeBytes} B`:''}</p>{record.failure&&<p>{record.failure.message}</p>}</div>{canExport&&(record.status==='ready'?<Button className="ui-button" disabled={busy} aria-label={`下载 ${record.file?.fileName??source.asset.name}`} onClick={()=>void download(record)}><Download size={14}/>下载 .txt</Button>:record.status==='prepared'&&<Button className="ui-button" disabled={busy} onClick={()=>void run(()=>generate(record.id))}>生成 .txt</Button>)}</article>})}</div>
   </section>
 }

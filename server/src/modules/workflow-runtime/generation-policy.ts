@@ -1,8 +1,8 @@
 import type {DbExecutor} from '../../persistence/postgres.ts'
 
 export function workflowGenerationLimit(value=process.env.FORGE_WORKFLOW_MAX_GENERATION_NODES):number {
-  const limit=Number(value??4)
-  if(!Number.isInteger(limit)||limit<1||limit>4)throw new Error('Invalid Workflow generation node limit.')
+  const limit=Number(value??12)
+  if(!Number.isInteger(limit)||limit<1||limit>64)throw new Error('Invalid Workflow generation node limit.')
   return limit
 }
 

@@ -124,28 +124,35 @@
   justify-content: center;
   gap: 8px;
   padding: 0 var(--space-4);
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--space-2);
   background: transparent;
   color: #a7abb3;
   font-size: 13px;
   font-weight: 600;
-  transition: color .16s ease, background .16s ease, border-color .16s ease;
+  transition: background-color .16s ease;
 }
 
-.home-mode-switch button:hover {
-  color: #fff;
+.home-mode-switch button[aria-selected="false"]:hover {
+  background-color: rgb(255 255 255 / 10%);
 }
 
-.home-mode-switch button.selected {
-  border-color: #46494f;
-  background: #303238;
-  color: #fff;
-  box-shadow: 0 1px 4px #0005;
+.home-mode-switch button[aria-selected="true"] {
+  background: var(--forge-gradient) no-repeat;
+  color: var(--forge-on-gradient);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 33%);
 }
 
-.home-mode-switch button.selected svg {
-  color: #ff9b65;
+@media (forced-colors: active) {
+  .home-mode-switch button[aria-selected="true"] {
+    border: 1px solid Highlight;
+    color: ButtonText;
+  }
+
+  .home-mode-switch button[aria-selected="true"] img {
+    filter: invert(1) grayscale(1);
+    forced-color-adjust: none;
+  }
 }
 
 .home-composer {

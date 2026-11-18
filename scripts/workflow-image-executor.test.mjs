@@ -10,9 +10,11 @@ test('Workflow image executor uses the scoped model budget and emits media for s
   assert.equal(plain.registry.resolve('ai.image.generate@1',1,'forge-workflow-d2-tokenbox-v1'),undefined)
   assert.throws(()=>readTextTemplateInput({templateId:workflowImageTextTemplateId,prompt:'forge'},512))
   const calls=[]
+  const references=[]
   const bytes=Buffer.from([137,80,78,71])
   const live=createD2TextRuntime(text,policy,'tokenbox',{
-    model:'image-model',dispatchLimit:2,generate:async input=>{
+    model:'image-model',dispatchLimit:2,referenceImages:true,generate:async input=>{
+      if(input.reference)references.push(input.reference)
       calls.push(['provider',input.projectId,input.taskId,input.prompt])
       return {bytes,modelId:'image-model',requestId:'provider-request',usage:{inputTokens:1,outputTokens:2,totalTokens:3}}
     },
@@ -37,4 +39,15 @@ test('Workflow image executor uses the scoped model budget and emits media for s
   const result=await executor.execute(context)
   assert.deepEqual(calls,[['reserve',2,'tokenbox','image'],['provider','project','operation','forge'],['record','provider-request']])
   assert.deepEqual(result,{outputs:{image:null},media:[{portId:'image',itemIndex:0,mediaType:'image/png',bytes}]})
+
+  const registryVersion='forge-workflow-d2-tokenbox-reference-v1'
+  const referenceManifest=live.registry.resolve('ai.image.generate@1',2,registryVersion)
+  assert.equal(referenceManifest.capability,'provider')
+  assert.equal(live.registry.resolve('asset.image@1',2,registryVersion),undefined)
+  const referenceExecutor=live.executors.resolve({type:referenceManifest.typeId,nodeSchemaVersion:2,registryVersion,
+    executorId:referenceManifest.executorId,executorVersion:referenceManifest.adapterVersion,manifest:referenceManifest})
+  await assert.rejects(referenceExecutor.execute(context),{classification:'input_validation'})
+  const reference={bytes:result.media[0].bytes,mediaType:result.media[0].mediaType}
+  await referenceExecutor.execute({...context,operationId:'next-operation',verifiedImageInput:port=>port==='reference'?reference:undefined})
+  assert.deepEqual(references,[reference])
 })

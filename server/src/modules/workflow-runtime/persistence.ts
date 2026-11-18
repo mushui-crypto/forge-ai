@@ -1,3 +1,4 @@
+import { freezeBoundImages, type BoundImageTarget } from './bound-images.ts'
 import {isMultiReferenceGenerator,validateMultiReferenceSources} from './multi-reference.ts'
 import { prepareCanvasProjection } from './canvas-projection.ts'
 import { captureCanvasInputs, type CanvasInput } from './canvas-inputs.ts'
@@ -15,7 +16,7 @@ import { claimNextLease, hasCurrentLease, renewLease } from '../worker/lease.ts'
 
 export type WorkflowJobState='queued'|'running'|'waiting_approval'|'completed'|'failed'|'cancelled'|'outcome_unknown'
 export type WorkflowJob=Record<string,unknown>&{id:string;project_id:string;execution_id:string;actor_id:string;idempotency_key:string;request_hash:string;state:WorkflowJobState;attempt:number;lease_owner:string|null;lease_expires_at:Date|string|null;fencing_token:number|string;recovery_state:'ready'|'outcome_unknown';cancel_requested_at:Date|string|null;cancel_requested_by:string|null}
-export type WorkflowExecutionSnapshot={canvasInputs?:CanvasInput[];schemaVersion:1;workflowId:string;projectId:string;definitionRevision:number;definitionSchemaVersion:1|2;registryManifestVersions:string[];normalizedGraph:unknown;inputAssetVersionRefs:{assetId:string;versionId:string}[];inputBindings:{nodeId:string;portId:string;assetId:string;versionId:string}[];createdAt:string;executionPlan?:{scope:unknown;selectedNodeIds:string[];bindings:ExecutorBinding[]}}
+export type WorkflowExecutionSnapshot={canvasInputs?:CanvasInput[];canvasImageTargets?:BoundImageTarget[];schemaVersion:1;workflowId:string;projectId:string;definitionRevision:number;definitionSchemaVersion:1|2;registryManifestVersions:string[];normalizedGraph:unknown;inputAssetVersionRefs:{assetId:string;versionId:string}[];inputBindings:{nodeId:string;portId:string;assetId:string;versionId:string}[];createdAt:string;executionPlan?:{scope:unknown;selectedNodeIds:string[];bindings:ExecutorBinding[]}}
 export type CreateWorkflowJobInput={jobId:string;actorId:string;idempotencyKey:string;execution:WorkflowExecution;canvasGuard?:CanvasExecutionGuard;fixtureExternalInputs?:boolean;requestFingerprint?:unknown;inputBindings?:WorkflowExecutionSnapshot['inputBindings'];task?:Record<string,unknown>;plan?:Record<string,unknown>;taskRun?:Record<string,unknown>;registry?:NodeRegistry;scope?:unknown;session?:{id:string;userId:string;tokenHash:string}}
 export type CreatedWorkflowJob={job:WorkflowJob;execution:WorkflowExecution;executionSnapshot:WorkflowExecutionSnapshot;replayed:boolean}
 function canonical(value:unknown):string {if(Array.isArray(value))return `[${value.map(canonical).join(',')}]`;if(value&&typeof value==='object')return `{${Object.entries(value).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>`${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;return JSON.stringify(value)??'null'}
@@ -62,6 +63,8 @@ export class WorkflowPersistence {
         if(graph.nodes.filter(isMultiReferenceGenerator).some(node=>!validateMultiReferenceSources(graph,node.id,frozen)))
           throw new CanvasExecutionGuardError(422,'INVALID_CANVAS_INPUT','Ordered reference inputs changed or exceed model limits.')
         if(frozen.length)snapshot.canvasInputs=frozen
+        const targets=await freezeBoundImages(this.pool,client,execution,input.canvasGuard.canvasId)
+        if(targets.length)snapshot.canvasImageTargets=targets
         for(const id of new Set(frozen.flatMap(binding=>typeof binding.value==='string'?[]:[binding.value.materialId]))){
           await client.query("INSERT INTO material_references(id,project_id,material_id,owner_type,owner_id,payload) VALUES($1,$2,$3,'workflow_execution',$4,$5)",
             [randomUUID(),execution.projectId,id,execution.id,{executionId:execution.id}])
