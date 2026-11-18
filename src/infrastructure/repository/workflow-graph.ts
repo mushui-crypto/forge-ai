@@ -1,3 +1,4 @@
+import { isWorkflowImageSize } from './workflow-image-sizes.ts'
 import type { WorkflowDefinitionV2, WorkflowPort } from './domain.ts'
 import { contractError, fail, ok, type Result } from '../result/result.ts'
 import { freeze, workflowNodeRegistry, type NodeRegistry } from './workflow-node-registry.ts'
@@ -98,6 +99,8 @@ export function validateWorkflowGraph(raw:unknown,registry:NodeRegistry=workflow
     if(!equalPorts(n.inputs,m.inputs)||!equalPorts(n.outputs,m.outputs))issue('PORT_MANIFEST_MISMATCH',`${path}.inputs/outputs`,n.id)
     if(!record(n.parameters)) {issue('INVALID_CONFIG',`${path}.parameters`,n.id);continue}
     for(const [key,rule] of Object.entries(m.configSchema.properties)) if((rule.required && !(key in n.parameters)) || (key in n.parameters && typeof n.parameters[key]!==rule.type)) issue('INVALID_CONFIG',`${path}.parameters.${key}`,n.id)
+    if(n.type==='ai.image.generate@1'&&Object.hasOwn(n.parameters,'size')&&!isWorkflowImageSize(n.parameters.size))
+      issue('INVALID_CONFIG',`${path}.parameters.size`,n.id)
     if(Object.keys(n.parameters).some(k=>!Object.hasOwn(m.configSchema.properties,k)))issue('UNKNOWN_CONFIG_FIELD',`${path}.parameters`,n.id)
   }
   const counts=new Map<string,number>()

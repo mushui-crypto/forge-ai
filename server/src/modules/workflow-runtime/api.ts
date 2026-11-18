@@ -178,7 +178,7 @@ export class WorkflowExecutionApi {
         if(promptBytes>maxPromptBytes){
           const number=String(nodeIds.indexOf(node.id)+1).padStart(2,'0')
           const name=node.name?.trim()||(generationMedia(node.type)==='image'?'生成图片':'生成文本')
-          fail(422,'PROMPT_TOO_LONG',`${number}「${name}」的已填写提示词合并后有 ${promptBytes} 字节，上限为 ${maxPromptBytes} 字节。请缩短相连的文本输入，再检查运行条件。`)
+          fail(422,'PROMPT_TOO_LONG',`${number}「${name}」的提示词太长。请缩短相连的文本输入，再检查运行条件。`)
         }
       }
     }

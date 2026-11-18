@@ -1,3 +1,4 @@
+import { isWorkflowImageSize, workflowImageSizes, type WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import sharp from 'sharp'
 import { parseCanvasRatio } from '../../../../src/infrastructure/repository/canvas-generation.ts'
 import type { CanvasGeneration, CanvasGenerationCandidate } from '../../../../src/infrastructure/repository/canvas-generation.ts'
@@ -21,7 +22,7 @@ import { isProductionContextTool, mixedProductionContextPlan, serverToolSchemaVe
 type RunStepPayload={id:string;title:string;status:string;inputRefs:string[];outputRefs:string[];error:string|null}
 type RuntimeRunPayload=Record<string,unknown>&{status:string;startedAt?:string;steps:RunStepPayload[];logs:{id:string;runId:string;at:string;message:string;level:string}[]}
 type RuntimeDetail=Omit<AgentRunDetail,'planDetail'>&{serverToolSchemaVersion?:number;planDetail:ServerPlanDetail}
-type DirectorRunDetail=Omit<RuntimeDetail,'planDetail'>&{director:{conversationId:string;canvasId:string;imageCount?:number;generationType?:'image'|'text';modelId?:string;generation?:CanvasGeneration;referenceMaterialId?:string;aspectRatio?:string};planDetail?:ServerPlanDetail}
+type DirectorRunDetail=Omit<RuntimeDetail,'planDetail'>&{director:{conversationId:string;canvasId:string;imageCount?:number;generationType?:'image'|'text';modelId?:string;generation?:CanvasGeneration;referenceMaterialId?:string;aspectRatio?:string;imageSize?:WorkflowImageSize};planDetail?:ServerPlanDetail}
 
 /** Single-process PostgreSQL worker. Tool effects are committed one step at a time and never replayed after an uncertain model call. */
 export class ServerAgentRunner {
@@ -116,7 +117,10 @@ export class ServerAgentRunner {
           const ratio=step.tool==='canvas_object.generate_image'?parseCanvasRatio(director?.aspectRatio)??1:1
           const basePrompt=step.tool==='canvas_object.generate_image'?String(parameters.prompt):`Create one production-ready visual asset. Usage: ${String(parameters.usage)}. Visual style: ${String(parameters.visualStyle)}. Constraints: ${JSON.stringify(parameters.constraints??[])}.`
           const prompt=ratio===1?basePrompt:`${basePrompt} Compose the subject for a centered crop at aspect ratio ${director?.aspectRatio}.`
-          const generationParameters={size:'1024x1024',n:1,response_format:'b64_json'}
+          const size=step.tool==='canvas_object.generate_image'&&isWorkflowImageSize(director?.imageSize)?
+            director.imageSize:workflowImageSizes[0]
+          const sizeEdge=parseInt(size,10)
+          const generationParameters={size,n:1,response_format:'b64_json'}
           const imageCount=step.tool==='canvas_object.generate_image'&&director?.generation?.type==='image'
             ?director.generation.slots.length:1
           const modelInvocation:AgentInvocation={id:randomUUID(),projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,kind:'model',name:'image.generate',status:'pending',startedAt:new Date().toISOString(),completedAt:null,provider:'tokenbox',input:{serverToolSchemaVersion:runToolVersion,stepIndex:index,tool:step.tool,parameters,prompt,generationParameters,...(imageCount>1?{imageCount}:{})}}
@@ -127,7 +131,7 @@ export class ServerAgentRunner {
             return this.tools.readImage(client,job.project_id,referenceMaterialId)
           }):undefined
           const prepareImage=async (image:Awaited<ReturnType<TokenBoxAdapter['image']>>)=>({
-            bytes:ratio===1?image.bytes:await sharp(image.bytes,{limitInputPixels:16777216}).resize(Math.round(1024*Math.min(1,ratio)),Math.round(1024/Math.max(1,ratio)),{fit:'cover'}).png().toBuffer(),
+            bytes:ratio===1?image.bytes:await sharp(image.bytes,{limitInputPixels:16777216}).resize(Math.round(sizeEdge*Math.min(1,ratio)),Math.round(sizeEdge/Math.max(1,ratio)),{fit:'cover'}).png().toBuffer(),
             revisedPrompt:image.revisedPrompt,
           })
           // Provider calls run concurrently. Serialize publication so each committed snapshot includes prior candidates.

@@ -249,3 +249,26 @@ test('durable output retries decoder availability on the same bytes and rejects 
   }),{classification:'output_validation'})
   assert.equal(attempts,3)
 })
+
+test('versioned image resolution reaches the provider and legacy definitions still use the default',async()=>{
+  const model='gpt-image-2.6',calls=[]
+  const runtime=createD2TextRuntime({generateText:async()=>assert.fail('unexpected text call')},
+    {projectId:null,model,dispatchLimit:null,maxPromptBytes:8192,maxOutputTokens:256,timeoutMs:1000},'tokenbox',
+    {model,dispatchLimit:12,referenceImages:true,orderedReferences:true,resolutionSelection:true,generate:async input=>{
+      calls.push(input)
+      return {bytes:Buffer.from([137,80,78,71]),modelId:model,requestId:null,usage:{}}
+    }})
+  const resolve=manifest=>runtime.executors.resolve({type:manifest.typeId,nodeSchemaVersion:manifest.nodeSchemaVersion,
+    registryVersion:manifest.registryVersion,executorId:manifest.executorId,executorVersion:manifest.adapterVersion,manifest})
+  const latest=runtime.registry.resolve('ai.image.generate@1',2,'forge-workflow-d2-tokenbox-image-multiple-v3')
+  const legacy=runtime.registry.resolve('ai.image.generate@1',2,'forge-workflow-d2-tokenbox-image-multiple-v2')
+  assert.ok(latest.configSchema.properties.size)
+  assert.equal(legacy.configSchema.properties.size,undefined)
+  const context={projectId:'project',operationId:'op',parameters:{model},inputs:{prompt:['火'.repeat(200),'精细图标']},
+    signal:new AbortController().signal,reserveModelDispatch:async()=>{},recordModelResult:()=>{}}
+  await resolve(legacy).execute(context)
+  await resolve(latest).execute({...context,parameters:{model,size:'4096x4096'}})
+  await assert.rejects(resolve(latest).execute({...context,parameters:{model,size:'8192x8192'}}),{classification:'input_validation'})
+  assert.deepEqual(calls.map(call=>call.size),[undefined,'4096x4096'])
+  assert.ok(Buffer.byteLength(calls[1].prompt)>512)
+})

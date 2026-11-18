@@ -42,11 +42,6 @@
 .workflow-management .d02-meta{font-size:11px}
 .workflow-management .workflow-detail-card{padding:20px;min-width:0}
 .workflow-management .workflow-detail-card>header h3{font-size:20px;margin:0}
-.workflow-management .workflow-primary-actions{justify-content:flex-end;margin-block:12px 20px}
-.workflow-management .workflow-overview{display:grid;grid-template-columns:minmax(0,2fr) minmax(160px,1fr);gap:16px}
-.workflow-facts{margin:0;align-content:start;display:grid;gap:0}
-.workflow-facts>div{display:grid;grid-template-columns:72px minmax(0,1fr);gap:12px;padding:12px 0;border-bottom:1px solid var(--workspace-glass-border);font-size:12px}
-.workflow-facts dt{color:var(--color-text-secondary)}.workflow-facts dd{margin:0;overflow-wrap:anywhere}
 .workflow-management details>summary{cursor:pointer;font-size:12px;padding:8px 0;color:var(--color-text-secondary)}
 .workflow-management .workflow-view-tabs{display:flex;gap:8px;border-bottom:1px solid var(--workspace-glass-border);padding-block:16px 8px}
 .workflow-management .workflow-view-tabs [aria-selected=true]{background:#ffffff1a;color:var(--color-text-primary)}
@@ -75,11 +70,9 @@
 .workflow-output-grid .output-card-preview img{max-width:100%;max-height:100%;object-fit:contain}
 .workflow-output-grid .output-card-excerpt{font-size:11px;line-height:1.5;overflow:hidden;max-height:92px}
 .workflow-all-outputs>details{padding-block:10px;border-bottom:1px solid var(--workspace-glass-border)}
-.workflow-management .workflow-detail-empty{display:grid;min-height:440px;align-items:center}
 .workflow-management button:focus-visible,.workflow-topology-scroll:focus-visible{outline:2px solid var(--color-accent-cyan,#39c6d6);outline-offset:3px}
-@media(max-width:1200px){.workflow-run-layout{grid-template-columns:minmax(0,1fr)}.workflow-management .workflow-overview{grid-template-columns:minmax(0,1fr)}.workflow-facts{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}}
+@media(max-width:1200px){.workflow-run-layout{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:850px){.server-project-content .workflow-management .d02-columns{grid-template-columns:minmax(0,1fr)}.workflow-management .d02-list{position:static;max-height:none}.workflow-management .d02-index{max-height:280px;overflow:auto}.workflow-management .workflow-detail-card{padding:16px}}
-.workflow-management .workflow-primary-actions{margin-block:8px 12px}
 .workflow-management .workflow-detail-card>header .muted{margin-bottom:0}
 .workflow-management .server-output-promotion{margin:0;padding:12px 0;border:0;background:transparent}
 .workflow-management .server-output-promotion .server-card-head{gap:12px;flex-wrap:wrap}
@@ -121,10 +114,6 @@
 .workflow-management .d02-detail{gap:20px}
 .workflow-management .workflow-detail-card,.workflow-management .workflow-executions-card{padding:24px;border-radius:12px}
 .workflow-management .workflow-detail-card>header{align-items:flex-start;gap:16px;margin-bottom:24px}
-.workflow-management .workflow-primary-actions{margin:0;gap:8px}
-.workflow-management .workflow-overview{grid-template-columns:minmax(0,1fr);gap:20px}
-.workflow-management .workflow-facts{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:24px}
-.workflow-management .workflow-facts>div{padding:10px 0}
 .workflow-related-actions{justify-content:flex-end;margin-top:16px}
 .workflow-management .workflow-executions-card{display:block}
 .workflow-executions-card>header{margin-bottom:16px}
@@ -133,7 +122,7 @@
 .workflow-run-dialog{width:min(960px,calc(100vw - 40px))}
 .workflow-run-dialog .workflow-manager-dialog-body{padding:20px 24px}
 .workflow-run-dialog .d02-section{margin:0}
-@media(max-width:1000px){.server-project-content .workflow-management .d02-columns{grid-template-columns:minmax(280px,36%) minmax(0,1fr)}.workflow-management .workflow-facts{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:1000px){.server-project-content .workflow-management .d02-columns{grid-template-columns:minmax(280px,36%) minmax(0,1fr)}}
 @media(max-width:850px){.server-project-content .workflow-management .d02-columns{grid-template-columns:minmax(0,1fr)}.workflow-management .workflow-detail-card,.workflow-management .workflow-executions-card{padding:16px}.workflow-run-table :is(th,td){padding-inline:6px}}
 .workflow-management .d02-filters{display:grid;grid-template-columns:minmax(0,1fr) 112px auto;align-items:center;gap:8px}
 .workflow-management .d02-filters>button{height:36px;white-space:nowrap}
@@ -155,13 +144,8 @@
 .server-project-content .workflow-management .d02-filters{border:0;padding-bottom:0}
 .server-project-content .workflow-management .d02-index button[aria-pressed]{border:0}
 .workflow-management .d02-index button[aria-pressed=true]{border:0}
-/* Compact side-by-side overview, responsive to the detail panel itself. */
+/* Detail metadata and read-only graph. */
 .workflow-management .workflow-detail-card{container-type:inline-size}
-.workflow-management .workflow-overview{grid-template-columns:minmax(0,1.15fr) minmax(168px,1fr);align-items:center;gap:20px}
-.workflow-management .workflow-overview .workflow-facts{grid-template-columns:minmax(0,1fr);column-gap:0}
-.workflow-management .workflow-overview .workflow-topology-scroll{height:200px;max-height:200px;padding:12px}
-.workflow-management .workflow-overview .workflow-topology-scroll>svg{width:100%;min-width:0;height:176px;max-height:176px}
-@container(max-width:420px){.workflow-management .workflow-overview{grid-template-columns:minmax(0,1fr);gap:12px}.workflow-management .workflow-overview .workflow-topology{max-width:320px;width:100%;justify-self:center}}
 /* Fixed-height manager. Scrolling belongs to the individual cards. */
 .app-shell .page-content:has(.workflow-management[aria-label="Workflow 管理中心"]){display:flex;flex-direction:column;height:100dvh;min-height:0;box-sizing:border-box;padding-bottom:var(--workspace-inset);overflow:hidden}
 .workspace-project-page:has(.workflow-management[aria-label="Workflow 管理中心"]){display:flex;flex:1;min-height:0;flex-direction:column}
@@ -176,6 +160,8 @@
 .workflow-management .d02-filters{gap:8px}
 .workflow-management .d02-detail{display:flex;flex-direction:column;min-height:0;overflow:hidden}
 .workflow-management .workflow-detail-card{flex:1 1 0;min-height:0;max-height:none;overflow:auto;overscroll-behavior:contain}
+.workflow-management .workflow-detail-empty{display:flex;flex-direction:column}
+.workflow-management :is(.d02-list,.workflow-detail-empty)>.workspace-empty-state{min-block-size:min-content}
 .workflow-management .workflow-executions-card{display:flex;flex-direction:column;flex:0 1 auto;max-height:60%;min-height:0;overflow:auto;overscroll-behavior:contain}
 .workflow-records-body{--record-row-height:72px;height:calc(40px + 3 * var(--record-row-height));min-height:0;overflow:auto;background:rgb(255 255 255 / 4%);border-radius:var(--radius-md)}
 .workflow-run-table th{height:40px}
@@ -237,7 +223,7 @@
 .workflow-management .d02-index li:has(>button[aria-pressed=true]){background:#ffffff1a;border-radius:8px}
 .server-project-content .workflow-management .d02-index li:has(>button[aria-pressed=true])>button[aria-pressed=true]{background:transparent}
 .workflow-management .d02-index button[aria-pressed]{min-width:0;flex:1}
-.workflow-row-actions{display:flex;align-items:center;gap:2px}
+.workflow-row-actions{display:flex;align-items:center;gap:2px;padding-inline-end:var(--space-2)}
 .server-project-content .workflow-management .d02-index .workflow-row-actions button{display:inline-flex;align-items:center;justify-content:center;width:32px;min-height:32px;padding:0;flex:none}
 @media (hover:hover){
   .workflow-management .d02-index li:not(:hover):not(:focus-within):not(:has(>button[aria-pressed=true])) .workflow-row-actions{
@@ -292,7 +278,7 @@
 .workflow-graph-node[aria-pressed=true]{border-color:var(--node-accent)}
 .workflow-graph-node:focus-visible{outline:2px solid var(--node-accent);outline-offset:2px}
 @media(hover:hover){
-  .workflow-graph-node:hover{
+  button.workflow-graph-node:hover{
     transform:translateY(-2px);
     box-shadow:0 4px 8px rgb(0 0 0 / 24%),0 4px 8px -2px color-mix(in srgb,var(--node-accent) 42%,transparent);
   }
@@ -356,8 +342,8 @@
 .workflow-create-inspector .workflow-inspector-prompt textarea{height:auto;min-height:80px;resize:none;overflow:auto}
 @media(prefers-reduced-motion:reduce){.workflow-create-graph,.workflow-create-inspector{animation:none}}
 .workflow-row-actions button:enabled:hover{background:rgb(255 255 255 / 10%)}
-.workflow-row-actions .workflow-row-delete{color:var(--color-danger)}
-.workflow-row-actions .workflow-row-delete:enabled:hover{
+:is(.workflow-row-actions,.workflow-primary-actions) .workflow-row-delete{color:var(--color-danger)}
+:is(.workflow-row-actions,.workflow-primary-actions) .workflow-row-delete:enabled:hover{
   background:color-mix(in srgb,var(--color-danger) 12%,transparent);
   color:var(--color-danger);
 }
@@ -372,5 +358,54 @@
 }
 .workflow-inspector-port-link>.workflow-node-number{display:inline-grid;margin-inline:2px;vertical-align:middle}
 
-.workflow-prompt-length{display:grid;gap:4px;color:var(--color-text-secondary);font-variant-numeric:tabular-nums}
-.workflow-prompt-length[data-over-limit=true]{color:var(--color-danger)}
+
+.workflow-image-input{display:flex;flex:1;flex-direction:column;gap:10px;min-width:0}
+.workflow-image-input-selectors{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,148px),1fr));gap:8px}
+.workflow-image-preview{position:relative;display:grid;place-items:center;flex:1;min-height:clamp(160px,24vh,300px);
+  border:1px solid var(--color-border);border-radius:var(--radius-md);background:var(--control-fill);
+  overflow:hidden;text-align:center;color:var(--color-text-secondary)}
+.workflow-image-preview>img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.workflow-image-preview>:is(span,div){padding:var(--space-3)}
+
+.workflow-model-resolution{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:8px;min-width:0}
+
+.workflow-management .workflow-summary-card{display:flex;flex-direction:column}
+.workflow-summary-card>header,.workflow-summary-card>.d02-section{flex:none}
+.workflow-overview{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;flex:1 0 0;min-height:min-content}
+.workflow-overview>:is(.workflow-preview-board,.workflow-topology){contain:size;min-height:116px}
+.workflow-overview>.workflow-topology,.workflow-overview>.workflow-topology>.workflow-topology-scroll{display:flex;flex-direction:column;flex:1;max-height:none}
+.workflow-overview:has(> :is(.workflow-preview-board,.workflow-topology)){grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+@container(max-width:420px){
+  .workflow-overview:has(> :is(.workflow-preview-board,.workflow-topology)){grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(160px,1fr) auto}
+}
+.workflow-facts{display:grid;margin:0;font-size:12px}
+.workflow-facts>div{display:grid;grid-template-columns:5em minmax(0,1fr);gap:8px;padding-block:10px;border-bottom:1px solid var(--workspace-glass-border)}
+.workflow-facts dt{color:var(--color-text-secondary)}
+.workflow-facts dd{margin:0;overflow-wrap:anywhere}
+.workflow-preview-board{display:flex;flex-direction:column;justify-content:safe center}
+.workflow-preview-board>svg{display:block;flex:none;height:auto;margin-inline:auto}
+.workflow-preview-board>svg path{fill:none;stroke:var(--color-text-secondary);stroke-width:1.5}
+.workflow-preview-board>svg .workflow-node-icon path{stroke:currentColor;stroke-width:2}
+.workflow-preview-board>svg circle{fill:var(--color-text-secondary);stroke:#101621}
+.workflow-preview-board>p{text-align:center;color:var(--color-text-secondary)}
+.workflow-preview-node{display:grid;grid-template-columns:24px 156px;gap:9px;align-items:center}
+.workflow-preview-node>.workflow-graph-node{cursor:inherit}
+.workflow-preview-node>.workflow-node-number{min-width:0;height:24px;font-size:12px;font-variant-numeric:tabular-nums}
+
+.workflow-detail-heading,.workflow-detail-title{display:flex;align-items:center;gap:8px;min-width:0}
+.workflow-detail-heading{justify-content:space-between}
+.workflow-detail-title h3{min-width:0;overflow-wrap:anywhere}
+.workflow-detail-heading button{flex:none}
+.workflow-detail-sidebar{display:flex;flex-direction:column;align-self:stretch;gap:16px;min-width:0}
+.workflow-detail-controls{display:grid;gap:8px;margin-top:auto}
+.workflow-primary-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.workflow-primary-actions [data-action=edit],.workflow-primary-actions [data-action=delete]{grid-column:2}
+.workflow-primary-actions [data-action=history]{grid-column:1}
+.workflow-primary-actions button{height:auto;min-height:36px;white-space:normal;padding:6px 8px}
+.workflow-management .d02-index li:has(>.workflow-list-rename){background:#ffffff1a;border-radius:8px}
+.workflow-list-rename{display:grid;grid-template-columns:24px minmax(0,1fr);gap:8px 12px;align-items:center;flex:1;min-width:0;padding:10px}
+.workflow-list-rename .d02-meta{grid-column:2}
+.workflow-detail-title:has(>.workflow-inline-rename){flex:1}
+.workflow-inline-rename{display:flex;align-items:center;gap:4px;min-width:0;flex:1}
+.workflow-inline-rename input{flex:1;min-width:0;width:100%}
+.workflow-inline-rename button{flex:none}

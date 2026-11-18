@@ -255,7 +255,7 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
     }
 
     const rootProjectPath=/^\/api\/v1\/projects\/[^/]+$/.test(requestUrl.pathname)
-    const businessPath = /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|conversations|tasks|runs|workflows|reviews|exports|storage|production-plans)(?:\/.*)?|$)/.test(requestUrl.pathname)&&(!rootProjectPath||['GET','PATCH'].includes(request.method||'GET'))
+    const businessPath = /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|agent-models|conversations|tasks|runs|workflows|reviews|exports|storage|production-plans)(?:\/.*)?|$)/.test(requestUrl.pathname)&&(!rootProjectPath||['GET','PATCH'].includes(request.method||'GET'))
     if (businessPath||requestUrl.pathname==='/api/v1/canvas-drafts'||requestUrl.pathname.startsWith('/api/v1/canvas-drafts/')) {
       try {
         let body: Record<string, unknown> = {}

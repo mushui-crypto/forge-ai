@@ -1,3 +1,4 @@
+import type { WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import type { CanvasOutputRequest } from '@/infrastructure/repository/canvas-generation'
 import { History, Pause, Play, Square } from 'lucide-react'
 import { Popover } from 'radix-ui'
@@ -15,7 +16,7 @@ type Run={id:string;messageId:string;status:string;jobState:string;controlReques
 type Usage={inputTokens?:number|null;outputTokens?:number|null;totalTokens?:number|null}
 type Invocation={id:string;runId:string;model:string|null;usage:Usage|null;status:string;name:string}
 type Detail={conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[]}
-type Submission={projectId:string;conversationId?:string;canvasId?:string;prompt:string;imageCount?:number;generationType?:GenerationType;modelId?:string;aspectRatio?:string;referenceObjectId?:string;output?:CanvasOutputRequest;key:string}
+type Submission={projectId:string;conversationId?:string;canvasId?:string;prompt:string;imageCount?:number;generationType?:GenerationType;modelId?:string;aspectRatio?:string;imageSize?:WorkflowImageSize;referenceObjectId?:string;output?:CanvasOutputRequest;key:string}
 const path=(projectId:string)=>`/api/v1/projects/${encodeURIComponent(projectId)}` as const
 const target=(row:Conversation):DirectorTarget=>({projectId:row.projectId,conversationId:row.id,canvasId:row.canvasId})
 
@@ -42,7 +43,7 @@ export function clearDirectorSubmission(userId:string,scope?:string){
 
 export async function submitDirector(userId:string,input:Omit<Submission,'key'>,scope?:string){
   const previous=readDirectorSubmission(userId,scope)
-  if(previous&&(previous.projectId!==input.projectId||previous.conversationId!==input.conversationId||previous.canvasId!==input.canvasId||previous.prompt!==input.prompt||previous.generationType!==input.generationType||previous.modelId!==input.modelId||previous.aspectRatio!==input.aspectRatio||previous.referenceObjectId!==input.referenceObjectId||JSON.stringify(previous.output)!==JSON.stringify(input.output)||(previous.imageCount??1)!==(input.imageCount??1)))
+  if(previous&&(previous.projectId!==input.projectId||previous.conversationId!==input.conversationId||previous.canvasId!==input.canvasId||previous.prompt!==input.prompt||previous.generationType!==input.generationType||previous.modelId!==input.modelId||previous.aspectRatio!==input.aspectRatio||previous.imageSize!==input.imageSize||previous.referenceObjectId!==input.referenceObjectId||JSON.stringify(previous.output)!==JSON.stringify(input.output)||(previous.imageCount??1)!==(input.imageCount??1)))
     throw new Error('有一条消息结果待确认，请先重试该消息。')
   const submission=previous??{...input,key:crypto.randomUUID()}
   const storageKey=directorStorageKey('submit',userId,scope)
@@ -50,7 +51,7 @@ export async function submitDirector(userId:string,input:Omit<Submission,'key'>,
   try{
     const prefix=`${path(input.projectId)}/conversations` as const
     const route=input.conversationId?`${prefix}/${encodeURIComponent(input.conversationId)}/messages` as const:prefix
-    const result=await apiClient.post<DirectorTarget & {runId:string}>(route,{prompt:input.prompt,canvasId:input.canvasId,imageCount:input.imageCount,generationType:input.generationType,modelId:input.modelId,aspectRatio:input.aspectRatio,referenceObjectId:input.referenceObjectId,output:input.output},submission.key)
+    const result=await apiClient.post<DirectorTarget & {runId:string}>(route,{prompt:input.prompt,canvasId:input.canvasId,imageCount:input.imageCount,generationType:input.generationType,modelId:input.modelId,aspectRatio:input.aspectRatio,imageSize:input.imageSize,referenceObjectId:input.referenceObjectId,output:input.output},submission.key)
     // Retain the acknowledged result until the destination has been persisted.
     rememberDirectorTarget(userId,result,scope)
     clearDirectorSubmission(userId,scope)
@@ -191,7 +192,7 @@ export function DirectorThread({active,userId,scope,canWrite,onSubmitted,onCompl
     writing.current=true
     setBusy(true);setError('')
     try{
-      const next=await submitDirector(userId,{projectId:active.projectId,conversationId:active.conversationId,prompt:draft.trim(),imageCount:retrying?pending.imageCount:generationType==='text'?undefined:imageCount,generationType:retrying?pending.generationType:generationType,modelId:retrying?pending.modelId:modelId,aspectRatio:retrying?pending.aspectRatio:generationType==='image'?composerOptions.aspectRatio:undefined,referenceObjectId:retrying?pending.referenceObjectId:generationType==='image'?composerOptions.referenceImage?.id:undefined},scope)
+      const next=await submitDirector(userId,{projectId:active.projectId,conversationId:active.conversationId,prompt:draft.trim(),imageCount:retrying?pending.imageCount:generationType==='text'?undefined:imageCount,generationType:retrying?pending.generationType:generationType,modelId:retrying?pending.modelId:modelId,aspectRatio:retrying?pending.aspectRatio:generationType==='image'?composerOptions.aspectRatio:undefined,imageSize:retrying?pending.imageSize:generationType==='image'&&composerOptions.onImageSizeChange?composerOptions.imageSize:undefined,referenceObjectId:retrying?pending.referenceObjectId:generationType==='image'?composerOptions.referenceImage?.id:undefined},scope)
       setDraft('');onSubmitted(next)
     }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。')}
     finally{writing.current=false;setBusy(false)}
@@ -238,7 +239,7 @@ export function DirectorThread({active,userId,scope,canWrite,onSubmitted,onCompl
           </Fragment>
         })}
       </div>
-      {canWrite&&(compact?<AgentComposer {...composerOptions} aspectRatio={retrying?pending.aspectRatio:composerOptions.aspectRatio} generationType={retrying?pending.generationType:generationType} onGenerationTypeChange={onGenerationTypeChange} imageCount={retrying?pending.imageCount:imageCount} onImageCountChange={onImageCountChange} actions={composerActions} label="继续对话" value={draft} readOnly={retrying} onChange={setDraft} onSend={()=>void send()}
+      {canWrite&&(compact?<AgentComposer {...composerOptions} imageSize={retrying?pending.imageSize:composerOptions.imageSize} aspectRatio={retrying?pending.aspectRatio:composerOptions.aspectRatio} generationType={retrying?pending.generationType:generationType} onGenerationTypeChange={onGenerationTypeChange} imageCount={retrying?pending.imageCount:imageCount} onImageCountChange={onImageCountChange} actions={composerActions} label="继续对话" value={draft} readOnly={retrying} onChange={setDraft} onSend={()=>void send()}
         disabled={busy||Boolean(working)&&!retrying||!draft.trim()} sendLabel={retrying?'重试发送':busy?'发送中…':'发送'}/>:<form onSubmit={event=>{event.preventDefault();void send()}}>
         <textarea aria-label="继续对话" placeholder="继续对话" value={draft} readOnly={retrying} maxLength={12000} onChange={event=>setDraft(event.target.value)}/>
         <Button className="ui-button primary" disabled={busy||Boolean(working)&&!retrying||!draft.trim()}>{retrying?'重试发送':'发送'}</Button>

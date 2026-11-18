@@ -1,3 +1,4 @@
+import { isWorkflowImageSize, workflowImageSizes, type WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import type { ReactNode } from 'react'
 import { ArrowUp, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -7,6 +8,8 @@ import { parseCanvasRatio } from '@/infrastructure/repository/canvas-generation'
 export type GenerationType='image'|'text'
 export type ComposerOptions={
  modelControl?:ReactNode
+ imageSize?:WorkflowImageSize
+ onImageSizeChange?:(value:WorkflowImageSize)=>void
  aspectRatio?:string
  onAspectRatioChange?:(value:string)=>void
  referenceImage?:{id:string;name:string}|null
@@ -17,11 +20,12 @@ const generationOptions=[
  ...[['3d','3D资产'],['video','视频'],['gif','动图'],['audio','音频']].map(([value,label])=>({value,label:`${label}（TBD）`,disabled:true})),
 ]
 const imageCounts=[1,2,3,4].map(count=>({value:String(count),label:`${count} 张`}))
+const imageSizes=workflowImageSizes.map((value,index)=>({value,label:['1K','2K','4K'][index]!}))
 const ratios=['1:1','16:9','9:16','4:3','3:4','3:2','2:3','21:9']
 const ratioOptions=[...ratios.map(value=>({value,label:value})),{value:'custom',label:'自定义'}]
 
 export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,actions,generationType,onGenerationTypeChange,imageCount,onImageCountChange,
- modelControl,aspectRatio='1:1',onAspectRatioChange,referenceImage,onClearReference,sendLabel='发送'}:ComposerOptions&{
+ modelControl,imageSize,onImageSizeChange,aspectRatio='1:1',onAspectRatioChange,referenceImage,onClearReference,sendLabel='发送'}:ComposerOptions&{
  label:string;value:string;onChange:(value:string)=>void;onSend:()=>void;disabled:boolean;readOnly?:boolean;sendLabel?:string;actions?:ReactNode
  generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number)=>void
 }){
@@ -33,6 +37,8 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,act
    {onGenerationTypeChange&&<AgentOptionButton label="生成类型" value={generationType??'image'} disabled={readOnly} options={generationOptions}
     onValueChange={value=>{if(value==='image'||value==='text')onGenerationTypeChange(value)}}/>}
    {image&&onImageCountChange&&<AgentOptionButton label="生成图片数量" value={String(imageCount??1)} disabled={readOnly} options={imageCounts} onValueChange={value=>onImageCountChange(Number(value))}/>}
+   {image&&onImageSizeChange&&<AgentOptionButton label="图片分辨率" value={imageSize??workflowImageSizes[0]} disabled={readOnly}
+     options={imageSizes} onValueChange={value=>{if(isWorkflowImageSize(value))onImageSizeChange(value)}}/>}
    {image&&onAspectRatioChange&&<>
     <AgentOptionButton label="图片比例" value={custom?'custom':aspectRatio} disabled={readOnly} options={ratioOptions}
      onValueChange={value=>onAspectRatioChange(value==='custom'?'':value)}/>

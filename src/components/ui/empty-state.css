@@ -1,14 +1,14 @@
 .workspace-empty-state {
   box-sizing: border-box;
   grid-column: 1 / -1;
-  flex: 0 0 auto;
+  flex: 1 0 auto;
   inline-size: 100%;
-  block-size: 300px;
+  min-block-size: 300px;
   min-inline-size: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   gap: 8px;
   padding: 12px;
   text-align: center;
@@ -33,7 +33,7 @@
 }
 
 .workspace-empty-state[data-compact] {
-  block-size: 176px;
+  min-block-size: 176px;
 }
 
 .workspace-empty-state[data-compact] img {
