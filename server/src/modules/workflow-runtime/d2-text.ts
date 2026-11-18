@@ -1,9 +1,11 @@
 import {fixtureMultiReference,validReferenceSize} from './multi-reference.ts'
+import {assetImageSource} from './asset-image-source.ts'
+import {createHash} from 'node:crypto'
 import {createNodeRegistry,workflowNodeRegistry,type NodeManifest} from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
 import {canvasImageSource,canvasOutputType,isCanvasImageSource,NodeExecutionError,NodeExecutorRegistry,safeNodeValue,type NodeExecutionContext,type NodeExecutor,type VerifiedImageInput} from './executor.ts'
 
 export interface WorkflowTextProvider {
-  generateText(input:{projectId?:string;invocationId?:string;prompt:string;model:string;maxOutputTokens:number;signal:AbortSignal}):Promise<{
+  generateText(input:{projectId?:string;invocationId?:string;prompt:string;model:string;maxOutputTokens:number;signal:AbortSignal;image?:VerifiedImageInput}):Promise<{
     text:string;model?:string|null;requestId:string|null;usage:{inputTokens:number|null;outputTokens:number|null;totalTokens:number|null}
   }>
 }
@@ -11,12 +13,19 @@ export type WorkflowImagePolicy = {
   model:string
   dispatchLimit:number
   referenceImages?:boolean
+  orderedReferences?:boolean
   fixtureOrderedReferences?:boolean
   generate(input:{projectId:string;taskId:string;prompt:string;reference?:VerifiedImageInput;references?:readonly VerifiedImageInput[];signal:AbortSignal}):Promise<{
     bytes:Uint8Array;modelId:string;requestId:string|null;usage:{inputTokens:number|null;outputTokens:number|null;totalTokens:number|null}
   }>
 }
 export type D2TextPolicy={projectId:string|null;model:string;dispatchLimit:number|null;maxPromptBytes:number;maxOutputTokens:number;timeoutMs:number}
+export function joinWorkflowPrompts(value:unknown):unknown {
+  return Array.isArray(value)&&value.length&&value.every(item=>typeof item==='string'&&item.trim())?
+    value.map((item:string)=>item.trim()).join('\n\n'):value
+}
+export const imageToTextType='ai.image.describe@1'
+const defaultVisionPrompt='根据图片中可见的主体、构图、光线、色彩和风格，写一段简洁的中文生图提示词。只输出提示词。'
 
 export function createD2TextTestRuntime(environment:string,provider:WorkflowTextProvider,policy:D2TextPolicy,providerId:'stub'|'tokenbox'='stub'){
   if(environment!=='test')throw new Error('D2 fixture composition requires test environment.')
@@ -34,17 +43,32 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
   const types=['asset.text@1','ai.text.generate@1',...(image?['ai.image.generate@1']:[])]
   const manifests=workflowNodeRegistry.manifests.filter(item=>types.includes(item.typeId)).map((item):NodeManifest=>({
     ...item,registryVersion:version,availability:'available',executable:true,executorId:item.typeId,adapterVersion:version,
+    inputs:item.inputs.map(port=>port.id==='prompt'?{...port,multiple:true}:port),
     capability:item.typeId==='asset.text@1'?'reference':providerId==='stub'?'local-mock':'provider',
   }))
   const imageManifest=manifests.find(item=>item.typeId==='ai.image.generate@1')
+  if(image?.referenceImages){
+    const base=workflowNodeRegistry.manifests.find(item=>item.typeId===assetImageSource.type)!
+    manifests.push({...base,registryVersion:assetImageSource.registryVersion,adapterVersion:assetImageSource.registryVersion,
+      executorId:assetImageSource.type,availability:'available',executable:true})
+    const text=manifests.find(item=>item.typeId==='ai.text.generate@1')!
+    manifests.push({...text,title:'生成文本',nodeSchemaVersion:2,
+      inputs:[...text.inputs.map(port=>({...port,required:false})),
+        {id:'image',name:'image',direction:'input',dataType:'material.image@1',required:false}]})
+    const properties={instruction:{type:'string' as const}}
+    manifests.push({...text,typeId:imageToTextType,title:'生成文本',executorId:imageToTextType,
+      inputs:[{id:'image',name:'image',direction:'input',dataType:'material.image@1',required:true}],
+      configSchema:{id:`${imageToTextType}/config/1`,digest:createHash('sha256').update(JSON.stringify(properties)).digest('hex'),properties}})
+  }
   if(image?.referenceImages&&imageManifest){
     manifests.push({
       ...imageManifest,
-      title:'图生图',
+      title:'生成图片',
       nodeSchemaVersion:2,
       registryVersion:'forge-workflow-d2-tokenbox-reference-v1',
       adapterVersion:'forge-workflow-d2-tokenbox-reference-v1',
-      inputs:[...imageManifest.inputs,{id:'reference',name:'reference',direction:'input',dataType:'material.image@1',required:true}],
+      inputs:[...imageManifest.inputs.map(port=>port.id==='prompt'?{...port,required:false}:port),
+        {id:'reference',name:'reference',direction:'input',dataType:'material.image@1',required:false,...(image.orderedReferences?{multiple:true}:{})}],
     })
   }
   if(multi&&imageManifest){
@@ -82,15 +106,48 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
         properties:{canvasId:{type:'string',required:true},strategy:{type:'string',required:true},targetId:{type:'string'},targetRevision:{type:'number'}}},
     })
   }
+  // Older deployments wrote different frozen port schemas under the same identity.
+  const historical=manifests.flatMap(item=>{
+    if(!item.inputs.some(port=>port.id==='prompt'&&port.multiple)||item.nodeSchemaVersion!==1&&
+      item.typeId!=='ai.image.generate@1')return []
+    const singlePrompt=item.inputs.map(port=>{
+      if(port.id!=='prompt')return port
+      const single={...port,required:true}
+      delete single.multiple
+      return single
+    })
+    if(item.typeId!=='ai.image.generate@1'||item.nodeSchemaVersion!==2)
+      return [{...item,inputs:singlePrompt}]
+    const oldReference=singlePrompt.map(port=>port.id==='reference'?
+      {id:port.id,name:port.name,direction:port.direction,dataType:port.dataType,required:true}:port)
+    const alternateReference=item.inputs.map(port=>{
+      if(port.id!=='reference')return port
+      const {multiple,...single}=port
+      return multiple?single:{...single,multiple:true}
+    })
+    return [{...item,inputs:oldReference},{...item,inputs:alternateReference}]
+  })
+  const current=manifests.filter(item=>item.typeId==='ai.text.generate@1'||
+    item.typeId==='ai.image.generate@1'&&item.nodeSchemaVersion<=2).map(item=>{
+    const registryVersion=item.typeId==='ai.image.generate@1'&&item.nodeSchemaVersion===2?
+      `forge-workflow-d2-${providerId}-image-${image?.orderedReferences?'multiple':'single'}-v2`:
+      `forge-workflow-d2-${providerId}-generation-v2`
+    return {...item,registryVersion,adapterVersion:registryVersion}
+  })
+  manifests.unshift(...current)
   const registry=createNodeRegistry([...workflowNodeRegistry.manifests,...manifests])
   if(!registry.ok)throw new Error('Invalid D2 registry.')
-  const executors=manifests.map((manifest):NodeExecutor=>({
+  const makeExecutor=(manifest:NodeManifest):NodeExecutor=>({
     type:manifest.typeId,nodeSchemaVersion:manifest.nodeSchemaVersion,registryVersion:manifest.registryVersion,
     executorId:manifest.executorId!,executorVersion:manifest.adapterVersion!,inputSchema:manifest.inputs,outputSchema:manifest.outputs,
     async execute(context):ReturnType<NodeExecutor['execute']>{
       if(limits.projectId!==null&&context.projectId!==limits.projectId)throw new NodeExecutionError('authorization')
       const parameters=context.parameters as {text?:unknown;model?:unknown}
       if(manifest.typeId===canvasOutputType)return {outputs:{}}
+      if(manifest.registryVersion===assetImageSource.registryVersion){
+        if(!context.readAssetImage)throw new NodeExecutionError('executor_unavailable')
+        return {outputs:{image:await context.readAssetImage()}}
+      }
       if(isCanvasImageSource({type:manifest.typeId,nodeSchemaVersion:manifest.nodeSchemaVersion,registryVersion:manifest.registryVersion})){
         if(!context.verifiedImageInput?.('source')||context.inputs.source===undefined)throw new NodeExecutionError('input_validation')
         return {outputs:{image:context.inputs.source}}
@@ -101,20 +158,37 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
           context.inputs.source!==undefined&&parameters.text!==undefined)))throw new NodeExecutionError('input_validation')
         return {outputs:{text}}
       }
-      const prompt=context.inputs.prompt
+      if(manifest.typeId===imageToTextType){
+        const image=context.verifiedImageInput?.('image')
+        const {instruction}=context.parameters as {instruction?:string}
+        if(!image||image.bytes.byteLength>4*1024*1024||
+          !['image/png','image/jpeg','image/webp'].includes(image.mediaType)||
+          (instruction!==undefined&&(typeof instruction!=='string'||Buffer.byteLength(instruction)>limits.maxPromptBytes)))
+          throw new NodeExecutionError('input_validation')
+        const prompt=instruction?.trim()||defaultVisionPrompt
+        return {outputs:{text:(await invoke(context,prompt,image)).text}}
+      }
+      const input=context.inputs.prompt
+      let prompt=joinWorkflowPrompts(input)
       if(manifest.typeId==='ai.image.generate@1'){
-        if(!image||parameters.model!==image.model||typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>limits.maxPromptBytes)throw new NodeExecutionError('input_validation')
-        const reference=manifest.nodeSchemaVersion===2?context.verifiedImageInput?.('reference'):undefined
-        if(manifest.nodeSchemaVersion===2&&!reference)throw new NodeExecutionError('input_validation')
-        const references=manifest.nodeSchemaVersion===3?context.verifiedImageInputs?.('reference'):[]
-        if(manifest.nodeSchemaVersion===3&&(!references||references.length<1||references.length>fixtureMultiReference.maxImages||
+        const allowsMany=manifest.inputs.some(port=>port.id==='reference'&&port.multiple)
+        const reference=manifest.nodeSchemaVersion===2&&!allowsMany?context.verifiedImageInput?.('reference'):undefined
+        const references=allowsMany?context.verifiedImageInputs?.('reference')??[]:[]
+        if(allowsMany&&(!Array.isArray(context.inputs.reference)?context.inputs.reference!==undefined:
+          context.inputs.reference.length!==references.length))throw new NodeExecutionError('input_validation')
+        if(!allowsMany&&context.inputs.reference!==undefined&&!reference)throw new NodeExecutionError('input_validation')
+        if((manifest.nodeSchemaVersion===3&&!references.length)||references.length>fixtureMultiReference.maxImages||
           references.some(item=>!validReferenceSize(item.bytes.byteLength,item.mediaType))||
-          references.reduce((total,item)=>total+item.bytes.byteLength,0)>fixtureMultiReference.maxTotalBytes))throw new NodeExecutionError('input_validation')
+          references.reduce((total,item)=>total+item.bytes.byteLength,0)>fixtureMultiReference.maxTotalBytes)throw new NodeExecutionError('input_validation')
+        if(input===undefined&&(reference||references.length))
+          prompt='Create a new image inspired by the reference images. Preserve their main subjects and visual character, and blend their compatible elements into one coherent composition.'
+        if(!image||parameters.model!==image.model||typeof prompt!=='string'||!prompt.trim())throw new NodeExecutionError('input_validation')
+        if(Buffer.byteLength(prompt)>limits.maxPromptBytes)throw new NodeExecutionError('prompt_too_long')
         if(!context.reserveModelDispatch||!context.recordModelResult)throw new NodeExecutionError('executor_unavailable')
         await context.reserveModelDispatch(image.dispatchLimit,'tokenbox','image')
         if(context.signal.aborted)throw new NodeExecutionError('cancelled')
         const signal=AbortSignal.any([context.signal,AbortSignal.timeout(180000)])
-        const result=await image.generate({projectId:context.projectId,taskId:context.operationId,prompt,signal,...(reference?{reference}:references?.length?{references}:{})})
+        const result=await image.generate({projectId:context.projectId,taskId:context.operationId,prompt,signal,...(reference?{reference}:references.length?{references}:{})})
         if(signal.aborted)throw new NodeExecutionError('outcome_unknown')
         recordResult(context,{...result,model:result.modelId},image.model)
         const b=result.bytes
@@ -123,22 +197,30 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
         if((!png&&!jpeg)||b.byteLength>50*1024*1024)throw new NodeExecutionError('output_validation')
         return {outputs:{image:null},media:[{portId:'image',itemIndex:0,bytes:b,mediaType:png?'image/png':'image/jpeg'}]}
       }
-      if(parameters.model!==limits.model||typeof prompt!=='string'||!prompt.trim()||Buffer.byteLength(prompt)>limits.maxPromptBytes)throw new NodeExecutionError('input_validation')
-      return {outputs:{text:(await invoke(context,prompt)).text}}
+      const visionPort=manifest.inputs.find(port=>port.id==='image')
+      const visionImage=visionPort&&context.inputs.image!==undefined?context.verifiedImageInput?.('image'):undefined
+      if(visionPort&&context.inputs.image!==undefined&&
+        (!visionImage||visionImage.bytes.byteLength<1||visionImage.bytes.byteLength>4*1024*1024||
+          !['image/png','image/jpeg','image/webp'].includes(visionImage.mediaType)))throw new NodeExecutionError('input_validation')
+      const imageOnly=visionImage&&input===undefined
+      if(imageOnly)prompt=defaultVisionPrompt
+      if(parameters.model!==limits.model||typeof prompt!=='string'||!prompt.trim())throw new NodeExecutionError('input_validation')
+      if(Buffer.byteLength(prompt)>limits.maxPromptBytes)throw new NodeExecutionError('prompt_too_long')
+      return {outputs:{text:(await invoke(context,prompt,visionImage)).text}}
     },
-  }))
-  async function invoke(context:NodeExecutionContext,prompt:string){
+  })
+  async function invoke(context:NodeExecutionContext,prompt:string,image?:VerifiedImageInput){
     if(!context.reserveModelDispatch||!context.recordModelResult)throw new NodeExecutionError('executor_unavailable')
     await context.reserveModelDispatch(limits.dispatchLimit,providerId)
     if(context.signal.aborted)throw new NodeExecutionError('cancelled')
     const signal=AbortSignal.any([context.signal,AbortSignal.timeout(limits.timeoutMs)])
-    const result=await provider.generateText({projectId:context.projectId,invocationId:context.operationId,prompt,model:limits.model,maxOutputTokens:limits.maxOutputTokens,signal})
+    const result=await provider.generateText({projectId:context.projectId,invocationId:context.operationId,prompt,model:limits.model,maxOutputTokens:limits.maxOutputTokens,signal,...(image?{image}:{})})
     if(signal.aborted)throw new NodeExecutionError('outcome_unknown')
     recordResult(context,result,limits.model)
     if(typeof result.text!=='string'||!result.text.trim()||Buffer.byteLength(result.text)>1024*1024||!safeNodeValue(result.text))throw new NodeExecutionError('output_validation')
     return result
   }
-  return {registry:registry.value,executors:new NodeExecutorRegistry(registry.value,executors)}
+  return {registry:registry.value,executors:new NodeExecutorRegistry(registry.value,manifests.map(makeExecutor),historical.map(makeExecutor))}
 }
 
 function recordResult(context:NodeExecutionContext,result:{

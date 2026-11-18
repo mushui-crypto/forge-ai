@@ -8,7 +8,7 @@ export function workflowGenerationLimit(value=process.env.FORGE_WORKFLOW_MAX_GEN
 
 export function generationMedia(type:string):'text'|'image'|undefined {
   if(type==='ai.image.generate@1')return 'image'
-  if(type==='ai.text.generate@1')return 'text'
+  if(type==='ai.text.generate@1'||type==='ai.image.describe@1')return 'text'
 }
 
 export function hasMultipleGenerators(definition:{nodes:readonly {type:string}[]}) {

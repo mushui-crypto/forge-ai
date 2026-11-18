@@ -1,9 +1,9 @@
 import './workspace-controls.css'
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 import { Select as SelectPrimitive } from 'radix-ui'
 
-type SelectOption = { value: string; label: string; disabled?: boolean }
+type SelectOption = { value: string; label: string; disabled?: boolean; icon?: ReactNode }
 
 type SelectProps = {
   label: string
@@ -32,7 +32,7 @@ export function Select({ label, appearance = 'default', options, value, defaultV
           <SelectPrimitive.Viewport className="select-viewport">
             {options.map(option => (
               <SelectPrimitive.Item className="select-item" key={option.value} value={option.value} disabled={option.disabled}>
-                <SelectPrimitive.ItemText>{option.label}</SelectPrimitive.ItemText>
+                <SelectPrimitive.ItemText>{option.icon?<span className="select-option-label">{option.icon}{option.label}</span>:option.label}</SelectPrimitive.ItemText>
                 <SelectPrimitive.ItemIndicator className="select-indicator"><Check size={15} /></SelectPrimitive.ItemIndicator>
               </SelectPrimitive.Item>
             ))}

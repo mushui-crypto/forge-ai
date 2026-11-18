@@ -4,6 +4,7 @@ import {DirectCanvas,emptyDirectCanvas} from './DirectCanvas'
 import {readWorkflowBinding} from "@/infrastructure/repository/workflow-binding"
 
 import {CanvasWorkflowAuthoring} from './CanvasWorkflowAuthoring'
+import {WorkflowDefinitionEditor} from './WorkflowDefinitionEditor'
 import {CanvasTextWorkflowForm} from './CanvasTextWorkflowForm'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { DangerConfirmation, type DangerAction } from '@/components/ui/danger-confirmation'
@@ -210,7 +211,7 @@ function WorkflowOutputRows({executionId,run,path,userId,onPromote,onAddToOutput
       const own=rows.filter(row=>row.nodeRunId===node.id)
       const inputs=rows.filter(row=>edges.some(edge=>edge.relationType==='data'&&edge.to.nodeId===node.nodeId&&steps.find(step=>step.id===row.nodeRunId)?.nodeId===edge.from.nodeId&&(!edge.from.portId||edge.from.portId===row.portId)))
       const source=type.startsWith('asset.')
-      const title=source?(type.includes('text')?'读取文本':'读取素材'):type.startsWith('ai.image')?'生成图片':type.startsWith('ai.text')?'生成文本':type.startsWith('output.canvas')?'放到画布':'处理内容'
+      const title=source?(type.includes('text')?'读取文本':'读取素材'):type==='ai.image.describe@1'||type.startsWith('ai.text')?'生成文本':type.startsWith('ai.image')?'生成图片':type.startsWith('output.canvas')?'放到画布':'处理内容'
       const status=displayedWorkflowNodeStatus(run,node)
       return <tr key={node.id}><td><input type="checkbox" aria-label={'选择第 '+(index+1)+' 步'} disabled={!onAddToOutput||saving||!own.length} checked={!!own.length&&own.every(row=>selected.has(row.outputId))}
         onChange={event=>{const checked=event.target.checked;setSelected(current=>{
@@ -229,6 +230,15 @@ function WorkflowOutputRows({executionId,run,path,userId,onPromote,onAddToOutput
 function savedProject(userId: string) {
   try { return sessionStorage.getItem(`forge-server-current-project:${userId}`) ?? '' }
   catch { return '' }
+}
+
+function rememberWorkflowPage(userId:string,open?:boolean){
+  const key=`forge-server-workflow-open:${userId}`
+  try {
+    if(open===true)sessionStorage.setItem(key,'1')
+    if(open===false)sessionStorage.removeItem(key)
+    return sessionStorage.getItem(key)==='1'
+  }catch{return false}
 }
 
 export default function ServerModeWorkspace() {
@@ -320,6 +330,16 @@ export default function ServerModeWorkspace() {
           return
         }
         setPromotedAssetLocation(null)
+      }
+      if(!new URLSearchParams(location.search).has('invite')&&rememberWorkflowPage(result.user.id)){
+        const workflowProject=available.projects.find(item=>item.id===savedProject(result.user.id))
+        if(workflowProject){
+          setProjectId(workflowProject.id)
+          setTab('workflows')
+          return
+        }
+        rememberWorkflowPage(result.user.id,false)
+        setTab('projects')
       }
       const draftId=readActiveDraft(result.user.id)
       if(draftId&&personal.drafts.some(draft=>draft.id===draftId)&&!new URLSearchParams(location.search).has('invite')){
@@ -503,6 +523,7 @@ export default function ServerModeWorkspace() {
   }
   const workflowCanvasTarget=useRef<string|null>(null)
   function showTab(next:Tab, fromSidebar=false) {
+    if(user)rememberWorkflowPage(user.id,next==='workflows')
     setPromotedAssetLocation(null)
     workflowCanvasTarget.current=null
     setEditingProject(false)
@@ -1021,11 +1042,8 @@ export default function ServerModeWorkspace() {
                   if(destination==='assets'&&id)setAssetTarget({projectId:project.id,id})
                   if(destination==='agent'&&id)setTaskSelection(id)
                 }}/>}
-              actions={<div className="server-project-actions">
-                {project.role==='owner'&&<Button className="ui-button danger" disabled={busy||!context} onClick={event=>deleteProject(event.currentTarget)}>删除项目</Button>}
-              </div>}
               editAction={canManageProject&&<Dialog.Trigger asChild>
-                <Button variant="outline" className="ui-button" disabled={busy||!context}>编辑信息</Button>
+                <Button variant="outline" className="ui-button" disabled={busy||!context}>编辑</Button>
               </Dialog.Trigger>}/>
             <Dialog.Portal>
               <Dialog.Overlay className="server-project-overlay"/>
@@ -1038,6 +1056,8 @@ export default function ServerModeWorkspace() {
                   <label>创作约束<textarea value={fields.constraints} onChange={event=>setContextDraft({...fields,constraints:event.target.value})} disabled={busy}/></label>
                   {error&&<p className="server-error" role="alert">{error}</p>}
                   <div className="server-project-editor-actions">
+                    {project.role==='owner'&&<Button type="button" variant="destructive" className="server-project-editor-delete"
+                      disabled={busy||!context} onClick={event=>deleteProject(event.currentTarget)}>删除项目</Button>}
                     <Dialog.Close asChild><Button type="button" variant="outline" className="ui-button" disabled={busy}>取消</Button></Dialog.Close>
                     <Button className="ui-button primary" disabled={busy||!context}>保存</Button>
                   </div>
@@ -1165,14 +1185,20 @@ export default function ServerModeWorkspace() {
             const isLinked=linkedMaterialIds.has(material.materialId)
             const canLink=canEditLinks&&activeVersion&&savedFiles&&(isLinked||['verified','referenced'].includes(material.storageState))
             return <article className="server-material-row" data-previewing={preview?.material.materialId===material.materialId} key={material.materialId}>
-              {canPreviewImage&&<MaterialThumbnail key={`${material.projectId}:${material.materialId}`} projectId={material.projectId} materialId={material.materialId}/>}
-              {((materialView==='grid'&&!canPreviewImage)||isLinked)&&<div className="server-material-top">
-                {materialView==='grid'&&!canPreviewImage&&<File className="server-material-icon" size={24} aria-hidden="true"/>}
-                {isLinked&&<span className="server-material-linked-tag">已关联</span>}
-              </div>}
+              {canPreviewImage?<MaterialThumbnail key={`${material.projectId}:${material.materialId}`} projectId={material.projectId} materialId={material.materialId}/>:
+                <span className="server-material-thumbnail" aria-hidden="true"><File size={24}/></span>}
+              {materialView==='grid'&&isLinked&&<span className="server-material-linked-tag">已关联</span>}
               <div className="server-material-meta">
-                <strong title={material.originalFileName}>{material.originalFileName}</strong>
-                <span>{material.mediaType} · {(material.sizeBytes/1024/1024).toFixed(2)} MB · {new Date(material.createdAt).toLocaleDateString()}</span>
+                {materialView==='grid'?<>
+                  <span>{material.mediaType.split('/').at(-1)?.toUpperCase()} · {(material.sizeBytes/1024/1024).toFixed(2)} MB</span>
+                  <strong title={material.originalFileName}>{material.originalFileName}</strong>
+                </>:<>
+                  <div className="server-material-name">
+                    <strong title={material.originalFileName}>{material.originalFileName}</strong>
+                    {isLinked&&<span className="server-material-linked-tag">已关联</span>}
+                  </div>
+                  <span>{material.mediaType} · {(material.sizeBytes/1024/1024).toFixed(2)} MB · {new Date(material.createdAt).toLocaleDateString()}</span>
+                </>}
               </div>{canLink&&<button type="button" className="server-material-link" disabled={busy}
               aria-label={`切换 ${material.originalFileName} 在 v${activeVersion.versionNumber} 的关联`} aria-pressed={isLinked}
               title={isLinked?`移除 v${activeVersion.versionNumber} 的关联`:`关联到 v${activeVersion.versionNumber}`}
@@ -1237,6 +1263,7 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
   const refreshProjection=useCallback(()=>onSaved(),[onSaved])
   const [projection,setProjection]=useState<import('@/services/workflow/canvas-execution').RunDetail|null>(null)
   const [createdTextWorkflow,setCreatedTextWorkflow]=useState<string>()
+  const [workflowDraftRevision,setWorkflowDraftRevision]=useState<number|null>(null)
   const [outputSelection,setOutputSelection]=useState<{ids:string[];revision:number;opener:HTMLElement|null}|null>(null)
   return <><CanvasWorkspaceView project={{...project,genre:'',style:''}} onNavigate={onNavigate} canvas={canvas}
     server={{...director,onGeneratedCanvasSaved:onSaved,canEdit,projection,error,
@@ -1244,7 +1271,7 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
       execution:
       <>{canEdit&&<CanvasTextWorkflowForm key={data.document.id} projectId={project.id} canvasId={data.document.id}
         revision={data.document.revision} ready={canvas.saveState==='Saved'} isSavePending={canvas.isSavePending}
-        onReload={canvas.refreshConnections} onSaved={async saved=>{
+        onReload={canvas.refreshConnections} onOpenGraph={()=>setWorkflowDraftRevision(data.document.revision)} onSaved={async saved=>{
           await onSaved(saved.canvas)
           setCreatedTextWorkflow(saved.definitionId)
         }}/>}
@@ -1258,6 +1285,29 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
           return object?{name:object.name,visible:!object.hidden}:undefined
         }} onOpenAsset={onOpenAsset}/></>
     }}/>
+    {workflowDraftRevision!==null&&<Dialog.Root open onOpenChange={open=>{if(!open)setWorkflowDraftRevision(null)}}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="workflow-manager-overlay"/>
+        <Dialog.Content className="workflow-manager-dialog workflow-canvas-editor" aria-describedby={undefined}
+          onCloseAutoFocus={event=>restoreDialogFocus(event,document.querySelector<HTMLElement>('[data-canvas-workflow-graph]'),document.querySelector<HTMLElement>('.canvas-stage-scroll'))}>
+          <WorkflowDefinitionEditor root={`/api/v1/projects/${encodeURIComponent(project.id)}/workflows`}
+            canvasTarget={{id:data.document.id,revision:workflowDraftRevision}} onCancel={()=>setWorkflowDraftRevision(null)}
+            onSaved={value=>{
+              setWorkflowDraftRevision(null)
+              setCreatedTextWorkflow(value.id)
+              void canvas.refreshConnections()
+            }} renderCreation={({cancel,graph,inspector})=><>
+              <header><Dialog.Title>新建 Workflow</Dialog.Title>{cancel}</header>
+              <div className="workflow-manager-dialog-body workflow-management">
+                <div className="d02-columns">
+                  <section className="server-card d02-list" aria-label="Workflow 画布">{graph}</section>
+                  <section className="server-card workflow-detail-card" aria-label="节点编辑">{inspector}</section>
+                </div>
+              </div>
+            </>}/>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>}
     {outputSelection&&<CanvasOutputCardDialog projectId={project.id} source={{canvasId:data.document.id,ids:outputSelection.ids,revision:outputSelection.revision}} opener={outputSelection.opener} fallbackFocus={()=>document.querySelector<HTMLElement>('.canvas-stage-scroll')} onClose={()=>setOutputSelection(null)} onAdded={onOutputAdded}/>}
   </>
 }

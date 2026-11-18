@@ -12,6 +12,7 @@
   --control-height-md: 36px;
   --control-min-width-primary:80px;
   --control-fill: var(--color-background);
+  --control-fill-inactive: var(--color-surface-elevated);
 
   --color-background: var(--forge-graphite);
   --color-surface: var(--forge-carbon);

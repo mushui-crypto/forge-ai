@@ -51,7 +51,7 @@ process.stdin.on('end',async()=>{
     if(png)validatePng(input)
     const image=sharp(input,{limitInputPixels:40000000,failOn:'warning',sequentialRead:true})
     const m=await image.metadata()
-    if(m.format!==(png?'png':'jpeg')||!m.width||!m.height||Math.max(m.width,m.height)>16384||(m.pages??1)!==1)throw Error('invalid image')
+    if(m.format!==(png?'png':process.argv.includes('--webp-input')?'webp':'jpeg')||!m.width||!m.height||Math.max(m.width,m.height)>16384||(m.pages??1)!==1)throw Error('invalid image')
     let decoded=0
     const pixels=image.toColourspace('srgb').raw()
     if(process.env.FORGE_C02_04B_EXTERNAL_DEADLINE!=='1')pixels.timeout({seconds:9})

@@ -2,7 +2,7 @@ import type { Json } from '../../../../src/infrastructure/repository/contract.ts
 import type { DeepReadonly, WorkflowPort } from '../../../../src/infrastructure/repository/domain.ts'
 import type { NodeManifest, NodeRegistry } from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
 
-export type NodeErrorClass = 'graph_contract' | 'executor_unavailable' | 'input_validation' | 'output_validation' | 'transient' | 'dispatch_limit' | 'model_calls_disabled' | 'model_concurrency_limit' | 'provider_rejected' | 'definitive' | 'outcome_unknown' | 'cancelled' | 'authorization'
+export type NodeErrorClass = 'graph_contract' | 'executor_unavailable' | 'input_validation' | 'prompt_too_long' | 'output_validation' | 'transient' | 'dispatch_limit' | 'model_calls_disabled' | 'model_concurrency_limit' | 'provider_rejected' | 'definitive' | 'outcome_unknown' | 'cancelled' | 'authorization'
 export class NodeExecutionError extends Error {
   readonly classification: NodeErrorClass
   constructor(classification: NodeErrorClass) { super(classification); this.name = 'NodeExecutionError'; this.classification = classification }
@@ -23,7 +23,7 @@ export function isCanvasImageSource(node:{type:string;nodeSchemaVersion:number;r
 }
 
 export type VerifiedImageInput = {bytes: Uint8Array; mediaType: string}
-export type NodeExecutionContext = { projectId: string; executionId: string; nodeRunId: string; attempt: number; operationId: string; fencingToken: string; parameters: DeepReadonly<Json>; inputs: PortValues; verifiedImageInput?:(portId:string)=>VerifiedImageInput|undefined; verifiedImageInputs?:(portId:string)=>readonly VerifiedImageInput[]; signal: AbortSignal; reserveModelDispatch?:(limit:number|null,provider?:'stub'|'tokenbox',kind?:'text'|'image')=>Promise<void>; recordModelResult?:(result:WorkflowModelResult)=>void }
+export type NodeExecutionContext = { projectId: string; executionId: string; nodeRunId: string; attempt: number; operationId: string; fencingToken: string; parameters: DeepReadonly<Json>; inputs: PortValues; verifiedImageInput?:(portId:string)=>VerifiedImageInput|undefined; verifiedImageInputs?:(portId:string)=>readonly VerifiedImageInput[]; readAssetImage?:()=>Promise<Json>; signal: AbortSignal; reserveModelDispatch?:(limit:number|null,provider?:'stub'|'tokenbox',kind?:'text'|'image')=>Promise<void>; recordModelResult?:(result:WorkflowModelResult)=>void }
 export interface NodeExecutor {
   type: string; nodeSchemaVersion: number; registryVersion: string; executorId: string; executorVersion: string
   inputSchema: readonly WorkflowPort[]; outputSchema: readonly WorkflowPort[]
@@ -48,18 +48,19 @@ export function validatePortValues(schema: readonly WorkflowPort[], values: Port
 function schemaKey(value:unknown):string { if(Array.isArray(value))return '['+value.map(schemaKey).join(',')+']';if(value&&typeof value==='object')return '{'+Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>JSON.stringify(k)+':'+schemaKey(v)).join(',')+'}';return JSON.stringify(value) }
 export class NodeExecutorRegistry {
   private readonly executors: readonly NodeExecutor[]
-  constructor(definitions: NodeRegistry, executors: readonly NodeExecutor[] = []) {
+  constructor(definitions: NodeRegistry, executors: readonly NodeExecutor[] = [], historical: readonly NodeExecutor[] = []) {
     const keys = new Set<string>()
     for (const e of executors) {
       const m = definitions.resolve(e.type,e.nodeSchemaVersion,e.registryVersion), key = JSON.stringify([e.type,e.nodeSchemaVersion,e.registryVersion,e.executorVersion])
       if (!m || !m.executable || m.executorId !== e.executorId || m.adapterVersion !== e.executorVersion || schemaKey(m.inputs) !== schemaKey(e.inputSchema) || schemaKey(m.outputs) !== schemaKey(e.outputSchema) || keys.has(key)) throw new NodeExecutionError('executor_unavailable')
       keys.add(key)
     }
-    this.executors = [...executors]
+    this.executors = [...executors,...historical]
   }
   resolve(b: ExecutorBinding): NodeExecutor {
-    const e = this.executors.find(e => e.type===b.type && e.nodeSchemaVersion===b.nodeSchemaVersion && e.registryVersion===b.registryVersion && e.executorId===b.executorId && e.executorVersion===b.executorVersion)
-    if (!e || schemaKey(e.inputSchema)!==schemaKey(b.manifest.inputs) || schemaKey(e.outputSchema)!==schemaKey(b.manifest.outputs)) throw new NodeExecutionError('executor_unavailable')
+    const e = this.executors.find(e => e.type===b.type && e.nodeSchemaVersion===b.nodeSchemaVersion && e.registryVersion===b.registryVersion && e.executorId===b.executorId && e.executorVersion===b.executorVersion &&
+      schemaKey(e.inputSchema)===schemaKey(b.manifest.inputs) && schemaKey(e.outputSchema)===schemaKey(b.manifest.outputs))
+    if (!e) throw new NodeExecutionError('executor_unavailable')
     return e
   }
 }

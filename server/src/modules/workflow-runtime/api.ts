@@ -1,7 +1,9 @@
 import {countWorkflowDispatches,generationMedia,workflowGenerationLimit} from './generation-policy.ts'
-import {isMultiReferenceGenerator,validateMultiReferenceSources} from './multi-reference.ts'
+import {fixtureMultiReference,isMultiReferenceGenerator,orderedReferenceSources,validateMultiReferenceSources} from './multi-reference.ts'
 import { getCanvasOutputNodes,maxCanvasOutputs,readCanvasOutputStrategy } from './canvas-projection.ts'
 import { captureCanvasInputs } from './canvas-inputs.ts'
+import {joinWorkflowPrompts} from './d2-text.ts'
+import {findAssetImage,isAssetImageSource} from './asset-image-source.ts'
 import { checkCanvasExecution, CanvasExecutionGuardError, type CanvasExecutionGuard } from './canvas-binding.ts'
 import { definitionProjection, withoutCredentials } from '../workflow-projection/response.ts'
 import { createHash, randomUUID } from 'node:crypto'
@@ -37,7 +39,7 @@ function deterministicId(seed:string):string{const bytes=createHash('sha256').up
 function record(value:unknown):value is Record<string,unknown>{return !!value&&typeof value==='object'&&!Array.isArray(value)}
 function exact(value:Record<string,unknown>,keys:string[]):boolean{return Object.keys(value).every(key=>keys.includes(key))}
 function fail(status:number,code:string,message:string):never{throw new WorkflowExecutionApiError(status,code,message)}
-function safeNodeError(value:string|null):string|null{if(!value)return null;return ['definitive','retryable','outcome_unknown','cancelled','dependency_failed','dispatch_limit','model_calls_disabled','model_concurrency_limit','blocked_by_recovery','provider_rejected','input_validation','output_validation','executor_unavailable','authorization','graph_contract','transient'].includes(value)?value:'Execution detail is hidden.'}
+function safeNodeError(value:string|null):string|null{if(!value)return null;return ['definitive','retryable','outcome_unknown','cancelled','dependency_failed','dispatch_limit','model_calls_disabled','model_concurrency_limit','blocked_by_recovery','provider_rejected','prompt_too_long','input_validation','output_validation','executor_unavailable','authorization','graph_contract','transient'].includes(value)?value:'Execution detail is hidden.'}
 function summary(execution:WorkflowExecution){return{id:execution.id,workflowId:execution.workflowDefinitionId,definitionRevision:execution.workflowRevision,status:execution.status,createdAt:execution.createdAt,completedAt:execution.completedAt,nodeCount:execution.nodeRuns.length}}
 function nodeView(node:WorkflowNodeRun,role:ProjectRole){return{id:node.id,nodeId:node.nodeId,status:node.status,attempts:node.attempts,...(role==='owner'||role==='editor'?{inputRefs:node.inputRefs,outputRefs:node.outputRefs}:{} ),error:safeNodeError(node.error)}}
 function encodeCursor(cursor:Cursor):string{return Buffer.from(JSON.stringify(cursor)).toString('base64url')}
@@ -47,8 +49,8 @@ function parseRequest(value:unknown):CreateRequest{if(!record(value)||!exact(val
 
 /** Project-scoped Workflow execution controls. This service never invokes a node executor or provider. */
 export class WorkflowExecutionApi {
-  private readonly pool:Pool;private readonly identity:IdentityService;private readonly authorization=new AuthorizationService();private readonly persistence:WorkflowPersistence;private readonly registry:NodeRegistry;private readonly d2ProjectId:string|null|undefined;private readonly windowMs:number;private readonly maxStarts:number;private readonly simulation:boolean;private readonly multiImageFixture:boolean;private readonly productionTaskFixture:boolean;private readonly d2ImageModel?:string;private readonly dispatchLimits?:{text:number|null;image:number|null};private readonly attempts=new Map<string,number[]>()
-  constructor(pool:Pool,identity:IdentityService,options:{registry?:NodeRegistry;d2ProjectId?:string|null;windowMs?:number;maxStarts?:number;simulation?:boolean;multiImageFixture?:boolean;productionTaskFixture?:boolean;d2ImageModel?:string;dispatchLimits?:{text:number|null;image:number|null}}={}){this.pool=pool;this.identity=identity;this.simulation=options.simulation===true;this.multiImageFixture=this.simulation&&options.multiImageFixture===true;this.productionTaskFixture=this.simulation&&options.productionTaskFixture===true;this.d2ImageModel=options.d2ImageModel;this.dispatchLimits=options.dispatchLimits;this.persistence=new WorkflowPersistence(pool);this.registry=options.registry??workflowNodeRegistry;this.d2ProjectId=options.d2ProjectId;this.windowMs=options.windowMs??60_000;this.maxStarts=options.maxStarts??30}
+  private readonly pool:Pool;private readonly identity:IdentityService;private readonly authorization=new AuthorizationService();private readonly persistence:WorkflowPersistence;private readonly registry:NodeRegistry;private readonly d2ProjectId:string|null|undefined;private readonly windowMs:number;private readonly maxStarts:number;private readonly simulation:boolean;private readonly multiImageFixture:boolean;private readonly productionTaskFixture:boolean;private readonly d2ImageModel?:string;private readonly maxPromptBytes?:number;private readonly dispatchLimits?:{text:number|null;image:number|null};private readonly attempts=new Map<string,number[]>()
+  constructor(pool:Pool,identity:IdentityService,options:{registry?:NodeRegistry;d2ProjectId?:string|null;windowMs?:number;maxStarts?:number;simulation?:boolean;multiImageFixture?:boolean;productionTaskFixture?:boolean;d2ImageModel?:string;maxPromptBytes?:number;dispatchLimits?:{text:number|null;image:number|null}}={}){this.pool=pool;this.identity=identity;this.simulation=options.simulation===true;this.multiImageFixture=this.simulation&&options.multiImageFixture===true;this.productionTaskFixture=this.simulation&&options.productionTaskFixture===true;this.d2ImageModel=options.d2ImageModel;this.maxPromptBytes=options.maxPromptBytes;this.dispatchLimits=options.dispatchLimits;this.persistence=new WorkflowPersistence(pool);this.registry=options.registry??workflowNodeRegistry;this.d2ProjectId=options.d2ProjectId;this.windowMs=options.windowMs??60_000;this.maxStarts=options.maxStarts??30}
   private async authorize(projectId:string,actorId:string,action:'workflow.read'|'workflow.execute',client?:PoolClient):Promise<ProjectRole>{try{return await this.authorization.authorizeProject(client??this.pool,actorId,projectId,action,Boolean(client))}catch(error){if(error&&typeof error==='object'&&'status'in error)throw new WorkflowExecutionApiError(Number((error as {status:number}).status),String((error as {code?:string}).code??'NOT_FOUND'),'Project resource is not available.');throw error}}
   private checkStartLimit(projectId:string,actorId:string):void{const key=`${projectId}:${actorId}`,now=Date.now(),live=(this.attempts.get(key)??[]).filter(at=>now-at<this.windowMs);if(live.length>=this.maxStarts){this.attempts.set(key,live);const wait=Math.max(1,Math.ceil((live[0]!+this.windowMs-now)/1000));throw new WorkflowExecutionApiError(429,'RATE_LIMITED','Workflow execution requests are temporarily rate limited.',true,wait)}live.push(now);this.attempts.set(key,live);if(this.attempts.size>5000)for(const [id,times] of this.attempts)if(!times.some(at=>now-at<this.windowMs))this.attempts.delete(id)}
   async create(projectId:string,actorId:string,session:Pick<AuthenticatedSession,'id'|'userId'|'tokenHash'>,key:string,raw:unknown,requestId:string,canvas?:CanvasExecutionGuard,fixture?:ProductionFixtureLink):Promise<{result:CreatedWorkflowJob;status:number}>{
@@ -122,10 +124,11 @@ export class WorkflowExecutionApi {
     if(generators.length>maxGenerators)fail(422,'INVALID_WORKFLOW_GRAPH',`Workflow allows at most ${maxGenerators} AI Generate nodes.`)
     const d01=graph.nodes.some(node=>node.registryVersion===canvasImageSource.registryVersion&&node.type!=='ai.image.generate@1')
     const images=graph.nodes.filter(node=>node.type===canvasImageSource.type)
-    if(d01&&(!this.multiImageFixture||!canvas||!sinks.length||sinks.length>maxCanvasOutputs||graph.nodes.length!==1+generators.length+images.length+sinks.length||
-      graph.nodes.filter(node=>node.type==='asset.text@1').length!==1||
+    const textInputs=graph.nodes.filter(node=>node.type==='asset.text@1')
+    if(d01&&(!this.multiImageFixture||!canvas||!sinks.length||sinks.length>maxCanvasOutputs||graph.nodes.length!==textInputs.length+generators.length+images.length+sinks.length||
+      !textInputs.length||
       graph.nodes.filter(node=>node.type===canvasOutputType).length!==sinks.length||
-      !generators.length||generators.some(node=>node.type!=='ai.image.generate@1')||(!multi.length&&images.length!==1)))
+      !generators.length||generators.some(node=>node.type!=='ai.image.generate@1')||(!multi.length&&images.length>1)))
       fail(422,'INVALID_WORKFLOW_GRAPH','Canvas Workflow requires image generators and one or more Canvas Outputs.')
     if(multi.some(node=>!this.simulation||!this.d2ImageModel||
       (node.parameters as {model?:unknown}|null)?.model!==this.d2ImageModel))
@@ -142,9 +145,50 @@ export class WorkflowExecutionApi {
     }
     const missing=graph.nodes.filter(node=>selectedSet.has(node.id)).flatMap(node=>node.inputs.filter(port=>port.required&&!graph.edges.some(edge=>edge.relationType==='data'&&edge.to.nodeId===node.id&&selectedSet.has(edge.from.nodeId)&&edge.to.portId===port.id)&&![...bindings,...canvasInputs].some(binding=>binding.nodeId===node.id&&binding.portId===port.id)).map(port=>`${node.id}:${port.id}`))
     if(missing.length)fail(422,'INPUT_UNAVAILABLE','Required Workflow inputs are unavailable.')
+    for(const node of generators.filter(node=>selectedSet.has(node.id)&&node.type==='ai.image.generate@1')){
+      const references=orderedReferenceSources(graph,node.id).filter(edge=>selectedSet.has(edge.from.nodeId))
+      if(references.length>fixtureMultiReference.maxImages)fail(422,'INVALID_WORKFLOW_GRAPH','一个生成节点最多连接 4 张参考图。')
+      const prompt=graph.edges.some(edge=>edge.relationType==='data'&&edge.to.nodeId===node.id&&
+        edge.to.portId==='prompt'&&selectedSet.has(edge.from.nodeId))
+      if(!prompt&&!references.length&&node.inputs.some(port=>port.id==='prompt'&&!port.required))
+        fail(422,'INPUT_UNAVAILABLE','生成图片需要提示词或至少一张参考图。')
+    }
+    for(const node of generators.filter(node=>selectedSet.has(node.id)&&
+      node.type==='ai.text.generate@1'&&node.inputs.some(port=>port.id==='image'))){
+      const connected=graph.edges.some(edge=>edge.relationType==='data'&&edge.to.nodeId===node.id&&
+        ['prompt','image'].includes(edge.to.portId??'')&&selectedSet.has(edge.from.nodeId))
+      const bound=[...bindings,...canvasInputs].some(binding=>binding.nodeId===node.id&&['prompt','image'].includes(binding.portId))
+      if(!connected&&!bound)fail(422,'INPUT_UNAVAILABLE','生成文本需要文本或图片输入。')
+    }
+    const maxPromptBytes=this.maxPromptBytes
+    if(maxPromptBytes!==undefined){
+      const sources=new Map(graph.nodes.filter(node=>node.type==='asset.text@1').map(node=>[node.id,node]))
+      for(const node of generators.filter(node=>selectedSet.has(node.id))){
+        const port=node.inputs.find(port=>port.id==='prompt')
+        if(!port)continue
+        const prompts=graph.edges.flatMap(edge=>{
+          if(edge.relationType!=='data'||edge.to.nodeId!==node.id||edge.to.portId!=='prompt'||
+            edge.from.portId!=='text'||!selectedSet.has(edge.from.nodeId))return []
+          const source=sources.get(edge.from.nodeId)
+          const value=(source?.parameters as {text?:unknown}|null)?.text
+          return typeof value==='string'&&value.trim()?[value]:[]
+        })
+        const prompt=joinWorkflowPrompts(port.multiple?prompts:prompts[0])
+        const promptBytes=typeof prompt==='string'?Buffer.byteLength(prompt):0
+        if(promptBytes>maxPromptBytes){
+          const number=String(nodeIds.indexOf(node.id)+1).padStart(2,'0')
+          const name=node.name?.trim()||(generationMedia(node.type)==='image'?'生成图片':'生成文本')
+          fail(422,'PROMPT_TOO_LONG',`${number}「${name}」的已填写提示词合并后有 ${promptBytes} 字节，上限为 ${maxPromptBytes} 字节。请缩短相连的文本输入，再检查运行条件。`)
+        }
+      }
+    }
     const manifests=graph.nodes.filter(node=>selectedSet.has(node.id)).map(node=>this.registry.resolve(node.type,node.nodeSchemaVersion,node.registryVersion));if(manifests.some(manifest=>!manifest||!manifest.executable||manifest.availability!=='available'||!manifest.executorId||!manifest.adapterVersion)||report.issues.some(issue=>issue.errorCode!=='REQUIRED_INPUT'))fail(503,'UNSUPPORTED_NODE_CAPABILITY','One or more selected Workflow nodes have no enabled server executor.')
     if(this.d2ProjectId!==undefined&&manifests.some(manifest=>manifest?.registryVersion.startsWith('forge-workflow-d2-'))){
       if(this.d2ProjectId!==null&&projectId!==this.d2ProjectId)fail(503,'UNSUPPORTED_NODE_CAPABILITY','Model generation is not enabled for this project.')
+    }
+    for(const node of graph.nodes.filter(node=>selectedSet.has(node.id)&&isAssetImageSource(node))){
+      if(!await findAssetImage(this.pool,projectId,node.parameters))
+        fail(422,'INVALID_ASSET_REFERENCE','图片输入需要当前项目中可读取的已验证图片版本。')
     }
     return {definition,selected,bindings,generators:generators.filter(node=>selectedSet.has(node.id))}
   }

@@ -1,4 +1,4 @@
-import {workflowGenerationLimit} from './generation-policy.ts'
+import {generationMedia,workflowGenerationLimit} from './generation-policy.ts'
 import {fixtureMultiReference,isMultiReferenceGenerator} from './multi-reference.ts'
 import {createHash,randomUUID} from 'node:crypto'
 import type {CanvasObject,WorkflowDefinitionV2,WorkflowPort} from '../../../../src/infrastructure/repository/domain.ts'
@@ -40,9 +40,9 @@ export async function saveCanvasWorkflow(service:ServerModeService,repos:Postgre
   const outputs=nodes.filter(node=>node?.type===canvasOutputType)
   const generators=nodes.filter(node=>node?.type==='ai.image.generate@1')
   if(generators.length>maxGenerators)throw new IdentityError('VALIDATION',`每个 Workflow 最多允许 ${maxGenerators} 个 AI Generate 节点。`,422)
-  if(!generators.length||!images.length||!outputs.length||outputs.length>maxCanvasOutputs||
-    nodes.length!==1+generators.length+images.length+outputs.length||
-    nodes.filter(node=>node?.type==='asset.text@1').length!==1)throw invalid()
+  const prompts=nodes.filter(node=>node?.type==='asset.text@1')
+  if(!generators.length||!outputs.length||outputs.length>maxCanvasOutputs||
+    !prompts.length||nodes.length!==prompts.length+generators.length+images.length+outputs.length)throw invalid()
   const definitionNodes:WorkflowDefinitionV2['nodes']=nodes.map(node=>{
     const manifest=registry.resolve(node.type,node.nodeSchemaVersion,node.registryVersion)
     if(!manifest?.executable||typeof node.id!=='string'||!node.id)throw invalid()
@@ -51,9 +51,9 @@ export async function saveCanvasWorkflow(service:ServerModeService,repos:Postgre
       inputs:manifest.inputs as WorkflowPort[],outputs:manifest.outputs as WorkflowPort[],parameters:node.parameters}
   })
   const multi=definitionNodes.some(isMultiReferenceGenerator)
-  const sourceRecords=multi?imageSources:[{nodeId:images[0].id,objectId:imageObjectId}]
-  if(!Array.isArray(sourceRecords)||sourceRecords.length!==images.length||images.length>fixtureMultiReference.maxImages||(!multi&&images.length!==1)||
-    multi&&imageObjectId!==undefined)throw invalid()
+  const sourceRecords=multi?imageSources:images.length?[{nodeId:images[0]!.id,objectId:imageObjectId}]:[]
+  if(!Array.isArray(sourceRecords)||sourceRecords.length!==images.length||images.length>fixtureMultiReference.maxImages||(!multi&&images.length>1)||
+    (multi||!images.length)&&imageObjectId!==undefined)throw invalid()
   const eligibleImages=new Set((await eligibleWorkflowImages(db,projectId,canvasId)).map(item=>item.objectId))
   const imageNodesByObject=new Map<string,string>()
   const usedNodes=new Set<string>()
@@ -69,6 +69,10 @@ export async function saveCanvasWorkflow(service:ServerModeService,repos:Postgre
   const textNode=definitionNodes.find(node=>node.type==='asset.text@1')!
   const textParameters=textNode.parameters as {text?:string}|undefined
   if(textSource?(textNode.nodeSchemaVersion!==2||textParameters?.text!==undefined):!textParameters?.text?.trim())throw invalid()
+  for(const node of prompts.slice(1)){
+    const value=node.parameters?.text
+    if(typeof value!=='string'||!value.trim()||!safeNodeValue(value))throw invalid()
+  }
   const targets=new Set<string>()
   for(const output of definitionNodes.filter(node=>node.type===canvasOutputType)){
     const strategy=readCanvasOutputStrategy(output.parameters)
@@ -80,7 +84,7 @@ export async function saveCanvasWorkflow(service:ServerModeService,repos:Postgre
         ['image','result'].includes(object.kind)))throw conflict()
     }
   }
-  const ownedInputs=new Set([...images.map(node=>node.id),textNode.id])
+  const ownedInputs=new Set([...images.map(node=>node.id),...prompts.map(node=>node.id)])
   if(definitionId){
     const current=await service.workflowDefinition(projectId,definitionId)
     if(!getCanvasOutputNodes(current).length||!canvas.objects.some(object=>readWorkflowBinding(object)?.workflowDefinitionId===definitionId))throw invalid()
@@ -162,8 +166,8 @@ export async function saveCanvasWorkflow(service:ServerModeService,repos:Postgre
 
 
 export async function placeImageWorkflow(service:ServerModeService,db:DbExecutor,registry:NodeRegistry,
-  projectId:string,definition:WorkflowDefinitionV2,canvasId?:string,previousRevision?:number){
-  if(!definition.nodes.some(node=>node.type==='ai.image.generate@1')||getCanvasOutputNodes(definition).length)
+  projectId:string,definition:WorkflowDefinitionV2,canvasId?:string,previousRevision?:number,expectedCanvasRevision?:unknown){
+  if(!definition.nodes.some(node=>generationMedia(node.type))||getCanvasOutputNodes(definition).length)
     throw new IdentityError('VALIDATION','此 Workflow 无法自动放到画布。',422)
   const graph=resolveWorkflowDependencies(definition,registry)
   if(!graph.ok)throw new IdentityError('VALIDATION','Workflow 连线无效。',422)
@@ -171,6 +175,8 @@ export async function placeImageWorkflow(service:ServerModeService,db:DbExecutor
   const documentId=canvasId??((await service.listCanvases(projectId))[0]??await service.createCanvas(projectId)).id
   await db.query('SELECT id FROM canvas_documents WHERE project_id=$1 AND id=$2 FOR UPDATE',[projectId,documentId])
   const canvas=await service.canvas(projectId,documentId)
+  if(canvasId!==undefined&&previousRevision===undefined&&canvas.document.revision!==expectedCanvasRevision)
+    throw new IdentityError('VALIDATION','画布已更新。请刷新后重试。',409)
   const {order,upstream,downstream}=graph.value
   const columns=new Map<string,number>()
   for(const id of order)columns.set(id,Math.max(0,...upstream[id]!.map(parent=>(columns.get(parent)??0)+1)))
@@ -193,8 +199,8 @@ export async function placeImageWorkflow(service:ServerModeService,db:DbExecutor
   const upsert=layoutOrder.map(node=>{
     let object=bound.get(node.id)
     if(!object){
-      const title=node.type==='ai.image.generate@1'?(node.nodeSchemaVersion===1?'文生图':'图生图'):
-        node.type==='asset.text@1'?'文本输入':registry.resolve(node.type,node.nodeSchemaVersion,node.registryVersion)?.title??node.type
+      const title=node.type==='ai.image.generate@1'?'生成图片':
+        generationMedia(node.type)==='text'?'生成文本':node.type==='asset.text@1'?'文本输入':registry.resolve(node.type,node.nodeSchemaVersion,node.registryVersion)?.title??node.type
       const params=node.parameters
       const prompt=node.type==='asset.text@1'&&params&&typeof params==='object'&&'text' in params&&typeof params.text==='string'?params.text:''
       const x=origin+columns.get(node.id)!*spacing

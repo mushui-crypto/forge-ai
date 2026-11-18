@@ -34,5 +34,5 @@ export function validateMultiReferenceSources(graph:WorkflowDefinitionV2,generat
 
 export function validReferenceSize(byteLength:number,mediaType:string){
   return Number.isSafeInteger(byteLength)&&byteLength>0&&byteLength<=fixtureMultiReference.maxImageBytes&&
-    (mediaType==='image/png'||mediaType==='image/jpeg')
+    ['image/png','image/jpeg','image/webp'].includes(mediaType)
 }

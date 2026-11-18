@@ -28,7 +28,7 @@ export const workflowStatusLabels:Record<string,string>={
 }
 export const workflowStepErrors:Record<string,string>={dispatch_limit:'项目派发额度已用完',provider_rejected:'模型服务拒绝了请求',
   outcome_unknown:'派发结果未知',blocked_by_recovery:'等待运行恢复',dependency_failed:'上游节点未完成',
-  input_validation:'输入无效',output_validation:'结果无效',cancelled:'节点已取消',authorization:'项目权限已失效',
+  prompt_too_long:'合并后的提示词太长。请缩短相连的文本，或让上游节点输出更简短的内容。',input_validation:'输入无效',output_validation:'结果无效',cancelled:'节点已取消',authorization:'项目权限已失效',
   executor_unavailable:'执行能力不可用',graph_contract:'执行版本不匹配',transient:'服务暂时不可用',definitive:'节点执行失败',retryable:'节点遇到暂时性错误'}
 const statusText=(value:string|null)=>value?workflowStatusLabels[value]??value:workflowStatusLabels.never
 const dateText=(value:string|null)=>value?new Date(value).toLocaleString():'—'
@@ -50,6 +50,7 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
   const [notice,setNotice]=useState('')
   const [error,setError]=useState('')
   const [checked,setChecked]=useState<{id:string;check:ExecutionCheck}|null>(null)
+  const [createdItem,setCreatedItem]=useState<CatalogItem|null>(null)
   const root=`/api/v1/projects/${encodeURIComponent(project.id)}/workflows` as const
   const [after,setAfter]=useState<string|null>(null)
   const [before,setBefore]=useState<number|null>(null)
@@ -128,23 +129,27 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
     finally{setBusy(false)}
   }
   const runCheck=checked?.id===info?.id&&checked?.check.definitionRevision===info?.revision?checked?.check:null
-  return <div className="workflow-management" aria-label="Workflow 管理中心">
+  const items=catalog.data?.items??[]
+  const visibleItems=createdItem&&selection.id===createdItem.id&&!selection.q&&!after&&!items.some(item=>item.id===createdItem.id)
+    ?[createdItem,...items]:items
+  const renderLayout=(draft?:{cancel:ReactNode;graph:ReactNode;inspector:ReactNode})=><div className="workflow-management" aria-label="Workflow 管理中心">
     {notice&&<p role="status">{notice}</p>}
     {error&&<p role="alert" className="server-error">{error}</p>}
     <div className="d02-columns">
       <section className="server-card d02-list" aria-label="已保存 Workflow">
         <header className="d02-heading">
           <h2>Workflow</h2>
-          {canEdit&&<Button variant="brand" disabled={busy||mode==='create'||mode==='edit'}
-            onClick={()=>{setMode('create');setAfter(null);setError('');setNotice('')}}>新建</Button>}
+          {draft?draft.cancel:canEdit&&<Button variant="brand" disabled={busy||mode==='edit'}
+            onClick={()=>setMode('create')}>新建</Button>}
         </header>
+        {draft?draft.graph:<>
         <div className="d02-filters">
           <SearchField className="d02-search" label="搜索 Workflow 名称" placeholder="搜索名称" maxLength={160} value={selection.q} onChange={event=>filter({q:event.target.value})}/>
         </div>
         <ReadStatus {...catalog}/>
-        {catalog.data?.items.length===0&&<EmptyState title={selection.q?'没有匹配的 Workflow':'暂无 Workflow'}/>}
-        {!!catalog.data?.items.length&&<ul className="d02-index">{catalog.data.items.map(item=><li key={item.id}>
-          <button type="button" aria-pressed={selection.id===item.id} disabled={busy||mode==='edit'||mode==='create'} onClick={()=>choose(item)}>
+        {catalog.data&&!visibleItems.length&&<EmptyState title={selection.q?'没有匹配的 Workflow':'暂无 Workflow'}/>}
+        {!!visibleItems.length&&<ul className="d02-index">{visibleItems.map(item=><li key={item.id}>
+          <button type="button" aria-pressed={selection.id===item.id} disabled={busy||mode==='edit'} onClick={()=>choose(item)}>
             <Workflow className="workflow-list-icon" size={20} aria-hidden="true"/><span className="d02-index-title"><strong>{item.name}</strong>{item.recentRunStatus==='running'&&<span className="run-status run-running">运行中</span>}</span>
             <span className="d02-meta">v{item.revision} · 更新 {dateText(item.updatedAt)}</span>
 
@@ -157,12 +162,13 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
         </li>)}</ul>}
         {(after||catalog.data?.nextAfter)&&<div className="d02-actions">{after&&<Button size="sm" variant="outline" onClick={()=>setAfter(null)}>回到首页</Button>}
           {catalog.data?.nextAfter&&<Button size="sm" variant="outline" onClick={()=>setAfter(catalog.data!.nextAfter)}>下一页</Button>}</div>}
+        </>}
       </section>
       <div className="d02-detail">
-        {!selection.id&&mode!=='create'&&<div className="server-card workflow-detail-empty"><EmptyState title="选择一个 Workflow"/></div>}
-        {mode==='create'&&<section className="server-card"><WorkflowDefinitionEditor root={root} onSaved={value=>{finish(value,'Workflow 已创建。');if(value.canvasId)onCanvas(value.canvasId)}} onCancel={()=>setMode(null)}/></section>}
+        {draft?<section className="server-card workflow-detail-card" aria-label="节点编辑">{draft.inspector}</section>:<>
+        {!selection.id&&<section className="server-card workflow-detail-card workflow-detail-empty"><EmptyState title="选择一个 Workflow"/></section>}
         {selection.id&&<ReadStatus {...definition}/>}
-        {info&&mode!=='create'&&<section className="server-card workflow-detail-card" aria-label="Workflow 详情">
+        {info&&<section className="server-card workflow-detail-card" aria-label="Workflow 详情">
           <header className="d02-heading"><div><h3>{info.name}</h3><p className="muted">最新 Revision v{info.revision}{info.kind==='detail'&&` · ${info.nodes.length} 个节点`}</p></div>
           <div className="d02-actions workflow-primary-actions">
             {info.kind==='detail'&&<Button variant="outline" disabled={Boolean(mode)||busy||locations.loading||!locations.data?.items.length} onClick={()=>{
@@ -250,7 +256,8 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
           </>
 
         </section>}
-        {info&&mode!=='create'&&<section className="server-card workflow-executions-card" aria-label="执行记录">
+        </>}
+        {info&&<section className="server-card workflow-executions-card" aria-label="执行记录">
           <header className="d02-heading"><h3>执行记录</h3><Button variant="ghost" size="icon-sm" aria-label="刷新执行记录" title="刷新执行记录" disabled={runs.loading} onClick={runs.retry}><RefreshCw size={16} aria-hidden="true"/></Button></header>
           <div className="workflow-records-body">
           <ReadStatus {...runs}/>
@@ -289,6 +296,11 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
       </div>
     </div>
   </div>
+  return mode==='create'?<WorkflowDefinitionEditor root={root} renderCreation={renderLayout} onSaved={value=>{
+    setCreatedItem({id:value.id,name:value.name,revision:value.revision,updatedAt:value.createdAt,archived:false,
+      creator:null,recentRunId:null,recentRunAt:null,recentRunStatus:null,recentRunRevision:null})
+    finish(value,'Workflow 已创建。')
+  }} onCancel={()=>setMode(null)}/>:renderLayout()
 }
 
 function RunThumbnails({root,executionId}:{root:`/api/v1/${string}`;executionId:string}){
@@ -319,6 +331,7 @@ function ManagedRun({root,workflowId,id,canReadContent,onCanvas,renderRunOutputs
   const savedOutputs=outputs.data?.items.flatMap(item=>item.slots)??[]
   const name=(node:RunNode)=>{
     const type=run.data?.definition?.nodes.find(item=>item.id===node.nodeId)?.type??''
+    if(type==='ai.image.describe@1')return '生成文本'
     if(type.startsWith('ai.image'))return '生成图片'
     if(type.startsWith('ai.text'))return '生成文本'
     if(type.startsWith('output.canvas'))return '将结果放到画布'

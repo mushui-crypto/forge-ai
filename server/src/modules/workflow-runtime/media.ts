@@ -15,17 +15,19 @@ async function decoderHasExited(pid:number):Promise<boolean>{
 }
 
 /** Hard native-memory isolation is mandatory; monitoring failure also fails closed. */
-export async function decodeOutputImage(bytes:Uint8Array,signal?:AbortSignal,thumbnail=false):Promise<{width:number;height:number;mediaType:string;thumbnail?:string}>{
+export async function decodeOutputImage(bytes:Uint8Array,signal?:AbortSignal,thumbnail=false,allowWebP=false):Promise<{width:number;height:number;mediaType:string;thumbnail?:string}>{
   if(!bytes.byteLength||bytes.byteLength>50*1024*1024)throw new NodeExecutionError('output_validation')
   const png=bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71
   const jpeg=bytes[0]===255&&bytes[1]===216&&bytes[2]===255
-  if(!png&&!jpeg)throw new NodeExecutionError('output_validation')
+  const webp=allowWebP&&Buffer.from(bytes.subarray(0,4)).toString('ascii')==='RIFF'&&
+    Buffer.from(bytes.subarray(8,12)).toString('ascii')==='WEBP'
+  if(!png&&!jpeg&&!webp)throw new NodeExecutionError('output_validation')
   const release=await mediaAdmission.acquire(signal)
   let isolation:Awaited<ReturnType<typeof createDecoderIsolation>>|undefined
   try{
     isolation=await createDecoderIsolation()
     return await new Promise((resolve,reject)=>{
-      const child=spawn(process.execPath,['--max-old-space-size=128',fileURLToPath(new URL('./image-decode.mjs',import.meta.url)),...(thumbnail?['--thumbnail']:[])],{stdio:['pipe','pipe','ignore']})
+      const child=spawn(process.execPath,['--max-old-space-size=128',fileURLToPath(new URL('./image-decode.mjs',import.meta.url)),...(thumbnail?['--thumbnail']:[]),...(webp?['--webp-input']:[])],{stdio:['pipe','pipe','ignore']})
       let text='',error:NodeExecutionError|undefined,busy=false,monitor:ReturnType<typeof setInterval>|undefined
       const fail=(kind:'output_validation'|'executor_unavailable'|'cancelled')=>{error??=new NodeExecutionError(kind);child.kill('SIGKILL')}
       const abort=()=>fail('cancelled')
@@ -46,7 +48,7 @@ export async function decodeOutputImage(bytes:Uint8Array,signal?:AbortSignal,thu
       child.stdout.on('data',chunk=>{text+=chunk;if(text.length>(thumbnail?65536:1024))fail('output_validation')})
       child.stdin.on('error',()=>{})
       child.once('error',()=>{cleanup();reject(new NodeExecutionError('executor_unavailable'))})
-      child.once('close',code=>{cleanup();try{if(error)throw error;if(code!==0)throw new NodeExecutionError('output_validation');const m=JSON.parse(text);if(m.mediaType!==(png?'image/png':'image/jpeg'))throw new NodeExecutionError('output_validation');resolve(m)}catch(e){reject(e instanceof NodeExecutionError?e:new NodeExecutionError('output_validation'))}})
+      child.once('close',code=>{cleanup();try{if(error)throw error;if(code!==0)throw new NodeExecutionError('output_validation');const m=JSON.parse(text);if(m.mediaType!==(png?'image/png':webp?'image/webp':'image/jpeg'))throw new NodeExecutionError('output_validation');resolve(m)}catch(e){reject(e instanceof NodeExecutionError?e:new NodeExecutionError('output_validation'))}})
       signal?.addEventListener('abort',abort,{once:true})
       void (async()=>{
         try{

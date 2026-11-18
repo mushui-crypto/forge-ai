@@ -4,7 +4,7 @@ import {workflowPreviewGraph} from './workflow-preview-graph'
 import type {PersistedWorkflowDefinition} from '@/infrastructure/repository/domain'
 
 const nodeTitle=(type:string)=>({
-  'asset.text@1':'文本输入','asset.image@1':'图片输入','ai.text.generate@1':'生成文本',
+  'asset.text@1':'文本输入','asset.image@1':'图片输入','ai.text.generate@1':'生成文本','ai.image.describe@1':'生成文本',
   'ai.image.generate@1':'生成图片','output.canvas@1':'画布输出',
 }[type]??type)
 
@@ -67,7 +67,7 @@ export function WorkflowTopologyPreview({definition}:{definition:PersistedWorkfl
         })}
         {nodes.map(node=>{
           const image=node.type==='ai.image.generate@1'
-          const text=node.type==='ai.text.generate@1'
+          const text=node.type==='ai.text.generate@1'||node.type==='ai.image.describe@1'
           const Icon=image?Image:text?Type:Workflow
           const title=image?'图片结果':text?'文本结果':'生成结果'
           return <g key={node.id} data-node-id={node.id} transform={`translate(${node.x},${node.y})`} className="workflow-topology-node" data-kind={image?'image':text?'text':'output'}>

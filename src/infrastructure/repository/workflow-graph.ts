@@ -34,7 +34,22 @@ export function readWorkflowDefinition(raw:unknown,registry:NodeRegistry=workflo
     if(!record(e) || !id(e.id)) return fail(contractError('VALIDATION_ERROR','Invalid workflow edge.',false))
     if(version===1 ? !id(e.from)||!id(e.to) : !['data','dependency','reference'].includes(String(e.relationType)) || ![e.from,e.to].every(p=>record(p) && id(p.nodeId) && (p.portId===null || id(p.portId)))) return fail(contractError('VALIDATION_ERROR','Invalid workflow edge endpoints.',false))
   }
-  if(version===2) return ok(freeze({sourceSchemaVersion:2,definition:structuredClone(raw) as WorkflowDefinitionV2}))
+  if(version===2){
+    const definition=structuredClone(raw) as WorkflowDefinitionV2
+    const nodes=definition.nodes.map(node=>{
+      if(!/^forge-workflow-d2-(?:stub|tokenbox)-(?:v1|reference-v1|multi-reference-v1)$/.test(node.registryVersion))return node
+      const manifest=registry.resolve(node.type,node.nodeSchemaVersion,node.registryVersion)
+      if(!manifest?.inputs.some(port=>port.id==='prompt'&&port.multiple))return node
+      const optionalReference=node.type==='ai.image.generate@1'&&manifest.inputs.some(port=>port.id==='reference'&&!port.required)
+      return {...node,inputs:node.inputs.map(port=>{
+        if(port.id==='prompt'&&port.dataType==='text@1')return {...port,multiple:true,...(optionalReference?{required:false}:{})}
+        if(optionalReference&&port.id==='reference'&&port.dataType==='material.image@1')
+          return {...port,required:false,...(manifest.inputs.some(input=>input.id==='reference'&&input.multiple)?{multiple:true}:{})}
+        return port
+      })}
+    })
+    return ok(freeze({sourceSchemaVersion:2,definition:{...definition,nodes}}))
+  }
   // Explicit catalog mapping only. Legacy type names are never guessed from UI labels.
   const nodes=raw.nodes.map(n=> {
     const candidates=registry.manifests.filter(m=>m.typeId===n.type)
