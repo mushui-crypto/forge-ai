@@ -41,7 +41,7 @@ export class MembershipService {
     await client.query('SELECT id FROM identity_users WHERE id=$1 FOR NO KEY UPDATE', [actor.userId])
   }
 
-  private async insertDefaultProject(client: PoolClient, actor: Actor) {
+  async insertDefaultProject(client: PoolClient, actor: Actor) {
     const result = await this.insertProject(client, actor, 'My First Project')
     const repositories = createPostgresRepositories(this.pool, { client })
     await new ServerModeService(repositories).createCanvas(result.project.id)

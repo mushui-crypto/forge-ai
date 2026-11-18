@@ -192,7 +192,8 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
 
         if (method === 'POST' && pathname === `${AUTH_PREFIX}/register`) {
           if (!config.registrationEnabled) throw new IdentityError('REGISTRATION_DISABLED', 'Registration is currently unavailable.', 403)
-          const issued = await identity.register(body.email, body.password, body.displayName)
+          const issued = await identity.register(body.email, body.password, body.displayName, (client, user) =>
+            memberships!.insertDefaultProject(client, { userId: user.id, email: user.email }))
           setIssuedCookies(response, issued, config.environment)
           send(response, 201, apiSuccess({ user: issued.user, csrfToken: issued.csrfToken, expiresAt: issued.expiresAt }, requestId), requestId)
         } else if (method === 'POST' && pathname === `${AUTH_PREFIX}/login`) {
