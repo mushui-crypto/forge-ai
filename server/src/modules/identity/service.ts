@@ -34,7 +34,7 @@ export class IdentityService {
     if (typeof emailValue !== 'string' || typeof passwordValue !== 'string') throw new IdentityError('VALIDATION', 'Enter a valid email and password.', 400)
     const email = normalizedEmail(emailValue)
     if (email.length > 254 || !EMAIL_RE.test(email)) throw new IdentityError('VALIDATION', 'Enter a valid email and password.', 400)
-    if (Buffer.byteLength(passwordValue, 'utf8') < 12 || Buffer.byteLength(passwordValue, 'utf8') > PASSWORD_MAX_BYTES) throw new IdentityError('VALIDATION', 'Password must be between 12 and 1024 UTF-8 bytes.', 400)
+    if (Array.from(passwordValue).length < 6 || Buffer.byteLength(passwordValue, 'utf8') > PASSWORD_MAX_BYTES) throw new IdentityError('VALIDATION', 'Password must contain at least 6 characters and at most 1024 UTF-8 bytes.', 400)
     const displayName = typeof displayNameValue === 'string' ? displayNameValue.trim() : ''
     if (displayNameValue !== undefined && (!displayName || displayName.length > 80)) throw new IdentityError('VALIDATION', 'Display name must be between 1 and 80 characters.', 400)
     return { email, password: passwordValue, displayName: displayName || email.slice(0, email.indexOf('@')) }
