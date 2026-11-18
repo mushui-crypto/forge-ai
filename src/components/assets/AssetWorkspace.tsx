@@ -1,3 +1,4 @@
+import {EmptyState} from '@/components/ui/empty-state'
 import {DangerConfirmation, type DangerAction} from '@/components/ui/danger-confirmation'
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react'
 import {Box,Search,Trash2,X} from 'lucide-react'
@@ -99,7 +100,7 @@ export function AssetWorkspace({projectId,projectName}:{projectId:string;project
        <StatusBadge label={review} tone={tone}/>
       </button>
       {asset.deletedAt&&trash&&<Button className="ui-button asset-purge" aria-label={'永久删除'+asset.name} disabled={busy} onClick={event=>confirmPurge([asset],event.currentTarget)}><Trash2 size={15}/><span>永久删除</span></Button>}
-     </article>})}</div>:<div className="asset-empty"><Box size={22}/><strong>{items.length===0&&!trash?'当前项目暂无资产':trash?'垃圾箱为空':'没有符合筛选条件的资产'}</strong>{items.length>0&&(query||type!=='all'||tag!=='all'||status!=='all')&&<Button className="ui-button" onClick={()=>{setQuery('');setType('all');setTag('all');setStatus('all')}}>清除筛选</Button>}</div>}
+     </article>})}</div>:<EmptyState title={items.length===0&&!trash?'当前项目暂无资产':trash?'垃圾箱为空':'没有符合筛选条件的资产'}>{items.length>0&&(query||type!=='all'||tag!=='all'||status!=='all')&&<Button className="ui-button" onClick={()=>{setQuery('');setType('all');setTag('all');setStatus('all')}}>清除筛选</Button>}</EmptyState>}
     </PanelContent></Panel>
     {detail&&<Panel className="asset-detail" aria-label="资产详情">
      <div className="asset-detail-head"><div><h2>{detail.asset.name}</h2><span>{detail.asset.type} · {reviewStatus(detail.asset.id)}</span></div><Button className="icon-btn" aria-label="关闭资产详情" onClick={()=>setSelected('')}><X size={18}/></Button></div>

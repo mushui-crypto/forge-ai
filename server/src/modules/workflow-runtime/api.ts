@@ -120,7 +120,7 @@ export class WorkflowExecutionApi {
     const generators=graph.nodes.filter(node=>generationMedia(node.type))
     const maxGenerators=workflowGenerationLimit()
     if(generators.length>maxGenerators)fail(422,'INVALID_WORKFLOW_GRAPH',`Workflow allows at most ${maxGenerators} AI Generate nodes.`)
-    const d01=graph.nodes.some(node=>node.registryVersion===canvasImageSource.registryVersion)
+    const d01=graph.nodes.some(node=>node.registryVersion===canvasImageSource.registryVersion&&node.type!=='ai.image.generate@1')
     const images=graph.nodes.filter(node=>node.type===canvasImageSource.type)
     if(d01&&(!this.multiImageFixture||!canvas||!sinks.length||sinks.length>maxCanvasOutputs||graph.nodes.length!==1+generators.length+images.length+sinks.length||
       graph.nodes.filter(node=>node.type==='asset.text@1').length!==1||
@@ -145,12 +145,6 @@ export class WorkflowExecutionApi {
     const manifests=graph.nodes.filter(node=>selectedSet.has(node.id)).map(node=>this.registry.resolve(node.type,node.nodeSchemaVersion,node.registryVersion));if(manifests.some(manifest=>!manifest||!manifest.executable||manifest.availability!=='available'||!manifest.executorId||!manifest.adapterVersion)||report.issues.some(issue=>issue.errorCode!=='REQUIRED_INPUT'))fail(503,'UNSUPPORTED_NODE_CAPABILITY','One or more selected Workflow nodes have no enabled server executor.')
     if(this.d2ProjectId!==undefined&&manifests.some(manifest=>manifest?.registryVersion.startsWith('forge-workflow-d2-'))){
       if(this.d2ProjectId!==null&&projectId!==this.d2ProjectId)fail(503,'UNSUPPORTED_NODE_CAPABILITY','Model generation is not enabled for this project.')
-      const allowMultipleImages=this.multiImageFixture&&canvas&&request.scope.kind==='all'
-      for(const type of ['ai.text.generate@1','ai.image.generate@1']){
-        const limit=type==='ai.image.generate@1'&&allowMultipleImages?4:1
-        if(manifests.filter(manifest=>manifest?.typeId===type).length>limit)
-          fail(422,'INVALID_EXECUTION_SCOPE',`At most ${limit} generation nodes of this media type can execute per Run.`)
-      }
     }
     return {definition,selected,bindings,generators:generators.filter(node=>selectedSet.has(node.id))}
   }

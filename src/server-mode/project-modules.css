@@ -1,0 +1,195 @@
+.app-shell .server-project-content:is([data-module="production"], [data-module="workflows"], [data-module="output"], [data-module="exports"]) {
+  --module-gap: var(--space-4);
+  --module-inset: var(--space-4);
+  gap: var(--module-gap);
+}
+
+.server-project-content .project-module-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  min-height: 40px;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+}
+
+.server-project-content .project-module-header h2 {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-lg);
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.server-project-content .project-module-header :is(input, select, .select-trigger, button) {
+  min-height: 36px;
+}
+
+.server-project-content .production-plans {
+  max-width: none;
+  gap: var(--module-gap);
+}
+
+.production-header-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-3);
+}
+
+.production-header-controls > label,
+.production-header-controls form > label {
+  flex: 1 1 160px;
+}
+
+.server-project-content .production-header form {
+  flex: 1 1 250px;
+}
+
+.server-project-content :is(.production-toolbar, .production-section, .production-proposals, .output-card-content, .output-card-panel > .workspace-empty-state) {
+  padding: var(--module-inset);
+  border: 1px solid var(--workspace-glass-border);
+  border-radius: var(--space-2);
+  background: var(--workspace-glass-panel);
+}
+
+.production-editor .production-toolbar > .production-plan-title {
+  flex: 1 1 220px;
+  min-width: 0;
+  align-self: center;
+}
+
+.production-plan-title > span {
+  margin-top: var(--space-1);
+  font-size: var(--font-size-xs);
+}
+
+.production-editor .production-phase + .production-phase {
+  margin-top: var(--space-1);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.server-project-content .d02-columns {
+  grid-template-columns: minmax(240px, 1fr) minmax(0, 2fr);
+  gap: var(--module-gap);
+}
+
+.server-project-content .d02-columns[data-no-detail] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.d02-columns[data-no-detail] > .d02-detail {
+  display: none;
+}
+
+.server-project-content .d02-filters {
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.server-project-content .d02-index {
+  margin: var(--space-2) 0 0;
+}
+
+.server-project-content .d02-index button {
+  min-height: 48px;
+  padding: var(--space-2);
+}
+
+.server-project-content :is(.d02-heading h3, .d02-section h4) {
+  margin-block: 0 var(--space-1);
+  font-size: var(--font-size-md);
+}
+
+.server-project-content .output-card-panel {
+  margin: 0;
+  gap: var(--module-gap);
+}
+
+.output-card-header > .output-card-toolbar {
+  justify-content: flex-end;
+}
+
+.output-card-create input {
+  flex: 1 1 140px;
+  width: 180px;
+}
+
+.output-card-create button {
+  flex: none;
+}
+
+.output-card-content {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.output-card-actions {
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.output-card-content .output-card-item {
+  border: 0;
+  border-bottom: 1px solid var(--color-border-subtle);
+  border-radius: 0;
+  padding-inline: 0;
+}
+
+.output-card-content .output-card-item:last-child {
+  border-bottom: 0;
+}
+
+.server-project-content .export-workspace .project-module-header {
+  margin-bottom: var(--module-gap);
+}
+
+.export-history-stack {
+  display: contents;
+}
+
+.export-layout[data-embedded] .export-history-stack {
+  display: grid;
+  gap: var(--module-gap);
+  min-width: 0;
+}
+
+.export-layout[data-embedded] .export-detail {
+  grid-column: auto;
+}
+
+.export-layout[data-embedded] .export-detail .panel-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.export-layout[data-embedded] .export-detail .panel-body > button {
+  justify-self: start;
+}
+
+@container (max-width: 760px) {
+  .server-project-content .d02-columns,
+  .server-project-content .export-layout[data-embedded] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 520px) {
+  .app-shell .server-project-content:is([data-module="production"], [data-module="workflows"], [data-module="output"], [data-module="exports"]) {
+    --module-gap: var(--space-3);
+    --module-inset: var(--space-3);
+  }
+
+  .server-project-content .project-module-header :is(input, select, .select-trigger, button) {
+    min-height: 44px;
+  }
+
+  .production-header-controls,
+  .output-card-header > .output-card-toolbar,
+  .output-card-create {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}

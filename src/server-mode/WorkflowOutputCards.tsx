@@ -1,3 +1,4 @@
+import {EmptyState} from '@/components/ui/empty-state'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { FileImage } from 'lucide-react'
 import { Dialog } from 'radix-ui'
@@ -217,34 +218,36 @@ export function WorkflowOutputCards({ projectPath, userId, initialCardId }: { pr
 
   return <>
     <section className="output-card-panel" aria-label="Output Card" aria-busy={busy || loading}>
-      <div className="output-card-toolbar">
+      <header className="output-card-header project-module-header">
         <h2>Output</h2>
-        {cards.length > 0 && <Select label="选择 Output 卡片" value={cardId} disabled={busy} onValueChange={id => {
-          setCardId(id)
-          setDraft(null)
-          setHistory(null)
-          showVersion(null)
-          setConfirmedDraft(undefined)
-          setError('')
-          setStatus('')
-        }} options={cards.map(card=>({value:card.id,label:card.name}))}/>}
-      </div>
-      <form className="output-card-toolbar" onSubmit={event => {
-        event.preventDefault()
-        void perform(async () => {
-          const card = await apiClient.post<Draft>(root, { name: name.trim() })
-          setCards(previous => [...previous, card])
-          setDraft(card)
-          setCardId(card.id)
-          showVersion(null)
-          setHistory(null)
-          setConfirmedDraft(undefined)
-          setName('')
-        })
-      }}>
-        <input aria-label="卡片名称" placeholder="卡片名称" value={name} maxLength={160} disabled={busy || loading} onChange={event => setName(event.target.value)} />
-        <Button className="ui-button" type="submit" disabled={busy || loading || !name.trim()}>新建卡片</Button>
-      </form>
+        <div className="output-card-toolbar">
+          {cards.length > 0 && <Select label="选择 Output 卡片" value={cardId} disabled={busy} onValueChange={id => {
+            setCardId(id)
+            setDraft(null)
+            setHistory(null)
+            showVersion(null)
+            setConfirmedDraft(undefined)
+            setError('')
+            setStatus('')
+          }} options={cards.map(card=>({value:card.id,label:card.name}))}/>}
+          <form className="output-card-toolbar output-card-create" onSubmit={event => {
+            event.preventDefault()
+            void perform(async () => {
+              const card = await apiClient.post<Draft>(root, { name: name.trim() })
+              setCards(previous => [...previous, card])
+              setDraft(card)
+              setCardId(card.id)
+              showVersion(null)
+              setHistory(null)
+              setConfirmedDraft(undefined)
+              setName('')
+            })
+          }}>
+            <input aria-label="卡片名称" placeholder="卡片名称" value={name} maxLength={160} disabled={busy || loading} onChange={event => setName(event.target.value)} />
+            <Button className="ui-button primary" type="submit" disabled={busy || loading || !name.trim()}>新建卡片</Button>
+          </form>
+        </div>
+      </header>
       {loading && <p className="server-note" role="status">正在加载卡片…</p>}
       {error && <div className="output-card-toolbar"><p role="alert">{error}</p><Button className="ui-button" disabled={busy} onClick={() => {
         setDraft(null)
@@ -255,8 +258,9 @@ export function WorkflowOutputCards({ projectPath, userId, initialCardId }: { pr
         setReload(value => value + 1)
       }}>刷新卡片</Button></div>}
       {status && <p className="server-note" role="status">{status}</p>}
-      {current && <>
-        <div className="output-card-toolbar">
+      {!loading && !error && !cards.length && <EmptyState title="暂无 Output 卡片"/>}
+      {current && <div className="output-card-content">
+        <div className="output-card-toolbar output-card-actions">
           <Button className="ui-button primary" disabled={busy || Boolean(snapshot) || !current.items.length || confirmedDraft === current.draftRevision} onClick={() => void perform(async () => {
             const confirmed = await apiClient.post<Snapshot>(`${cardPath}/versions`, { expectedDraftRevision: current.draftRevision })
             setDraft({ ...current, latestConfirmedVersion: confirmed.version })
@@ -284,7 +288,7 @@ export function WorkflowOutputCards({ projectPath, userId, initialCardId }: { pr
           }}>下载 ZIP{exportIds.length > 0 && `（${exportIds.length}）`}</Button>
         </div>}
         {deliveryError && <p role="alert">{deliveryError}</p>}
-        {!snapshot && !current.items.length && <p className="server-note">勾选下方的运行结果，再点「添加所选」。</p>}
+        {!snapshot && !current.items.length && <EmptyState title="卡片暂无结果"><p>勾选下方的运行结果，再点「添加所选」。</p></EmptyState>}
         <ul className="output-card-items">
           {(snapshot?.items ?? current.items).map((item, index) => <OutputPreview
             key={`${snapshot?.version ?? 'draft'}:${item.outputId}`} item={item} index={index}
@@ -315,7 +319,7 @@ export function WorkflowOutputCards({ projectPath, userId, initialCardId }: { pr
             </div>}
             onRemove={snapshot || busy ? undefined : () => void perform(() => save(current.items.filter(value => value.outputId !== item.outputId), '已移除引用'))} />)}
         </ul>
-      </>}
+      </div>}
     </section>
   </>
 }

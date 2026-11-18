@@ -1,0 +1,46 @@
+.workspace-empty-state {
+  box-sizing: border-box;
+  grid-column: 1 / -1;
+  flex: 0 0 auto;
+  inline-size: 100%;
+  block-size: 300px;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px;
+  text-align: center;
+}
+
+.workspace-empty-state img {
+  display: block;
+  inline-size: min(100%, 320px);
+  block-size: 208px;
+  object-fit: contain;
+}
+
+.workspace-empty-state > strong {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.workspace-empty-state > p {
+  margin: 0;
+}
+
+.workspace-empty-state[data-compact] {
+  block-size: 176px;
+}
+
+.workspace-empty-state[data-compact] img {
+  inline-size: min(100%, 192px);
+  block-size: 120px;
+}
+
+.workspace-empty-state[data-compact] > strong {
+  font-size: 12px;
+}

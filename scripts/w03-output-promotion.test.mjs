@@ -161,7 +161,10 @@ test('W03 promotes the selected committed Text Output through the normal Server'
         await type('.server-form input[autocomplete=username]',actor.email)
         await type('input[type=password]',password)
         await click('登录')
-        await click('开始创作')
+        await wait('Boolean(document.querySelector(".server-global-nav"))','ready workbench')
+        if(width<=800)await clickSelector('button[aria-label="打开导航"]')
+        await click('项目','.server-global-nav button')
+        await activate('即兴创作')
         const openWorkflow=async()=>{
           await wait('Boolean(document.querySelector(".canvas-direct-status"))','Canvas opened')
           if(!await evaluate('Boolean(document.querySelector(".canvas-inspector-tabs")?.getClientRects().length)'))

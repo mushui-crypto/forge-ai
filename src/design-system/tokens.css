@@ -5,7 +5,13 @@
   --forge-orange: #f08a3c;
   --forge-cyan: #39c6d6;
   --forge-violet: #9476f6;
-  --forge-gradient: linear-gradient(115deg, #f08a3c 0%, #d58b79 36%, #8da9b1 68%, #39c6d6 100%);
+  --forge-gradient-stops: var(--forge-orange) 0%, #ffe0b6 35%, #99f3ff 65.385%, #37c6d9 100%;
+  --forge-gradient: linear-gradient(90deg, var(--forge-gradient-stops));
+  --forge-on-gradient: #101820;
+
+  --control-height-md: 36px;
+  --control-min-width-primary:80px;
+  --control-fill: var(--color-background);
 
   --color-background: var(--forge-graphite);
   --color-surface: var(--forge-carbon);
@@ -96,3 +102,29 @@
 .panel { border-radius: var(--radius-lg); }
 .panel-head { gap: var(--space-3); }
 .panel-body { line-height: var(--line-height-normal); }
+
+@property --forge-button-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 90deg;
+}
+
+
+/* Shared by the brand Button variant and existing primary action buttons. */
+:is(button.ui-button.primary, [data-slot=button].forge-primary-button) {
+  background: linear-gradient(var(--forge-button-angle, 90deg), var(--forge-gradient-stops));
+  color: var(--forge-on-gradient);
+  border-color: transparent;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  :is(button.ui-button.primary, [data-slot=button].forge-primary-button) {
+    transition: --forge-button-angle 380ms ease-in-out, translate 220ms ease-out;
+  }
+  :is(button.ui-button.primary, [data-slot=button].forge-primary-button):enabled:hover {
+    background: linear-gradient(var(--forge-button-angle), var(--forge-gradient-stops));
+    --forge-button-angle: 135deg;
+    translate: 1px 0;
+    transition: --forge-button-angle 380ms ease-in-out, translate 360ms linear(0, -1.4 22%, 1.3 52%, .75 75%, 1);
+  }
+}

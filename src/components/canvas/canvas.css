@@ -422,16 +422,60 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 /* Keep project navigation reachable while layers are collapsed. */
 .canvas-layout .canvas-left-dock{position:absolute;z-index:4;top:var(--canvas-panel-top);left:var(--canvas-left-controls);bottom:72px;width:var(--canvas-left-panel-width,280px);max-width:calc(100% - var(--canvas-left-controls) - 10px);display:flex;flex-direction:column;align-items:flex-start;gap:8px;pointer-events:none}
 .canvas-layout .canvas-left-dock .canvas-layers{position:relative;inset:auto;width:100%;max-height:none;flex:1;pointer-events:auto}
-.canvas-return-project{min-height:36px;pointer-events:auto;border:1px solid #353b40;background:#191d21;color:#c9cdd0;font-size:12px}
+.canvas-project-context {
+  display:flex;
+  align-items:center;
+  gap:var(--space-2);
+  max-width:min(100%, 280px);
+  min-width:0;
+}
+.canvas-project-context :is(.canvas-return-project,.canvas-project-identity) {
+  min-height:36px;
+  border:1px solid var(--workspace-glass-border,var(--canvas-panel-glass-border));
+  border-radius:var(--radius-md);
+  background:var(--workspace-glass-floating,var(--color-surface));
+  color:var(--color-text-primary);
+  font-size:12px;
+}
+.canvas-return-project{flex:none;pointer-events:auto}
 .canvas-return-project:hover{background:#30363b;color:#fff}
 .canvas-return-project:focus-visible{outline:2px solid var(--cyan);outline-offset:1px}
-.canvas-layer-project{flex:none;display:flex;align-items:flex-start;justify-content:space-between;gap:5px;padding:11px 7px 11px 13px;border-bottom:1px solid var(--canvas-panel-glass-border)}
-.canvas-layer-project-details{display:grid;gap:4px;min-width:0;padding-top:3px}
-.canvas-layer-project .canvas-icon{flex:none}
-.canvas-layer-project .canvas-icon:focus-visible{outline:2px solid var(--cyan);outline-offset:-1px}
-.canvas-layer-project-details strong,.canvas-layer-project-details span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
-.canvas-layer-project-details strong{font-size:13px;line-height:1.4}
-.canvas-layer-project-details span{color:#acb2bb;font-size:11px;line-height:1.4}
+.canvas-project-identity {
+  display:flex;
+  align-items:center;
+  gap:var(--space-2);
+  min-width:0;
+  padding-inline:var(--space-3);
+  pointer-events:auto;
+}
+.canvas-project-label {
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  font-weight:600;
+}
+.canvas-project-identity .canvas-direct-status {
+  flex:none;
+  color:var(--color-text-secondary);
+  font-size:11px;
+  white-space:nowrap;
+}
+.canvas-layers-header {
+  flex:none;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border-bottom:1px solid var(--canvas-panel-glass-border);
+}
+.canvas-layers-header .canvas-layers-title { padding:0; }
+@media (1000px < width <= 1500px) {
+  .canvas-layout .canvas-left-dock { top:calc(var(--canvas-panel-top) + var(--canvas-row-offset)); }
+}
+@media (max-width:800px) {
+  .canvas-layout .canvas-side { top:calc(var(--canvas-panel-top) + 44px); }
+}
 .canvas-execution-section .canvas-execution{margin:0}
 
 .canvas-side-body:has(.canvas-server-director){display:flex;flex:1;flex-direction:column;overflow:hidden}
@@ -815,28 +859,71 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 .canvas-layer-item.is-asset,.canvas-layer-item.is-asset svg { color:#c1a2fb }
 .canvas-layer-item.is-asset.active { background:#392d50;color:#e4d4ff }
 
-.canvas-side[data-panel="workflow"] .canvas-side-section {
-  padding-block: 10px;
-  font-size: 12px;
-  line-height: 1.4;
+.canvas-side[data-panel="workflow"] {
+  --workflow-gutter:var(--space-3);
+  --workflow-control-height:28px;
+  font-size:12px;
+  line-height:1.4;
 }
 
-.canvas-side[data-panel="workflow"] :is(h3, strong) { font-size: 12px; }
-.canvas-side[data-panel="workflow"] h3 { margin-bottom: 6px; }
-.canvas-side[data-panel="workflow"] .canvas-workflow-binding { gap: 6px; }
-.canvas-side[data-panel="workflow"] .canvas-workflow-binding h3 { margin-bottom: 0; }
-.canvas-side[data-panel="workflow"] .canvas-field { gap: 4px; }
-.canvas-side[data-panel="workflow"] .ui-button {
-  min-height: 26px;
-  height: auto;
-  margin-top: 0;
-  padding-block: 3px;
-  font-size: 11px;
+.canvas-side[data-panel="workflow"] .canvas-side-section {
+  padding:var(--space-2) var(--workflow-gutter);
+  font-size:inherit;
 }
-.canvas-side[data-panel="workflow"] .select-trigger {
-  min-height: 26px;
-  padding-block: 3px;
-  font-size: 11px;
+
+.canvas-side[data-panel="workflow"] h3 {
+  margin:0 0 var(--space-1);
+  color:var(--color-text-primary);
+  font-size:13px;
+  line-height:1.35;
+}
+
+.canvas-side[data-panel="workflow"] .canvas-side-section > p {
+  margin-block:var(--space-1);
+  font-size:12px;
+  line-height:1.4;
+}
+
+.canvas-side[data-panel="workflow"] .canvas-workflow-binding { gap:6px; }
+.canvas-side[data-panel="workflow"] .canvas-workflow-binding h3 { margin:0; }
+.canvas-side[data-panel="workflow"] .canvas-execution-section > .canvas-workflow-binding {
+  padding:var(--space-2) 0 0;
+  border:0;
+}
+.canvas-side[data-panel="workflow"] .canvas-field { gap:var(--space-1); }
+.canvas-side[data-panel="workflow"] .canvas-field label { display:grid; gap:var(--space-1); }
+.canvas-side[data-panel="workflow"] .canvas-field :is(input:not([type="checkbox"]),.select-trigger) {
+  min-height:var(--workflow-control-height);
+  min-width:0;
+  width:100%;
+  padding-block:3px;
+  font-size:12px;
+}
+.canvas-side[data-panel="workflow"] .canvas-field textarea { min-height:64px; }
+.canvas-side[data-panel="workflow"] .canvas-workflow-binding fieldset {
+  display:grid;
+  gap:var(--space-1);
+  min-width:0;
+  padding:var(--space-1) 0 0;
+  border:0;
+}
+.canvas-side[data-panel="workflow"] .canvas-workflow-binding fieldset label {
+  display:flex;
+  flex-direction:row;
+  align-items:center;
+  overflow-wrap:anywhere;
+}
+
+.canvas-side[data-panel="workflow"] :is(.ui-button,.select-trigger) {
+  min-height:var(--workflow-control-height);
+  height:auto;
+  margin-top:0;
+  padding-block:3px;
+  font-size:12px;
+}
+
+@media (max-width:600px), (pointer:coarse) {
+  .canvas-side[data-panel="workflow"] { --workflow-control-height:34px; }
 }
 
 .canvas-radix-dialog {

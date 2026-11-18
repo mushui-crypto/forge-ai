@@ -11,6 +11,13 @@ import { canvasObjectInput, canvasObjectView, type CanvasObjectView } from '@/pr
 type Controller = ReturnType<typeof useCanvasController>
 const unavailable = async () => ({ ok: false as const, message: '请使用项目中的对应操作。' })
 
+export function requestCanvasTextImage(projectId:string,canvasId:string,objectId:string,expectedRevision:number) {
+  return apiClient.post<ConnectionCanvas>(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvasId)}/objects/${encodeURIComponent(objectId)}/text-to-image`,
+    {expectedRevision},undefined,{timeoutMs:195_000},
+  )
+}
+
 export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=false}:{
   data:ConnectionCanvas;actorId:string;canEdit:boolean;direct?:boolean;onSaved:(data?:ConnectionCanvas)=>Promise<void>
 }): Controller & {isSavePending:()=>boolean;directSave:ReturnType<typeof useDirectCanvasSave>} {
@@ -48,13 +55,35 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
     const controller=new AbortController()
     const refs=new Map(data.objects.flatMap(object=>{
       const ref=canvasObjectView(object).material
-      return ref?.mediaType?.startsWith('image/')?[[ref.id,ref] as const]:[]
+      return ref?.mediaType?.startsWith('image/')?[[ref.id,{ref,source:object.content}] as const]:[]
     }))
-    void Promise.allSettled([...refs].map(async ([id,ref])=>[id,await canvasResourcePreview(projectId,ref,controller.signal)] as const)).then(results=>{
-      if(!controller.signal.aborted)setPreviews(Object.fromEntries(results.flatMap(result=>result.status==='fulfilled'?[result.value]:[])))
-    })
+    for(const [id,{ref,source}] of refs){
+      const load=async()=>{
+        const output=source&&typeof source==='object'&&!Array.isArray(source)?source.workflowOutput:null
+        try{
+          const url=await canvasResourcePreview(projectId,ref,controller.signal)
+          if(output&&!controller.signal.aborted){
+            const image=new Image()
+            image.src=url
+            await image.decode()
+          }
+          return url
+        }catch(error){
+          if(controller.signal.aborted||!output||typeof output!=='object'||Array.isArray(output)||
+            typeof output.executionId!=='string'||typeof output.outputId!=='string')throw error
+          const executionId=encodeURIComponent(output.executionId),outputId=encodeURIComponent(output.outputId)
+          const result=await apiClient.get<{content?:string;mediaType:string}>(
+            `${path}/workflows/executions/${executionId}/outputs/${outputId}/content?preview=true`,controller.signal)
+          if(result.mediaType!=='image/webp'||!result.content)throw error
+          return `data:image/webp;base64,${result.content}`
+        }
+      }
+      void load().then(url=>{
+        if(!controller.signal.aborted)setPreviews(current=>({...current,[id]:url}))
+      }).catch(()=>{})
+    }
     return ()=>controller.abort()
-  },[data,projectId])
+  },[data,path,projectId])
   const port=useMemo(()=>serverConnectionPort(projectId,id,actorId,canEdit),[projectId,id,actorId,canEdit])
   const [workflowBindingError,setWorkflowBindingError]=useState('')
   const [bindingRefresh,setBindingRefresh]=useState(0)

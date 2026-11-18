@@ -25,12 +25,25 @@ const anchorPoint=(object:CanvasObjectView,side:Side)=>{
 }
 const closestAnchor=(object:CanvasObjectView,point:{x:number;y:number})=>
  sides.map(side=>anchorPoint(object,side)).reduce((a,b)=>Math.hypot(a.x-point.x,a.y-point.y)<=Math.hypot(b.x-point.x,b.y-point.y)?a:b)
-function ConnectionLight({path}:{path:string}) {
- return <g className="connection-light" aria-hidden="true" style={{'--connection-motion-path':`path("${path}")`} as CSSProperties}>
+function ConnectionStroke({path,start,end,zoom,marker}:{path:string;start:{x:number;y:number};end:{x:number;y:number};zoom:number;marker:string}){
+ const id=useId()
+ return <>
+  <defs><linearGradient id={id} gradientUnits="userSpaceOnUse" x1={start.x*zoom} y1={start.y*zoom} x2={end.x*zoom} y2={end.y*zoom}>
+   <stop offset="0%" stopColor="var(--canvas-accent-orange)"/>
+   <stop offset="35%" stopColor="var(--canvas-accent-peach)"/>
+   <stop offset="65.385%" stopColor="var(--canvas-accent-ice)"/>
+   <stop offset="100%" stopColor="var(--canvas-accent-cyan)"/>
+  </linearGradient></defs>
+  <path className="connection-line" stroke={`url(#${id})`} d={path} markerEnd={marker}/>
+  <ConnectionLight path={path} stroke={`url(#${id})`}/>
+ </>
+}
+function ConnectionLight({path,stroke}:{path:string;stroke:string}) {
+ return <g className="connection-light" aria-hidden="true" stroke={stroke}>
   <path className="connection-light-trail is-faint" d={path} pathLength={100}/>
   <path className="connection-light-trail is-mid" d={path} pathLength={100}/>
   <path className="connection-light-trail is-bright" d={path} pathLength={100}/>
-  <circle className="connection-light-head" r={2}/>
+  <path className="connection-light-trail is-head" d={path} pathLength={100}/>
  </g>
 }
 type WorkflowInput=NonNullable<NonNullable<CanvasObjectView['references']>[number]['workflowInput']>
@@ -313,6 +326,12 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
   ]:[]
   const flows=groupFlows(flowEdges,flowLabels)
   const stage=board.current?.parentElement
+  const showDefinitionEdge=(definition:WorkflowDefinitionV2,sourceId:string,targetId:string)=>
+    draftOnly||workflowVisible&&definition.nodes.some(node=>node.type==='output.canvas@1')||showEdge(sourceId,targetId)
+  const visibleDefinitionPairs=new Set(projection.definitions.flatMap(definition=>definition.edges.flatMap(edge=>{
+    const pair=endpoints(edge,definition.id)
+    return pair&&showDefinitionEdge(definition,pair.source.id,pair.target.id)?[JSON.stringify([pair.source.id,pair.target.id])]:[]
+  })))
   return <>
     <svg ref={svg} className="workflow-connections" aria-label="Workflow 连接" width="1" height="1">
       <defs>{(['reference','dependency','data'] as const).map(type=><marker key={type} id={`${markerId}-${type}`} markerWidth="9" markerHeight="9" viewBox="0 0 9 9" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8" className={`connection-arrow ${type}`}/></marker>)}</defs>
@@ -320,15 +339,13 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
       <g transform={`scale(${inverseZoom})`}>
       {projection.definitions.flatMap(d=>d.edges.map((edge,index)=>{
         const p=endpoints(edge,d.id)
-        const showCanvasWorkflow=draftOnly||workflowVisible&&d.nodes.some(node=>node.type==='output.canvas@1')
-        if(!p||(!showCanvasWorkflow&&!showEdge(p.source.id,p.target.id)))return null
+        if(!p||!showDefinitionEdge(d,p.source.id,p.target.id))return null
         const lane=d.edges.slice(0,index).filter(e=>[edge.from.nodeId,edge.to.nodeId].includes(e.from.nodeId)&&[edge.from.nodeId,edge.to.nodeId].includes(e.to.nodeId)).length
         const path=connectionCurve(p.a,p.b,lane,'right',zoom),isSelected=draft?.edge.id===edge.id
         const key=`${d.id}:${edge.id}`,source=p.source
         const canDisconnect=available&&source&&!source.locked&&!lockedIds?.has(source.id)
         return <g key={key} className={`workflow-edge ${edge.relationType}${isSelected?' selected':''}${disconnect?.id===key?' disconnecting':''}`} data-edge-id={edge.id} data-relation={edge.relationType} tabIndex={0} role="button" aria-label={`${names[edge.relationType]} ${edge.from.nodeId} → ${edge.to.nodeId}`} onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();setDraft({definition:d,before:edge,edge});setError('')}} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();setDraft({definition:d,before:edge,edge})}}}>
-          <path className="connection-line" d={path} markerEnd={`url(#${markerId}-${edge.relationType})`}/>
-          <ConnectionLight path={path}/>
+          <ConnectionStroke path={path} start={p.a} end={p.b} zoom={zoom} marker={`url(#${markerId}-${edge.relationType})`}/>
           {edge.relationType==='data'&&<text x={(p.a.x+p.b.x)*zoom/2} y={((p.a.y+p.b.y)/2+lane*19)*zoom-10}>{edge.from.portId} → {edge.to.portId}</text>}
           {canDisconnect?edgeDragTarget(path,key,p.a,'right',()=>void save({definitionId:d.id,before:edge,after:null}),targetId=>reconnectEdge(d,edge,source.id,targetId)):<path className="connection-hit" d={path}/>}
         </g>
@@ -342,6 +359,7 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
         },'right')
         const start=anchorPoint(source,from),end=closestAnchor(target,start),path=connectionCurve(start,end,0,from,zoom)
         const input=source.references?.find(ref=>ref.objectId===id&&ref.workflowInput)?.workflowInput
+        if(!input&&visibleDefinitionPairs.has(JSON.stringify([source.id,id])))return null
         const key=`reference:${source.id}:${id}`
         return <g key={key} className={`workflow-edge ${input?'data':'reference'}${disconnect?.id===key?' disconnecting':''}`} tabIndex={0} role="button"
          aria-label={`${input?'Workflow 输入':'画布引用'} ${source.name} → ${target.name}${input?' · '+input.portId:''}`} onPointerDown={event=>event.stopPropagation()}
@@ -350,8 +368,7 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
            event.preventDefault();event.stopPropagation();onReferenceChange(source.id,id,true)
           }
          }}>
-          <path className="connection-line" d={path} markerEnd={`url(#${markerId}-${input?'data':'reference'})`}/>
-          <ConnectionLight path={path}/>
+          <ConnectionStroke path={path} start={start} end={end} zoom={zoom} marker={`url(#${markerId}-${input?'data':'reference'})`}/>
           {available&&!source.locked&&!lockedIds?.has(source.id)?edgeDragTarget(path,key,start,from,()=>onReferenceChange(source.id,id,true),targetId=>{
             if(targetId===id||targetId===source.id)return
             if(input){

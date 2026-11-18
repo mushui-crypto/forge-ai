@@ -13,7 +13,7 @@ export class CanvasExecutionGuardError extends Error {
 export async function checkCanvasExecution(db: DbExecutor, projectId: string, guard: CanvasExecutionGuard, definition: PersistedWorkflowDefinition, lock = false) {
   if (!guard || typeof guard.canvasId !== 'string' || !guard.canvasId || !Number.isSafeInteger(guard.expectedCanvasRevision) || guard.expectedCanvasRevision < 1)
     throw new CanvasExecutionGuardError(400, 'INVALID_REQUEST', 'Canvas execution context is invalid.')
-  const doc = (await db.query<{revision: number}>('SELECT revision FROM canvas_documents WHERE project_id=$1 AND id=$2' + (lock ? ' FOR SHARE' : ''), [projectId, guard.canvasId])).rows[0]
+  const doc = (await db.query<{revision: number}>('SELECT revision FROM canvas_documents WHERE project_id=$1 AND id=$2' + (lock ? ' FOR NO KEY UPDATE' : ''), [projectId, guard.canvasId])).rows[0]
   if (!doc) throw new CanvasExecutionGuardError(404, 'NOT_FOUND', 'Canvas is not available in this project.')
   if (Number(doc.revision) !== guard.expectedCanvasRevision) throw new CanvasExecutionGuardError(409, 'CANVAS_REVISION_CONFLICT', 'Canvas changed. Reload and check the selected Workflow again.')
   const objects = (await db.query<{payload: CanvasObject}>('SELECT payload FROM canvas_objects WHERE project_id=$1 AND document_id=$2', [projectId, guard.canvasId])).rows.map(row => row.payload)

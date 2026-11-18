@@ -15,7 +15,8 @@ import {stageMedia,mediaSha,mediaPolicy,type MediaEntry} from './output-staging.
 import {decodeOutputImage} from './media.ts'
 import {assertMediaIsolation} from './media-isolation.ts'
 import {MediaAdmission} from './media-admission.ts'
-const mediaDispatchAdmission=new MediaAdmission()
+// Provider jobs can wait beyond the decoder's interactive deadline while their lease is active.
+const mediaDispatchAdmission=new MediaAdmission(2,64,null)
 
 export class WorkflowScheduler {
   readonly queue:WorkflowPersistence

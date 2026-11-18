@@ -1,3 +1,4 @@
+import {EmptyState} from '@/components/ui/empty-state'
 import {ProposalReview} from './ProposalReview'
 import {useEffect,useRef,useState} from 'react'
 import {apiClient} from '@/api/client'
@@ -67,7 +68,7 @@ export function ProductionProposals({path,draftVersion,dirty,onReload,jump}:{pat
     {open&&<>
       {error&&<p role="alert">{error} <Button type="button" variant="outline" onClick={()=>{setError('');setRetry(value=>value+1)}}>重试</Button></p>}
       {!page&&!error&&<p role="status">加载建议记录…</p>}
-      {page?.items.length===0&&<p>暂无建议记录。</p>}
+      {page?.items.length===0&&<EmptyState compact title="暂无建议记录"/>}
       {!!page?.items.length&&<ul className="production-proposal-list">
         {page.items.map(item=><li key={item.id}><Button type="button" variant="outline" aria-pressed={selected===item.id}
           onClick={()=>{if(selected!==item.id)select(item.id)}}>{item.summary}</Button>

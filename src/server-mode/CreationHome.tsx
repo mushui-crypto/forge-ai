@@ -1,9 +1,11 @@
+import {EmptyState} from '@/components/ui/empty-state'
+import homeAgentsSelectedIcon from '@/assets/home-agents-selected.svg'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { defaultAssetCover } from './asset-library-covers'
 import { demoCover } from './demo-covers'
 import { useEffect, useRef, useState } from 'react'
 import { Dialog, Popover } from 'radix-ui'
-import { ArrowRight, Box, ClipboardCheck, ArrowDownToLine, Grid2X2, Layers3, Sparkles, Workflow, Check, ChevronDown, FolderKanban, Image, Plus, X } from 'lucide-react'
+import { ArrowRight, Box, ClipboardCheck, ArrowDownToLine, Grid2X2, Layers3, Sparkles, Workflow, Check, ChevronDown, FolderKanban, Image, PenLine, Plus, X } from 'lucide-react'
 import { ApiClientError, apiClient } from '@/api/client'
 import { Button } from '@/components/ui/button'
 
@@ -14,6 +16,9 @@ export type WorkspaceProject = {
   role: 'owner' | 'admin' | 'editor' | 'viewer'
   updatedAt: string
   lastActivityAt?: string
+}
+export type WorkspaceEntry = Pick<WorkspaceProject, 'id' | 'name' | 'updatedAt' | 'lastActivityAt'> & {
+  kind: 'project' | 'draft'
 }
 export type LibraryAsset = {
   id: string
@@ -152,24 +157,26 @@ const homeTools = [
   ['reviews','审核',ClipboardCheck], ['exports','导出',ArrowDownToLine], ['community','创作者社区',Layers3],
 ] as const
 
-export function CreationHome({ projects, projectId, assets, prompt, onPrompt, onSelect, onCreate, onProject, onAsset, onSend, onTools, sending, sendDisabled, retrying }: {
+export function CreationHome({ projects, entries, projectId, assets, prompt, onPrompt, onSelect, onCreate, onEntry, onAsset, onSend, onTools, sending, sendDisabled, retrying, draftBusy }: {
   projects: WorkspaceProject[]
+  entries: WorkspaceEntry[]
   projectId: string
   assets: LibraryAsset[]
   prompt: string
   onPrompt: (value: string) => void
   onSelect: (id: string) => void
   onCreate: (opener: HTMLElement | null) => void
-  onProject: (id: string) => void
+  onEntry: (entry: WorkspaceEntry) => void
   onAsset: (asset: LibraryAsset) => void
   onSend: () => void
   onTools: (tab: typeof homeTools[number][0] | 'projects') => void
   sending: boolean
   sendDisabled: boolean
   retrying: boolean
+  draftBusy: boolean
 }) {
   const [mode,setMode]=useState<'agents'|'tools'>('agents')
-  const recentProjects=[...projects].sort((a,b)=>Date.parse(b.lastActivityAt??b.updatedAt)-Date.parse(a.lastActivityAt??a.updatedAt)).slice(0,3)
+  const recentEntries=entries.slice(0,3)
   const recentAssets=[...assets].sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt)).slice(0,4)
   const canSend=!sending&&!sendDisabled&&!!prompt.trim()
   return <div className="home-dashboard">
@@ -183,18 +190,18 @@ export function CreationHome({ projects, projectId, assets, prompt, onPrompt, on
           next?.focus()
           next?.click()
         }}>
-          {(['agents','tools'] as const).map(value=><button key={value} id={`home-${value}-tab`} aria-controls="home-mode-panel" role="tab" tabIndex={mode===value?0:-1} aria-selected={mode===value} className={mode===value?'selected':''} onClick={()=>setMode(value)}>
-            {value==='agents'?<><Sparkles size={16}/>Agents</>:<><Grid2X2 size={16}/>Tools</>}
+          {(['agents','tools'] as const).map(value=><button key={value} id={`home-${value}-tab`} aria-controls="home-mode-panel" role="tab" tabIndex={mode===value?0:-1} aria-selected={mode===value} onClick={()=>setMode(value)}>
+            {value==='agents'?<>{mode==='agents'?<img src={homeAgentsSelectedIcon} alt=""/>:<Sparkles size={16} aria-hidden="true"/>}Agents</>:<><Grid2X2 size={16} aria-hidden="true"/>Tools</>}
           </button>)}
         </div>
-        {mode==='agents'?<div className="home-composer"><form id="home-mode-panel" role="tabpanel" aria-labelledby="home-agents-tab" className="home-agent-panel" onSubmit={event=>{event.preventDefault();if(canSend)onSend()}}>
+        {mode==='agents'?<div key="agents" className="home-composer"><form id="home-mode-panel" role="tabpanel" aria-labelledby="home-agents-tab" className="home-agent-panel" onSubmit={event=>{event.preventDefault();if(canSend)onSend()}}>
           <textarea aria-label="创作需求" maxLength={12000} rows={3} value={prompt} readOnly={sending||retrying} onChange={event=>onPrompt(event.target.value)} onKeyDown={event=>{if((event.metaKey||event.ctrlKey)&&event.key==='Enter'&&canSend){event.preventDefault();onSend()}}}/>
           <div className="home-composer-footer">
             <ProjectPicker projects={projects} projectId={projectId} onSelect={onSelect} onCreate={onCreate}/>
             <span><Sparkles size={16}/>Game Director</span>
             <Button className="ui-button primary home-submit" aria-label={retrying?'重试发送':'发送创作需求'} disabled={!canSend}>{sending?<span role="status">…</span>:<ArrowRight size={18}/>}</Button>
           </div>
-        </form></div>:<div id="home-mode-panel" role="tabpanel" aria-labelledby="home-tools-tab" className="home-tool-grid">
+        </form></div>:<div key="tools" id="home-mode-panel" role="tabpanel" aria-labelledby="home-tools-tab" className="home-tool-grid">
           {homeTools.map(([tab,label,Icon])=><button key={tab} onClick={()=>onTools(tab)}><span><Icon size={18}/></span><strong>{label}</strong><ArrowRight size={15}/></button>)}
         </div>}
       </div>
@@ -202,10 +209,17 @@ export function CreationHome({ projects, projectId, assets, prompt, onPrompt, on
     <section className="home-section" aria-labelledby="home-projects-title">
       <div className="home-section-heading"><h2 id="home-projects-title">最近项目</h2><div><button onClick={()=>onTools('projects')}>查看全部 <ArrowRight size={14}/></button><button onClick={event=>onCreate(event.currentTarget)}>新建项目 <Plus size={14}/></button></div></div>
       <div className="home-project-grid">
-        {recentProjects.map(project=><button type="button" className="home-project-card" key={project.id} onClick={()=>onProject(project.id)}>
-          <div className="home-project-art"><div className="project-cover cover-forest">{demoCover(project.id)?<img className="concept-image" src={demoCover(project.id)} alt="" loading="lazy"/>:<span>{project.name.slice(0,1)}</span>}</div></div>
-          <div className="home-project-info"><strong>{project.name}</strong><ArrowRight size={16}/></div>
-        </button>)}
+        {!draftBusy&&!recentEntries.length&&<EmptyState title="暂无最近项目"/>}
+        {recentEntries.map(entry=>{
+          const draft=entry.kind==='draft'
+          const Icon=draft?PenLine:FolderKanban
+          const cover=draft?undefined:demoCover(entry.id)
+          return <button type="button" className="home-project-card" key={entry.kind+':'+entry.id}
+            aria-label={draft?`草稿：${entry.name}`:undefined} disabled={draft&&draftBusy} onClick={()=>onEntry(entry)}>
+            <div className="home-project-art"><div className="project-cover cover-forest">{cover?<img className="concept-image" src={cover} alt="" loading="lazy"/>:<Icon size={32} aria-hidden="true"/>}</div></div>
+            <div className="home-project-info"><strong>{entry.name}</strong><ArrowRight size={16} aria-hidden="true"/></div>
+          </button>
+        })}
       </div>
     </section>
     {recentAssets.length>0&&<section className="home-section" aria-labelledby="home-assets-title">
@@ -230,7 +244,7 @@ export function GlobalAssetLibrary({ assets, projects, loaded, onAsset }: {
   return <section className="workspace-wide-page" aria-labelledby="asset-library-title">
     <div className="workspace-page-heading"><h1 id="asset-library-title">资产库</h1></div>
     <div className="server-global-assets">
-    {!loaded ? <p role="status">正在加载资产…</p> : sorted.length === 0 ? <p className="server-empty">暂无资产</p> : sorted.map(asset =>
+    {!loaded ? <p role="status">正在加载资产…</p> : sorted.length === 0 ? <EmptyState title="暂无资产"/> : sorted.map(asset =>
       <button className="server-creation-item server-library-card" key={`${asset.projectId}:${asset.id}`} type="button" onClick={() => onAsset(asset)}>
         <img className="server-library-cover" src={demoCover(asset.id) ?? defaultAssetCover(asset)} alt="" loading="lazy"/>
         <span className="server-library-meta">

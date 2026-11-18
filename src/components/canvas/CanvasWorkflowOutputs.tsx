@@ -1,3 +1,4 @@
+import {EmptyState} from '@/components/ui/empty-state'
 import {useEffect,useState} from 'react'
 import {ApiClientError,apiClient} from '@/api/client'
 import {Button} from '../ui/button'
@@ -77,6 +78,6 @@ export function CanvasWorkflowOutputs({projectId,actorId,runId,nodeRunIds,workfl
       {canPromote&&onOpenAsset&&<CanvasTextPromotion projectId={projectId} actorId={actorId} runId={runId} outputId={output.outputId}
         workflowName={workflowName} finishedAt={finishedAt} onOpenAsset={onOpenAsset}/>}
     </article>)
-      :<p>此运行没有已提交的{label}。</p>}
+      :<EmptyState compact title={`暂无已提交的${label}`}/>}
   </section>
 }

@@ -4,6 +4,7 @@ import { Popover } from 'radix-ui'
 import { AgentComposer, type GenerationType, type ComposerOptions } from '@/components/canvas/AgentComposer'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { apiClient, ApiClientError } from '@/api/client'
+import {AgentOptionButton} from '@/components/canvas/AgentOptionButton'
 import { Button } from '@/components/ui/button'
 import type { WorkspaceProject } from './CreationHome'
 
@@ -22,9 +23,12 @@ function validId(value:unknown):value is string{
   return typeof value==='string'&&value.length>0&&value.length<=160
 }
 
-export function readDirectorSubmission(userId:string):Submission|null{
+const directorStorageKey=(kind:string,userId:string,scope?:string)=>
+  `forge-director-${kind}:${userId}${scope?`:${scope}`:''}`
+
+export function readDirectorSubmission(userId:string,scope?:string):Submission|null{
   try{
-    const raw=sessionStorage.getItem(`forge-director-submit:${userId}`)
+    const raw=sessionStorage.getItem(directorStorageKey('submit',userId,scope))
     const value=raw?JSON.parse(raw):null
     if(!value||!validId(value.projectId)||!validId(value.key)||typeof value.prompt!=='string'||!value.prompt.trim()||value.prompt.length>12000
       ||value.canvasId!==undefined&&!validId(value.canvasId)||value.conversationId!==undefined&&!validId(value.conversationId))return null
@@ -32,41 +36,52 @@ export function readDirectorSubmission(userId:string):Submission|null{
   }catch{return null}
 }
 
-export function clearDirectorSubmission(userId:string){
-  try{sessionStorage.removeItem(`forge-director-submit:${userId}`)}catch{/* storage unavailable */}
+export function clearDirectorSubmission(userId:string,scope?:string){
+  try{sessionStorage.removeItem(directorStorageKey('submit',userId,scope))}catch{/* storage unavailable */}
 }
 
-export async function submitDirector(userId:string,input:Omit<Submission,'key'>){
-  const previous=readDirectorSubmission(userId)
+export async function submitDirector(userId:string,input:Omit<Submission,'key'>,scope?:string){
+  const previous=readDirectorSubmission(userId,scope)
   if(previous&&(previous.projectId!==input.projectId||previous.conversationId!==input.conversationId||previous.canvasId!==input.canvasId||previous.prompt!==input.prompt||previous.generationType!==input.generationType||previous.modelId!==input.modelId||previous.aspectRatio!==input.aspectRatio||previous.referenceObjectId!==input.referenceObjectId||JSON.stringify(previous.output)!==JSON.stringify(input.output)||(previous.imageCount??1)!==(input.imageCount??1)))
     throw new Error('有一条消息结果待确认，请先重试该消息。')
   const submission=previous??{...input,key:crypto.randomUUID()}
-  const storageKey=`forge-director-submit:${userId}`
+  const storageKey=directorStorageKey('submit',userId,scope)
   sessionStorage.setItem(storageKey,JSON.stringify(submission))
   try{
     const prefix=`${path(input.projectId)}/conversations` as const
     const route=input.conversationId?`${prefix}/${encodeURIComponent(input.conversationId)}/messages` as const:prefix
     const result=await apiClient.post<DirectorTarget & {runId:string}>(route,{prompt:input.prompt,canvasId:input.canvasId,imageCount:input.imageCount,generationType:input.generationType,modelId:input.modelId,aspectRatio:input.aspectRatio,referenceObjectId:input.referenceObjectId,output:input.output},submission.key)
     // Retain the acknowledged result until the destination has been persisted.
-    sessionStorage.setItem(`forge-director-target:${userId}`,JSON.stringify(result))
-    clearDirectorSubmission(userId)
+    rememberDirectorTarget(userId,result,scope)
+    clearDirectorSubmission(userId,scope)
     return result
   }catch(error){
-    if(error instanceof ApiClientError&&[401,403,404,409,422].includes(error.status))clearDirectorSubmission(userId)
+    if(error instanceof ApiClientError&&[401,403,404,409,422].includes(error.status))clearDirectorSubmission(userId,scope)
     throw error
   }
 }
 
-export function resumeDirectorTarget(userId:string):DirectorTarget|null{
+export function rememberDirectorTarget(userId:string,target:DirectorTarget,scope?:string){
+  sessionStorage.setItem(directorStorageKey('target',userId,scope),JSON.stringify(target))
+}
+
+export function resumeDirectorTarget(userId:string,scope?:string):DirectorTarget|null{
   try{
-    const value=sessionStorage.getItem(`forge-director-target:${userId}`)
+    const value=sessionStorage.getItem(directorStorageKey('target',userId,scope))
     const target=value?JSON.parse(value):null
     return target&&validId(target.projectId)&&validId(target.canvasId)&&validId(target.conversationId)?target:null
   }catch{return null}
 }
 
-export function clearDirectorTarget(userId:string){
-  try{sessionStorage.removeItem(`forge-director-target:${userId}`)}catch{/* storage unavailable */}
+export function clearDirectorTarget(userId:string,scope?:string){
+  try{sessionStorage.removeItem(directorStorageKey('target',userId,scope))}catch{/* storage unavailable */}
+}
+
+export function DirectorModelControl({selectedModel,configuredModel,disabled,onChange}:{
+  selectedModel?:string;configuredModel?:string|null;disabled:boolean;onChange:(value:string)=>void
+}){
+  return <AgentOptionButton label="Agent 模型" value={selectedModel??'auto'} onValueChange={onChange} disabled={disabled}
+    options={[{value:'auto',label:'自动'},...(configuredModel?[{value:configuredModel,label:configuredModel}]:[])]}/>
 }
 
 export function DirectorHistory({projects,onOpen,onNew,refreshKey,activeId,compact=false}:{
@@ -109,6 +124,7 @@ export function DirectorHistory({projects,onOpen,onNew,refreshKey,activeId,compa
       <Popover.Portal>
         <Popover.Content className="canvas-agent-history-popover" side="top" align="start" sideOffset={8} collisionPadding={12} aria-label="对话历史">
           <h2>对话历史</h2>
+          {onNew&&<Button className="ui-button" onClick={()=>{setOpen(false);onNew()}}>新建对话</Button>}
           <div className="server-director-history">{rows}</div>
         </Popover.Content>
       </Popover.Portal>
@@ -135,10 +151,10 @@ function statusLabel(run:Run){
     outcome_unknown:'结果待核对'} as Record<string,string>)[run.jobState]??run.status
 }
 
-export function DirectorThread({active,userId,canWrite,onSubmitted,onCompleted,compact=false,composerActions,imageCount,onImageCountChange,generationType,onGenerationTypeChange,modelId,...composerOptions}:ComposerOptions&{
-  active:DirectorTarget;userId:string;canWrite:boolean;compact?:boolean;composerActions?:ReactNode;modelId?:string;generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number)=>void;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
+export function DirectorThread({active,userId,scope,canWrite,onSubmitted,onCompleted,compact=false,composerActions,imageCount,onImageCountChange,generationType,onGenerationTypeChange,modelId,...composerOptions}:ComposerOptions&{
+  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;compact?:boolean;composerActions?:ReactNode;modelId?:string;generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number)=>void;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
 }){
-  const saved=()=>{const pending=readDirectorSubmission(userId);return pending?.conversationId===active.conversationId?pending.prompt:''}
+  const saved=()=>{const pending=readDirectorSubmission(userId,scope);return pending?.conversationId===active.conversationId?pending.prompt:''}
   const [draft,setDraft]=useState(saved),[detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[busy,setBusy]=useState(false)
   const writing=useRef(false),completed=useRef(new Set<string>())
   useEffect(()=>{
@@ -167,7 +183,7 @@ export function DirectorThread({active,userId,canWrite,onSubmitted,onCompleted,c
     return ()=>{controller.abort();clearTimeout(timer)}
   },[active.projectId,active.conversationId,onCompleted])
 
-  const pending=readDirectorSubmission(userId)
+  const pending=readDirectorSubmission(userId,scope)
   const retrying=pending?.conversationId===active.conversationId
   const working=detail?.runs.some(run=>['queued','running','paused'].includes(run.jobState))
   async function send(){
@@ -175,7 +191,7 @@ export function DirectorThread({active,userId,canWrite,onSubmitted,onCompleted,c
     writing.current=true
     setBusy(true);setError('')
     try{
-      const next=await submitDirector(userId,{projectId:active.projectId,conversationId:active.conversationId,prompt:draft.trim(),imageCount:retrying?pending.imageCount:generationType==='text'?undefined:imageCount,generationType:retrying?pending.generationType:generationType,modelId:retrying?pending.modelId:modelId,aspectRatio:retrying?pending.aspectRatio:generationType==='image'?composerOptions.aspectRatio:undefined,referenceObjectId:retrying?pending.referenceObjectId:generationType==='image'?composerOptions.referenceImage?.id:undefined})
+      const next=await submitDirector(userId,{projectId:active.projectId,conversationId:active.conversationId,prompt:draft.trim(),imageCount:retrying?pending.imageCount:generationType==='text'?undefined:imageCount,generationType:retrying?pending.generationType:generationType,modelId:retrying?pending.modelId:modelId,aspectRatio:retrying?pending.aspectRatio:generationType==='image'?composerOptions.aspectRatio:undefined,referenceObjectId:retrying?pending.referenceObjectId:generationType==='image'?composerOptions.referenceImage?.id:undefined},scope)
       setDraft('');onSubmitted(next)
     }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。')}
     finally{writing.current=false;setBusy(false)}

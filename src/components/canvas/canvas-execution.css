@@ -9,19 +9,61 @@
 .execution-fields{display:flex;flex-wrap:wrap;gap:12px;margin:10px 0}.execution-fields label{display:flex;flex:1 1 180px;min-width:0;flex-direction:column;gap:6px}.execution-fields .select-trigger{width:100%;min-width:0}
 .execution-current{margin-top:16px;padding-top:14px;border-top:1px solid #39434f}.execution-run-id{font-family:monospace;font-size:12px}.canvas-execution progress{display:block;width:100%;height:6px;margin:10px 0;accent-color:#69c8c8}
 .execution-nodes,.execution-history{list-style:none;padding:0;margin:6px 0}.execution-nodes>li,.execution-history>li{border-bottom:1px solid #303944}.execution-nodes .ui-button,.execution-history .ui-button{display:flex;width:100%;justify-content:space-between;gap:12px;text-align:left;white-space:normal;overflow-wrap:anywhere;min-width:0}.canvas-execution pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;color:#d5e3e8;font-size:12px;background:#0b0f14;padding:10px;border-radius:4px}
-.canvas-execution .execution-error{color:#ffb1a4}.run-status{font-size:12px;color:#c1cad4}.run-succeeded{color:#8ad6b2}.run-failed{color:#ffb1a4}.run-running{color:#8cdbdc}.run-paused,.run-awaiting_review{color:#f3c47c}.canvas-node-run{display:block;margin-top:8px;font-size:12px;font-weight:600}
+.canvas-execution .execution-error{color:#ffb1a4}.run-status{font-size:12px;color:#c1cad4}.run-succeeded{color:#8ad6b2}.run-failed{color:#ffb1a4}.run-running{color:#8cdbdc}.run-paused,.run-awaiting_review,.run-outcome_unknown{color:#f3c47c}.canvas-node-run{display:block;margin-top:8px;font-size:12px;font-weight:600}
 @media(max-width:600px){.canvas-execution-body{max-height:420px}.execution-fields{flex-direction:column}.execution-fields label{flex-basis:auto}.canvas-execution .ui-button{min-height:40px}.execution-actions>.ui-button{flex:1 1 auto}.execution-heading strong{max-width:100%;overflow-wrap:anywhere}}
 
 .canvas-execution progress::-webkit-progress-bar{background:#303944;border-radius:3px}.canvas-execution progress::-webkit-progress-value{background:#69c8c8;border-radius:3px}.canvas-execution progress::-moz-progress-bar{background:#69c8c8}
 
-.canvas-side[data-panel="workflow"] .canvas-execution { margin: 0; font-size: 12px; }
-.canvas-side[data-panel="workflow"] .canvas-execution summary { padding: 6px 8px; gap: 6px; }
-.canvas-side[data-panel="workflow"] .canvas-execution-body { padding: 0 8px 8px; }
-.canvas-side[data-panel="workflow"] .canvas-execution p { margin: 5px 0; font-size: 11px; line-height: 1.4; }
-.canvas-side[data-panel="workflow"] .canvas-execution h4 { margin: 8px 0 4px; font-size: 12px; }
-.canvas-side[data-panel="workflow"] :is(.execution-fields, .execution-actions) { gap: 6px; margin-block: 6px; }
-.canvas-side[data-panel="workflow"] .execution-fields label { gap: 4px; }
-.canvas-side[data-panel="workflow"] .execution-current { margin-top: 8px; padding-top: 8px; }
+.canvas-side[data-panel="workflow"] .canvas-execution {
+  margin:0;
+  border:0;
+  border-radius:0;
+  background:none;
+  box-shadow:none;
+  font-size:12px;
+}
+.canvas-side[data-panel="workflow"] .canvas-execution + .canvas-execution {
+  border-block-start:1px solid var(--canvas-panel-glass-border);
+}
+.canvas-side[data-panel="workflow"] .canvas-execution > summary {
+  min-height:var(--workflow-control-height);
+  padding:4px 0;
+  gap:6px;
+  font-size:13px;
+  line-height:1.35;
+}
+.canvas-side[data-panel="workflow"] .canvas-execution > summary::before {
+  content:"";
+  flex:none;
+  width:5px;
+  height:5px;
+  margin-inline-end:2px;
+  border:solid currentColor;
+  border-width:0 1px 1px 0;
+  transform:rotate(-45deg);
+}
+.canvas-side[data-panel="workflow"] .canvas-execution[open] > summary::before { transform:rotate(45deg); }
+.canvas-side[data-panel="workflow"] .canvas-execution > summary .run-status { margin-inline-start:auto; }
+.canvas-side[data-panel="workflow"] .execution-heading:has(> .ui-button:only-child) { justify-content:flex-end; }
+.canvas-side[data-panel="workflow"] .canvas-execution-body {
+  padding:0 0 var(--space-2);
+  max-height:none;
+  overflow:visible;
+}
+.canvas-side[data-panel="workflow"] .canvas-execution p { margin:4px 0; font-size:12px; line-height:1.4; }
+.canvas-side[data-panel="workflow"] .canvas-execution h4 { margin:8px 0 4px; font-size:12px; }
+.canvas-side[data-panel="workflow"] :is(.execution-fields,.execution-actions,.execution-nodes,.execution-history) {
+  gap:var(--space-1);
+  margin-block:var(--space-1);
+}
+.canvas-side[data-panel="workflow"] .execution-fields label { gap:var(--space-1); }
+.canvas-side[data-panel="workflow"] .execution-current { margin-top:6px; padding-top:6px; }
+.canvas-side[data-panel="workflow"] :is(.run-status,.execution-run-id) { font-size:11px; }
+.canvas-side[data-panel="workflow"] .canvas-execution progress { height:4px; margin:6px 0; }
+.canvas-side[data-panel="workflow"] :is(.execution-history,.execution-nodes) .ui-button {
+  gap:6px;
+  padding-inline:6px;
+}
 
 .execution-output-preview{display:block;max-width:100%;height:auto;margin-block:8px}
 
@@ -63,3 +105,14 @@
 .canvas-promotion-source dd { margin:0; overflow-wrap:anywhere; }
 .canvas-text-promotion-dialog [role="alert"] { flex-basis:100%; }
 .canvas-text-result > p:first-child { display:flex; flex-wrap:wrap; gap:4px 8px; align-items:baseline; }
+
+.canvas-object > .canvas-workflow-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: inherit;
+  background: var(--color-background);
+  pointer-events: none;
+}

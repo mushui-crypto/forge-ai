@@ -32,6 +32,21 @@ test('FIX-02 overflow, cancellation and timeout are bounded and release permits'
  await assert.rejects(a.acquire(),e=>e.classification==='transient');c.abort();await assert.rejects(waiting,e=>e.classification==='cancelled')
  await assert.rejects(a.acquire(),e=>e.classification==='transient');release();const next=await a.acquire();next();next()
 })
+test('Workflow media dispatch stays queued until a permit or job cancellation',async()=>{
+ const admission=new MediaAdmission(2,2,null),job=new AbortController(),cancelled=new AbortController()
+ const first=await admission.acquire(job.signal),second=await admission.acquire(job.signal)
+ let admitted=false
+ const queued=admission.acquire(job.signal).then(release=>{admitted=true;return release})
+ const cancelledRequest=admission.acquire(cancelled.signal)
+ cancelled.abort()
+ await assert.rejects(cancelledRequest,e=>e.classification==='cancelled')
+ assert.equal(admitted,false)
+ first()
+ const third=await queued
+ assert.equal(admitted,true)
+ third();second()
+})
+
 test('FIX-03 unsupported isolation fails closed before decoding, including missing monitor',async()=>{
  if(process.platform==='linux'&&process.env.FORGE_OUTPUT_CGROUP_ROOT){await assertMediaIsolation();return}
  await assert.rejects(assertMediaIsolation(),e=>e.classification==='executor_unavailable')

@@ -145,11 +145,16 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
         await type('.server-form input[autocomplete=username]',actor.email)
         await type('input[type=password]',password)
         await click('登录')
-        await wait('[...document.querySelectorAll("button")].some(b=>!b.disabled&&b.textContent.trim()==="开始创作")','ready workbench')
+        await wait('Boolean(document.querySelector(".server-global-nav"))','ready workbench')
       }
       const list=async actor=>(await request(prefix,{actor})).data.drafts
       const start=async()=>{
-        await click('开始创作')
+        if(!await evaluate('Boolean(document.querySelector("#workspace-projects-title"))')){
+          assert.equal(await evaluate('[...document.querySelectorAll(".main-area button")].some(b=>b.textContent.trim()==="即兴创作")'),false)
+          if(await evaluate('innerWidth<=800'))await clickSelector('button[aria-label="打开导航"]')
+          await click('项目','.server-global-nav button')
+        }
+        await click('即兴创作','.workspace-page-heading button')
         await wait('document.querySelector(".canvas-direct-status")?.textContent.includes("尚未保存")','blank Canvas')
       }
       const status=label=>wait(`document.querySelector('.canvas-direct-status [role=status]')?.textContent===${JSON.stringify(label)}`,label)
@@ -220,11 +225,11 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
       await clickSelector('button[aria-label="退出登录"]')
       await wait('Boolean(document.querySelector(".server-auth-shell"))','session signed out')
       await login(desktop)
-      await click('未命名创作','.server-direct-drafts button',true)
+      await click('未命名创作','.workspace-project-grid button[aria-label^=草稿：]',true)
       await status('已保存')
       assert.equal((await request('/api/v1/projects',{actor:desktop})).data.projects.length,0)
       await click('返回工作台')
-      await wait('Boolean(document.querySelector(".server-direct-drafts button"))','draft list')
+      await wait('Boolean(document.querySelector(".workspace-project-grid button[aria-label^=草稿：]"))','draft list')
       await request('/api/v1/projects',{actor:desktop,body:{name:'Existing fixture project'},status:201})
       await call('Page.reload')
       await start()
@@ -267,6 +272,31 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
       assert.ok(await evaluate('document.documentElement.scrollWidth<=390'))
       assert.ok(await evaluate('document.querySelector(".execution-text-output").getBoundingClientRect().right<=390'))
       await browser.capture('390px-text-output',evidence)
+      await click('返回工作台')
+      await start()
+      if(!await evaluate('Boolean(document.querySelector(".canvas-inspector-tabs")?.getClientRects().length)'))
+        await clickSelector('button[title="展开属性"]')
+      await click('Agent 对话','.canvas-inspector-tabs button')
+      const generationControls='document.querySelector(".canvas-agent-options")?.querySelectorAll("button").length===4'
+      await wait(generationControls,'project-style Agent composer options')
+      const message='只保存在这份草稿的对话'
+      await type('textarea[aria-label="新对话需求"]',message)
+      await clickSelector('button[aria-label="发送"]')
+      await status('已保存')
+      const visibleMessage='document.querySelector("[role=log]")?.textContent.includes('+JSON.stringify(message)+')'
+      await wait(visibleMessage,'private draft Agent message')
+      const chatDraft=(await list(mobile)).find(draft=>draft.id!==workflowDraft.id)
+      assert.ok(chatDraft)
+      const chatPath=projectPath(chatDraft.id)+'/conversations'
+      const {conversations}= (await request(chatPath,{actor:mobile})).data
+      assert.equal(conversations.length,1)
+      assert.equal(conversations[0].canvasId,chatDraft.id)
+      await request(chatPath,{actor:other,status:404})
+      await request(chatPath+'/'+conversations[0].id,{actor:other,status:404})
+      assert.deepEqual((await request(projectPath(workflowDraft.id)+'/conversations',{actor:mobile})).data.conversations,[])
+      await reopen()
+      await wait(visibleMessage,'private draft Agent message after reload')
+      await wait(generationControls,'project-style Agent options in reopened conversation')
       assert.deepEqual(errors,[])
       console.log('W02 Chrome verified: empty entry, cancellation, lost ACK, rapid edits, retry, refreshed and reopened drafts, Text-first creation and official Output')
     }catch(error){

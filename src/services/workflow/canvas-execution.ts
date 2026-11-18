@@ -1,8 +1,30 @@
+import type {WorkflowDefinitionV2} from '@/infrastructure/repository/domain'
 import type { WorkflowBindingProjection } from '../../infrastructure/repository/workflow-binding.ts'
 
 export type RunSummary = {id:string;workflowId:string;definitionRevision:number;status:string;createdAt:string;completedAt?:string|null;nodeCount:number}
 export type RunNode = {id:string;nodeId:string;status:string;attempts:number;error:string|null;outputs?:unknown}
-export type RunDetail = {execution:RunSummary;revision:number;canCancel:boolean;cancelRequested:boolean;recoveryState:string;workerActive:boolean;mode:string;nodes:RunNode[];definition?:{name?:string;nodes:{id:string;type:string;parameters?:{canvasId?:unknown}}[]};committedOutputCount?:number}
+export type RunDetail = {execution:RunSummary;revision:number;canCancel:boolean;cancelRequested:boolean;recoveryState:string;workerActive:boolean;mode:string;nodes:RunNode[];definition?:{name?:string;nodes:{id:string;type:string;nodeSchemaVersion?:number;parameters?:{canvasId?:unknown}}[];edges?:WorkflowDefinitionV2['edges']};committedOutputCount?:number}
+export const runStatusLabels:Record<string,string>={
+  pending:'等待',running:'运行中',paused:'已暂停',succeeded:'成功',failed:'失败',
+  cancelled:'已取消',skipped:'未执行',awaiting_review:'等待审核',needs_revision:'待修订',
+  outcome_unknown:'结果待确认',blocked_by_recovery:'等待恢复',waiting_reference:'等待参考图',queued_image:'等待生图名额',
+}
+
+export function displayedWorkflowNodeStatus(run:RunDetail,node:RunNode):string {
+  if(run.execution.status==='paused'&&node.error==='outcome_unknown')return 'outcome_unknown'
+  if(run.execution.status==='paused'&&['pending','running'].includes(node.status))
+    return node.status==='running'&&run.recoveryState==='outcome_unknown'?'outcome_unknown':'blocked_by_recovery'
+  if(node.status==='cancelled'&&run.execution.status==='failed')
+    return node.error&&!['cancelled','dependency_failed'].includes(node.error)?'failed':'skipped'
+  if(node.status!=='pending'||run.definition?.nodes.find(item=>item.id===node.nodeId)?.type!=='ai.image.generate@1')
+    return node.status
+  const incoming=run.definition?.edges?.filter(edge=>edge.relationType==='data'&&edge.to.nodeId===node.nodeId)??[]
+  const waiting=(portId?:string)=>incoming.some(edge=>(!portId||edge.to.portId===portId)&&
+    run.nodes.some(source=>source.nodeId===edge.from.nodeId&&source.status!=='succeeded'))
+  if(waiting('reference'))return 'waiting_reference'
+  return !run.workerActive||waiting()?node.status:'queued_image'
+}
+
 export type RunCommand = {definitionId:string;definitionRevision:number;scope:{kind:'all'|'single'|'dependencies';nodeIds:string[]};inputs:{nodeId:string;portId:string;assetId:string;versionId:string}[];modelOverrides:never[];expectedCanvasRevision:number}
 export type ExecutionCheck = {definitionId:string;definitionRevision:number;selectedNodeIds:string[];mode:string;dispatch?:{generatorCount:number;maximum:number;media:{kind:'text'|'image';maximum:number;limit:number|null;available:number|null}[];mayPartiallyComplete:boolean}}
 export type ExecutionGroup = {id:string;revision:number;name:string;nodes:string[];valid:boolean;updateAvailable:boolean}

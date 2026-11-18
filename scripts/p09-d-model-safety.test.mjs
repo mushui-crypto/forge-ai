@@ -73,6 +73,7 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
     TOKENBOX_LLM_API_KEY:'fixture-only-key',TOKENBOX_LLM_MODEL_ID:textModel,TOKENBOX_IMAGE_API_KEY:'fixture-only-key',TOKENBOX_IMAGE_MODEL_ID:imageModel}
   let inFlight=0,peak=0, canvasId, block, failure, workflowFailure, generationBlock, generationFailure, directorCreatesImage=false, agentCreatesImage=false, losePlanStream=false
   const calls=[],logs=[]
+  let lastImagePrompt
   const info=console.info
   console.info=value=>{const row=JSON.parse(value);if(row.event==='model.invocation') logs.push(row);else info(value)}
   t.after(()=>{console.info=info})
@@ -88,6 +89,7 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
         if(failure)throw failure
       }
       if(url.endsWith('/generations')){
+        lastImagePrompt=JSON.parse(req.body).prompt
         if(generationFailure)return new Response('fixture error',{status:502})
         if(generationBlock){
           await generationBlock.release.promise
@@ -339,6 +341,46 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
     const next=await planTask((await task()).id)
     assert.equal(next.status,201,JSON.stringify(next.error))
 
+  })
+
+  await t.test('text-to-image replaces the same layer and accepts undo/redo snapshots without dispatching again',async()=>{
+    env.FORGE_AI_ENABLED='true'
+    const fresh=await expect(root+'/canvases',201,{actor:owner,body:{}})
+    const path=root+'/canvases/'+fresh.id
+    const prompt='A small orange light on a blue workbench'
+    const text={id:randomUUID(),projectId,documentId:fresh.id,kind:'text',position:{x:28,y:61},size:{width:217,height:91},
+      references:[],source:{kind:'manual'},content:{name:'Fixture text',text:prompt,textMode:'canvas',textFontSize:14}}
+    const patch=(revision,layer,objectIds)=>expect(path,200,{actor:owner,method:'PATCH',body:{expectedRevision:revision,upsert:[layer],deleteIds:[],objectIds}})
+    const initial=await patch(fresh.revision,text)
+    const target=path+'/objects/'+text.id+'/text-to-image'
+    const body={expectedRevision:initial.document.revision},key=randomUUID()
+    const before=calls.length
+    await expect(target,404,{actor:outsider,body})
+    await expect(target,409,{actor:owner,body:{expectedRevision:fresh.revision}})
+    assert.equal(calls.length,before)
+    const replaced=await expect(target,200,{actor:owner,body,key})
+    assert.equal(lastImagePrompt,prompt)
+    assert.equal(calls.length,before+1)
+    assert.deepEqual(replaced.document.objectIds,initial.document.objectIds)
+    const image=replaced.objects.find(layer=>layer.id===text.id)
+    assert.ok(image)
+    assert.equal(image.id,text.id)
+    assert.equal(image.kind,'image')
+    assert.deepEqual(image.position,text.position)
+    assert.deepEqual(image.size,text.size)
+    assert.equal(image.content.text,undefined)
+    assert.equal(image.content.textMode,undefined)
+    assert.equal(image.content.material.mediaType,'image/png')
+    assert.deepEqual(await expect(target,200,{actor:owner,body,key}),replaced)
+    const undone=await patch(replaced.document.revision,initial.objects.find(layer=>layer.id===text.id),initial.document.objectIds)
+    const restored=undone.objects.find(layer=>layer.id===text.id)
+    assert.equal(restored.kind,'text')
+    assert.equal(restored.content.text,prompt)
+    const redone=await patch(undone.document.revision,image,initial.document.objectIds)
+    const reused=redone.objects.find(layer=>layer.id===text.id)
+    assert.equal(reused.kind,'image')
+    assert.equal(reused.content.material.id,image.content.material.id)
+    assert.equal(calls.length,before+1)
   })
 
   await t.test('P09-D-04 all source logs, null usage and durable Invocation records',async()=>{
@@ -696,6 +738,65 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
       assert.deepEqual(objectStore.get(blobKey),bytes)
     })
 
+  })
+
+
+  await t.test('Canvas image variants are placed and replace their own placeholders',async()=>{
+    modelImage.dispatchLimit=100
+    env.FORGE_AI_MAX_CONCURRENT='2'
+    const {manifests}=await expect(root+'/workflows/node-manifests',200,{actor:owner})
+    const node=(id,type,schema,parameters)=>{
+      const manifest=manifests.find(item=>item.typeId===type&&item.nodeSchemaVersion===schema&&item.executable)
+      assert.ok(manifest)
+      return {id,type,nodeSchemaVersion:schema,registryVersion:manifest.registryVersion,inputs:manifest.inputs,outputs:manifest.outputs,parameters}
+    }
+    const edge=(source,output,target,input)=>({id:randomUUID(),relationType:'data',from:{nodeId:source,portId:output},to:{nodeId:target,portId:input}})
+    const prompt=(id,text)=>node(id,'asset.text@1',1,{text})
+    const image=(id,version)=>node(id,'ai.image.generate@1',version,{model:imageModel})
+    const definitions=root+'/workflows/definitions'
+    const input={schemaVersion:2,name:'Canvas image variants',nodes:[prompt('prompt','Base image'),image('base',1)],
+      edges:[edge('prompt','text','base','prompt')],placeOnCanvas:true}
+    const create={actor:owner,body:input,key:randomUUID()}
+    const created=await expect(definitions,201,create)
+    assert.equal(created.canvasId,canvasId)
+    assert.equal((await expect(definitions,201,create)).id,created.id)
+    const variants=['water','fire','wind']
+    const updated=await expect(definitions+'/'+created.id,200,{actor:owner,method:'PATCH',body:{...input,expectedRevision:created.revision,
+      nodes:[...created.nodes,...variants.flatMap(id=>[prompt(id+'-prompt','Make a '+id+' variant'),image(id,2)])],
+      edges:[...created.edges,...variants.flatMap(id=>[edge(id+'-prompt','text',id,'prompt'),edge('base','image',id,'reference')])],placeOnCanvas:canvasId}})
+    assert.equal(updated.canvasId,canvasId)
+    const before=await expect(canvasPath,200,{actor:owner})
+    const find=(canvas,id)=>canvas.objects.find(object=>object.content?.workflowBinding?.workflowDefinitionId===created.id&&
+      object.content.workflowBinding.nodeId===id)
+    const base=find(before,'base'),water=find(before,'water')
+    assert.equal(base.kind,'text')
+    assert.equal(water.kind,'text')
+    assert.equal(water.content.workflowBinding.definitionRevision,updated.revision)
+    assert.ok(water.position.x>base.position.x)
+    const callCount=calls.length
+    const body={definitionId:created.id,definitionRevision:updated.revision,scope:{kind:'all',nodeIds:[]},
+      inputs:[],modelOverrides:[],expectedCanvasRevision:before.document.revision}
+    await expect(canvasPath+'/workflow-executions/preflight',200,{actor:owner,body})
+    const {executionId}=await expect(canvasPath+'/workflow-executions',202,{actor:owner,body})
+    const terminal=await workflowState(executionId)
+    assert.equal(terminal,'completed',terminal==='completed'?undefined:
+      JSON.stringify(await request(root+'/workflows/executions/'+executionId+'/nodes',{actor:owner})))
+    assert.deepEqual(calls.slice(callCount).map(url=>url.split('/').at(-1)),['generations','edits','edits','edits'])
+    const after=await expect(canvasPath,200,{actor:owner})
+    for(const id of ['base',...variants]){
+      const old=find(before,id)
+      const object=find(after,id)
+      assert.equal(object.kind,'image')
+      assert.equal(object.id,old.id)
+      assert.deepEqual(object.position,old.position)
+      assert.equal(object.size.width,old.size.width)
+      assert.equal(object.size.height,old.size.width)
+      assert.ok(object.content.material.id)
+      assert.equal(object.content.text,undefined)
+      assert.equal(object.source.workflowExecutionId,executionId)
+      await expect(root+'/storage/materials/'+object.content.material.id+'/preview',200,{actor:owner})
+    }
+    assert.equal(find(after,'water-prompt').kind,'text')
   })
 
 })
