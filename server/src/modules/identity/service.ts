@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import argon2 from 'argon2'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { withTransaction, type DbExecutor } from '../../persistence/postgres.ts'
 
 export type PublicUser = { id: string; email: string; displayName: string; status: string; createdAt: string; lastLoginAt: string | null }
@@ -34,13 +34,13 @@ export class IdentityService {
     if (typeof emailValue !== 'string' || typeof passwordValue !== 'string') throw new IdentityError('VALIDATION', 'Enter a valid email and password.', 400)
     const email = normalizedEmail(emailValue)
     if (email.length > 254 || !EMAIL_RE.test(email)) throw new IdentityError('VALIDATION', 'Enter a valid email and password.', 400)
-    if (Buffer.byteLength(passwordValue, 'utf8') < 12 || Buffer.byteLength(passwordValue, 'utf8') > PASSWORD_MAX_BYTES) throw new IdentityError('VALIDATION', 'Password must be between 12 and 1024 UTF-8 bytes.', 400)
+    if (Array.from(passwordValue).length < 6 || Buffer.byteLength(passwordValue, 'utf8') > PASSWORD_MAX_BYTES) throw new IdentityError('VALIDATION', 'Password must contain at least 6 characters and at most 1024 UTF-8 bytes.', 400)
     const displayName = typeof displayNameValue === 'string' ? displayNameValue.trim() : ''
     if (displayNameValue !== undefined && (!displayName || displayName.length > 80)) throw new IdentityError('VALIDATION', 'Display name must be between 1 and 80 characters.', 400)
     return { email, password: passwordValue, displayName: displayName || email.slice(0, email.indexOf('@')) }
   }
 
-  async register(emailValue: unknown, passwordValue: unknown, displayNameValue: unknown): Promise<IssuedSession> {
+  async register(emailValue: unknown, passwordValue: unknown, displayNameValue: unknown, provision?: (client: PoolClient, user: PublicUser) => Promise<void>): Promise<IssuedSession> {
     const input = this.validateCredentials(emailValue, passwordValue, displayNameValue)
     const passwordHash = await argon2.hash(input.password, ARGON_OPTIONS)
     const userId = randomUUID()
@@ -50,7 +50,9 @@ export class IdentityService {
         const inserted = await client.query<{ id: string; email: string; display_name: string; status: string; created_at: Date; last_login_at: Date | null }>(
           'INSERT INTO identity_users(id,email,email_normalized,password_hash,display_name,status) VALUES($1,$2,$3,$4,$5,\'active\') RETURNING id,email,display_name,status,created_at,last_login_at',
           [userId, email, input.email, passwordHash, input.displayName])
-        return this.createSession(toPublicUser(inserted.rows[0]!), undefined, client)
+        const user = toPublicUser(inserted.rows[0]!)
+        await provision?.(client, user)
+        return this.createSession(user, undefined, client)
       })
     } catch (error) {
       if (isPgCode(error, '23505')) throw new IdentityError('EMAIL_UNAVAILABLE', 'This email cannot be registered.', 409)
