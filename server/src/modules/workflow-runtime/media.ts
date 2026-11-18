@@ -5,12 +5,13 @@ import {NodeExecutionError} from './executor.ts'
 import {mediaAdmission} from './media-admission.ts'
 import {createDecoderIsolation} from './media-isolation.ts'
 
-async function decoderHasExited(pid:number):Promise<boolean>{
+export async function decoderHasExited(pid:number,readStatus=(file:string)=>readFile(file,'utf8')):Promise<boolean>{
   try{
-    const status=await readFile(`/proc/${pid}/status`,'utf8')
+    const status=await readStatus(`/proc/${pid}/status`)
     return /^State:[ \t]+[ZXx]\b/m.test(status)
   }catch(error){
-    return (error as NodeJS.ErrnoException).code==='ENOENT'
+    // Linux can return ESRCH when the proc entry disappears after it is opened.
+    return ['ENOENT','ESRCH'].includes((error as NodeJS.ErrnoException).code??'')
   }
 }
 

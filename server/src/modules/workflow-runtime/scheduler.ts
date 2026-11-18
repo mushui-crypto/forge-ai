@@ -11,7 +11,7 @@ import { WorkflowPersistence, type WorkflowJob } from './persistence.ts'
 import { WorkflowStateRepository, WorkflowLeaseLost } from './state.ts'
 import { isCanvasImageSource, NodeExecutorRegistry, NodeExecutionError, validatePortValues, type PortValues, type WorkflowModelResult } from './executor.ts'
 import {createStorageProviderFromEnvironment,type ObjectStorageProvider} from '../storage/provider.ts'
-import {stageMedia,mediaSha,mediaPolicy,type MediaEntry} from './output-staging.ts'
+import {stageMedia,mediaSha,mediaPolicy,verifyStoredOutput,type MediaEntry} from './output-staging.ts'
 import {decodeOutputImage} from './media.ts'
 import {assertMediaIsolation} from './media-isolation.ts'
 import {MediaAdmission} from './media-admission.ts'
@@ -80,11 +80,7 @@ export class WorkflowScheduler {
         if(claim.cancelled){await this.state.commit(job,this.workerId,row.node_run_id,null,'cancelled',true);continue}
         for(const m of claim.staging_payload.media){
           if(!this.outputStorage?.readObject)throw new NodeExecutionError('executor_unavailable')
-          const bytes=await this.outputStorage.readObject(m.key,50*1024*1024)
-          if(mediaSha(bytes)!==m.sha256||bytes.byteLength!==m.byteLength)throw new NodeExecutionError('output_validation')
-          const decoded=await decodeOutputImage(bytes,controller.signal,false,true)
-          if(decoded.mediaType!==m.mediaType)throw new NodeExecutionError('output_validation')
-          Object.assign(m,decoded)
+          await verifyStoredOutput({readObject:this.outputStorage.readObject.bind(this.outputStorage)},m,controller.signal)
         }
         await this.state.verifyRecoveredOutput(job,this.workerId,row.node_run_id,claim.recovery_epoch,claim.staging_payload)
         await this.state.commit(job,this.workerId,row.node_run_id,claim.staging_payload.outputs,null,true)
