@@ -2,7 +2,13 @@ import {countWorkflowDispatches,generationMedia,workflowGenerationLimit} from '.
 import {fixtureMultiReference,isMultiReferenceGenerator,orderedReferenceSources,validateMultiReferenceSources} from './multi-reference.ts'
 import { getCanvasOutputNodes,maxCanvasOutputs,readCanvasOutputStrategy } from './canvas-projection.ts'
 import { captureCanvasInputs } from './canvas-inputs.ts'
+import { CanvasOutputAuthoring, outputError } from './canvas-output-authoring.ts'
+import { requireProjectCanvasOutput } from './canvas-output-repository.ts'
+import { freezeCanvasOutputInputs, frozenOutputValues } from './canvas-output-inputs.ts'
 import {joinWorkflowPrompts} from './d2-text.ts'
+import {createStorageProviderFromEnvironment} from '../storage/provider.ts'
+import {mediaPolicy} from './output-staging.ts'
+import {assertMediaIsolation} from './media-isolation.ts'
 import {findAssetImage,isAssetImageSource} from './asset-image-source.ts'
 import { checkCanvasExecution, CanvasExecutionGuardError, type CanvasExecutionGuard } from './canvas-binding.ts'
 import { definitionProjection, withoutCredentials } from '../workflow-projection/response.ts'
@@ -16,8 +22,8 @@ import { createPostgresRepositories, PersistenceError, withTransaction } from '.
 import type { WorkflowDefinitionV2, WorkflowExecution, WorkflowNodeRun, Task, TaskRun, AgentPlan, ExecutionContextSnapshot } from '../../../../src/infrastructure/repository/domain.ts'
 import { readWorkflowDefinition, resolveWorkflowDependencies, validateWorkflowGraph } from '../../../../src/infrastructure/repository/workflow-graph.ts'
 import { workflowNodeRegistry, type NodeRegistry } from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
-import { canvasImageSource,canvasOutputType,safeNodeValue } from './executor.ts'
-import { WorkflowPersistence, type CreatedWorkflowJob, type WorkflowJob } from './persistence.ts'
+import { canvasImageSource,canvasOutputType,isCanvasOutputGenerator,isCanvasImageSource,safeNodeValue } from './executor.ts'
+import { WorkflowPersistence, type CreatedWorkflowJob, type CreateWorkflowJobInput, type WorkflowJob } from './persistence.ts'
 
 export class WorkflowExecutionApiError extends Error {
   readonly status:number;readonly code:string;readonly retryable:boolean;readonly retryAfterSeconds?:number
@@ -31,6 +37,16 @@ type ProductionFixtureLink={
 type Scope={kind:'all'|'single'|'dependencies';nodeIds:string[]}
 type InputBinding={nodeId:string;portId:string;assetId:string;versionId:string}
 type CreateRequest={definitionId:string;definitionRevision:number;scope:Scope;inputs:InputBinding[];modelOverrides:unknown[]}
+export type CanvasOutputCommand = {
+  version: 1
+  action: 'generate' | 'iterate' | 'branch'
+  expectedCanvasRevision: number
+  baseResult?: {executionId: string; outputId: string}
+  expectedSelectionRevision?: number
+  instructionEdgeIds?: string[]
+  name?: string
+}
+type ResolvedInput=InputBinding&{assetSnapshot:ExecutionContextSnapshot['assets'][number]}
 type Cursor={projectId:string;createdAt:string;id:string;filter:string;nodeId?:string;attempt?:number}
 const executionStates=['pending','running','paused','awaiting_review','needs_revision','succeeded','failed','cancelled'] as const
 function mapPersistence(error:unknown):never{if(error instanceof CanvasExecutionGuardError)throw new WorkflowExecutionApiError(error.status,error.code,error.message);if(error instanceof PersistenceError){if(error.code==='CONFLICT')throw new WorkflowExecutionApiError(409,'IDEMPOTENCY_CONFLICT','Idempotency key conflicts with an existing Workflow execution.');if(error.code==='UNSUPPORTED_SCHEMA')throw new WorkflowExecutionApiError(422,'UNSUPPORTED_DEFINITION_VERSION','Workflow Definition version is unsupported.');if(error.code==='NOT_FOUND')throw new WorkflowExecutionApiError(404,'NOT_FOUND','Project resource is not available.');if(error.code==='VALIDATION')throw new WorkflowExecutionApiError(401,'UNAUTHENTICATED','Session or project access is no longer active.');throw new WorkflowExecutionApiError(503,'SERVICE_UNAVAILABLE','Workflow execution storage is temporarily unavailable.',true)}throw error}
@@ -49,8 +65,8 @@ function parseRequest(value:unknown):CreateRequest{if(!record(value)||!exact(val
 
 /** Project-scoped Workflow execution controls. This service never invokes a node executor or provider. */
 export class WorkflowExecutionApi {
-  private readonly pool:Pool;private readonly identity:IdentityService;private readonly authorization=new AuthorizationService();private readonly persistence:WorkflowPersistence;private readonly registry:NodeRegistry;private readonly d2ProjectId:string|null|undefined;private readonly windowMs:number;private readonly maxStarts:number;private readonly simulation:boolean;private readonly multiImageFixture:boolean;private readonly productionTaskFixture:boolean;private readonly d2ImageModel?:string;private readonly maxPromptBytes?:number;private readonly dispatchLimits?:{text:number|null;image:number|null};private readonly attempts=new Map<string,number[]>()
-  constructor(pool:Pool,identity:IdentityService,options:{registry?:NodeRegistry;d2ProjectId?:string|null;windowMs?:number;maxStarts?:number;simulation?:boolean;multiImageFixture?:boolean;productionTaskFixture?:boolean;d2ImageModel?:string;maxPromptBytes?:number;dispatchLimits?:{text:number|null;image:number|null}}={}){this.pool=pool;this.identity=identity;this.simulation=options.simulation===true;this.multiImageFixture=this.simulation&&options.multiImageFixture===true;this.productionTaskFixture=this.simulation&&options.productionTaskFixture===true;this.d2ImageModel=options.d2ImageModel;this.maxPromptBytes=options.maxPromptBytes;this.dispatchLimits=options.dispatchLimits;this.persistence=new WorkflowPersistence(pool);this.registry=options.registry??workflowNodeRegistry;this.d2ProjectId=options.d2ProjectId;this.windowMs=options.windowMs??60_000;this.maxStarts=options.maxStarts??30}
+  private readonly pool:Pool;private readonly identity:IdentityService;private readonly authorization=new AuthorizationService();private readonly persistence:WorkflowPersistence;private readonly registry:NodeRegistry;private readonly d2ProjectId:string|null|undefined;private readonly windowMs:number;private readonly maxStarts:number;private readonly simulation:boolean;private readonly multiImageFixture:boolean;private readonly productionTaskFixture:boolean;private readonly d2ImageModel?:string;private readonly d2TextModel?:string;private readonly maxPromptBytes?:number;private readonly dispatchLimits?:{text:number|null;image:number|null};private readonly attempts=new Map<string,number[]>()
+  constructor(pool:Pool,identity:IdentityService,options:{registry?:NodeRegistry;d2ProjectId?:string|null;windowMs?:number;maxStarts?:number;simulation?:boolean;multiImageFixture?:boolean;productionTaskFixture?:boolean;d2ImageModel?:string;d2TextModel?:string;maxPromptBytes?:number;dispatchLimits?:{text:number|null;image:number|null}}={}){this.pool=pool;this.identity=identity;this.simulation=options.simulation===true;this.multiImageFixture=this.simulation&&options.multiImageFixture===true;this.productionTaskFixture=this.simulation&&options.productionTaskFixture===true;this.d2ImageModel=options.d2ImageModel;this.d2TextModel=options.d2TextModel;this.maxPromptBytes=options.maxPromptBytes;this.dispatchLimits=options.dispatchLimits;this.persistence=new WorkflowPersistence(pool);this.registry=options.registry??workflowNodeRegistry;this.d2ProjectId=options.d2ProjectId;this.windowMs=options.windowMs??60_000;this.maxStarts=options.maxStarts??30}
   private async authorize(projectId:string,actorId:string,action:'workflow.read'|'workflow.execute',client?:PoolClient):Promise<ProjectRole>{try{return await this.authorization.authorizeProject(client??this.pool,actorId,projectId,action,Boolean(client))}catch(error){if(error&&typeof error==='object'&&'status'in error)throw new WorkflowExecutionApiError(Number((error as {status:number}).status),String((error as {code?:string}).code??'NOT_FOUND'),'Project resource is not available.');throw error}}
   private checkStartLimit(projectId:string,actorId:string):void{const key=`${projectId}:${actorId}`,now=Date.now(),live=(this.attempts.get(key)??[]).filter(at=>now-at<this.windowMs);if(live.length>=this.maxStarts){this.attempts.set(key,live);const wait=Math.max(1,Math.ceil((live[0]!+this.windowMs-now)/1000));throw new WorkflowExecutionApiError(429,'RATE_LIMITED','Workflow execution requests are temporarily rate limited.',true,wait)}live.push(now);this.attempts.set(key,live);if(this.attempts.size>5000)for(const [id,times] of this.attempts)if(!times.some(at=>now-at<this.windowMs))this.attempts.delete(id)}
   async create(projectId:string,actorId:string,session:Pick<AuthenticatedSession,'id'|'userId'|'tokenHash'>,key:string,raw:unknown,requestId:string,canvas?:CanvasExecutionGuard,fixture?:ProductionFixtureLink):Promise<{result:CreatedWorkflowJob;status:number}>{
@@ -60,25 +76,123 @@ export class WorkflowExecutionApi {
     this.checkStartLimit(projectId,actorId)
     const {definition,selected,bindings}=await this.prepare(projectId,actorId,request,canvas)
     if(fixture)this.fixturePorts(definition)
-    const repos=createPostgresRepositories(this.pool)
+    const input=await this.buildExecution(projectId,actorId,session,key,definition,selected,bindings,request.scope)
+    let result:CreatedWorkflowJob
+    try{result=await this.persistence.createExecutionJob({...input,requestFingerprint:fingerprint,
+      canvasGuard:canvas,fixtureExternalInputs:Boolean(fixture&&bindings.length)},fixture?.onCreated,fixture?.beforeCreate)}catch(error){
+      if(error instanceof PersistenceError&&error.cause instanceof WorkflowExecutionApiError)throw error.cause
+      mapPersistence(error)
+    }
+    await new SecurityAuditService(this.pool).record({actorId,projectId,action:'post.workflow-execution',
+      resourceType:'workflow-execution',resourceId:result.execution.id,result:'success',requestId})
+    return{result,status:result.replayed?200:202}
+  }
+
+  canvasOutputs(client: PoolClient, projectId: string, canvasId: string) {
+    return new CanvasOutputAuthoring(this.pool,client,this.registry,projectId,canvasId,{text:this.d2TextModel,image:this.d2ImageModel})
+  }
+
+  async createCanvasOutputExecution(projectId:string,canvasId:string,instanceId:string,actorId:string,
+    session:Pick<AuthenticatedSession,'id'|'userId'|'tokenHash'>,key:string,command:CanvasOutputCommand,requestId:string) {
+    const fingerprint={canvasOutput:command,canvasId,instanceId}
+    let created:CreatedWorkflowJob
+    try {
+      const replay=await this.persistence.findExisting(projectId,actorId,key,fingerprint,session)
+      if(replay)return this.canvasOutputExecutionResponse(replay,command)
+      this.checkStartLimit(projectId,actorId)
+      created=await this.persistence.createCanvasOutputJob({projectId,actorId,idempotencyKey:key,session,fingerprint},async client=>{
+        await this.authorization.authorizeProject(client,actorId,projectId,'canvas.write',true)
+        await requireProjectCanvasOutput(client,projectId,canvasId)
+        const authoring=this.canvasOutputs(client,projectId,canvasId)
+        await authoring.lockCanvas(command.expectedCanvasRevision,command.action==='branch')
+        const source=await authoring.instances.get(instanceId,true)
+        if(!source)outputError(404,'NOT_FOUND','Output 不可用。')
+        await authoring.instances.checkIdle(source)
+        const bound=await authoring.bound(source)
+        await authoring.validateRunBinding(bound.definition,command.expectedCanvasRevision)
+        const manifest=this.registry.resolve(bound.node.type,bound.node.nodeSchemaVersion,bound.node.registryVersion)
+        const model=source.generationType==='image'?this.d2ImageModel:this.d2TextModel
+        if(!manifest?.executable || manifest.availability!=='available' || !model ||
+          (bound.node.parameters as {model?:unknown}|null)?.model!==model ||
+          this.d2ProjectId!==undefined && this.d2ProjectId!==null && this.d2ProjectId!==projectId){
+          outputError(503,'UNSUPPORTED_NODE_CAPABILITY','此项目未开启 Output 的生成能力。')
+        }
+        if(source.generationType==='image')await this.requireImageMedia()
+
+        const continuation=command.action==='generate'?undefined:command
+        if(continuation && (!source.currentOutputId || !source.currentExecutionId ||
+          continuation.baseResult?.outputId!==source.currentOutputId || continuation.baseResult?.executionId!==source.currentExecutionId ||
+          continuation.expectedSelectionRevision!==source.selectionRevision)){
+          outputError(409,'OUTPUT_SELECTION_CONFLICT','当前结果已更新，请重新选择后再生成。')
+        }
+        const base=continuation&&source.currentExecutionId&&source.currentOutputId
+          ? {instanceId:source.id,nodeId:source.nodeId,executionId:source.currentExecutionId,outputId:source.currentOutputId}
+          : undefined
+        const branch=command.action==='branch'?await authoring.branch(source,bound.definition,bound.node,{
+          ...command,instructionEdgeIds:command.instructionEdgeIds??[],
+        }):undefined
+        const definition=branch?.definition??bound.definition
+        const target=branch?.target??source
+        const node=branch?.node??bound.node
+        const inputs=await freezeCanvasOutputInputs(client,{
+          projectId,canvasId,graph:definition,targetNodeId:node.id,
+          selectedByNode:async nodeId=>{
+            const instance=await authoring.instances.findByNode(definition.id,nodeId,true)
+            if(!instance || !instance.currentOutputId || !instance.currentExecutionId)return null
+            return {instanceId:instance.id,nodeId:instance.nodeId,executionId:instance.currentExecutionId,outputId:instance.currentOutputId}
+          },
+          ...(base&&{mode:{base,instructionEdgeIds:branch?.instructionEdgeIds??command.instructionEdgeIds??[],
+            ...(branch&&{baseEdgeId:branch.baseEdgeId})}}),
+        })
+        if(source.generationType==='text'&&inputs.some(input=>typeof input.value!=='string'))await this.requireImageMedia(false)
+        const prompt=joinWorkflowPrompts(frozenOutputValues(node.inputs,inputs).prompt)
+        if(typeof prompt==='string'&&this.maxPromptBytes!==undefined&&Buffer.byteLength(prompt)>this.maxPromptBytes){
+          outputError(422,'PROMPT_TOO_LONG','Output 使用的提示词太长。请缩短修改指令或更换基准结果。')
+        }
+        const input=await this.buildExecution(projectId,actorId,session,key,definition,[node.id],[],{kind:'single',nodeIds:[node.id]},client)
+        await authoring.instances.reserve(source.id,input.execution.id)
+        if(branch)await authoring.instances.reserve(target.id,input.execution.id)
+        return {...input,canvasOutput:{version:1,action:command.action,canvasId,instanceId:target.id,nodeId:node.id,
+          generationType:target.generationType,resultPortId:target.resultPortId,selectionRevision:target.selectionRevision,inputs,
+          ...(branch&&{requestedByInstanceId:source.id})}}
+      })
+    } catch(error) {
+      if(error instanceof PersistenceError&&error.cause instanceof CanvasExecutionGuardError)mapPersistence(error.cause)
+      if(error instanceof PersistenceError&&error.cause instanceof WorkflowExecutionApiError)throw error.cause
+      mapPersistence(error)
+    }
+    if(!created.replayed)await new SecurityAuditService(this.pool).record({actorId,projectId,action:'post.workflow-output-execution',
+      resourceType:'workflow-execution',resourceId:created.execution.id,result:'success',requestId})
+    return this.canvasOutputExecutionResponse(created,command)
+  }
+
+  private canvasOutputExecutionResponse(created:CreatedWorkflowJob,command:CanvasOutputCommand) {
+    const output=created.executionSnapshot.canvasOutput
+    if(!output)fail(409,'IDEMPOTENCY_CONFLICT','The existing execution is not an Output command.')
+    return {status:created.replayed?200:202,data:{executionId:created.execution.id,outputInstanceId:output.instanceId,
+      canvasRevision:command.expectedCanvasRevision+(command.action==='branch'?1:0),
+      definitionRevision:created.execution.workflowRevision,replayed:created.replayed}}
+  }
+
+  private async buildExecution(projectId:string,actorId:string,session:Pick<AuthenticatedSession,'id'|'userId'|'tokenHash'>,
+    key:string,definition:WorkflowExecution['definitionSnapshot']|WorkflowDefinitionV2,selected:string[],
+    bindings:ResolvedInput[],scope:Scope,client?:PoolClient):Promise<CreateWorkflowJobInput> {
+    const repos=createPostgresRepositories(this.pool,client?{client}:undefined)
     const current=await repos.projects.getScoped(projectId,projectId),project=current?.payload as ExecutionContextSnapshot['project']|undefined;if(!project)fail(404,'NOT_FOUND','Project resource is not available.')
     const contextRow=await repos.contexts.get(projectId,project.currentContextId),context=contextRow?.payload as ExecutionContextSnapshot['context']|undefined;if(!context)fail(404,'NOT_FOUND','Project context not found.')
     const game=project.currentGameSpecId?await repos.gameSpecifications.get(projectId,project.currentGameSpecId):null
     const assets=bindings.map(binding=>binding.assetSnapshot),at=new Date().toISOString(),seed=`${projectId}:${actorId}:${key}`,taskId=deterministicId(`${seed}:task`),planId=deterministicId(`${seed}:plan`),runId=deterministicId(`${seed}:run`),executionId=deterministicId(`${seed}:execution`)
     const contextSnapshot:ExecutionContextSnapshot={id:deterministicId(`${seed}:context`),projectId,project,context,gameSpecification:game?.payload??null,assets,capturedAt:at}
     const task:Task={id:taskId,projectId,initiator:'workflow',intent:`Execute workflow: ${definition.name}`,source:{kind:'workflow',workflowExecutionId:executionId,legacyText:'Workflow Compatibility Plan'},creationContextSnapshot:contextSnapshot,planId,runIds:[runId],latestRunId:runId,createdAt:at,updatedAt:at}
-    const plan:AgentPlan={id:planId,taskId,projectId,revision:1,steps:[],workflowSelection:definition,status:'confirmed',confirmation:{actorId,at},createdAt:at}
+    const plan:AgentPlan={id:planId,taskId,projectId,revision:1,steps:[],workflowSelection:definition as WorkflowExecution['definitionSnapshot'],status:'confirmed',confirmation:{actorId,at},createdAt:at}
     const taskRun:TaskRun={id:runId,taskId,projectId,runNumber:1,status:'pending',planSnapshot:plan,contextSnapshot,steps:[],logs:[{id:deterministicId(`${seed}:accepted-log`),runId,at,message:'Workflow Compatibility Plan: empty compatibility snapshot; no Agent planning.',level:'info'}],workflowExecutionIds:[executionId],budgetSnapshot:{},artifactRefs:[],createdAt:at,startedAt:null,completedAt:null,error:null}
     const nodeRuns:WorkflowNodeRun[]=selected.map(nodeId=>({id:deterministicId(`${seed}:node:${nodeId}`),executionId,nodeId,status:'pending',attempts:1,inputRefs:bindings.filter(binding=>binding.nodeId===nodeId).map(binding=>binding.versionId),outputRefs:[],error:null}))
-    const execution:WorkflowExecution={id:executionId,projectId,taskRunId:runId,workflowDefinitionId:definition.id,workflowRevision:definition.revision,definitionSnapshot:definition,contextSnapshot,nodeRuns,status:'pending',createdAt:at,completedAt:null}
+    const execution:WorkflowExecution={id:executionId,projectId,taskRunId:runId,workflowDefinitionId:definition.id,workflowRevision:definition.revision,definitionSnapshot:definition as WorkflowExecution['definitionSnapshot'],contextSnapshot,nodeRuns,status:'pending',createdAt:at,completedAt:null}
     taskRun.workflowExecutionIds=[executionId]
     const inputBindings=bindings.map(({nodeId,portId,assetId,versionId})=>({nodeId,portId,assetId,versionId}))
-    let result:CreatedWorkflowJob;try{result=await this.persistence.createExecutionJob({jobId:deterministicId(`${seed}:job`),actorId,idempotencyKey:key,execution,requestFingerprint:fingerprint,inputBindings,registry:this.registry,scope:request.scope,canvasGuard:canvas,fixtureExternalInputs:Boolean(fixture&&bindings.length),task:task as unknown as Record<string,unknown>,plan:plan as unknown as Record<string,unknown>,taskRun:taskRun as unknown as Record<string,unknown>,session:{id:session.id,userId:session.userId,tokenHash:session.tokenHash}},fixture?.onCreated,fixture?.beforeCreate)}catch(error){
-      if(error instanceof PersistenceError&&error.cause instanceof WorkflowExecutionApiError)throw error.cause
-      mapPersistence(error)
-    }
-    await new SecurityAuditService(this.pool).record({actorId,projectId,action:'post.workflow-execution',resourceType:'workflow-execution',resourceId:executionId,result:'success',requestId})
-    return{result,status:result.replayed?200:202}
+    return {jobId:deterministicId(`${seed}:job`),actorId,idempotencyKey:key,execution,inputBindings,registry:this.registry,
+      scope,task:task as unknown as Record<string,unknown>,plan:plan as unknown as Record<string,unknown>,
+      taskRun:taskRun as unknown as Record<string,unknown>,session}
   }
   fixtureEnabled(){return this.productionTaskFixture}
   fixturePorts(definition:WorkflowExecution['definitionSnapshot']){
@@ -109,6 +223,8 @@ export class WorkflowExecutionApi {
     const dependencies=resolveWorkflowDependencies(definition,this.registry);if(!dependencies.ok)fail(422,'INVALID_WORKFLOW_GRAPH','Workflow dependency graph is invalid.')
     const graph=parsed.value.definition,nodeIds=graph.nodes.map(node=>node.id),selected=request.scope.kind==='all'?[...dependencies.value.order]:request.scope.kind==='single'?[...request.scope.nodeIds]:[...new Set(request.scope.nodeIds.flatMap(id=>[id,...(dependencies.value.upstream[id]??[])]))].sort((a,b)=>dependencies.value.order.indexOf(a)-dependencies.value.order.indexOf(b))
     if(selected.some(id=>!nodeIds.includes(id)))fail(422,'INVALID_EXECUTION_SCOPE','Execution scope references a node outside this Definition.')
+    if(graph.nodes.some(node=>selected.includes(node.id)&&isCanvasOutputGenerator(node)))
+      fail(422,'OUTPUT_COMMAND_REQUIRED','请从 Output 单独发起生成。')
     const selectedSet=new Set(selected),bindings=await this.validateInputs(projectId,request.inputs,selectedSet,graph,dependencies.value.order)
     let canvasInputs:Awaited<ReturnType<typeof captureCanvasInputs>>=[]
     if(canvas)try{
@@ -190,8 +306,18 @@ export class WorkflowExecutionApi {
       if(!await findAssetImage(this.pool,projectId,node.parameters))
         fail(422,'INVALID_ASSET_REFERENCE','图片输入需要当前项目中可读取的已验证图片版本。')
     }
+    const needsImageOutput=graph.nodes.some(node=>selectedSet.has(node.id)&&
+      !isCanvasImageSource(node)&&!isAssetImageSource(node)&&node.outputs.some(port=>port.dataType==='material.image@1'))
+    if(needsImageOutput)await this.requireImageMedia()
     return {definition,selected,bindings,generators:generators.filter(node=>selectedSet.has(node.id))}
   }
+
+  private async requireImageMedia(publishesImage=true) {
+    const unavailable=()=>fail(503,'WORKFLOW_MEDIA_UNAVAILABLE','当前运行环境不支持 Workflow 图片输出。请在已配置图片处理的服务中运行。')
+    if(publishesImage&&!mediaPolicy()||!createStorageProviderFromEnvironment()?.readObject)unavailable()
+    try{await assertMediaIsolation()}catch{unavailable()}
+  }
+
   async preflight(projectId:string,actorId:string,raw:unknown,canvas?:CanvasExecutionGuard) {
     const request=parseRequest(raw),prepared=await this.prepare(projectId,actorId,request,canvas)
     const media=await Promise.all((['text','image'] as const).map(async kind=>{

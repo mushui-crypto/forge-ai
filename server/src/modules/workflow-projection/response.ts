@@ -49,8 +49,11 @@ export function definitionProjection(value: unknown, role: ProjectRole): Workflo
   const safe = object(withoutCredentials(source))
   return {
     ...identity, kind: 'detail', name: safe.name,
-    ...(safe.schemaVersion === 2 ? { schemaVersion: 2 } : {}),
-    nodes: Array.isArray(safe.nodes) ? safe.nodes.map(node => pick(node, ['id', 'type', 'parameters', 'nodeSchemaVersion', 'registryVersion', 'inputs', 'outputs'])) : [],
+    ...(safe.schemaVersion === 2 ? {
+      schemaVersion: 2,
+      ...(Array.isArray(safe.workflowOutputs) ? {workflowOutputs:safe.workflowOutputs.map(output=>pick(output,['nodeId','portId','name']))} : {}),
+    } : {}),
+    nodes: Array.isArray(safe.nodes) ? safe.nodes.map(node => pick(node, ['id', 'type', 'name', 'parameters', 'nodeSchemaVersion', 'registryVersion', 'inputs', 'outputs', 'inputSettings'])) : [],
     edges: Array.isArray(safe.edges) ? safe.edges.map(edge => pick(edge, ['id', 'from', 'to', 'relationType'])) : [],
   }
 }

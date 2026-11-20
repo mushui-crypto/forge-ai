@@ -1,3 +1,5 @@
+import { CanvasOutputRepository } from './canvas-output-repository.ts'
+import type { CanvasOutputExecutionV1 } from './canvas-output-inputs.ts'
 import { publishBoundImage } from './bound-images.ts'
 import {hasMultipleGenerators} from './generation-policy.ts'
 import { randomUUID } from 'node:crypto'
@@ -5,7 +7,7 @@ import type { Pool } from 'pg'
 import { createPostgresRepositories, PersistenceError, withTransaction, type DbExecutor } from '../../persistence/postgres.ts'
 import type { WorkflowExecution, TaskRun } from '../../../../src/infrastructure/repository/domain.ts'
 import type { WorkflowJob } from './persistence.ts'
-import { isCanvasImageSource, NodeExecutionError, type ExecutorBinding, type PortValues, type NodeErrorClass, type WorkflowModelResult } from './executor.ts'
+import { isCanvasImageSource, isCanvasOutputGenerator, NodeExecutionError, type ExecutorBinding, type PortValues, type NodeErrorClass, type WorkflowModelResult } from './executor.ts'
 import {isAssetImageSource} from './asset-image-source.ts'
 import { prepareOutputOperation, publishInlineOutputs,createOutputManifest,outputDigest } from './outputs.ts'
 
@@ -52,6 +54,24 @@ async function terminalize(pool:Pool,tx:DbExecutor,job:WorkflowJob,status:'succe
     }
   }
   await save(pool,tx,job,e,row.revision)
+  if(status==='succeeded'&&e.definitionSnapshot.nodes.some(node=>
+    'registryVersion' in node&&isCanvasOutputGenerator(node)&&e.nodeRuns.some(run=>run.nodeId===node.id))){
+    // A cancelled Run may already have published a slot. Only a successful
+    // terminal transaction may make that slot part of an Output's history.
+    const {rows:[snapshot]}=await tx.query<{canvasOutput:CanvasOutputExecutionV1}>(
+      "SELECT payload->'canvasOutput' AS \"canvasOutput\" FROM workflow_execution_snapshots WHERE project_id=$1 AND execution_id=$2",
+      [job.project_id,job.execution_id])
+    const output=snapshot?.canvasOutput
+    const node=output&&e.nodeRuns.find(run=>run.nodeId===output.nodeId)
+    if(!output||output.version!==1||!node||e.nodeRuns.length!==1)throw new NodeExecutionError('graph_contract')
+    const {rows:[slot]}=await tx.query<{output_id:string}>(`SELECT output_id FROM workflow_output_slots
+      WHERE project_id=$1 AND execution_id=$2 AND node_run_id=$3 AND attempt=$4 AND port_id=$5 AND item_index=0`,
+    [job.project_id,job.execution_id,node.id,node.attempts,output.resultPortId])
+    if(!slot)throw new NodeExecutionError('output_validation')
+    await new CanvasOutputRepository(tx,job.project_id,output.canvasId).publish({
+      id:output.instanceId,executionId:job.execution_id,outputId:slot.output_id,selectionRevision:output.selectionRevision,
+    })
+  }
   const state=status==='succeeded'?'completed':status==='paused'?'outcome_unknown':status
   await tx.query('UPDATE server_workflow_jobs SET state=$3,recovery_state=$4,lease_owner=NULL,lease_expires_at=NULL,updated_at=now() WHERE project_id=$1 AND id=$2',[job.project_id,job.id,state,status==='paused'?'outcome_unknown':'ready'])
   await workflowEvent(tx,job,state)
@@ -148,10 +168,12 @@ export class WorkflowStateRepository {
         LEFT JOIN workflow_node_runs n ON n.project_id=i.project_id AND n.execution_id=$3
           AND n.id=coalesce(o.node_run_id,i.payload->'input'->>'nodeRunId')
         WHERE i.project_id=$1 AND i.payload->>'name'=ANY($2::text[])
-          AND ((coalesce(o.execution_id,i.payload->'input'->>'executionId')=$3 AND n.node_id=$4)
-            OR (i.task_run_id=$5 AND n.id IS NULL))
+          AND (CASE WHEN $6='image'
+            THEN (coalesce(o.execution_id,i.payload->'input'->>'executionId')=$3 AND n.node_id=$4)
+              OR (i.task_run_id=$5 AND n.id IS NULL)
+            ELSE i.task_run_id=$5 END)
         LIMIT 1
-      `,[job.project_id,names,job.execution_id,node.nodeId,execution.taskRunId])
+      `,[job.project_id,names,job.execution_id,node.nodeId,execution.taskRunId,kind])
       if(prior.rowCount)throw new NodeExecutionError('outcome_unknown')
       if(limit!==null&&count.total>=limit)throw new NodeExecutionError('definitive')
       const now=new Date().toISOString()
@@ -230,7 +252,8 @@ export class WorkflowStateRepository {
         if(!authorized.rowCount)throw new NodeExecutionError('authorization')
         if(!outputs)throw new NodeExecutionError('output_validation')
         await publishInlineOutputs(client,{projectId:job.project_id,executionId:job.execution_id,nodeRunId:n.id,attempt:n.attempts,token:originalToken,outputs})
-        if(e.definitionSnapshot.nodes.some(item=>item.id===n.nodeId&&item.type==='ai.image.generate@1'))
+        if(e.definitionSnapshot.nodes.some(item=>item.id===n.nodeId&&item.type==='ai.image.generate@1'&&
+          !('registryVersion' in item&&isCanvasOutputGenerator(item))))
           await publishBoundImage(this.pool,client,e,n)
       }
       const updated=await client.query("UPDATE workflow_node_attempts SET state=$5,outputs=$6,error_class=$7,completed_at=CASE WHEN $5='outcome_unknown' THEN NULL ELSE now() END WHERE project_id=$1 AND node_run_id=$2 AND attempt=$3 AND fencing_token=$4 AND state='running' RETURNING attempt",[job.project_id,n.id,n.attempts,originalToken,status,status==='succeeded'?outputs:null,error])

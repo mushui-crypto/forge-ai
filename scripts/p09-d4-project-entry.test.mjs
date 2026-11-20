@@ -45,9 +45,12 @@ test('D4 provisions one ordinary default project, protects scope, and replaces a
   const other = await register()
   assert.equal((await request('/projects/default', null, 'POST', {})).response.status, 401)
   assert.equal((await request('/projects/default', owner, 'POST', {}, '')).response.status, 403)
-  assert.deepEqual((await request('/projects', owner)).data.projects, [])
+  const registered = (await request('/projects', owner)).data.projects
+  assert.equal(registered.length, 1)
+  const [otherDefault] = (await request('/projects', other)).data.projects
   const attempts = await Promise.all(Array.from({ length: 5 }, () => request('/projects/default', owner, 'POST', {})))
   const [first] = attempts[0].data.projects
+  assert.equal(first.id, registered[0].id)
   assert.equal(first.name, 'My First Project')
   assert.equal(first.role, 'owner')
   for (const { response, data } of attempts) {
@@ -66,7 +69,7 @@ test('D4 provisions one ordinary default project, protects scope, and replaces a
   const { data: { project: second } } = await request('/projects', owner, 'POST', { name: 'Second project' })
   assert.equal((await request('/projects/default', owner, 'POST', {})).data.projects.length, 2)
   const { data: { project: existing } } = await request('/projects', other, 'POST', { name: 'Existing project' })
-  assert.deepEqual((await request('/projects/default', other, 'POST', {})).data.projects.map(project => project.id), [existing.id])
+  assert.deepEqual(new Set((await request('/projects/default', other, 'POST', {})).data.projects.map(project => project.id)), new Set([otherDefault.id, existing.id]))
 
   const repositories = createPostgresRepositories(pool)
   const stamp = new Date().toISOString()

@@ -44,6 +44,22 @@ test('C02-03 polling coalesces overlapping reads and aborts on close',async t=>{
 test('C02-03 history recovery reads existing Run without creating one; node data stays authoritative',async t=>{
  const f=fixture(t,{history:async()=>({items:[{id:'old',workflowId:'d',definitionRevision:1,status:'failed'}],nextCursor:null}),nodes:async()=>[{id:'node',nodeId:'A',status:'failed',error:'definitive'}]});await f.controller.open();assert.equal(f.controller.state.executionId,'old');assert.equal(f.controller.state.detail.nodes[0].status,'failed');assert.equal(f.counts.starts.length,0)
 })
+test('catalog selection reads the chosen workflow even when it has no canvas binding',async t=>{
+ const f=fixture(t,{
+  history:async id=>({items:[{id,workflowId:id}],nextCursor:null}),
+  detail:async id=>({execution:{id,workflowId:id,status:'succeeded'},nodes:[]}),
+ })
+ await f.controller.open()
+ assert.equal(f.controller.state.detail.execution.workflowId,'d')
+ f.controller.selectDefinition('unbound',true)
+ assert.equal(f.controller.state.detail,null)
+ await f.controller.refresh()
+ assert.equal(f.controller.state.detail.execution.workflowId,'unbound')
+ assert.deepEqual(f.controller.state.groups.map(group=>group.id),['d'])
+ f.controller.selectDefinition('d',true)
+ await f.controller.refresh()
+ assert.equal(f.controller.state.detail.execution.workflowId,'d')
+})
 test('C02-03 cancellation request stays running until authoritative Worker result',async t=>{
  const f=fixture(t);await f.controller.open();f.controller.selectRun('run');await f.controller.refresh();await f.controller.cancel();assert.equal(f.controller.state.detail.execution.status,'pending');assert.equal(f.controller.state.busy,false)
 })

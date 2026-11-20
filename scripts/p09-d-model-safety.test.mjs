@@ -465,7 +465,6 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
     const path=canvasPath+'/workflow-executions',body={...command,expectedCanvasRevision:document.revision}
     const fields={actor:owner,body,key:randomUUID()}
     const startCalls=calls.length
-    assert.equal((await request(root+'/workflows/executions',{actor:owner,body:command})).status,422)
     await expect(path+'/preflight',200,{actor:owner,body})
     const foreign=(await expect('/api/v1/projects',201,{actor:outsider,body:{name:'Other D01 fixture'}})).project
     const foreignRoot='/api/v1/projects/'+foreign.id
@@ -493,6 +492,12 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
     assert.ok(rows.every(row=>row.status==='succeeded'&&row.model===imageModel&&row.usage.totalTokens===5&&row.id===row.payload.input.operationId))
     assert.equal(new Set(rows.map(row=>row.payload.input.nodeRunId)).size,2)
     assert.equal((await pool.query("SELECT 1 FROM workflow_output_slots WHERE project_id=$1 AND execution_id=$2 AND data_type='material.image@1'",[projectId,id])).rowCount,2)
+    const genericPath=root+'/workflows/executions'
+    assert.equal((await request(genericPath,{actor:outsider,body:command})).status,404)
+    const general=(await expect(genericPath,202,{actor:owner,body:command})).executionId
+    assert.equal(await workflowState(general),'completed')
+    assert.equal(calls.length-startCalls,4)
+    assert.equal((await imageInvocations(general)).length,2)
   })
 
   await t.test('D01-A disabled, saturated and uncertain Image runs retain existing accounting and replay rules',async()=>{
@@ -572,9 +577,15 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
       edges:[{...edges[0],from:{nodeId:nodes[1].id,portId:'image'}},...edges.slice(1)]}})).status,422)
     const disconnected=await expect(authoring,200,{actor:owner,body:{...next,edges:edges.filter((_,i)=>i!==1)}})
     assert.equal(disconnected.definition.revision,2)
-    const incomplete={definitionId:first.definition.id,definitionRevision:2,scope:{kind:'all',nodeIds:[]},inputs:[],modelOverrides:[],
+    const promptOnly={definitionId:first.definition.id,definitionRevision:2,scope:{kind:'all',nodeIds:[]},inputs:[],modelOverrides:[],
       expectedCanvasRevision:disconnected.canvas.document.revision}
-    assert.equal((await request(canvasPath+'/workflow-executions/preflight',{actor:owner,body:incomplete})).status,422)
+    const beforePreflight=calls.length
+    const preflight=await expect(canvasPath+'/workflow-executions/preflight',200,{actor:owner,body:promptOnly})
+    assert.equal(preflight.definitionRevision,2)
+    assert.equal(preflight.dispatch.generatorCount,1)
+    assert.equal(calls.length,beforePreflight)
+    const {expectedCanvasRevision:_,...unbound}=promptOnly
+    assert.equal((await request(root+'/workflows/executions',{actor:owner,body:unbound})).status,422)
     const second=await expect(authoring,200,{actor:owner,body:{...next,name:'D01 v3',expectedRevision:2,
       expectedCanvasRevision:disconnected.canvas.document.revision}})
     assert.equal(second.definition.revision,3)

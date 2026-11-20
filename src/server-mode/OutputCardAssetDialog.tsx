@@ -5,13 +5,15 @@ import { Dialog } from 'radix-ui'
 import { apiClient, ApiClientError } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
+import type { PromotedAsset } from './promotion-intent'
 
 type ApiPath = `/api/v1/${string}`
 type Asset = { id: string; name: string; type: string; revision: number }
 type Promotion = { assetId: string; versionId: string; versionNumber: number }
 
-export function OutputCardAssetDialog({ path, projectPath, userId, image, disabled, onSaved, outputId }: {
-  path: ApiPath; projectPath: string; userId: string; image: boolean; disabled: boolean; onSaved: (version: number) => void; outputId?: string
+export function OutputCardAssetDialog({ path, projectPath, userId, image, disabled, onSaved, outputId, onDialogOpenChange }: {
+  path: ApiPath; projectPath: string; userId: string; image: boolean; disabled: boolean; onSaved: (version: number, target?: PromotedAsset) => void; outputId?: string
+  onDialogOpenChange?: (open: boolean) => void
 }) {
   // Direct Output promotion creates an asset. Only a confirmed Output Card can target an existing asset.
   const canAppendVersion = outputId === undefined
@@ -43,6 +45,7 @@ export function OutputCardAssetDialog({ path, projectPath, userId, image, disabl
   return <Dialog.Root open={open} onOpenChange={value => {
     if (busy) return
     setOpen(value)
+    onDialogOpenChange?.(value)
     if (value && image) {
       try {
         setPendingIntent(readImageCardPromotionIntent(sessionStorage, intentScope))
@@ -80,7 +83,7 @@ export function OutputCardAssetDialog({ path, projectPath, userId, image, disabl
             const intent = image ? retainImageCardPromotionIntent(sessionStorage, intentScope, body) : null
             if (intent) setPendingIntent(intent)
             const request = intent?.body ?? body
-            const result = await apiClient.post<Promotion & {version?: {versionNumber: number}}>(
+            const result = await apiClient.post<Promotion & {asset?: {id: string}; version?: {id?: string; versionNumber: number}}>(
               path, outputId ? {...request, outputId} : request, intent?.key, { timeoutMs: 90000 },
             )
             if (image) {
@@ -88,11 +91,14 @@ export function OutputCardAssetDialog({ path, projectPath, userId, image, disabl
               setPendingIntent(null)
             }
             setOpen(false)
+            onDialogOpenChange?.(false)
             setName('')
             setAssetId('')
             setAssets(null)
             setDestination('new')
-            onSaved(result.version?.versionNumber ?? result.versionNumber)
+            const assetId = result.asset?.id ?? result.assetId
+            const versionId = result.version?.id ?? result.versionId
+            onSaved(result.version?.versionNumber ?? result.versionNumber, assetId && versionId ? {assetId, versionId} : undefined)
           } catch (cause) {
             setError(cause instanceof ApiClientError && cause.code === 'ASSET_REVISION_CONFLICT'
               ? '目标资产已更新，请刷新资产列表后重新选择。'

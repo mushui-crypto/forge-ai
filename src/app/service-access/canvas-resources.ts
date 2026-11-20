@@ -3,8 +3,8 @@ import { apiClient } from '@/api/client'
 import type { AssetVersion } from '@/infrastructure/repository/domain'
 import type { MaterialRef } from '@/infrastructure/material/material-storage'
 
-export type CanvasResource = {assetId:string;assetName:string;versionId:string;materialId?:string;ref?:MaterialRef;image?:string}
-type AssetRow = {id:string;projectId:string;name:string;currentVersionId:string|null;materialId?:string|null}
+export type CanvasResource = {assetId:string;assetName:string;versionId:string;materialId?:string;materialMediaType?:string;materialMock?:boolean;ref?:MaterialRef;image?:string}
+type AssetRow = {id:string;projectId:string;name:string;currentVersionId:string|null;materialId?:string|null;materialMediaType?:string|null;materialMock?:boolean}
 
 export function useCanvasResources(projectId:string,enabled:boolean,revision:number){
  const [state,setState]=useState<{projectId:string;items:CanvasResource[];error:string;revision:number}|null>(null)
@@ -18,7 +18,10 @@ export function useCanvasResources(projectId:string,enabled:boolean,revision:num
     let cursor:string|null=null
     do{
      const page:{assets:AssetRow[];nextCursor:string|null}=await apiClient.get(`${path}/assets?paged=true${cursor?'&cursor='+encodeURIComponent(cursor):''}`,signal)
-     for(const row of page.assets)if(row.projectId===projectId&&row.currentVersionId)items.push({assetId:row.id,assetName:row.name,versionId:row.currentVersionId,materialId:row.materialId??undefined})
+     for(const row of page.assets)if(row.projectId===projectId&&row.currentVersionId)items.push({
+      assetId:row.id,assetName:row.name,versionId:row.currentVersionId,materialId:row.materialId??undefined,
+      materialMediaType:row.materialMediaType??undefined,materialMock:row.materialMock,
+     })
      cursor=page.nextCursor
     }while(cursor)
     if(!signal.aborted)setState({projectId,items,error:'',revision})

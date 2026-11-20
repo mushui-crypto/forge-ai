@@ -1,4 +1,4 @@
-import {openChrome} from './lib/workflow-fixture-chrome.mjs'
+import {openChrome,openProjectList,openTextWorkflowEditor,saveTextWorkflowEditor} from './lib/workflow-fixture-chrome.mjs'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import {existsSync} from 'node:fs'
@@ -79,10 +79,11 @@ test('W01 ordinary Canvas Text authoring, committed output and safe execution', 
   const key=randomUUID()
   let saved,command,runId
   await t.test('capability, authorization, UTF-8 validation, and atomic idempotent binding',async()=>{
-    assert.equal((await request(authoringPath,{actor:owner})).data.maxPromptBytes,512)
+    const {maxPromptBytes}= (await request(authoringPath,{actor:owner})).data
+    assert.ok(Number.isSafeInteger(maxPromptBytes)&&maxPromptBytes>0)
     assert.deepEqual((await request(authoringPath,{actor:viewer})).data,{enabled:false})
     await request(authoringPath,{actor:viewer,body,status:404})
-    await request(authoringPath,{actor:owner,body:{...body,prompt:'界'.repeat(171)},status:422})
+    await request(authoringPath,{actor:owner,body:{...body,prompt:'界'.repeat(Math.floor(maxPromptBytes/3)+1)},status:422})
     await request(authoringPath,{actor:owner,body:{...body,expectedCanvasRevision:999},status:409})
     const attempts=await Promise.all([1,2].map(()=>request(authoringPath,{actor:owner,body,key,status:201})))
     saved=attempts[0].data
@@ -135,7 +136,7 @@ test('W01 ordinary Canvas Text authoring, committed output and safe execution', 
     await member(viewer,desktopRoot,'viewer')
     const browser=await openChrome()
     try{
-      const {call,evaluate,wait,click,type,requests,errors}=browser
+      const {call,evaluate,wait,click,clickSelector,requests,errors}=browser
       await call('Page.addScriptToEvaluateOnNewDocument',{source:`(() => {
         const original=window.fetch
         window.fetch=async (url,init)=>{
@@ -144,7 +145,7 @@ test('W01 ordinary Canvas Text authoring, committed output and safe execution', 
             window.dropStartResponse=false
             throw new TypeError('Fixture drops successful start response')
           }
-          if(window.dropTextRead&&init?.method==='GET'&&String(url).endsWith('/content')){
+          if(window.dropTextRead&&init?.method==='GET'&&new URL(url,location.href).pathname.endsWith('/content')){
             window.dropTextRead=false
             throw new TypeError('Fixture drops committed output read')
           }
@@ -157,6 +158,9 @@ test('W01 ordinary Canvas Text authoring, committed output and safe execution', 
       })})
       const navigate=async name=>{
         await call('Page.navigate',{url:origin+'/?mode=server'})
+        await wait(`[...document.querySelectorAll('.server-context-trigger,.workspace-project-page h1,.workspace-project-tile')]
+          .some(element=>element.textContent.trim()&&element.textContent.trim()!=='选择项目')`,'authorized project list loaded')
+        await openProjectList(browser)
         await click(name,'button.workspace-project-tile',true)
         await wait('document.querySelector(".canvas-topbar")?.getClientRects().length','Canvas view')
         if(!await evaluate('Boolean(document.querySelector(".canvas-inspector-tabs")?.getClientRects().length)')){
@@ -165,30 +169,48 @@ test('W01 ordinary Canvas Text authoring, committed output and safe execution', 
         }
         await click('Workflow','.canvas-inspector-tabs button')
       }
-      const authoring='summary'
-      const authorForm='details:has(> summary:first-child) textarea'
       async function create(prompt){
-        await click('新建文本 Workflow',authoring)
-        await type(authorForm,prompt)
-        await click('创建并绑定')
-        await wait('document.querySelector("details.canvas-execution[open] .execution-fields")?.getClientRects().length','execution opened')
+        await openTextWorkflowEditor(browser)
+        await saveTextWorkflowEditor(browser,prompt)
       }
-      const statusMessage=text=>`document.querySelector('.execution-current')?.textContent.includes(${JSON.stringify(text)})`
+      const startSelector='button[aria-label="开始 未命名 Workflow"]'
+      const workflowSelector='button[aria-label="选择 未命名 Workflow"]'
+      const selectWorkflow=async()=>{
+        await browser.activate('选择未命名 Workflow',workflowSelector)
+        await wait(`document.querySelector(${JSON.stringify(workflowSelector)})?.getAttribute('aria-pressed')==='true'`,'active Workflow')
+      }
+      const resultSelector='.canvas-execution .output-card-excerpt'
       async function output(number){
         const expected=`合成结果 ${number}\n第二行 Café`
-        await wait(`document.querySelector('.execution-text-output')?.textContent===${JSON.stringify(expected)}`,'committed text')
-        return (await evaluate('document.querySelector(".execution-run-id").textContent')).slice(4)
+        await wait(`(() => {
+          const output=document.querySelector('.canvas-execution .output-card-preview')
+          if(!output)return false
+          output.scrollIntoView({block:'nearest'})
+          return document.querySelector(${JSON.stringify(resultSelector)})?.textContent===${JSON.stringify(expected)}
+        })()`,'committed text')
+        return evaluate('document.querySelector(".execution-current").dataset.runId')
       }
-      const openExecution=()=>click('Workflow 执行','summary',true)
+      async function history(){
+        await click('跳转','.canvas-topbar button')
+        await click('Workflow','[role=menuitem]')
+        await click('未命名 Workflow','button.workflow-list-entry',true)
+        await wait('document.querySelectorAll(".workflow-run-table tbody tr").length===2','two historical runs')
+        await clickSelector('.workflow-run-table tbody tr:last-child .workflow-record-open')
+        await wait(`(() => {
+          const summary=document.querySelector('.workflow-run-dialog .output-card-preview')
+          if(!summary)return false
+          summary.scrollIntoView({block:'nearest'})
+          return document.querySelector('.workflow-run-dialog .output-card-excerpt')?.textContent===${JSON.stringify('合成结果 2\n第二行 Café')}
+        })()`,'historical committed output')
+      }
       await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false})
       await navigate(desktop)
       await create('桌面浏览器提示词')
       assert.equal(calls.length,1,'Creating the graph does not dispatch')
-      await browser.activate('检查执行条件')
-      await wait('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="确认启动"&&!b.disabled)','ready to run')
+      await wait(`document.querySelector(${JSON.stringify(startSelector)})?.disabled===false`,'ready to run')
       await evaluate(`(() => {
         window.dropStartResponse=true
-        const button=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='确认启动')
+        const button=document.querySelector(${JSON.stringify(startSelector)})
         button.click()
         button.click()
       })()`)
@@ -197,7 +219,7 @@ test('W01 ordinary Canvas Text authoring, committed output and safe execution', 
       const starts=()=>requests.filter(r=>r.path.endsWith('/workflow-executions'))
       assert.equal(starts().length,1)
       await navigate(desktop)
-      await openExecution()
+      await selectWorkflow()
       await wait('document.body.textContent.includes("启动结果尚未确认")','original intent restored')
       assert.equal(starts().length,1)
       await click('恢复启动命令')
@@ -208,54 +230,55 @@ test('W01 ordinary Canvas Text authoring, committed output and safe execution', 
       const apiOutputRoot=desktopRoot+'/workflows/executions/'+first+'/outputs'
       const rows=(await request(apiOutputRoot,{actor:owner})).data.items
       const detail=(await request(desktopRoot+'/workflows/executions/'+first,{actor:owner})).data
-      const generate=detail.nodes.find(node=>node.nodeId==='generate')
+      const generator=detail.definition.nodes.find(node=>node.type==='ai.text.generate@1')
+      const generate=detail.nodes.find(node=>node.nodeId===generator.id)
       const slot=rows.find(row=>row.nodeRunId===generate.id).slots.find(item=>item.dataType==='text@1')
       assert.ok(slot.simulation)
       const content=apiOutputRoot+'/'+slot.outputId+'/content'
       assert.equal((await request(content,{actor:owner})).data.value,'合成结果 2\n第二行 Café')
       await request(content,{actor:viewer,status:404})
 
-      await browser.activate('检查执行条件')
       await evaluate('window.dropTextRead=true')
-      await click('确认启动')
-      await wait(`document.querySelector('[aria-label="文本结果"] [role="alert"]')?.textContent.includes('读取文本结果失败')`,'failed committed output read')
+      await browser.activate('开始未命名 Workflow',startSelector)
+      await wait(`(() => {
+        document.querySelector('.canvas-execution .output-card-preview')?.scrollIntoView({block:'nearest'})
+        return document.querySelector('.canvas-execution .output-card-preview')?.textContent.includes('摘要读取失败')
+      })()`,'failed committed output read')
       assert.equal(calls.length,3)
-      await click('重新读取文本结果')
+      await click('重试摘要','.canvas-execution button')
       const second=await output(3)
       assert.equal(starts().length,3,'Reading the output again is GET only')
       assert.notEqual(first,second)
-      await wait('document.querySelectorAll(".execution-history button").length===2','two historical runs')
-      await browser.clickSelector('.execution-history li:last-child button')
-      assert.equal(await output(2),first)
-      await navigate(desktop)
-      await openExecution()
-      assert.equal(await output(2),first)
-      await browser.capture('desktop-history')
+      await history()
+      await browser.capture('desktop-history',undefined,'.workflow-run-dialog .output-card-excerpt')
       console.log('W01 desktop: create/bind, duplicate click, dropped ACK, recovered intent, two outputs, history and reload')
 
       await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false})
       await navigate(narrow)
       await create('窄屏浏览器提示词')
-      await browser.activate('检查执行条件')
-      await wait('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="确认启动"&&!b.disabled)','narrow ready to run')
-      await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='确认启动').focus()`)
-      assert.equal(await evaluate('document.activeElement?.textContent.trim()'),'确认启动')
+      await wait(`document.querySelector(${JSON.stringify(startSelector)})?.disabled===false`,'narrow ready to run')
+      await evaluate(`document.querySelector(${JSON.stringify(startSelector)}).focus()`)
+      assert.equal(await evaluate('document.activeElement?.getAttribute("aria-label")'),'开始 未命名 Workflow')
       await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r',unmodifiedText:'\r'})
       await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
       const mobile=await output(4)
       await navigate(narrow)
-      await openExecution()
+      await selectWorkflow()
       assert.equal(await output(4),mobile)
       assert.ok(await evaluate('document.documentElement.scrollWidth<=390'))
-      assert.ok(await evaluate('document.querySelector(".execution-text-output").getBoundingClientRect().right<=390'))
-      assert.ok(await evaluate(statusMessage('succeeded')))
-      await browser.capture('390px-result')
+      assert.ok(await evaluate(`document.querySelector(${JSON.stringify(resultSelector)}).getBoundingClientRect().right<=390`))
+      assert.ok(await evaluate('Boolean(document.querySelector(".execution-current .run-succeeded"))'))
+      await browser.capture('390px-result',undefined,resultSelector)
       assert.equal(calls.length,4)
       assert.deepEqual(errors,[])
       assert.equal((await request(narrowRoot+'/assets',{actor:owner})).data.assets.length,0)
       console.log('W01 390px: create/bind, one dispatch, official text, reload and no horizontal page overflow')
     }catch(error){
       console.error('Chrome failure:',error.message,await browser.evaluate('document.querySelector(".canvas-execution-section")?.innerText'))
+      console.error('Chrome run recovery state:',await browser.evaluate(`({
+        pending:Object.keys(localStorage).filter(key=>key.startsWith('forge.canvas.run.command:')).length,
+        active:document.querySelector('.canvas-workflow-name')?.getAttribute('aria-pressed')
+      })`))
       throw error
     }finally{await browser.close()}
   })

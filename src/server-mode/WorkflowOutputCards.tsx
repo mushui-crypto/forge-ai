@@ -19,7 +19,7 @@ type Draft = Card & { items: OutputCandidate[] }
 type Version = { version: number; sourceDraftRevision: number }
 type Snapshot = Version & { items: OutputCandidate[] }
 type Page<T> = { items: T[]; nextAfter: string | number | null }
-type Content = { value?: string; mediaType?: string; content?: string }
+type Content = { value?: unknown; mediaType?: string; content?: string }
 type ApiPath = `/api/v1/${string}`
 
 function useContent(path: ApiPath, enabled: boolean, attempt: number) {
@@ -37,7 +37,10 @@ function useContent(path: ApiPath, enabled: boolean, attempt: number) {
   return state?.path === path && state.attempt === attempt ? state : undefined
 }
 
-export function OutputPreview({ path, item, index, onRemove, actions }: { path: ApiPath; item: OutputCandidate; index: number; onRemove?: () => void; actions?: ReactNode }) {
+export function OutputPreview({ path, item, index, onRemove, actions, label = `结果 ${index + 1}`, triggerLabel, thumbnail, text }: {
+  path: ApiPath; item: OutputCandidate; index: number; onRemove?: () => void; actions?: ReactNode
+  label?: string; triggerLabel?: string; thumbnail?: ReactNode; text?: string
+}) {
   const element = useRef<HTMLLIElement>(null)
   const [visible, setVisible] = useState(false)
   const [open, setOpen] = useState(false)
@@ -58,23 +61,25 @@ export function OutputPreview({ path, item, index, onRemove, actions }: { path: 
     observer.observe(element.current)
     return () => observer.disconnect()
   }, [])
-  const summary = useContent(`${path}?preview=true`, visible, summaryAttempt)
-  const full = useContent(path, open, attempt)
-  const label = `结果 ${index + 1}`
+  const summary = useContent(`${path}?preview=true`, visible && thumbnail === undefined, summaryAttempt)
+  const full = useContent(path, open && text === undefined, attempt)
   function renderContent(value: Content, thumbnail: boolean) {
     if (value.content && value.mediaType && ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(value.mediaType)) {
       return <img src={`data:${value.mediaType};base64,${value.content}`} alt={thumbnail ? '' : label} />
     }
-    return thumbnail ? <span className="output-card-excerpt">{value.value || '空文本'}</span> : <p className="output-card-full-text">{value.value || '空文本'}</p>
+    const content=typeof value.value==='string'?value.value||'空文本':
+      value.value===undefined?'暂无可预览内容':JSON.stringify(value.value)
+    return thumbnail ? <span className="output-card-excerpt">{content}</span> : <p className="output-card-full-text">{content}</p>
   }
   return <li className="output-card-item" ref={element}>
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Trigger asChild>
-        <button type="button" className="output-card-preview" aria-label={`预览${label}`}>
-          {summary?.value ? renderContent(summary.value, true) : <>
-            {item.mediaType?.startsWith('image/') && <FileImage aria-hidden="true" size={18} />}
-            <span>{summary?.failed ? '摘要读取失败' : '正在加载预览…'}</span>
-          </>}
+        <button type="button" className="output-card-preview" aria-label={triggerLabel ?? `预览${label}`}>
+          {thumbnail ?? (summary?.value ? renderContent(summary.value, true) : <>
+            {(item.mediaType?.startsWith('image/') || item.dataType === 'material.image@1') && <FileImage aria-hidden="true" size={18} />}
+            {(summary?.failed || !triggerLabel) && <span>{summary?.failed ? '摘要读取失败' : '正在加载预览…'}</span>}
+          </>)}
+          {triggerLabel && <span>{triggerLabel}</span>}
         </button>
       </Dialog.Trigger>
       <Dialog.Portal>
@@ -85,7 +90,7 @@ export function OutputPreview({ path, item, index, onRemove, actions }: { path: 
             <Dialog.Close asChild><Button className="ui-button">关闭</Button></Dialog.Close>
           </header>
           <div className="output-card-dialog-body" role="region" aria-label="原结果" tabIndex={0}>
-            {full?.value ? renderContent(full.value, false) : full?.failed
+            {text !== undefined ? renderContent({ value: text }, false) : full?.value ? renderContent(full.value, false) : full?.failed
               ? <div><p role="alert">读取原结果失败。</p><Button className="ui-button" onClick={() => setAttempt(value => value + 1)}>重试</Button></div>
               : <p role="status">正在读取原结果…</p>}
           </div>

@@ -222,7 +222,10 @@ export function createPostgresRepositories(pool: Pool, transaction?: Transaction
       get: (projectId: string, id: string) => scoped('assets', projectId, id),
       list: projectId => executor.query('SELECT * FROM assets WHERE project_id=$1 ORDER BY updated_at DESC,id LIMIT 50', [projectId]).then(r => r.rows),
       listActivePage: (projectId, after) => executor.query(
-        `SELECT a.payload, v.material_ref->>'id' AS material_id FROM assets a LEFT JOIN asset_versions v ON v.project_id=a.project_id AND v.asset_id=a.id AND v.id=a.current_version_id WHERE a.project_id=$1 AND a.deleted_at IS NULL AND ($2::text IS NULL OR a.id>$2) ORDER BY a.id LIMIT 51`,
+        `SELECT a.payload, v.material_ref->>'id' AS material_id, v.material_ref->>'mediaType' AS material_media_type,
+          v.material_ref->'mock'='true'::jsonb AS material_mock
+        FROM assets a LEFT JOIN asset_versions v ON v.project_id=a.project_id AND v.asset_id=a.id AND v.id=a.current_version_id
+        WHERE a.project_id=$1 AND a.deleted_at IS NULL AND ($2::text IS NULL OR a.id>$2) ORDER BY a.id LIMIT 51`,
         [projectId, after],
       ).then(result => result.rows),
       listVersions: (projectId: string, assetId: string) => executor.query('SELECT * FROM asset_versions WHERE project_id=$1 AND asset_id=$2 ORDER BY version_number', [projectId, assetId]).then(r => r.rows),

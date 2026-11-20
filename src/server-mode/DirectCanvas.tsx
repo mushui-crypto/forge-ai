@@ -8,7 +8,7 @@ import {AgentComposer,type GenerationType} from '@/components/canvas/AgentCompos
 import {DirectorHistory,DirectorModelControl,DirectorThread,clearDirectorTarget,readDirectorSubmission,rememberDirectorTarget,resumeDirectorTarget,submitDirector,type DirectorTarget} from './Director'
 import {CanvasExecutionPanel} from '@/components/canvas/CanvasExecutionPanel'
 import type {RunDetail} from '@/services/workflow/canvas-execution'
-import {CanvasTextWorkflowForm} from './CanvasTextWorkflowForm'
+import {CanvasWorkflowEditorButton} from './CanvasWorkflowEditorButton'
 import {requestCanvasTextImage,useServerCanvasController} from './useServerCanvasController'
 
 const name='未命名创作'
@@ -27,6 +27,7 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
   },direct:true})
   const {directSave}=canvas
   const [definitionId,setDefinitionId]=useState<string>()
+  const refreshCanvas=useCallback(()=>canvas.refreshConnections(),[canvas.refreshConnections])
   const [projection,setProjection]=useState<RunDetail|null>(null)
   const scope=`draft-${id}`
   const pending=readDirectorSubmission(actorId,scope)
@@ -121,15 +122,15 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
     try{
       if(input.objectId||!['image/png','image/jpeg','image/webp'].includes(input.bytes.type)||input.bytes.size>2*1024*1024)
         throw Error('请选择不超过 2 MiB 的 PNG、JPEG 或 WebP 图片。')
-      const objectId=crypto.randomUUID(),key=crypto.randomUUID(),expectedRevision=data.document.revision
+      const objectId=crypto.randomUUID(),key=crypto.randomUUID()
       const content=await new Promise<string>((resolve,reject)=>{
         const reader=new FileReader()
         reader.onload=()=>resolve(String(reader.result).split(',')[1]??'')
         reader.onerror=()=>reject(reader.error)
         reader.readAsDataURL(input.bytes)
       })
-      const result=await directSave.command(()=>apiClient.post(`${draftPath}/image`,{
-        objectId,expectedRevision,fileName:input.fileName,mediaType:input.bytes.type,content,...(input.position??{x:80,y:80}),
+      const result=await directSave.command(base=>apiClient.post(`${draftPath}/image`,{
+        objectId,expectedRevision:base.document.revision,fileName:input.fileName,mediaType:input.bytes.type,content,...(input.position??{x:80,y:80}),
       },key,{timeoutMs:30000}))
       const object=result.canvas.objects.find(candidate=>candidate.id===objectId)
       const materialId=object&&canvasObjectView(object).material?.id
@@ -156,17 +157,29 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
         }}>读取已保存版本</button>}
       </div>,
       execution:<>
-        <CanvasTextWorkflowForm key={directSave.createdDefinition??'draft'} projectId={id} canvasId={id} revision={data.document.revision}
-          ready={canvas.saveState==='Unsaved'||canvas.saveState==='Saved'} isSavePending={canvas.isSavePending}
-          onReload={canvas.refreshConnections} onSaved={async result=>{await onSaved(result.canvas);setDefinitionId(result.definitionId)}}
-          initialSave={saved?undefined:async(prompt,key,model)=>{
-            const result=await directSave.command(()=>apiClient.post(draftPath,{expectedRevision:0,prompt,...(model?{model}:{})},key))
-            if(!result.definitionId)throw Error('无法读取已保存的 Workflow。')
-            return {...result,definitionId:result.definitionId}
+        <CanvasWorkflowEditorButton projectId={id} canvasId={id}
+          ready={canvas.saveState==='Unsaved'||canvas.saveState==='Saved'} prepare={async()=>{
+            if(canvas.isSavePending())throw Error('请先等待画布保存。')
+            if(saved)return data.document.revision
+            const result=await directSave.command(()=>apiClient.post(draftPath,{expectedRevision:0,forAgent:true}))
+            return result.canvas.document.revision
+          }} onSaved={async workflowId=>{
+            await canvas.refreshConnections()
+            setDefinitionId(workflowId)
           }}/>
-        {saved&&<CanvasExecutionPanel projectId={id} canvasId={id} actorId={actorId} authEpoch={authEpoch}
+        {saved&&<CanvasExecutionPanel showRunHistory projectId={id} canvasId={id} actorId={actorId} authEpoch={authEpoch}
           revision={data.document.revision} canvasSaved={canvas.saveState==='Saved'} onProjection={setProjection}
-          preferredDefinitionId={definitionId??directSave.createdDefinition} onOpenAsset={target=>{if(canLeave())onOpenAsset(target)}}/>}
+          preferredDefinitionId={definitionId??directSave.createdDefinition}
+          workflowActions={group=>group?.valid&&!group.updateAvailable?<CanvasWorkflowEditorButton key={group.id}
+            projectId={id} canvasId={id} selection={group} ready={canvas.saveState==='Saved'}
+            prepare={async()=>{
+              if(canvas.isSavePending())throw Error('请先等待画布保存。')
+              return data.document.revision
+            }} onSaved={async workflowId=>{
+              await canvas.refreshConnections()
+              setDefinitionId(workflowId)
+            }}/>:null}
+          onCanvasProjected={refreshCanvas} onOpenAsset={target=>{if(canLeave())onOpenAsset(target)}}/>}
       </>,
     }}/>
 }

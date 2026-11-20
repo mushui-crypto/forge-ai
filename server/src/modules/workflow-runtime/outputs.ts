@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { DbExecutor } from '../../persistence/postgres.ts'
 import type { WorkflowPort } from '../../../../src/infrastructure/repository/domain.ts'
 import type { Json } from '../../../../src/infrastructure/repository/contract.ts'
-import { isCanvasImageSource, NodeExecutionError, validatePortValues, type PortValues } from './executor.ts'
+import { isCanvasImageSource, isCanvasOutputGenerator, NodeExecutionError, validatePortValues, type PortValues } from './executor.ts'
 import type { MediaEntry } from './output-staging.ts'
 
 /** Versioned, deterministic encoding. JSON arrays preserve order; object keys use code-unit ordering. */
@@ -52,7 +52,8 @@ export async function prepareOutputOperation(tx: DbExecutor, input: { projectId:
     WHERE snap.project_id=$1 AND snap.execution_id=$2 AND edge->>'relationType'='data' AND edge->'to'->>'nodeId'=target.node_id AND b.simulation=true LIMIT 1`,[input.projectId,input.executionId,input.nodeRunId])
   // Fixed inputs live in the captured context, not in upstream output batches.
   // Scope inheritance to this node's actual input and fixed version; never read the current Asset head.
-  const inheritedSimulation=(input.binding as {manifest?:{capability?:string}}).manifest?.capability==='local-mock'||Boolean(inherited.rowCount)
+  const binding=input.binding as {type:string;registryVersion?:unknown;manifest?:{capability?:string}}
+  const inheritedSimulation=binding.manifest?.capability==='local-mock'||Boolean(inherited.rowCount)
   const fixedInherited=inheritedSimulation?null:await tx.query(`SELECT 1 FROM workflow_execution_snapshots snap
     JOIN workflow_executions e ON e.project_id=snap.project_id AND e.id=snap.execution_id
     JOIN workflow_node_runs target ON target.project_id=snap.project_id AND target.execution_id=snap.execution_id AND target.id=$3
@@ -68,7 +69,14 @@ export async function prepareOutputOperation(tx: DbExecutor, input: { projectId:
     CROSS JOIN LATERAL jsonb_array_elements(snap.payload->'canvasInputs') fixed_input
     WHERE snap.project_id=$1 AND snap.execution_id=$2 AND fixed_input->>'nodeId'=target.node_id
       AND fixed_input->'value'->'simulation'='true'::jsonb LIMIT 1`,[input.projectId,input.executionId,input.nodeRunId])
-  const simulation=inheritedSimulation||Boolean(fixedInherited?.rowCount)||Boolean(canvasInherited?.rowCount)
+  const outputInherited=!isCanvasOutputGenerator(binding)||inheritedSimulation||fixedInherited?.rowCount||canvasInherited?.rowCount?null:await tx.query(`
+    SELECT 1 FROM workflow_execution_snapshots snap
+    JOIN workflow_node_runs target ON target.project_id=snap.project_id AND target.execution_id=snap.execution_id AND target.id=$3
+    CROSS JOIN LATERAL jsonb_array_elements(snap.payload->'canvasOutput'->'inputs') input
+    WHERE snap.project_id=$1 AND snap.execution_id=$2 AND snap.payload->'canvasOutput'->>'nodeId'=target.node_id
+    AND (input->'source'->'simulation'='true'::jsonb OR input->'value'->'simulation'='true'::jsonb) LIMIT 1`,
+  [input.projectId,input.executionId,input.nodeRunId])
+  const simulation=inheritedSimulation||Boolean(fixedInherited?.rowCount)||Boolean(canvasInherited?.rowCount)||Boolean(outputInherited?.rowCount)
   await tx.query('UPDATE workflow_output_operations SET simulation=$2 WHERE operation_id=$1',[operationId,simulation])
   return operationId
 }
@@ -144,10 +152,18 @@ export async function publishInlineOutputs(tx: DbExecutor, input: { projectId: s
 }
 
 /** Compatible read: legacy successful Attempts remain readable without mutating historical rows. */
-export async function readCommittedInlineOutputs(tx: DbExecutor, projectId: string, executionId: string,afterNode='',limit=20,includeTextPromotion=false) {
+export async function readCommittedInlineOutputs(tx: DbExecutor, projectId: string, executionId: string,afterNode='',limit=20,includeTextPromotion=false,includeImageDetails=false) {
   if(!Number.isInteger(limit)||limit<1||limit>50)throw new NodeExecutionError('input_validation')
   const result = await tx.query<{ node_run_id: string; attempt: number; outputs: PortValues; batch_id: string | null;slots:Json }>(`SELECT a.node_run_id,a.attempt,a.outputs,b.batch_id,
-    (SELECT coalesce(jsonb_agg(jsonb_build_object('outputId',s.output_id,'portId',s.port_id,'itemIndex',s.item_index,'dataType',s.data_type,'mediaType',s.media_type,'simulation',s.simulation,'promotedAssetId',coalesce(r.result_snapshot->'asset'->>'id',text_receipt.asset_id)) ORDER BY s.port_id,s.item_index),'[]') FROM workflow_output_slots s
+    (SELECT coalesce(jsonb_agg(
+      jsonb_build_object('outputId',s.output_id,'portId',s.port_id,'itemIndex',s.item_index,'dataType',s.data_type,'mediaType',s.media_type,'simulation',s.simulation,'promotedAssetId',coalesce(r.result_snapshot->'asset'->>'id',text_receipt.asset_id))
+      || CASE WHEN $6 AND s.data_type='material.image@1' THEN jsonb_strip_nulls(jsonb_build_object(
+        'fileName',m.payload->>'originalFileName','sizeBytes',s.byte_length,'width',s.width,'height',s.height,
+        'promotedVersionId',r.result_snapshot->'version'->>'id','promotedVersionNumber',r.result_snapshot->'version'->'versionNumber'
+      )) ELSE '{}'::jsonb END
+      ORDER BY s.port_id,s.item_index),'[]') FROM workflow_output_slots s
+      LEFT JOIN material_metadata m ON $6 AND s.data_type='material.image@1'
+        AND m.project_id=s.project_id AND m.material_id=s.material_id
       LEFT JOIN command_receipts r ON s.data_type='material.image@1' AND r.project_id=s.project_id
         AND r.service='C02-04B-Promotion' AND r.operation_name='image-output' AND r.idempotency_key=s.output_id
       LEFT JOIN LATERAL (
@@ -160,6 +176,6 @@ export async function readCommittedInlineOutputs(tx: DbExecutor, projectId: stri
       ) text_receipt ON true
       WHERE s.batch_id=b.batch_id) slots FROM workflow_node_attempts a
     LEFT JOIN workflow_output_batches b ON b.project_id=a.project_id AND b.node_run_id=a.node_run_id AND b.attempt=a.attempt
-    WHERE a.project_id=$1 AND a.execution_id=$2 AND a.state='succeeded' AND a.node_run_id>$3 ORDER BY a.node_run_id,a.attempt LIMIT $4`,[projectId,executionId,afterNode,limit+1,includeTextPromotion])
+    WHERE a.project_id=$1 AND a.execution_id=$2 AND a.state='succeeded' AND a.node_run_id>$3 ORDER BY a.node_run_id,a.attempt LIMIT $4`,[projectId,executionId,afterNode,limit+1,includeTextPromotion,includeImageDetails])
   return result.rows.map(row => ({ nodeRunId: row.node_run_id, attempt: row.attempt, batchId: row.batch_id, legacy: row.batch_id === null, slots:row.slots, outputs: row.outputs }))
 }

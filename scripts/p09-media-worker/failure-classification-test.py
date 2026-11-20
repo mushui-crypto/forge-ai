@@ -39,8 +39,17 @@ class FailureClassification(unittest.TestCase):
 
     def test_deadline_and_cancel(self):
         self.assertEqual(failure_class(observation('timeout')), 'Timeout')
-        self.assertEqual(failure_class(observation(reason='timeout', killWritten=True)), 'Timeout')
+        self.assertEqual(failure_class({'reason': 'timeout'}), 'Timeout')
+        self.assertEqual(failure_class(observation(reason='timeout', killWritten=True,
+                                                    killIssuedMs=30000, mainExitMs=30001)), 'Timeout')
         self.assertEqual(failure_class(observation(reason='client_disconnected')), 'Cancelled')
+
+    def test_deadline_does_not_override_earlier_or_unattributed_exit(self):
+        result = observation(reason='timeout', killWritten=True, killIssuedMs=30000, mainExitMs=29999)
+        self.assertEqual(failure_class(result), 'Unknown')
+        result['mainExitMs'] = 30001
+        result['unitResult']['InvocationID'] = ''
+        self.assertEqual(failure_class(result), 'Unknown')
 
     def test_monitor_failure_cleanup_failure_and_latch_rejection(self):
         self.assertEqual(failure_class(observation(reason='monitor_unavailable')), 'Unknown')

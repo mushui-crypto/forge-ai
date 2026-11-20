@@ -1,5 +1,5 @@
 import { isWorkflowImageSize } from './workflow-image-sizes.ts'
-import type { WorkflowDefinitionV2, WorkflowPort } from './domain.ts'
+import type { WorkflowDefinitionV2, WorkflowOutputDeclaration, WorkflowPort } from './domain.ts'
 import { contractError, fail, ok, type Result } from '../result/result.ts'
 import { freeze, workflowNodeRegistry, type NodeRegistry } from './workflow-node-registry.ts'
 
@@ -10,7 +10,27 @@ const record = (v:unknown):v is Record<string,unknown> => !!v && typeof v==='obj
 const id = (v:unknown):v is string => typeof v==='string' && v.trim().length>0
 const integer = (v:unknown):boolean => typeof v==='number' && Number.isSafeInteger(v) && v>0
 const types = new Set(['text@1','json@1','material.image@1','material.video@1','material.audio@1','material.model3d@1','asset-version@1','boolean@1','any@1'])
+export const WORKFLOW_OUTPUT_NAME_MAX_LENGTH=120
 function port(v:unknown):boolean { return record(v) && id(v.id) && typeof v.name==='string' && ['input','output'].includes(String(v.direction)) && types.has(String(v.dataType)) && typeof v.required==='boolean' && (v.multiple===undefined || typeof v.multiple==='boolean') }
+function inputSettings(v:unknown):boolean {
+  if(!record(v)||Object.keys(v).some(key=>key!=='text'&&key!=='image'))return false
+  if('text' in v&&typeof v.text!=='string')return false
+  if(!('image' in v))return true
+  return record(v.image)&&typeof v.image.assetId==='string'&&typeof v.image.versionId==='string'&&Object.keys(v.image).length===2
+}
+function outputDeclarations(raw:unknown,nodes:WorkflowDefinitionV2['nodes']):WorkflowOutputDeclaration[]|null {
+  if(!Array.isArray(raw))return null
+  const ports=new Map(nodes.map(node=>[node.id,new Set(node.outputs.filter(port=>port.direction==='output').map(port=>port.id))]))
+  const used=new Set<string>(),outputs:WorkflowOutputDeclaration[]=[]
+  for(const item of raw){
+    if(!record(item)||Object.keys(item).length!==3||!id(item.nodeId)||!id(item.portId)||!id(item.name))return null
+    const {nodeId,portId}=item,name=item.name.trim(),key=JSON.stringify([nodeId,portId])
+    if(name.length>WORKFLOW_OUTPUT_NAME_MAX_LENGTH||!ports.get(nodeId)?.has(portId)||used.has(key))return null
+    used.add(key)
+    outputs.push({nodeId,portId,name})
+  }
+  return outputs
+}
 // Reject non-JSON, excessive nesting, credentials, executable/data URL payloads before copying or logging.
 function safeJson(v:unknown,depth=0):boolean {
   if(depth>64) return false
@@ -26,9 +46,11 @@ export function readWorkflowDefinition(raw:unknown,registry:NodeRegistry=workflo
   const version=raw.schemaVersion===undefined?1:raw.schemaVersion
   if(version!==1 && version!==2) return fail(contractError('UNSUPPORTED_SCHEMA','Unsupported workflow schema version.',false))
   if(!safeJson(raw) || !id(raw.id) || !id(raw.projectId) || !integer(raw.revision) || typeof raw.name!=='string' || !id(raw.createdAt) || !Array.isArray(raw.nodes) || !Array.isArray(raw.edges)) return fail(contractError('VALIDATION_ERROR','Invalid or unsafe workflow definition.',false))
+  if(version===1&&'workflowOutputs' in raw)return fail(contractError('UNSUPPORTED_SCHEMA','Declared outputs require schemaVersion 2.',false))
   for(const n of raw.nodes) {
     if(!record(n) || !id(n.id) || !id(n.type) || !('parameters' in n)) return fail(contractError('VALIDATION_ERROR','Invalid workflow node.',false))
     if(version===2 && (!integer(n.nodeSchemaVersion) || !id(n.registryVersion) || !Array.isArray(n.inputs) || !n.inputs.every(port) || !Array.isArray(n.outputs) || !n.outputs.every(port))) return fail(contractError('VALIDATION_ERROR','Invalid versioned node ports or manifest.',false))
+    if(version===2 && 'inputSettings' in n && !inputSettings(n.inputSettings)) return fail(contractError('VALIDATION_ERROR','Invalid Input editor settings.',false))
     if(version===1 && ['registryVersion','nodeSchemaVersion','inputs','outputs'].some(k=>k in n)) return fail(contractError('UNSUPPORTED_SCHEMA','Versioned node requires schemaVersion 2.',false))
   }
   for(const e of raw.edges) {
@@ -37,6 +59,8 @@ export function readWorkflowDefinition(raw:unknown,registry:NodeRegistry=workflo
   }
   if(version===2){
     const definition=structuredClone(raw) as WorkflowDefinitionV2
+    const workflowOutputs='workflowOutputs' in raw?outputDeclarations(raw.workflowOutputs,definition.nodes):undefined
+    if(workflowOutputs===null)return fail(contractError('VALIDATION_ERROR','Invalid Workflow output declarations.',false))
     const nodes=definition.nodes.map(node=>{
       if(!/^forge-workflow-d2-(?:stub|tokenbox)-(?:v1|reference-v1|multi-reference-v1)$/.test(node.registryVersion))return node
       const manifest=registry.resolve(node.type,node.nodeSchemaVersion,node.registryVersion)
@@ -49,7 +73,7 @@ export function readWorkflowDefinition(raw:unknown,registry:NodeRegistry=workflo
         return port
       })}
     })
-    return ok(freeze({sourceSchemaVersion:2,definition:{...definition,nodes}}))
+    return ok(freeze({sourceSchemaVersion:2,definition:{...definition,nodes,...(workflowOutputs?{workflowOutputs}:{})}}))
   }
   // Explicit catalog mapping only. Legacy type names are never guessed from UI labels.
   const nodes=raw.nodes.map(n=> {
@@ -167,4 +191,33 @@ export function validateWorkflowDraft(raw:unknown,registry:NodeRegistry=workflow
   const errors=report.issues.filter(issue=>issue.severity==='error'&&issue.errorCode!=='REQUIRED_INPUT')
   return {...report,structurallyValid:report.displayable&&errors.length===0,
     readOnly:!report.displayable||errors.length>0||report.issues.some(issue=>['UNKNOWN_NODE_TYPE','REGISTRY_VERSION_MISMATCH','NODE_SCHEMA_MISMATCH'].includes(issue.errorCode))}
+}
+
+/** Compare against the fixed previous revision. Execution always uses the strict graph validator. */
+export function validateCanvasInputDraft(next:WorkflowDefinitionV2,previous:WorkflowDefinitionV2,registry?:NodeRegistry):GraphValidation {
+  const report=validateWorkflowDraft(next,registry)
+  if(!report.displayable)return report
+  const oldEdges=new Map(previous.edges.map(edge=>[edge.id,edge]))
+  const nextEdges=new Map(next.edges.map(edge=>[edge.id,edge]))
+  const hasError=report.issues.some(issue=>{
+    if(issue.severity!=='error'||issue.errorCode==='REQUIRED_INPUT')return false
+    if(issue.errorCode!=='PORT_TYPE_MISMATCH'||!issue.edgeId)return true
+    const before=oldEdges.get(issue.edgeId),after=nextEdges.get(issue.edgeId)
+    if(!before||!after||before.relationType!=='data'||after.relationType!=='data'||
+      before.from.nodeId!==after.from.nodeId||before.to.nodeId!==after.to.nodeId||before.to.portId!==after.to.portId)return true
+    const oldSource=previous.nodes.find(node=>node.id===before.from.nodeId)
+    const source=next.nodes.find(node=>node.id===after.from.nodeId)
+    const oldTarget=previous.nodes.find(node=>node.id===before.to.nodeId)
+    const target=next.nodes.find(node=>node.id===after.to.nodeId)
+    if(!oldSource||!source||!oldTarget||!target||oldSource.inputs.length||source.inputs.length)return true
+    const inputTypes=['asset.text@1','asset.image@1']
+    if(!inputTypes.includes(oldSource.type)||!inputTypes.includes(source.type))return true
+    const oldData=oldTarget.inputs.find(port=>port.id===before.to.portId)?.dataType
+    if(!oldData||oldData!==target.inputs.find(port=>port.id===after.to.portId)?.dataType)return true
+    return oldSource.type===source.type?before.from.portId!==after.from.portId:
+      oldSource.outputs.length!==1||source.outputs.length!==1||
+      oldSource.outputs[0].id!==before.from.portId||source.outputs[0].id!==after.from.portId
+  })
+  const unknown=report.issues.some(issue=>['UNKNOWN_NODE_TYPE','REGISTRY_VERSION_MISMATCH','NODE_SCHEMA_MISMATCH'].includes(issue.errorCode))
+  return {...report,structurallyValid:report.displayable&&!hasError,readOnly:!report.displayable||hasError||unknown}
 }

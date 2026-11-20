@@ -1,3 +1,5 @@
+import { canvasHierarchy } from './canvas-hierarchy.ts'
+import type { Json } from './contract.ts'
 import type { CanvasObject, PersistedWorkflowDefinition } from './domain.ts'
 
 export type WorkflowBinding = {
@@ -31,6 +33,30 @@ export function withWorkflowBinding(object: CanvasObject, binding: WorkflowBindi
   if (binding) content.workflowBinding = binding
   else delete content.workflowBinding
   return { ...object, content: content as CanvasObject['content'] }
+}
+
+export function planWorkflowRemoval(objects: readonly CanvasObject[], objectIds: readonly string[], definitionId: string) {
+  const removed = new Map(objects.filter(object => readWorkflowBinding(object)?.workflowDefinitionId === definitionId)
+    .map(object => [object.id, canvasHierarchy(object)]))
+  const upsert = objects.flatMap(object => {
+    if (removed.has(object.id)) return []
+    const references = object.references.flatMap(ref => {
+      if (ref.workflowInput?.definitionId !== definitionId && (!ref.objectId || !removed.has(ref.objectId))) return [ref]
+      return ref.assetId || ref.versionId ? [{ assetId: ref.assetId, versionId: ref.versionId }] : []
+    })
+    const { parentId } = canvasHierarchy(object)
+    let parent = parentId
+    while (parent && removed.has(parent)) parent = removed.get(parent)?.parentId
+    if (parent !== parentId) {
+      const content = { ...object.content as Record<string, Json> }
+      if (parent) content.parentId = parent
+      else delete content.parentId
+      return [{ ...object, content, references }]
+    }
+    return references.length !== object.references.length || references.some((ref, i) => ref !== object.references[i])
+      ? [{ ...object, references }] : []
+  })
+  return { upsert, deleteIds: [...removed.keys()], objectIds: objectIds.filter(id => !removed.has(id)) }
 }
 
 export function findWorkflowNode(definition: PersistedWorkflowDefinition, nodeId: string) {

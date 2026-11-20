@@ -42,8 +42,9 @@ test('D03-C migrates a populated 031 database and rolls back an interrupted 032'
   await pool.query('DROP TABLE production_batch_commands')
   await migratePostgres(pool);await migratePostgres(pool)
   const after=await rows()
-  assert.deepEqual(after.slice(0,-2),before)
-  assert.deepEqual(after.slice(-2).map(row=>row.version),['032_production_batch_control.sql','033_production_task_selections.sql'])
+  assert.deepEqual(after.slice(0,before.length),before)
+  assert.deepEqual(after.slice(before.length).map(row=>row.version),
+    ['032_production_batch_control.sql','033_production_task_selections.sql','034_workflow_canvas_outputs.sql'])
   assert.deepEqual(await expect(200,revision),history)
   assert.deepEqual(await expect(200,runs,'POST',{confirmationId:confirmation.id}),first)
   await expect(200,plan+'/draft','PATCH',{...draft,title:'Old API still writes',expectedDraftVersion:4})

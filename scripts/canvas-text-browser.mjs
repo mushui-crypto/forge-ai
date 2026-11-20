@@ -42,7 +42,7 @@ try {
   vite=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host',local,'--port',String(webPort),'--strictPort'],
     {env:{PATH:process.env.PATH,FORGE_SERVER_PORT:String(server.address().port)},stdio:'ignore'})
   await until(async()=>(await fetch(origin)).ok,'Vite')
-  const chromeArgs=['--headless=new','--disable-gpu',`--remote-debugging-port=${debugPort}`,`--user-data-dir=${profile}`,origin]
+  const chromeArgs=['--headless=new','--disable-gpu',`--remote-debugging-port=${debugPort}`,...(process.platform==='darwin'?['--use-mock-keychain']:[]),`--user-data-dir=${profile}`,origin]
   if(process.platform==='linux'&&process.getuid()===0)chromeArgs.unshift('--no-sandbox')
   browser=spawn(chrome,chromeArgs,{stdio:'ignore'})
   const tab=await until(async()=>(await(await fetch(`http://${local}:${debugPort}/json`)).json()).find(item=>item.type==='page'),'Chrome')

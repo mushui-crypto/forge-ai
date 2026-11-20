@@ -45,9 +45,15 @@ export type WorkflowDefinitionV1 = WorkflowDefinition
 export type WorkflowDataType = 'text@1' | 'json@1' | 'material.image@1' | 'material.video@1' | 'material.audio@1' | 'material.model3d@1' | 'asset-version@1' | 'boolean@1' | 'any@1'
 export type WorkflowPort = { id:string; name:string; direction:'input'|'output'; dataType:WorkflowDataType; required:boolean; multiple?:boolean }
 export type WorkflowEdgeV2 = { id:string; from:{nodeId:string;portId:string|null}; to:{nodeId:string;portId:string|null}; relationType:'data'|'dependency'|'reference' }
+/** A versioned display name for an existing output port. */
+export type WorkflowOutputDeclaration = {nodeId:string;portId:string;name:string}
+export type WorkflowImageInput = {assetId:string;versionId:string}
+/** Inactive Input values are editor settings. The executor reads only the active parameters. */
+export type WorkflowInputSettings = {text?:string;image?:WorkflowImageInput}
 export type WorkflowDefinitionV2 = DeepReadonly<{
   id:string; projectId:string; revision:number; schemaVersion:2; name:string; createdAt:string
-  nodes:{id:string;type:string;name?:string;parameters:Json;nodeSchemaVersion:number;registryVersion:string;inputs:WorkflowPort[];outputs:WorkflowPort[]}[]
+  nodes:{id:string;type:string;name?:string;parameters:Json;nodeSchemaVersion:number;registryVersion:string;inputs:WorkflowPort[];outputs:WorkflowPort[];inputSettings?:WorkflowInputSettings}[]
   edges:WorkflowEdgeV2[]
+  workflowOutputs?:WorkflowOutputDeclaration[]
 }>
 export type PersistedWorkflowDefinition = WorkflowDefinitionV1 | WorkflowDefinitionV2

@@ -16,7 +16,7 @@ await mkdir(evidence,{recursive:true})
 const profile=await mkdtemp(path.join(tmpdir(),'forge-d01-chrome-'))
 const chrome=spawn(process.env.CHROME_BIN??'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',[
   '--headless=new','--remote-debugging-port=0','--no-proxy-server','--host-resolver-rules=MAP host.docker.internal 127.0.0.1',
-  `--user-data-dir=${profile}`,'--window-size=1440,1080',origin+'/?mode=server',
+  ...(process.platform==='darwin'?['--use-mock-keychain']:[]),`--user-data-dir=${profile}`,'--window-size=1440,1080',origin+'/?mode=server',
 ],{stdio:['ignore','ignore','pipe']})
 let socket
 async function until(fn,label){

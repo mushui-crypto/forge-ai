@@ -39,7 +39,7 @@ export async function verifyD2Browser({f,baseline:b,call,evaluate,wait,click,exp
   await wait(`!!document.querySelector('.canvas-execution')`)
   await click('Workflow','#canvas-inspector button')
   await evaluate(`document.querySelector('.canvas-execution').open=true`)
-  await wait(`document.querySelector('.execution-run-id')?.textContent.includes(${JSON.stringify(b.executionId)})`)
+  await wait(`document.querySelector('.execution-current')?.dataset.runId===(${JSON.stringify(b.executionId)})`)
   await expandAttempt(node.nodeId)
   await wait(`document.querySelector('.execution-nodes pre')?.textContent.includes(${JSON.stringify(node.outputs.text)})`)
  }

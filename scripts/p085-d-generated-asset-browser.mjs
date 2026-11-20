@@ -19,7 +19,7 @@ const api=spawn(process.execPath,['--experimental-strip-types','server/src/index
 let browser,socket,exceptions=[]
 try{
  await waitFor(async()=>(await fetch(`${origin}/api/v1/health`)).ok,'API and frontend')
- browser=spawn(chrome,['--headless=new','--disable-gpu',`--remote-debugging-port=${debugPort}`,`--user-data-dir=${profile}`,`${origin}/?mode=server`],{stdio:'ignore'})
+ browser=spawn(chrome,['--headless=new','--disable-gpu',`--remote-debugging-port=${debugPort}`,...(process.platform==='darwin'?['--use-mock-keychain']:[]),`--user-data-dir=${profile}`,`${origin}/?mode=server`],{stdio:'ignore'})
  await waitFor(async()=>(await fetch(`http://127.0.0.1:${debugPort}/json/version`)).ok,'isolated Chrome')
  const tabs=await(await fetch(`http://127.0.0.1:${debugPort}/json`)).json(),tab=tabs.find(value=>value.type==='page'&&value.url.startsWith(origin));assert.ok(tab)
  socket=new WebSocket(tab.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{socket.addEventListener('open',resolve,{once:true});socket.addEventListener('error',reject,{once:true})})

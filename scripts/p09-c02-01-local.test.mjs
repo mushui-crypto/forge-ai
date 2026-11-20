@@ -31,17 +31,25 @@ async function reopenServices(manager,deps,dbName){
 test('C02 Local v2 create/update preserves typed edges, IDs, history and reload',()=>fixture(async({manager,db,deps,services,dbName})=>{
  const projectId=(await makeProject(services,'C02')).project.id
  const node=(id,type,parameters)=>{const m=workflowNodeRegistry.manifests.find(m=>m.typeId===type);return {id,type,parameters,nodeSchemaVersion:m.nodeSchemaVersion,registryVersion:m.registryVersion,inputs:m.inputs,outputs:m.outputs}}
- const input={projectId,actorId:'test',idempotencyKey:'v2-create',schemaVersion:2,name:'v2',nodes:[node('a','asset.text@1',{text:'hello'}),node('b','ai.text.generate@1',{model:'mock-only'})],edges:[{id:'data',from:{nodeId:'a',portId:'text'},to:{nodeId:'b',portId:'prompt'},relationType:'data'},{id:'ref',from:{nodeId:'b',portId:null},to:{nodeId:'a',portId:null},relationType:'reference'},{id:'dep',from:{nodeId:'a',portId:null},to:{nodeId:'b',portId:null},relationType:'dependency'}]}
+ const input={projectId,actorId:'test',idempotencyKey:'v2-create',schemaVersion:2,name:'v2',nodes:[node('a','asset.text@1',{text:'hello'}),node('b','ai.text.generate@1',{model:'mock-only'})],edges:[{id:'data',from:{nodeId:'a',portId:'text'},to:{nodeId:'b',portId:'prompt'},relationType:'data'},{id:'ref',from:{nodeId:'b',portId:null},to:{nodeId:'a',portId:null},relationType:'reference'},{id:'dep',from:{nodeId:'a',portId:null},to:{nodeId:'b',portId:null},relationType:'dependency'}],
+  workflowOutputs:[{nodeId:'a',portId:'text',name:' 中间产出 '}]}
  const created=await services.workflow.createDefinition(input);assert.equal(code(created),'OK',JSON.stringify(created));const d=created.value
  assert.equal(d.schemaVersion,2);assert.notEqual(d.nodes[0].id,'a');assert.equal(d.edges[0].from.nodeId,d.nodes[0].id);assert.equal(d.edges[0].from.portId,'text')
- const updated=await services.workflow.saveDefinition({projectId,actorId:'test',idempotencyKey:'v2-update',expectedRevision:1,definition:{...d,name:'updated'}});assert.equal(code(updated),'OK',JSON.stringify(updated));assert.deepEqual(updated.value.edges,d.edges)
+ assert.deepEqual(d.workflowOutputs,[{nodeId:d.nodes[0].id,portId:'text',name:'中间产出'}])
+ const {workflowOutputs,...definitionWithoutOutputs}=d
+ const updated=await services.workflow.saveDefinition({projectId,actorId:'test',idempotencyKey:'v2-update',expectedRevision:1,definition:{...definitionWithoutOutputs,name:'updated'}});assert.equal(code(updated),'OK',JSON.stringify(updated));assert.deepEqual(updated.value.edges,d.edges)
+ assert.deepEqual(updated.value.workflowOutputs,workflowOutputs)
  const old=await services.workflow.getDefinition({projectId,definitionId:d.id,revision:1});assert.deepEqual(old.value,d)
  const stale=await services.workflow.saveDefinition({projectId,actorId:'test',idempotencyKey:'stale',expectedRevision:1,definition:d});assert.equal(code(stale),'REVISION_CONFLICT')
  const bad=structuredClone(input);bad.idempotencyKey='invalid';bad.edges[0].from.portId='absent';assert.equal(code(await services.workflow.createDefinition(bad)),'VALIDATION_ERROR')
  const plan=await services.task.updatePlan({projectId,actorId:'test',idempotencyKey:'legacy-plan',taskId:'not-created',expectedRevision:1,steps:[],workflowSelection:{definitionId:d.id,revision:2}});assert.equal(code(plan),'UNSUPPORTED_SCHEMA')
  const duplicate=structuredClone(input);duplicate.idempotencyKey='duplicates';duplicate.nodes[1].id=duplicate.nodes[0].id;assert.equal(code(await services.workflow.createDefinition(duplicate)),'VALIDATION_ERROR')
  const legacy=await services.workflow.createDefinition({projectId,actorId:'test',idempotencyKey:'legacy',name:'legacy',nodes:[{id:'legacy-node',type:'generate',parameters:{mock:true}}],edges:[]});assert.equal(code(legacy),'OK');assert.equal((await services.workflow.getDefinition({projectId,definitionId:legacy.value.id,revision:1})).value.schemaVersion,undefined)
- db.close();const reopened=await reopenServices(manager,deps,dbName);try{const loaded=await reopened.services.workflow.getDefinition({projectId,definitionId:d.id,revision:2});assert.equal(code(loaded),'OK');assert.deepEqual(loaded.value.edges,d.edges)}finally{reopened.db.close()}
+ db.close();const reopened=await reopenServices(manager,deps,dbName);try{
+  const loaded=await reopened.services.workflow.getDefinition({projectId,definitionId:d.id,revision:2});assert.equal(code(loaded),'OK');assert.deepEqual(loaded.value.edges,d.edges);assert.deepEqual(loaded.value.workflowOutputs,workflowOutputs)
+  const next=await reopened.services.workflow.saveDefinition({projectId,actorId:'test',idempotencyKey:'v2-remove-output',expectedRevision:2,definition:{...loaded.value,workflowOutputs:[]}})
+  assert.equal(code(next),'OK',JSON.stringify(next));assert.deepEqual(next.value.workflowOutputs,[]);assert.deepEqual(next.value.edges,d.edges)
+ }finally{reopened.db.close()}
 }))
 
 test('G02 Local preview is read-only; commit upgrades the complete binding group atomically and retries idempotently',()=>fixture(async({services})=>{

@@ -55,6 +55,12 @@ Token adoption is intentionally staged. A whole-app replacement of 185 observed 
 
 Button uses CVA variants (`default`, `destructive`, `outline`, `secondary`, `ghost`, `link`) and sizes (`xs`, `sm`, `default`, `lg`, icon sizes). Existing `.ui-button` classes remain supported. Icon-only buttons must set `aria-label`. Select is Radix-backed and keeps keyboard/typeahead behavior.
 
+### `InlineName`
+
+Use `InlineName` from `components/ui/inline-name.tsx` for single-line labels that users rename in place. Pass the saved name as `value` in both states and provide `edit` with `label`, `onCommit`, and `onCancel` while editing. The input shares the label’s typography and text alignment, with a 1 px inset border on focus. Enter saves, Escape cancels, and blur saves by default. Set `commitOnBlur: false` for a surface with explicit save and cancel actions.
+
+Use `fill` for panel titles with a bounded width. Canvas labels fit the text and resize horizontally as the user types. Pass `selected` to show the selection background in the same title area.
+
 ## Incremental migration plan
 
 | Batch | Scope | Status |

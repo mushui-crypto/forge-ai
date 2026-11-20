@@ -4,7 +4,7 @@ import {once} from 'node:events'
 import test from 'node:test'
 import {createForgeServer} from '../server/src/index.ts'
 import {createPostgresPool,migratePostgres,withTransaction} from '../server/src/persistence/postgres.ts'
-import {openChrome} from './lib/workflow-fixture-chrome.mjs'
+import {openChrome,openProjectList,openTextWorkflowEditor,saveTextWorkflowEditor} from './lib/workflow-fixture-chrome.mjs'
 import {until} from './lib/p09-c02-03-fixture.mjs'
 
 const database=process.env.FORGE_W03_FIXTURE_DATABASE
@@ -61,7 +61,8 @@ test('W03 promotes the selected committed Text Output through the normal Server'
   async function readOutput(projectId,runId,actor){
     const path=root(projectId)+`/workflows/executions/${runId}`
     const detail=(await request(path,{actor})).data
-    const node=detail.nodes.find(item=>item.nodeId==='generate')
+    const generator=detail.definition.nodes.find(item=>item.type==='ai.text.generate@1')
+    const node=detail.nodes.find(item=>item.nodeId===generator.id)
     const outputs=(await request(path+'/outputs',{actor})).data
     const slot=outputs.items.find(row=>row.nodeRunId===node.id).slots.find(item=>item.dataType==='text@1')
     assert.ok(slot.simulation)
@@ -116,6 +117,9 @@ test('W03 promotes the selected committed Text Output through the normal Server'
     assert.deepEqual(a.data,b.data)
     const target={assetId:a.data.asset.id,versionId:a.data.version.id}
     assert.equal((await request(root(projectId)+'/assets',{actor:owner})).data.assets.length,1)
+    const {data:{assets:[asset]}}=await request(root(projectId)+'/assets?paged=true',{actor:owner})
+    assert.deepEqual([asset.type,asset.currentVersionId,asset.materialMediaType,asset.materialMock],
+      ['text',target.versionId,'text/plain',true])
     const fixed=await assertAsset(projectId,target,first,owner)
     assert.equal(fixed.ref.executionId,first.executionId)
     await request(root(projectId)+`/assets/${target.assetId}/versions/${target.versionId}`,{actor:intruder,status:404})
@@ -137,7 +141,8 @@ test('W03 promotes the selected committed Text Output through the normal Server'
     assert.equal((await request(first.outputPath+'/content',{actor:owner})).data.value,first.value)
   })
 
-  if(process.env.FORGE_W03_BROWSER==='true')await t.test('Chrome 1440px and 390px, historic result, lost response and fixed asset after refresh',async()=>{
+  if(process.env.FORGE_W03_BROWSER!=='true')return
+  for(const width of [1440,390])await t.test(`Chrome ${width}px, historic result, lost response and fixed asset after refresh`,async()=>{
     const browser=await openChrome()
     try{
       const {call,evaluate,wait,click,clickSelector,activate,type,requests,errors}=browser
@@ -152,109 +157,105 @@ test('W03 promotes the selected committed Text Output through the normal Server'
           return response
         }
       })()`})
-      for(const width of [1440,390]){
-        const actor=await account()
-        const setViewport=()=>call('Emulation.setDeviceMetricsOverride',{width,height:width===390?844:1000,deviceScaleFactor:1,mobile:false})
-        await setViewport()
-        await call('Network.clearBrowserCookies')
-        await call('Page.navigate',{url:origin+'/?mode=server'})
-        await type('.server-form input[autocomplete=username]',actor.email)
-        await type('input[type=password]',password)
-        await click('登录')
-        await wait('Boolean(document.querySelector(".server-global-nav"))','ready workbench')
-        if(width<=800)await clickSelector('button[aria-label="打开导航"]')
-        await click('项目','.server-global-nav button')
-        await activate('即兴创作')
-        const openWorkflow=async()=>{
-          await wait('Boolean(document.querySelector(".canvas-direct-status"))','Canvas opened')
-          if(!await evaluate('Boolean(document.querySelector(".canvas-inspector-tabs")?.getClientRects().length)'))
-            await clickSelector('button[title="展开属性"]')
-          await click('Workflow','.canvas-inspector-tabs button')
-        }
-        await openWorkflow()
-        await click('新建文本 Workflow','summary')
-        await type('details.canvas-execution textarea','W03 浏览器合成提示')
-        await click('创建并绑定')
-        const [{id:projectId}]=await until(async()=>{
-          const {drafts}=(await request('/api/v1/canvas-drafts',{actor})).data
-          return drafts.length&&drafts
-        },'saved private project scope')
-        const run=async()=>{
-          const expected=bodyText(calls+1)
-          await activate('检查执行条件')
-          await click('确认启动')
-          await wait(`document.querySelector('.execution-text-output')?.textContent===${JSON.stringify(expected)}`,'committed Text')
-          return (await evaluate('document.querySelector(".execution-run-id").textContent')).slice(4)
-        }
-        const firstId=await run()
-        const secondId=await run()
-        assert.notEqual(firstId,secondId)
-        assert.deepEqual((await request(root(projectId)+'/assets',{actor})).data.assets,[])
-        const first=await readOutput(projectId,firstId,actor)
-        await wait('document.querySelectorAll(".execution-history button").length===2','both Runs')
-        await clickSelector('.execution-history li:last-child button')
-        await wait(`document.querySelector('.execution-text-output')?.textContent===${JSON.stringify(first.value)}`,'historical result')
-        await click('保存为资产')
-        await wait('Boolean(document.querySelector(".canvas-text-promotion-dialog"))','asset save dialog')
-        const source=await evaluate(`(() => {
-          const dialog=document.querySelector('.canvas-text-promotion-dialog')
-          const time=dialog.querySelector('time')
-          return {text:dialog.innerText,workflow:dialog.querySelectorAll('dd')[1]?.textContent,
-            completedAt:time?.dateTime,displayTime:time?.textContent}
-        })()`)
-        assert.doesNotMatch(source.text,/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i)
-        assert.equal(source.workflow,'文本生成')
-        assert.ok(first.completedAt)
-        assert.equal(source.completedAt,first.completedAt)
-        assert.equal(source.displayTime,await evaluate(`new Date(${JSON.stringify(first.completedAt)}).toLocaleString('zh-CN')`))
-        assert.ok(await evaluate('document.querySelector(".canvas-text-promotion-dialog").getBoundingClientRect().right<=innerWidth'))
-        await browser.capture(width+'-dialog',evidence,'.canvas-text-promotion-dialog')
-        await clickSelector('.canvas-text-promotion-dialog input')
-        await evaluate('document.querySelector(".canvas-text-promotion-dialog input").select()')
-        await call('Input.insertText',{text:`历史资产 ${width}`})
-        const attempts=()=>requests.filter(r=>r.path===first.outputPath+'/promote')
-        await evaluate(`(() => {
-          window.dropPromotionAck=true
-          const button=document.querySelector('.canvas-text-promotion-dialog button[type=submit]')
-          button.click();button.click()
-        })()`)
-        await wait('document.querySelector(".canvas-text-promotion-dialog [role=alert]")?.textContent.includes("保存未确认")','unconfirmed save')
-        assert.equal(attempts().length,1)
-        assert.equal((await request(root(projectId)+'/assets',{actor})).data.assets.length,1)
-        await click('重试原命令','.canvas-text-promotion-dialog button')
-        await wait('document.body.textContent.includes("资产保存成功")','confirmed Promotion')
-        assert.equal(attempts().length,2)
-        assert.ok(attempts()[0].key)
-        assert.equal(attempts()[0].key,attempts()[1].key)
-        await click('查看资产')
-        await wait(`document.querySelector('.server-asset-detail')?.textContent.includes('历史资产 ${width}')`,'asset management detail')
-        const target=await evaluate(`(() => {
-          const q=new URLSearchParams(location.search)
-          return {assetId:q.get('asset'),versionId:q.get('assetVersion')}
-        })()`)
-        assert.ok(target.assetId&&target.versionId)
-        const fixed=await assertAsset(projectId,target,first,actor)
-        assert.equal(fixed.ref.executionId,firstId)
-        assert.equal(fixed.asset.name,`历史资产 ${width}`)
-        await call('Page.reload',{ignoreCache:true})
-        await wait(`document.querySelector('.server-asset-detail')?.textContent.includes('历史资产 ${width}')`,'fixed asset after refresh')
-        assert.equal(await evaluate('new URLSearchParams(location.search).get("assetVersion")'),target.versionId)
-        await clickSelector('.server-linked-preview')
-        await wait(`document.querySelector('[role="dialog"] pre')?.textContent===${JSON.stringify(first.value)}`,'asset Material exact text')
-        assert.ok(await evaluate('document.documentElement.scrollWidth<=innerWidth'))
-        await browser.capture(width+'-asset-version',evidence,'[role=dialog] pre')
-        await clickSelector('[role=dialog] button[aria-label="关闭"]')
-        await wait('!document.querySelector("[role=dialog]")','Material preview closed')
-        await click('返回画布')
-        await openWorkflow()
-        await click('Workflow 执行','summary',true)
-        await wait(`document.querySelector('.execution-text-output')?.textContent===${JSON.stringify(first.value)}`,'historic Output preserved')
-        await wait('document.body.textContent.includes("资产保存成功")','confirmed version restored on Canvas')
-        console.log(`W03 Chrome ${width}: historical Output, original-key ACK recovery, fixed asset and Canvas return`)
+      const actor=await account()
+      // The profile is created for this viewport and starts without any session cookies.
+      await call('Emulation.setDeviceMetricsOverride',{width,height:width===390?844:1000,deviceScaleFactor:1,mobile:false})
+      await browser.navigate(origin+'/?mode=server')
+      await type('.server-form input[autocomplete=username]',actor.email)
+      await type('input[type=password]',password)
+      await click('登录')
+      await wait('document.querySelector(".server-context-trigger")?.textContent.includes("My First Project")','ready workbench')
+      await openProjectList(browser)
+      await activate('即兴创作')
+      const openWorkflow=async()=>{
+        await wait('Boolean(document.querySelector(".canvas-direct-status"))','Canvas opened')
+        if(!await evaluate('Boolean(document.querySelector(".canvas-inspector-tabs")?.getClientRects().length)'))
+          await clickSelector('button[title="展开属性"]')
+        await click('Workflow','.canvas-inspector-tabs button')
       }
+      await openWorkflow()
+      await openTextWorkflowEditor(browser)
+      await clickSelector('.workflow-canvas-editor .workflow-create-save input')
+      await evaluate('document.querySelector(".workflow-canvas-editor .workflow-create-save input").select()')
+      await call('Input.insertText',{text:'文本生成'})
+      await saveTextWorkflowEditor(browser,'W03 浏览器合成提示')
+      const [{id:projectId}]=await until(async()=>{
+        const {drafts}=(await request('/api/v1/canvas-drafts',{actor})).data
+        return drafts.length&&drafts
+      },'saved private project scope')
+      const run=async()=>{
+        const expected=bodyText(calls+1)
+        await activate('检查执行条件')
+        await click('确认启动')
+        await wait(`document.querySelector('.canvas-execution .output-card-excerpt')?.textContent===${JSON.stringify(expected)}`,'committed Text')
+        return evaluate('document.querySelector(".execution-current").dataset.runId')
+      }
+      const firstId=await run()
+      const secondId=await run()
+      assert.notEqual(firstId,secondId)
+      assert.deepEqual((await request(root(projectId)+'/assets',{actor})).data.assets,[])
+      const first=await readOutput(projectId,firstId,actor)
+      await wait('document.querySelectorAll(".execution-history button").length===2','both Runs')
+      await clickSelector('.execution-history li:last-child button')
+      await wait(`document.querySelector('.canvas-execution .output-card-excerpt')?.textContent===${JSON.stringify(first.value)}`,'historical result')
+      await click('保存为资产')
+      await wait('Boolean(document.querySelector(".canvas-text-promotion-dialog"))','asset save dialog')
+      const source=await evaluate(`(() => {
+        const dialog=document.querySelector('.canvas-text-promotion-dialog')
+        const time=dialog.querySelector('time')
+        return {text:dialog.innerText,workflow:dialog.querySelectorAll('dd')[1]?.textContent,
+          completedAt:time?.dateTime,displayTime:time?.textContent}
+      })()`)
+      assert.doesNotMatch(source.text,/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i)
+      assert.equal(source.workflow,'文本生成')
+      assert.ok(first.completedAt)
+      assert.equal(source.completedAt,first.completedAt)
+      assert.equal(source.displayTime,await evaluate(`new Date(${JSON.stringify(first.completedAt)}).toLocaleString('zh-CN')`))
+      assert.ok(await evaluate('document.querySelector(".canvas-text-promotion-dialog").getBoundingClientRect().right<=innerWidth'))
+      await browser.capture(width+'-dialog',evidence,'.canvas-text-promotion-dialog')
+      await clickSelector('.canvas-text-promotion-dialog input')
+      await evaluate('document.querySelector(".canvas-text-promotion-dialog input").select()')
+      await call('Input.insertText',{text:`历史资产 ${width}`})
+      const attempts=()=>requests.filter(r=>r.path===first.outputPath+'/promote')
+      await evaluate('window.dropPromotionAck=true')
+      await clickSelector('.canvas-text-promotion-dialog button[type=submit]')
+      await wait('document.querySelector(".canvas-text-promotion-dialog [role=alert]")?.textContent.includes("保存未确认")','unconfirmed save')
+      assert.equal(attempts().length,1)
+      assert.equal((await request(root(projectId)+'/assets',{actor})).data.assets.length,1)
+      await click('重试原命令','.canvas-text-promotion-dialog button')
+      await wait('document.body.textContent.includes("资产保存成功")','confirmed Promotion')
+      assert.equal(attempts().length,2)
+      assert.ok(attempts()[0].key)
+      assert.equal(attempts()[0].key,attempts()[1].key)
+      await click('查看资产')
+      await wait(`document.querySelector('.server-asset-detail')?.textContent.includes('历史资产 ${width}')`,'asset management detail')
+      const target=await evaluate(`(() => {
+        const q=new URLSearchParams(location.search)
+        return {assetId:q.get('asset'),versionId:q.get('assetVersion')}
+      })()`)
+      assert.ok(target.assetId&&target.versionId)
+      const fixed=await assertAsset(projectId,target,first,actor)
+      assert.equal(fixed.ref.executionId,firstId)
+      assert.equal(fixed.asset.name,`历史资产 ${width}`)
+      await call('Page.reload',{ignoreCache:true})
+      await wait(`performance.getEntriesByType('navigation')[0]?.type==='reload'&&
+        document.querySelector('.server-asset-detail')?.textContent.includes('历史资产 ${width}')`,'fixed asset after refresh')
+      assert.equal(await evaluate('new URLSearchParams(location.search).get("assetVersion")'),target.versionId)
+      const materialDialog='[role="dialog"].server-material-preview'
+      await clickSelector('.server-linked-preview')
+      await wait(`document.querySelector(${JSON.stringify(materialDialog+' pre')})?.textContent===${JSON.stringify(first.value)}`,'asset Material exact text')
+      assert.ok(await evaluate('document.documentElement.scrollWidth<=innerWidth'))
+      await browser.capture(width+'-asset-version',evidence,materialDialog)
+      await clickSelector(materialDialog+' button[aria-label="关闭"]')
+      await wait(`!document.querySelector(${JSON.stringify(materialDialog)})`,'Material preview closed')
+      await click('返回画布')
+      await openWorkflow()
+      await wait(`document.querySelector('.canvas-execution .output-card-excerpt')?.textContent===${JSON.stringify(first.value)}`,'historic Output preserved')
+      await wait('document.querySelector(".canvas-execution .canvas-workflow-outputs")?.textContent.includes("资产保存成功")','confirmed version restored on Canvas')
+      console.log(`W03 Chrome ${width}: historical Output, original-key ACK recovery, fixed asset and Canvas return`)
       assert.deepEqual(errors,[])
     }catch(error){
-      console.error('Chrome W03 state:',await browser.evaluate('document.body.innerText.slice(-2500)'))
+      console.error(`Chrome W03 ${width}px state:`,await browser.evaluate('document.body.innerText.slice(-2500)').catch(error=>String(error)))
       throw error
     }finally{await browser.close()}
   })

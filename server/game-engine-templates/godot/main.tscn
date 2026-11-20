@@ -1,0 +1,236 @@
+[gd_scene load_steps=11 format=3]
+
+[ext_resource type="Script" path="res://main.gd" id="1_main"]
+[ext_resource type="Script" path="res://player.gd" id="2_player"]
+[ext_resource type="PackedScene" path="res://part.tscn" id="3_part"]
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_horizontal"]
+size = Vector2(804, 8)
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_vertical"]
+size = Vector2(8, 400)
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_partition_a"]
+size = Vector2(22, 284)
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_partition_b"]
+size = Vector2(22, 240)
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_partition_c"]
+size = Vector2(22, 208)
+
+[sub_resource type="CircleShape2D" id="CircleShape2D_player"]
+radius = 12.0
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_exit"]
+size = Vector2(62, 52)
+
+[node name="RelaySalvage" type="Node2D"]
+script = ExtResource("1_main")
+
+[node name="Floor" type="ColorRect" parent="."]
+offset_left = 48.0
+offset_top = 82.0
+offset_right = 848.0
+offset_bottom = 490.0
+mouse_filter = 2
+color = Color(0.078, 0.106, 0.137, 1)
+
+[node name="Boundary" type="StaticBody2D" parent="."]
+
+[node name="North" type="CollisionShape2D" parent="Boundary"]
+position = Vector2(448, 86)
+shape = SubResource("RectangleShape2D_horizontal")
+
+[node name="South" type="CollisionShape2D" parent="Boundary"]
+position = Vector2(448, 486)
+shape = SubResource("RectangleShape2D_horizontal")
+
+[node name="West" type="CollisionShape2D" parent="Boundary"]
+position = Vector2(52, 286)
+shape = SubResource("RectangleShape2D_vertical")
+
+[node name="East" type="CollisionShape2D" parent="Boundary"]
+position = Vector2(844, 286)
+shape = SubResource("RectangleShape2D_vertical")
+
+[node name="NorthFace" type="ColorRect" parent="Boundary"]
+offset_left = 48.0
+offset_top = 82.0
+offset_right = 848.0
+offset_bottom = 90.0
+mouse_filter = 2
+color = Color(0.212, 0.267, 0.322, 1)
+
+[node name="SouthFace" type="ColorRect" parent="Boundary"]
+offset_left = 48.0
+offset_top = 482.0
+offset_right = 848.0
+offset_bottom = 490.0
+mouse_filter = 2
+color = Color(0.212, 0.267, 0.322, 1)
+
+[node name="WestFace" type="ColorRect" parent="Boundary"]
+offset_left = 48.0
+offset_top = 90.0
+offset_right = 56.0
+offset_bottom = 482.0
+mouse_filter = 2
+color = Color(0.212, 0.267, 0.322, 1)
+
+[node name="EastFace" type="ColorRect" parent="Boundary"]
+offset_left = 840.0
+offset_top = 90.0
+offset_right = 848.0
+offset_bottom = 482.0
+mouse_filter = 2
+color = Color(0.212, 0.267, 0.322, 1)
+
+[node name="Partitions" type="Node2D" parent="."]
+
+[node name="PartitionA" type="StaticBody2D" parent="Partitions"]
+position = Vector2(268, 232)
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="Partitions/PartitionA"]
+shape = SubResource("RectangleShape2D_partition_a")
+
+[node name="Face" type="ColorRect" parent="Partitions/PartitionA"]
+offset_left = -11.0
+offset_top = -142.0
+offset_right = 11.0
+offset_bottom = 142.0
+mouse_filter = 2
+color = Color(0.212, 0.267, 0.322, 1)
+
+[node name="PartitionB" type="StaticBody2D" parent="Partitions"]
+position = Vector2(482, 362)
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="Partitions/PartitionB"]
+shape = SubResource("RectangleShape2D_partition_b")
+
+[node name="Face" type="ColorRect" parent="Partitions/PartitionB"]
+offset_left = -11.0
+offset_top = -120.0
+offset_right = 11.0
+offset_bottom = 120.0
+mouse_filter = 2
+color = Color(0.212, 0.267, 0.322, 1)
+
+[node name="PartitionC" type="StaticBody2D" parent="Partitions"]
+position = Vector2(678, 194)
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="Partitions/PartitionC"]
+shape = SubResource("RectangleShape2D_partition_c")
+
+[node name="Face" type="ColorRect" parent="Partitions/PartitionC"]
+offset_left = -11.0
+offset_top = -104.0
+offset_right = 11.0
+offset_bottom = 104.0
+mouse_filter = 2
+color = Color(0.212, 0.267, 0.322, 1)
+
+[node name="Parts" type="Node2D" parent="."]
+
+[node name="NorthPart" parent="Parts" instance=ExtResource("3_part")]
+position = Vector2(132, 132)
+
+[node name="CenterPart" parent="Parts" instance=ExtResource("3_part")]
+position = Vector2(424, 226)
+
+[node name="SouthPart" parent="Parts" instance=ExtResource("3_part")]
+position = Vector2(676, 426)
+
+[node name="Exit" type="Area2D" parent="."]
+position = Vector2(778, 138)
+collision_layer = 0
+monitorable = false
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="Exit"]
+shape = SubResource("RectangleShape2D_exit")
+
+[node name="Marker" type="Polygon2D" parent="Exit"]
+color = Color(0.365, 0.416, 0.467, 1)
+polygon = PackedVector2Array(-31, -26, 31, -26, 31, 26, -31, 26)
+
+[node name="Door" type="Polygon2D" parent="Exit/Marker"]
+color = Color(0.078, 0.106, 0.137, 1)
+polygon = PackedVector2Array(-25, -20, 25, -20, 25, 20, -25, 20)
+
+[node name="Arrow" type="Polygon2D" parent="Exit/Marker"]
+color = Color(0.886, 0.925, 0.953, 1)
+polygon = PackedVector2Array(-10, -2, 5, -2, 0, -7, 4, -7, 11, 0, 4, 7, 0, 7, 5, 2, -10, 2)
+
+[node name="Label" type="Label" parent="Exit"]
+offset_left = -60.0
+offset_top = 33.0
+offset_right = 60.0
+offset_bottom = 57.0
+theme_override_colors/font_color = Color(0.71, 0.769, 0.816, 1)
+theme_override_font_sizes/font_size = 15
+text = "EXIT LOCKED"
+horizontal_alignment = 1
+
+[node name="Player" type="CharacterBody2D" parent="."]
+position = Vector2(108, 428)
+motion_mode = 1
+script = ExtResource("2_player")
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="Player"]
+shape = SubResource("CircleShape2D_player")
+
+[node name="Marker" type="Polygon2D" parent="Player"]
+color = Color(0.89, 0.976, 0.984, 1)
+polygon = PackedVector2Array(-7, -12, 7, -12, 12, -7, 12, 7, 7, 12, -7, 12, -12, 7, -12, -7)
+
+[node name="Center" type="Polygon2D" parent="Player/Marker"]
+color = Color(0.224, 0.776, 0.839, 1)
+polygon = PackedVector2Array(-5, -5, 5, -5, 5, 5, -5, 5)
+
+[node name="HUD" type="CanvasLayer" parent="."]
+
+[node name="PartCounter" type="Label" parent="HUD"]
+offset_left = 48.0
+offset_top = 32.0
+offset_right = 278.0
+offset_bottom = 61.0
+theme_override_colors/font_color = Color(0.941, 0.541, 0.235, 1)
+theme_override_font_sizes/font_size = 22
+text = "PARTS   0 / 3"
+
+[node name="Controls" type="Label" parent="HUD"]
+offset_left = 346.0
+offset_top = 36.0
+offset_right = 848.0
+offset_bottom = 58.0
+theme_override_colors/font_color = Color(0.71, 0.769, 0.816, 1)
+theme_override_font_sizes/font_size = 17
+text = "WASD / Arrow keys   Move     R   Restart"
+horizontal_alignment = 2
+
+[node name="WinPanel" type="ColorRect" parent="HUD"]
+visible = false
+offset_right = 896.0
+offset_bottom = 544.0
+mouse_filter = 2
+color = Color(0.043, 0.059, 0.078, 0.89)
+
+[node name="Title" type="Label" parent="HUD/WinPanel"]
+offset_left = 48.0
+offset_top = 226.0
+offset_right = 848.0
+offset_bottom = 281.0
+theme_override_colors/font_color = Color(0.224, 0.776, 0.839, 1)
+theme_override_font_sizes/font_size = 42
+text = "SALVAGE COMPLETE"
+horizontal_alignment = 1
+
+[node name="RestartHint" type="Label" parent="HUD/WinPanel"]
+offset_left = 48.0
+offset_top = 295.0
+offset_right = 848.0
+offset_bottom = 324.0
+theme_override_colors/font_color = Color(0.886, 0.925, 0.953, 1)
+theme_override_font_sizes/font_size = 20
+text = "Press R to restart"
+horizontal_alignment = 1

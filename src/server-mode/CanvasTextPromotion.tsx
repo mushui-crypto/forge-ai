@@ -7,8 +7,9 @@ import {
   type PromotedAsset,type TextPromotionIntent,
 } from './promotion-intent'
 
-export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowName,finishedAt,onOpenAsset}:{
-  projectId:string;actorId:string;runId:string;outputId:string;workflowName:string;finishedAt:string;onOpenAsset:(target:PromotedAsset)=>void
+export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowName,finishedAt,onOpenAsset,onDialogOpenChange}:{
+  projectId:string;actorId:string;runId:string;outputId:string;workflowName:string;finishedAt?:string;onOpenAsset?:(target:PromotedAsset)=>void
+  onDialogOpenChange?:(open:boolean)=>void
 }){
   const route=textOutputPromotionPath(projectId,runId,outputId)
   const storageKey=textPromotionStorageKey(actorId,route)
@@ -34,7 +35,7 @@ export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowNa
       // Re-read the shared receipt before creating a key, including after a React remount.
       command=readTextPromotionIntent(sessionStorage,storageKey)??{key:crypto.randomUUID(),name:name.trim()}
       if(command.assetId&&command.versionId){
-        setIntent(command);setOpen(false);submitting.current=false;setBusy(false);return
+        setIntent(command);setOpen(false);onDialogOpenChange?.(false);submitting.current=false;setBusy(false);return
       }
       writeTextPromotionIntent(sessionStorage,storageKey,command)
       setIntent(command)
@@ -51,6 +52,7 @@ export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowNa
       // The original command remains recoverable if updating the local receipt fails.
       try{writeTextPromotionIntent(sessionStorage,storageKey,confirmed)}catch{/* keep the original command */}
       setOpen(false)
+      onDialogOpenChange?.(false)
     }catch(reason){
       if(reason instanceof ApiClientError){
         if(reason.code==='VALIDATION'&&reason.status===422){
@@ -75,10 +77,10 @@ export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowNa
 
   if(completed)return <div className="execution-actions">
     <span role="status">资产保存成功</span>
-    <Button variant="outline" onClick={()=>onOpenAsset(completed)}>查看资产</Button>
+    {onOpenAsset&&<Button variant="outline" onClick={()=>onOpenAsset(completed)}>查看资产</Button>}
   </div>
 
-  return <Dialog.Root open={open} onOpenChange={next=>{if(!submitting.current)setOpen(next)}}>
+  return <Dialog.Root open={open} onOpenChange={next=>{if(!submitting.current){setOpen(next);onDialogOpenChange?.(next)}}}>
     <div className="execution-actions">
       <Dialog.Trigger asChild><Button variant="outline">{intent?'恢复保存':'保存为资产'}</Button></Dialog.Trigger>
     </div>
@@ -94,7 +96,7 @@ export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowNa
           <dl className="canvas-promotion-source">
             <div><dt>保存目标</dt><dd>创建新资产</dd></div>
             <div><dt>来源流程</dt><dd>{workflowName}</dd></div>
-            <div><dt>生成时间</dt><dd><time dateTime={finishedAt}>{new Date(finishedAt).toLocaleString('zh-CN')}</time></dd></div>
+            {finishedAt&&<div><dt>生成时间</dt><dd><time dateTime={finishedAt}>{new Date(finishedAt).toLocaleString('zh-CN')}</time></dd></div>}
           </dl>
         </form>
         <footer className="output-card-dialog-footer">

@@ -1,6 +1,6 @@
 import { readWorkflowDefinition, validateWorkflowDraft } from '../../infrastructure/repository/workflow-graph.ts'
 import {contractError,fail,type AsyncResult,type Commit} from '../../infrastructure/result/result.ts'
-import type {TaskRun,WorkflowDefinition,PersistedWorkflowDefinition,WorkflowExecution,WorkflowNodeRun,WorkflowStartOperation,WorkflowTransitionOperation,WorkflowStatus} from '../../infrastructure/repository/domain.ts'
+import type {TaskRun,WorkflowDefinition,WorkflowDefinitionV2,PersistedWorkflowDefinition,WorkflowExecution,WorkflowNodeRun,WorkflowStartOperation,WorkflowTransitionOperation,WorkflowStatus} from '../../infrastructure/repository/domain.ts'
 import type {ProjectCommandOperation} from '../../infrastructure/repository/contract.ts'
 import type {ServiceDependencies,ServiceRuntime} from '../shared.ts'
 import type {LockContext} from '../../infrastructure/concurrency/lock-types.ts'
@@ -14,18 +14,22 @@ function asProjectReceipt(op:ProjectCommandOperation,data:unknown,at:string){ret
 async function completeJournal<T>(runtime:ServiceRuntime,op:ProjectCommandOperation,result:T):Promise<T>{const current=unwrap(await runtime.repos.journal.get({scope:op.commandScope,operationId:op.id}));if(current.state==='prepared')unwrap(await runtime.repos.journal.advance({scope:current.commandScope,operationId:current.id,expectedState:'prepared',next:{...current,state:'domain_committed',domainReceiptOperationId:current.id}}));return completeRoot(runtime,op,result)}
 
 function mapEndpoint(endpoint:string|{readonly nodeId:string;readonly portId:string|null},ids:Map<string,string>){return typeof endpoint==='string'?(ids.get(endpoint)??endpoint):{...endpoint,nodeId:ids.get(endpoint.nodeId)??endpoint.nodeId}}
+function mapWorkflowOutputs(outputs:WorkflowDefinitionV2['workflowOutputs'],ids:Map<string,string>){
+ return outputs?{workflowOutputs:outputs.map(output=>({...output,nodeId:ids.get(output.nodeId)??output.nodeId}))}:{}
+}
 
 export function createWorkflowService(deps:ServiceDependencies,tasks:TaskServicePort){
- const createDefinition=<D extends PersistedWorkflowDefinition = WorkflowDefinition>(c:{schemaVersion?:2;projectId:string;actorId:string;idempotencyKey:string;name:string;nodes:D['nodes'];edges:D['edges']}):AsyncResult<D>=>runProject(deps,c.projectId,async runtime=>{
+ const createDefinition=<D extends PersistedWorkflowDefinition = WorkflowDefinition>(c:{schemaVersion?:2;projectId:string;actorId:string;idempotencyKey:string;name:string;nodes:D['nodes'];edges:D['edges'];workflowOutputs?:WorkflowDefinitionV2['workflowOutputs']}):AsyncResult<D>=>runProject(deps,c.projectId,async runtime=>{
   if(!valid(c.name)||!valid(c.actorId)||!valid(c.idempotencyKey)||!Array.isArray(c.nodes)||!Array.isArray(c.edges))throw serviceError('VALIDATION_ERROR','Workflow 定义参数无效。')
   const parsed=readWorkflowDefinition({...c,id:'draft',revision:1,createdAt:nowIso(deps)});if(!parsed.ok)throw serviceError(parsed.error.code,parsed.error.message)
   if(new Set(c.nodes.map(n=>n.id)).size!==c.nodes.length||new Set(c.edges.map(e=>e.id)).size!==c.edges.length)throw serviceError('VALIDATION_ERROR','Duplicate Workflow identity.')
   if(c.schemaVersion===2&&!validateWorkflowDraft(parsed.value.definition).structurallyValid)throw serviceError('VALIDATION_ERROR','Invalid versioned Workflow graph.')
-  const semantic={...(c.schemaVersion===2?{schemaVersion:2 as const}:{}),name:c.name.trim(),nodes:c.nodes,edges:c.edges},args={scope:projectScope(c.projectId),targetProjectId:c.projectId,service:'WorkflowService',operationName:'createDefinition',actorId:c.actorId,idempotencyKey:c.idempotencyKey,semanticInput:semantic},prior=await findExistingRoot(runtime,args);if(prior){const value=done<D>(prior.operation);if(value)return value}
+  const outputs=parsed.value.definition.workflowOutputs
+  const semantic={...(c.schemaVersion===2?{schemaVersion:2 as const}:{}),name:c.name.trim(),nodes:c.nodes,edges:c.edges,...(outputs?{workflowOutputs:outputs}:{})},args={scope:projectScope(c.projectId),targetProjectId:c.projectId,service:'WorkflowService',operationName:'createDefinition',actorId:c.actorId,idempotencyKey:c.idempotencyKey,semanticInput:semantic},prior=await findExistingRoot(runtime,args);if(prior){const value=done<D>(prior.operation);if(value)return value}
   const payloadHash=await hashPayload({scope:args.scope,service:args.service,operationName:args.operationName,actorId:c.actorId,input:semantic}),id=await allocateId(runtime,args.scope,'workflow_definition',c.actorId,`WorkflowService:createDefinition:${c.idempotencyKey}:definition`,payloadHash),at=nowIso(deps),nodes=[],nodeMap=new Map<string,string>()
   for(let i=0;i<c.nodes.length;i++){const nodeId=await allocateId(runtime,args.scope,'workflow_node',c.actorId,`WorkflowService:createDefinition:${c.idempotencyKey}:node:${i}`,payloadHash);nodeMap.set(c.nodes[i].id,nodeId);nodes.push({...c.nodes[i],id:nodeId})}
   const edges=[];for(let i=0;i<c.edges.length;i++)edges.push({...c.edges[i],id:await allocateId(runtime,args.scope,'workflow_edge',c.actorId,`WorkflowService:createDefinition:${c.idempotencyKey}:edge:${i}`,payloadHash),from:mapEndpoint(c.edges[i].from,nodeMap),to:mapEndpoint(c.edges[i].to,nodeMap)})
-  const definition={...semantic,id,projectId:c.projectId,revision:1,nodes,edges,createdAt:at} as unknown as D,op=prior?.operation??(await prepareRoot(runtime,{...args,storedInput:{kind:'workflow.createDefinition',semantic,definition},targets:[{repository:'workflow',aggregateId:id}]})).operation
+  const definition={...semantic,...mapWorkflowOutputs(outputs,nodeMap),id,projectId:c.projectId,revision:1,nodes,edges,createdAt:at} as unknown as D,op=prior?.operation??(await prepareRoot(runtime,{...args,storedInput:{kind:'workflow.createDefinition',semantic,definition},targets:[{repository:'workflow',aggregateId:id}]})).operation
   const saved=await runtime.repos.workflow.commit({projectId:c.projectId,aggregateId:id,expectedRevision:null,receipt:asProjectReceipt(op,definition,at),records:[definition]});if(!saved.ok)throw serviceError(saved.error.code,saved.error.message,saved.error.retryable,{recoveryId:op.id});return completeJournal(runtime,op,definition)
  })
  const getDefinition=(q:{projectId:string;definitionId:string;revision:number})=>runProject(deps,q.projectId,async runtime=>unwrap(await runtime.repos.workflow.getDefinition({projectId:q.projectId,id:q.definitionId,revision:q.revision})))
@@ -35,7 +39,15 @@ export function createWorkflowService(deps:ServiceDependencies,tasks:TaskService
  const saveDefinition=<D extends PersistedWorkflowDefinition>(c:{projectId:string;actorId:string;idempotencyKey:string;expectedRevision:number;definition:D}):AsyncResult<D>=>runProject(deps,c.projectId,async runtime=>{
   if(c.definition.projectId!==c.projectId)throw serviceError('PROJECT_MISMATCH','Workflow Definition belongs to another project.')
   if(new Set(c.definition.nodes.map(n=>n.id)).size!==c.definition.nodes.length||new Set(c.definition.edges.map(e=>e.id)).size!==c.definition.edges.length)throw serviceError('VALIDATION_ERROR','Duplicate Workflow identity.')
-  const current=unwrap(await runtime.repos.workflow.getDefinition({projectId:c.projectId,id:c.definition.id,revision:c.expectedRevision}));const semantic={definitionId:c.definition.id,expectedRevision:c.expectedRevision,name:c.definition.name,nodes:c.definition.nodes,edges:c.definition.edges,...('schemaVersion' in c.definition?{schemaVersion:c.definition.schemaVersion}:{})},args={scope:projectScope(c.projectId),targetProjectId:c.projectId,service:'WorkflowService',operationName:'saveDefinition',actorId:c.actorId,idempotencyKey:c.idempotencyKey,semanticInput:semantic},prior=await findExistingRoot(runtime,args);if(prior){const value=done<D>(prior.operation);if(value)return value}
+  const current=unwrap(await runtime.repos.workflow.getDefinition({projectId:c.projectId,id:c.definition.id,revision:c.expectedRevision}))
+  let outputs:WorkflowDefinitionV2['workflowOutputs']
+  if('schemaVersion' in c.definition){
+   const inherited='schemaVersion' in current&&!('workflowOutputs' in c.definition)&&current.workflowOutputs
+   const parsed=readWorkflowDefinition({...c.definition,...(inherited?{workflowOutputs:inherited}:{})})
+   if(!parsed.ok)throw serviceError(parsed.error.code,parsed.error.message)
+   outputs=parsed.value.definition.workflowOutputs
+  }
+  const semantic={definitionId:c.definition.id,expectedRevision:c.expectedRevision,name:c.definition.name,nodes:c.definition.nodes,edges:c.definition.edges,...('schemaVersion' in c.definition?{schemaVersion:c.definition.schemaVersion}:{}),...(outputs?{workflowOutputs:outputs}:{})},args={scope:projectScope(c.projectId),targetProjectId:c.projectId,service:'WorkflowService',operationName:'saveDefinition',actorId:c.actorId,idempotencyKey:c.idempotencyKey,semanticInput:semantic},prior=await findExistingRoot(runtime,args);if(prior){const value=done<D>(prior.operation);if(value)return value}
   const currentRevision=unwrap(await runtime.repos.workflow.getDefinitionRevision({projectId:c.projectId,aggregateId:c.definition.id}));if(currentRevision!==c.expectedRevision)throw serviceError('REVISION_CONFLICT','Workflow 定义已变化。')
   const baseHash=await hashPayload({scope:args.scope,service:args.service,operationName:args.operationName,actorId:c.actorId,input:semantic}),nodes=[],nodeMap=new Map<string,string>();for(let i=0;i<c.definition.nodes.length;i++){const node=c.definition.nodes[i],id=current.nodes.some(x=>x.id===node.id)?node.id:await allocateId(runtime,args.scope,'workflow_node',c.actorId,`WorkflowService:saveDefinition:${c.idempotencyKey}:node:${i}`,baseHash);nodeMap.set(node.id,id);nodes.push({...node,id})}
   // Undo may restore a removed edge, but only an identity from this Definition's history.
@@ -47,7 +59,7 @@ export function createWorkflowService(deps:ServiceDependencies,tasks:TaskService
    if(restoring.every(edge=>retainedEdgeIds.has(edge.id)))break
   }
   const edges=[];for(let i=0;i<c.definition.edges.length;i++){const edge=c.definition.edges[i];edges.push({...edge,id:retainedEdgeIds.has(edge.id)?edge.id:await allocateId(runtime,args.scope,'workflow_edge',c.actorId,`WorkflowService:saveDefinition:${c.idempotencyKey}:edge:${i}`,baseHash),from:mapEndpoint(edge.from,nodeMap),to:mapEndpoint(edge.to,nodeMap)})}
-  const definition={...c.definition,id:c.definition.id,projectId:c.projectId,revision:currentRevision+1,nodes,edges,createdAt:nowIso(deps)} as D,op=prior?.operation??(await prepareRoot(runtime,{...args,storedInput:{kind:'workflow.saveDefinition',semantic,definition},targets:[{repository:'workflow',aggregateId:definition.id}]})).operation
+  const definition={...c.definition,...mapWorkflowOutputs(outputs,nodeMap),id:c.definition.id,projectId:c.projectId,revision:currentRevision+1,nodes,edges,createdAt:nowIso(deps)} as D,op=prior?.operation??(await prepareRoot(runtime,{...args,storedInput:{kind:'workflow.saveDefinition',semantic,definition},targets:[{repository:'workflow',aggregateId:definition.id}]})).operation
   const saved=await runtime.repos.workflow.commit({projectId:c.projectId,aggregateId:definition.id,expectedRevision:currentRevision,receipt:asProjectReceipt(op,definition,nowIso(deps)),records:[definition]});if(!saved.ok)throw serviceError(saved.error.code,saved.error.message,saved.error.retryable,{recoveryId:op.id});return completeJournal(runtime,op,definition)
  })
 

@@ -1,0 +1,69 @@
+:root {
+  color-scheme: dark;
+  font: 16px/1.5 system-ui, -apple-system, "PingFang SC", sans-serif;
+  color: #e8eaed;
+  background: #0b0f14;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; }
+
+.game-shell {
+  width: min(100%, 52rem);
+  padding: clamp(0.75rem, 3vw, 1.5rem);
+  margin-inline: auto;
+}
+
+.game-header, .game-actions, .direction-pad {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.game-header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-block-end: 0.875rem;
+}
+
+.direction-pad { flex-wrap: wrap; }
+
+h1 { font-size: 1.5rem; margin: 0; }
+p { margin: 0; color: #b1bac3; }
+#mission, #controls { font-size: 0.875rem; }
+#controls { margin-block: 0.625rem; }
+
+#parts, #turns {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#parts { font-weight: 650; color: #f08a3c; }
+
+button {
+  min-inline-size: 2.75rem;
+  min-block-size: 2.75rem;
+  padding-inline: 0.75rem;
+  border: 1px solid #465563;
+  border-radius: 0.4375rem;
+  background: #1c252e;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+button:hover { background: #253340; }
+button:active { background: #2e4150; }
+button:disabled { opacity: 0.6; cursor: default; }
+button:focus-visible, #board:focus-visible { outline: 2px solid #39c6d6; outline-offset: 2px; }
+
+#board {
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: #141b22;
+  outline: 1px solid #303b45;
+  outline-offset: -1px;
+}
+
+#board canvas { display: block; }

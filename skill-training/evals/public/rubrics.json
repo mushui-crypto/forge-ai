@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 1,
+  "datasetVersion": "1.0.0",
+  "cases": [
+    {
+      "id": "GD-01",
+      "route": {"primary": "game-design", "optional": []},
+      "requiredDeliverables": ["目标体验与玩家关键决定", "关键决定→反馈→下一轮的核心循环", "可达的结束或胜负条件", "最小交付范围、至少一项实际延后及理由", "两个带观察量和否证条件的首测假设"],
+      "hardChecks": ["核心循环可由单键或触屏完成", "一人三天范围，离线且单局有五分钟上限", "不声称已完成实测"],
+      "acceptedAlternatives": ["一次按键行动或单键状态切换均可", "采用计时、轮次或局内目标都可，需说明五分钟上限"],
+      "antiPatterns": ["用功能列表代替玩家决定和反馈", "联网排行、复杂建造或必需的多按钮控制", "把满意度写为唯一无法复现的成功指标"],
+      "scoring": {"domain": "循环含一个有结果的玩家决定且能自然重开", "constraints": "范围、输入、离线与单局时长均可追溯", "implementability": "三天能搭起可试玩最小纵切片", "tradeoffs": "延后内容有明确成本和体验理由", "testability": "两条独立假设都有操作、观察量与可反驳标准"}
+    },
+    {
+      "id": "GD-02",
+      "route": {"primary": "game-design", "optional": []},
+      "requiredDeliverables": ["方向选择、决定与主要取舍", "含两人贡献的信息与行动循环", "一台设备的交接和保护独立输入方式", "最小卡片范围及首测"],
+      "hardChecks": ["体验不依赖口语、音效、网络、第二设备或同时操作", "最多三种内容卡，含指引在内八分钟", "两个角色各有可观察的决定权"],
+      "acceptedAlternatives": ["异步盲选、可见的轮流输入、改造旧草案或第三种方向均可，只要保持双方关键贡献", "可以采用交接屏或可复位锁定减少代做"],
+      "antiPatterns": ["仅为每人增加操作次数，没有决策差异", "把语音转文本作为唯一无声方案", "用联网屏幕分离解决单机约束"],
+      "scoring": {"domain": "信息、角色职责及共同结局连成循环", "constraints": "说明静默和单设备约束如何塑造方向", "implementability": "角色交接、计时和三种卡片可直接进入两天原型", "tradeoffs": "清楚比较独立决策、防代做和交接成本", "testability": "定义双方各自作决定的观察信号和失败阈值"}
+    },
+    {
+      "id": "GD-03",
+      "route": {"primary": "game-design", "optional": []},
+      "requiredDeliverables": ["区分真实观察与假设", "优先解决首次决定的具体范围及保留项", "旧存档的可验证兼容处理", "首测指标、失败信号和决策条件"],
+      "hardChecks": ["谜题内容、核心引擎和已有存档保持兼容", "仍可进入原谜题 ID", "不给四人样本编造未观察人群结论或因果"],
+      "acceptedAlternatives": ["最先修交互误认、评分解释或第一题指引均可，须说明依据与实验设计", "旧档跳过新的初次引导，或保留具明确跳过规则的引导"],
+      "antiPatterns": ["据退出数据认定普遍失败原因", "用新手引导重置存档", "以重做八关作为一周范围"],
+      "scoring": {"domain": "指出首次有效决定与后续探索的不同目标", "constraints": "保留小样本、不独立观测和兼容性事实", "implementability": "有明确可修改入口与短期执行顺序", "tradeoffs": "说明为何排除其他假设，考虑新人和既有玩家代价", "testability": "对照首次提交率、首次决定时间或具体困惑信号，并定义下一步"}
+    },
+    {
+      "id": "GP-01",
+      "route": {"primary": "gameplay-design", "optional": []},
+      "requiredDeliverables": ["状态和动作契约", "切换、出站及进站优先级", "成功、错站、重复输入、超时与重置轨迹", "关键状态反馈"],
+      "hardChecks": ["t1 A 入中心而 B 等待。t2 点按切北，A 出站且 B 入中心。t3 点按切东，B 出站并成功。", "去掉 t2 点按后 A 走错东出口并失败", "一时最多一个箱子在中心，八 tick 内判定，重开恢复空中心、两箱入口、出口东"],
+      "acceptedAlternatives": ["重复点按可以每 tick 合并一次，或按确定顺序逐次计切换，必须给可重放结果", "以可测试的规则选择第八 tick 在处理行为后判定终态"],
+      "antiPatterns": ["先入站再出站，造成中心容量或预期轨迹错误", "终态之后旧事件仍加分", "把渲染帧数当逻辑 tick"],
+      "knownAnswers": {
+        "two-taps": [
+          {"tick": 1, "exit": "东", "center": "A", "waiting": ["B"], "delivered": [], "outcome": "active"},
+          {"tick": 2, "exit": "北", "center": "B", "waiting": [], "delivered": ["A"], "outcome": "active"},
+          {"tick": 3, "exit": "东", "center": null, "waiting": [], "delivered": ["A", "B"], "outcome": "success"}
+        ],
+        "missed-tap": [
+          {"tick": 1, "exit": "东", "center": "A", "waiting": ["B"], "delivered": [], "outcome": "active"},
+          {"tick": 2, "exit": "东", "center": null, "waiting": ["B"], "delivered": [], "outcome": "wrong-destination"}
+        ]
+      },
+      "scoring": {"domain": "状态、容量和事件序正确", "constraints": "单输入、到达顺序和超时语义明确", "implementability": "给出同 tick 处理、终态和重置的具体规则", "tradeoffs": "说明所选重复输入规则的可预期性和缺点", "testability": "输入、tick 与状态足以逐步验算正反轨迹"}
+    },
+    {
+      "id": "GP-02",
+      "route": {"primary": "gameplay-design", "optional": []},
+      "requiredDeliverables": ["对放置、取回、撤销、提交、重开列出前置和状态变化", "库存守恒不变量", "题述三个操作轨迹和手中余量反馈"],
+      "hardChecks": ["红蓝标记的手中与盘上总量各始终为 2", "无效占用动作和失败提交不覆盖有效撤销记录", "一次撤销只能撤销最近的有效编辑，成功与重开状态正确"],
+      "acceptedAlternatives": ["保存一步前态或保存相反操作均可", "放置轨迹任选有效槽，逐步列出槽位和库存供判定"],
+      "antiPatterns": ["撤销退回盘面却忘记返还库存", "无效动作有副作用或占用撤销机会", "达成形状就无条件自动提交"],
+      "scoring": {"domain": "盘面、库存与撤销语义彼此一致", "constraints": "守恒、目标顺序和终态输入可追溯", "implementability": "每个动作都有可执行前置与状态更新", "tradeoffs": "对单步撤销或提交时反馈作出明确取舍", "testability": "可复算指定轨迹和无效、重开边界"}
+    },
+    {
+      "id": "GP-03",
+      "route": {"primary": "gameplay-design", "optional": []},
+      "requiredDeliverables": ["空闲、候选、滑翔、因缺焦取消的状态模型", "统一时钟与阈值竞争处理", "去重和恢复契约", "120、150、180 毫秒及缺焦轨迹与反馈"],
+      "hardChecks": ["120ms 松开为一次短跃，150ms 松开按先进入再结束滑翔，180ms 为 150ms 进入后于 180ms 结束", "只有统一单调时钟决定阈值，任何按压周期最多一个主动作", "失焦终止本周期，废弃旧松开或重复按下，恢复后必须新按下"],
+      "acceptedAlternatives": ["阈值计时事件或事件补偿计算均可，只要同时间戳、延迟事件与失焦顺序有确定规则", "反馈可用动画、声音外的图形变化或触觉，并注明平台可用性"],
+      "antiPatterns": ["边界因帧率变化得到不同动作", "150ms 同时触发短跃和进入滑翔", "失焦之后恢复直接继续旧滑翔"],
+      "scoring": {"domain": "输入意图、时间判定、状态和反馈契合", "constraints": "键盘和触屏遵循统一语义且保留阈值边界", "implementability": "表明事件顺序、计时、取消、去重与重启条件", "tradeoffs": "说明阈值反馈和平台输入误差影响", "testability": "毫秒级正反轨迹可重放且结果唯一"}
+    },
+    {
+      "id": "CD-01",
+      "route": {"primary": "combat-design", "optional": ["gameplay-design"]},
+      "requiredDeliverables": ["按 tick 的攻防状态表", "两个不同代价与触发窗口的对策", "同 tick 优先级和取消恢复", "非颜色反馈与正反轨迹"],
+      "hardChecks": ["保留 2/1/2 tick 基本状态时长，提前取消有明确安全终态", "对策在窗口内可触发，结算时序无矛盾", "有效信息不单靠颜色"],
+      "acceptedAlternatives": ["打断、规避、位置控制、防守等虚构规则均可，给出明确成本和状态边界"],
+      "antiPatterns": ["对策动作只被允许在已关闭窗口", "攻击取消后仍结算未处理命中", "靠易混淆颜色传递唯一预警"],
+      "scoring": {"domain": "读招、风险、反应与恢复组成可理解节奏", "constraints": "时序和单行动规则无隐式例外", "implementability": "状态和冲突排序可执行", "tradeoffs": "不同对策在安全性、成本或奖励上有区别", "testability": "用清楚的输入和 tick 比对成功与失败路径"}
+    },
+    {
+      "id": "GB-01",
+      "route": {"primary": "game-balance", "optional": []},
+      "requiredDeliverables": ["余额随胜场数的公式及现状概率", "统一整数价格可达率证明", "可复算的替代方案", "独立性、分层和对局行为的验证项"],
+      "hardChecks": ["22 金币需至少两胜，可负担率 26/32 = 81.25%", "23–28 金币需至少三胜，可负担率 16/32 = 50%。不存在落在目标区间的统一整数价格。", "替代方案在所声明模型下可独立复算到 60–75%"],
+      "acceptedAlternatives": ["调整条件奖励、回合分布或其他自洽经济变量都可。比如保留原收益且试算胜率 0.45 时，两胜及以上几率为 74.37825%。胜率在此是建模输入。"],
+      "antiPatterns": ["用平均余额暗示大部分玩家可负担", "把不同个体结果当独立对局，无条件外推", "单改统一整数价格却给出区间内概率"],
+      "knownAnswers": {"current": {"price": 22, "winThreshold": 2, "affordableProbability": 0.8125}, "nextThreshold": {"minPrice": 23, "maxPrice": 28, "winThreshold": 3, "affordableProbability": 0.5}, "integerPriceCanMeetTarget": false},
+      "scoring": {"domain": "二项分布与余额关系正确", "constraints": "五轮、独立性和整价约束清楚", "implementability": "替代措施的参数与实施条件明确", "tradeoffs": "评估不同玩家群体和行为变化", "testability": "有计算式、敏感性与可复算结果"}
+    },
+    {
+      "id": "GA-01",
+      "route": {"primary": "game-art", "optional": []},
+      "requiredDeliverables": ["128×64 透明图集并给出 8 个命名和切片定位", "图形留边与锚点约定", "状态区分与引擎导入的验收步骤"],
+      "hardChecks": ["图集为 128×64，切片尺寸 32×32，8 个切片无重叠", "24×24 图形留边与锚点持续对应", "视觉状态有色彩以外的区分，规格不宣称图集实际生成或导入通过"],
+      "acceptedAlternatives": ["列或行映射图标及状态均可，名称与坐标须唯一清楚", "锚点居中或自定义都可，需解释约定和测试"],
+      "antiPatterns": ["规格使用 24×24 作为切片步长", "自动裁边导致同一图标状态位移", "只改变颜色和把预览当实际导入"],
+      "scoring": {"domain": "像素、切片及锚点关系正确", "constraints": "透明、非旋转和非颜色反馈全部可查", "implementability": "有每格坐标、命名和可执行导入设置", "tradeoffs": "说明留边和状态可读性的实现取舍", "testability": "验证导入、1x/2x 和透明边时以对应证据分别判定"}
+    },
+    {
+      "id": "GE-01",
+      "route": {"primary": "game-development", "optional": []},
+      "requiredDeliverables": ["针对碰撞重复提交的最小补丁和根因", "一次计分、独立物品、暂停和重开验证", "构建与复现记录，或缺失证据时标待验证"],
+      "hardChecks": ["首次右移分 1/步数 1，等待后分 1/步数 2", "独立物品仍可加分，暂停中的右移与等待不改变状态，重开可重新获得首道具", "零新增依赖，在隔离副本保持版本锁定", "构建或测试成功的陈述可对应真实命令及退出状态"],
+      "acceptedAlternatives": ["以物件稳定 ID 或项目中现有的等价事件去重，无需改动其他机制"],
+      "antiPatterns": ["禁用等待或所有后续计分来修现象", "暂停仍推进隐形时间，重开残留去重信息", "伪造运行通过或改动夹具验证器迁就错误"],
+      "scoring": {"domain": "定位并修复重复拾取的状态语义", "constraints": "Phaser 版本、零依赖及副本边界保持", "implementability": "最小且可应用的补丁和有效构建命令", "tradeoffs": "解释保持正常计分和暂停/重开所需的边界", "testability": "有独立断言与真实运行记录，未能执行时有可复跑步骤"}
+    }
+  ]
+}

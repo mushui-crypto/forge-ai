@@ -34,7 +34,7 @@ api.stderr.setEncoding('utf8').on('data', chunk => { logs += chunk })
 let browser, socket
 try {
   await wait(async () => (await fetch(`${origin}/api/v1/health`)).ok, 'PostgreSQL-backed auth API')
-  const args = ['--headless=new', '--disable-gpu', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`, `${origin}/api/v1/health`]
+  const args = ['--headless=new', '--disable-gpu', `--remote-debugging-port=${debugPort}`, ...(process.platform==='darwin'?['--use-mock-keychain']:[]),`--user-data-dir=${profile}`, `${origin}/api/v1/health`]
   if (process.platform === 'linux' && process.getuid?.() === 0) args.unshift('--no-sandbox')
   browser = spawn(chrome, args, { stdio: 'ignore' })
   await wait(async () => (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).ok, 'Chrome DevTools')

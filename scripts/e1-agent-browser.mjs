@@ -15,7 +15,7 @@ let vite,browser;const tabs=[]
 try{
  vite=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port',String(webPort),'--strictPort'],{stdio:'ignore'})
  await wait(async()=>(await fetch('http://127.0.0.1:'+webPort+'/')).ok,'Vite')
- const args=['--headless=new','--disable-gpu','--remote-debugging-port='+debugPort,'--user-data-dir='+profile,'about:blank'];if(process.platform==='linux'&&process.getuid?.()===0)args.unshift('--no-sandbox')
+ const args=['--headless=new','--disable-gpu','--remote-debugging-port='+debugPort,...(process.platform==='darwin'?['--use-mock-keychain']:[]),'--user-data-dir='+profile,'about:blank'];if(process.platform==='linux'&&process.getuid?.()===0)args.unshift('--no-sandbox')
  browser=spawn(chrome,args,{stdio:'ignore'})
  const openTab=async(url)=>{
   let target;const values=await wait(async()=>{const response=await fetch('http://127.0.0.1:'+debugPort+'/json');return response.ok?response.json():null},'Chrome DevTools');target=values.find(value=>value.type==='page'&&value.url==='about:blank');if(!target){const response=await fetch('http://127.0.0.1:'+debugPort+'/json/new?'+encodeURIComponent(url||'about:blank'),{method:'PUT'});target=await response.json()}

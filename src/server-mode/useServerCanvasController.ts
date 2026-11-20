@@ -1,6 +1,7 @@
 import {useDirectCanvasSave} from './useDirectCanvasSave'
 import { canvasNodeLifetime, isCanvasGenerationNode } from '@/infrastructure/repository/canvas-generation'
 import { canvasResourcePreview } from '@/app/service-access/canvas-resources'
+import { uploadProjectMaterial } from '@/app/service-access/project-material-upload'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { apiClient, ApiClientError } from '@/api/client'
 import { serverConnectionPort } from '@/app/service-access/connection-ports'
@@ -84,7 +85,7 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
     }
     return ()=>controller.abort()
   },[data,path,projectId])
-  const port=useMemo(()=>serverConnectionPort(projectId,id,actorId,canEdit),[projectId,id,actorId,canEdit])
+  const port=useMemo(()=>serverConnectionPort(projectId,id,actorId,canEdit,!direct),[projectId,id,actorId,canEdit,direct])
   const [workflowBindingError,setWorkflowBindingError]=useState('')
   const [bindingRefresh,setBindingRefresh]=useState(0)
   useEffect(()=>{
@@ -200,6 +201,47 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
       return {ok:true as const}
     }catch(reason){return {ok:false as const,message:reason instanceof Error?reason.message:'绑定操作失败。'}}
   }
+  const importImage:Controller['importImage']=async({bytes,fileName,objectId,position})=>{
+    if(!canEdit||direct||objectId||blocked.current||pending.current)return {ok:false,message:'请先等待画布保存。'}
+    pending.current++
+    setSaveState('Saving')
+    const work=queue.current.then(async()=>{
+      try{
+        const idempotencyKey=crypto.randomUUID()
+        const material=await uploadProjectMaterial(path,bytes,fileName||'图片素材',idempotencyKey)
+        if(!active.current)throw new Error('画布已关闭，上传的图片已保留在项目素材中。')
+        const objectId=crypto.randomUUID()
+        const upsert=[{...canvasObjectInput({
+          id:objectId,name:fileName?.replace(/\.[^.]+$/,'')||'图片素材',caption:fileName||'',group:'reference',
+          x:position?.x??0,y:position?.y??0,width:260,height:190,opacity:100,
+          material:{id:material.materialId,uri:material.uri,mediaType:material.mediaType,mock:material.mock},
+        }),id:objectId,projectId,documentId:id,revision:1}]
+        const save=(base:ConnectionCanvas)=>apiClient.patch<ConnectionCanvas>(route,{
+          expectedRevision:base.document.revision,upsert,deleteIds:[],objectIds:[...base.document.objectIds,objectId],
+        },idempotencyKey)
+        let saved:ConnectionCanvas
+        try{saved=await save(canonical.current)}
+        catch(reason){
+          if(!(reason instanceof ApiClientError)||!(reason.status===409||reason.retryable||reason.code==='INVALID_RESPONSE'))throw reason
+          const fresh=await apiClient.get<ConnectionCanvas>(route)
+          saved=fresh.document.objectIds.includes(objectId)?fresh:await save(fresh)
+        }
+        if(active.current){
+          canonical.current=saved
+          lastOwnSaveRevision.current=saved.document.revision
+          await onSaved(saved)
+        }
+        return {ok:true as const,objectId,materialId:material.materialId}
+      }catch(reason){
+        return {ok:false as const,message:reason instanceof Error?reason.message:'导入图片失败。'}
+      }finally{
+        pending.current--
+        if(active.current&&!pending.current)setSaveState('Saved')
+      }
+    })
+    queue.current=work.then(()=>{})
+    return work
+  }
   const assetAttempt=useRef<{payload:string;key:string;materialId?:string;uploadId?:string;uploaded?:boolean}|null>(null)
   const saveAsset:Controller['saveAsset']=async({objectId,name,type,target,category})=>{
     await queue.current
@@ -256,7 +298,7 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
     },
     materials:[],agentTasks:[],recoveryWarning:'',
     recovery:{projectId:'',phase:'idle',revision:0,recovered:0,failures:[],retry:()=>{},retainAgentAsset:async()=>{}},
-    add:()=>'',addMaterialReference:()=>'',importImage:unavailable,saveAsset,
+    add:()=>'',addMaterialReference:()=>'',importImage,saveAsset,
     submitAgentTask:unavailable,placeAgentOutput:unavailable,
     generateGame:async()=>({ok:false,error:{code:'VALIDATION_ERROR',message:'请使用 Game Director。',retryable:false}}),
   }

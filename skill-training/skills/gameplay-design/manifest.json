@@ -1,0 +1,31 @@
+{
+  "id": "gameplay-design",
+  "schemaVersion": 1,
+  "version": "0.1.0",
+  "status": "guidance_only",
+  "license": "LicenseRef-FORGE-Internal",
+  "maintainer": "FORGE AI",
+  "category": "Game Design",
+  "tags": ["gameplay", "mechanics", "state", "timing", "validation"],
+  "applicability": {
+    "triggers": ["将已有想法写成可实现的玩法规则", "审查或澄清输入、状态、反馈、边界与重置", "推演机制轨迹、判断同时事件与时序冲突"],
+    "exclusions": ["主要产物是整体游戏方向和范围", "只改文案、美术、数值或工程代码"],
+    "engine": "agnostic"
+  },
+  "toolRequirements": [],
+  "requiredSkillDependencies": [],
+  "output": "玩法规格、关键时序或状态表、可观察反馈、可重放主路径及异常验收。",
+  "load": { "entryPoint": "SKILL.md", "attachments": ["examples/observatory-signal.md"], "defaultAttachments": [] },
+  "sourceRegistry": {
+    "path": "../../references/source-register.md",
+    "version": "forge-game-sources@0.1.0",
+    "sha256": "1012efca248792f84c652980b6051d38febf302e526d6946488dabc6828e877a",
+    "ids": ["MDA-2004", "CELESTE-FORGIVENESS-2020"]
+  },
+  "evaluation": { "datasetVersion": "1.0.0", "purpose": "离线单 Skill 配对评测，独立核对规则规格和轨迹" },
+  "files": {
+    "SKILL.md": "389639adbdc9282f98b14f3ad81ab20fe65db7a50bc68bffef30a12d46fa0ef6",
+    "CHANGELOG.md": "74370f1b43edae7bae9d82e5e946957dc61609f2784f1738696bce6ddbe3df42",
+    "examples/observatory-signal.md": "0674bcf9e71afc31fda054e493068ca7355cc0531ff2bc9c21173030f31a7434"
+  }
+}

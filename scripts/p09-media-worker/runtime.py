@@ -27,6 +27,7 @@ BOUNDARY_ACCEPT = {'edge-max', 'pixels-max', 'bytes-max'}
 BOUNDARY_REJECT = {'edge-over', 'pixels-over', 'bytes-over', 'pixels-truncated'}
 EXECUTION_SECONDS = 30
 CLEANUP_SECONDS = 2
+MIN_MONITOR_POLL_SECONDS = 0.05
 LATCH = TASK / 'isolation-latched'
 # Root-operated qualification fault. No socket request can set this marker.
 MONITOR_FAULT = TASK / 'monitor-read-unavailable'
@@ -223,8 +224,15 @@ def failure_class(result):
     if reason in ('cancelled', 'client_disconnected'):
         return 'Cancelled'
     if reason == 'timeout' or (matched and unit_result == 'timeout'):
-        if reason == 'timeout' and invocation and unit_result not in ('timeout', None) and not result.get('killWritten'):
-            return 'Unknown'
+        if reason == 'timeout' and invocation:
+            if not matched:
+                return 'Unknown'
+            if unit_result != 'timeout':
+                killed_at = result.get('killIssuedMs')
+                exited_at = result.get('mainExitMs')
+                if (not result.get('killWritten') or unit_result != 'signal' or unit.get('ExecMainStatus') != '9'
+                        or killed_at is None or exited_at is None or exited_at < killed_at):
+                    return 'Unknown'
         return 'Timeout'
     if result.get('status') == 'succeeded' and unit_result == 'success':
         # Once idle, systemd may unload successful units entirely. The broker
@@ -324,7 +332,7 @@ def promotion_task(task, conn, broker):
     response = {**task, 'status': 'unavailable'}
     if reason in ('isolation_quarantined', 'isolation_cleanup_failed'):
         response['status'] = 'quarantined'
-    elif reason == 'timeout':
+    elif failure_class(result) == 'Timeout':
         response['status'] = 'timeout'
     elif reason == 'invalid_media' or result.get('unitResult', {}).get('ExecMainStatus') == '2':
         response['status'] = 'rejected'
@@ -415,7 +423,13 @@ def run_task(mode, conn, *, task=None, start=None):
             guarded_write('go', b'go')
             stamp('inputReleasedMs')
         while time.monotonic() < deadline:
-            current = monitored_state(remaining())
+            budget = deadline - time.monotonic()
+            if budget < MIN_MONITOR_POLL_SECONDS:
+                # A new systemctl process needs a usable read budget. The
+                # deadline still triggers the existing kill and terminal checks.
+                time.sleep(max(0, budget))
+                break
+            current = monitored_state(budget)
             if time.monotonic() >= deadline:
                 break
             if current['ActiveState'] in ('inactive', 'failed'):
@@ -479,8 +493,10 @@ def run_task(mode, conn, *, task=None, start=None):
         result['output'] = [json.loads(line) for line in raw.splitlines() if line]
         observed.update(o['pid'] for o in result['output'] if isinstance(o.get('pid'), int))
         result['observedPids'] = sorted(observed)
+        retain_latch = forced == 'monitor_unavailable'
+        verify_timeout = task is not None and forced == 'timeout'
         if start_uncertain or not finish_isolation(
-                result, observed, cleanup_deadline, retain_latch=forced == 'monitor_unavailable'):
+                result, observed, cleanup_deadline, retain_latch=retain_latch or verify_timeout):
             result['reason'] = 'isolation_cleanup_failed'
             event('isolation_quarantined', path=str(DEC))
         else:
@@ -490,7 +506,9 @@ def run_task(mode, conn, *, task=None, start=None):
             if not forced and mode in {'png', 'jpeg', 'near', 'promotion'} | BOUNDARY_ACCEPT and result['unitResult']['Result'] == 'success' and sum(o.get('event') == 'decoded' for o in result['output']) == 1:
                 result['status'] = 'succeeded'
         result['afterParent'] = snapshot(CG)
-        if forced == 'monitor_unavailable':
+        if verify_timeout and failure_class(result) == 'Timeout':
+            LATCH.unlink()
+        if retain_latch or verify_timeout:
             result['isolationLatched'] = LATCH.exists()
     except Exception as error:
         result.update(status='failed', reason='isolation_cleanup_failed')

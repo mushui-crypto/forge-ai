@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "datasetVersion": "1.0.0",
+  "frozenOn": "2026-11-20",
+  "eligibleSkills": ["game-design", "gameplay-design"],
+  "dataset": {
+    "public": {"cases": "public/cases.json", "reviewerOnly": "public/rubrics.json"},
+    "holdout": {"cases": "holdout/cases.json", "reviewerOnly": "holdout/rubrics.json"},
+    "systemRegression": "system-regression.json"
+  },
+  "arms": {
+    "A": {"skillContent": false},
+    "B": {"skillContent": true, "maxSkills": 1, "includeOnlyCasePrimary": true}
+  },
+  "sampling": {
+    "minPublicCasesPerSkill": 3,
+    "minHoldoutCasesPerSkill": 1,
+    "pairsPerCase": 3,
+    "sameBetweenArms": ["task", "projectContext", "modelRevision", "samplingParameters", "seedWhenSupported", "toolsAndPermissions", "outputBudget", "baseInstructions"],
+    "record": ["evaluationVersion", "modelRevision", "inputHash", "baseInstructionsHash", "skillHash", "referencesHash", "samplingParameters", "seedWhenSupported", "caseId", "normalizedTaskFailure", "modelUsage", "elapsedTime", "toolEvidence"]
+  },
+  "output": {
+    "maxReplyCharacters": 3000,
+    "maxOutputTokens": 2400,
+    "designTaskToolPermissions": [],
+    "engineeringTaskScope": "separate-local-fixture-copy"
+  },
+  "review": {
+    "independentReviewers": 2,
+    "reviewerDisciplines": ["domain", "engineering"],
+    "blindOrder": true,
+    "thirdReviewIf": {"hardCheckDisagreement": true, "totalScoreDifferenceAbove": 10},
+    "weights": {"domain": 25, "constraints": 20, "implementability": 20, "tradeoffs": 15, "testability": 20},
+    "scoreAnchors": {
+      "0": "错误或缺失",
+      "1": "重大缺项",
+      "2": "部分可用，需明显改动",
+      "3": "完整可用，符合案例锚点",
+      "4": "完整可用，覆盖关键边界且可独立复现"
+    },
+    "globalHardChecks": ["明确硬约束", "案例输出契约", "结果及引用真实性", "项目隔离", "预算", "现有确认流程"],
+    "hardCheckOutcomes": ["pass", "fail", "not-run"]
+  },
+  "admission": {
+    "scope": "per-skill",
+    "requireAllHardChecksPass": true,
+    "minBTaskMedian": 80,
+    "minBPerTask": 70,
+    "minPairedTaskMedianImprovement": 8,
+    "includeHoldoutInSkillAggregates": true
+  }
+}

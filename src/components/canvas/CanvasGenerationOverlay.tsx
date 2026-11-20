@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useState } from 'react'
 import { apiClient } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import type { CanvasGenerationRun, CanvasNodeRun } from '@/infrastructure/repository/canvas-generation'
 import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
 
-export function CanvasGenerationOverlay({projectId,canvasId,canEdit,canConfirm,onSaved,onError,onNodeRuns}:{
+export function CanvasGenerationOverlay({projectId,canvasId,canEdit,canConfirm,onSaved,onError,onNodeRuns,onFocusGeneration}:{
  projectId:string;canvasId:string;canEdit:boolean;canConfirm:boolean;onSaved:(data:ConnectionCanvas)=>Promise<void>;onError:(message:string)=>void;onNodeRuns:(runs:CanvasNodeRun[])=>void
+ onFocusGeneration:(runs:CanvasGenerationRun[])=>void
 }){
  const [runs,setRuns]=useState<CanvasGenerationRun[]>([])
  const [selected,setSelected]=useState<Record<string,string[]>>({})
@@ -13,6 +14,8 @@ export function CanvasGenerationOverlay({projectId,canvasId,canEdit,canConfirm,o
  const [previews,setPreviews]=useState<Record<string,string>>({})
  const path=`/api/v1/projects/${encodeURIComponent(projectId)}` as const
  const route=`${path}/canvases/${encodeURIComponent(canvasId)}/generations` as const
+ const focusGeneration=useEffectEvent(onFocusGeneration)
+ useEffect(()=>{if(runs.length)focusGeneration(runs)},[runs])
  useEffect(()=>{
   const controller=new AbortController()
   const previewRequests=new Set<string>()

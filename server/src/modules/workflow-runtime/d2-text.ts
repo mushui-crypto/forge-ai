@@ -3,7 +3,7 @@ import {fixtureMultiReference,validReferenceSize} from './multi-reference.ts'
 import {assetImageSource} from './asset-image-source.ts'
 import {createHash} from 'node:crypto'
 import {createNodeRegistry,workflowNodeRegistry,type NodeManifest} from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
-import {canvasImageSource,canvasOutputType,isCanvasImageSource,NodeExecutionError,NodeExecutorRegistry,safeNodeValue,type NodeExecutionContext,type NodeExecutor,type VerifiedImageInput} from './executor.ts'
+import {canvasImageSource,canvasOutputType,canvasOutputExecutorSuffix,isCanvasImageSource,NodeExecutionError,NodeExecutorRegistry,safeNodeValue,type NodeExecutionContext,type NodeExecutor,type VerifiedImageInput} from './executor.ts'
 
 export interface WorkflowTextProvider {
   generateText(input:{projectId?:string;invocationId?:string;prompt:string;model:string;maxOutputTokens:number;signal:AbortSignal;image?:VerifiedImageInput}):Promise<{
@@ -143,6 +143,17 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
       configSchema:{id:`${registryVersion}/image/config`,digest:createHash('sha256').update(JSON.stringify(properties)).digest('hex'),properties}}
   }):[]
   manifests.unshift(...sizedImages,...current)
+  // Use a distinct frozen signature so an older Worker cannot dispatch a managed
+  // Output Run without understanding its captured cross-Run inputs.
+  const managedGenerators = [...sizedImages, ...current].filter((item) =>
+    (item.typeId === 'ai.text.generate@1' && item.inputs.some(port => port.id === 'prompt' && port.multiple)) ||
+    (item.typeId === 'ai.image.generate@1' && item.nodeSchemaVersion === 2 &&
+      item.inputs.some(port => port.id === 'reference')))
+  manifests.push(...managedGenerators.map(item => ({
+    ...item,
+    registryVersion: item.registryVersion + canvasOutputExecutorSuffix,
+    adapterVersion: item.adapterVersion + canvasOutputExecutorSuffix,
+  })))
   const registry=createNodeRegistry([...workflowNodeRegistry.manifests,...manifests])
   if(!registry.ok)throw new Error('Invalid D2 registry.')
   const makeExecutor=(manifest:NodeManifest):NodeExecutor=>({

@@ -100,22 +100,22 @@ test('P0-03A image template, direct draft, result recovery and explicit Image Pr
   const runtime={projectId:null,provider:{generateText:()=>assert.fail('Image-only must not dispatch text')},
     image:{model,dispatchLimit:12,generate:input=>adapter.image({...input,source:'workflow.image',invocationId:input.taskId})}}
   let api, base
-  async function start(){
+  async function start(options=runtime){
     if(api)await close(api)
-    api=createForgeServer(config,pool,runtime)
+    api=createForgeServer(config,pool,options)
     base=await listen(api)
   }
   t.after(()=>api&&close(api))
   await start()
 
-  async function request(path,actor,body,key=randomUUID()){
-    const response=await fetch(base+path,{method:body===undefined?'GET':'POST',headers:{origin,
+  async function request(path,actor,body,key=randomUUID(),method=body===undefined?'GET':'POST'){
+    const response=await fetch(base+path,{method,headers:{origin,
       ...(actor?{cookie:actor.cookie}:{}),...(body===undefined?{}:{'content-type':'application/json','idempotency-key':key,
         ...(actor?{'x-csrf-token':actor.csrfToken}:{})})},body:body===undefined?undefined:JSON.stringify(body)})
     return {status:response.status,cookies:response.headers.getSetCookie(),...await response.json()}
   }
-  async function expect(status,path,actor,body,key){
-    const result=await request(path,actor,body,key)
+  async function expect(status,path,actor,body,key,method){
+    const result=await request(path,actor,body,key,method)
     assert.equal(result.status,status,JSON.stringify(result.error))
     return result.data
   }
@@ -123,7 +123,7 @@ test('P0-03A image template, direct draft, result recovery and explicit Image Pr
     const result=await request('/api/v1/auth/register',null,{email:`p003a-${randomUUID()}@example.test`,
       password:'P003a-Fixture-Password!',displayName:'Fixture'})
     assert.equal(result.status,201)
-    return {csrfToken:result.data.csrfToken,cookie:result.cookies.map(cookie=>cookie.split(';')[0]).join('; ')}
+    return {userId:result.data.user.id,csrfToken:result.data.csrfToken,cookie:result.cookies.map(cookie=>cookie.split(';')[0]).join('; ')}
   }
   async function settled(path){
     for(let i=0;i<200;i++){
@@ -140,8 +140,10 @@ test('P0-03A image template, direct draft, result recovery and explicit Image Pr
     return slots[0]
   }
 
-  const owner=await register(), outsider=await register()
+  const owner=await register(), outsider=await register(), viewer=await register()
   const project=(await expect(201,'/api/v1/projects',owner,{name:'Image workflow fixture'})).project
+  await pool.query("INSERT INTO project_memberships(id,project_id,user_id,role,status) VALUES($1,$2,$3,'viewer','active')",
+    [randomUUID(),project.id,viewer.userId])
   const root=`/api/v1/projects/${project.id}`
   const template=root+'/workflows/text-runs'
   const input={templateId:'image.generate.v1',prompt,model}
@@ -154,6 +156,10 @@ test('P0-03A image template, direct draft, result recovery and explicit Image Pr
   await expect(409,template,owner,{...input,prompt:'different'},key)
   assert.equal((await settled(workflow.pollUrl)).execution.status,'succeeded')
   const workflowOutput=await output(workflow.pollUrl)
+  const viewerSlot=(await expect(200,workflow.pollUrl+'/outputs',viewer)).items.flatMap(row=>row.slots)
+    .find(slot=>slot.outputId===workflowOutput.outputId)
+  assert.ok(viewerSlot)
+  for(const field of ['fileName','sizeBytes','width','height','promotedVersionId','promotedVersionNumber'])assert.ok(!(field in viewerSlot),field)
   assert.deepEqual(calls,[prompt])
 
   const draftId=randomUUID()
@@ -181,6 +187,8 @@ test('P0-03A image template, direct draft, result recovery and explicit Image Pr
     [draftId,imageNode.id],
   )
   assert.equal(attempt.outputs.image.kind,'material')
+  const {fileName,sizeBytes,width,height}=canvasOutput
+  assert.deepEqual({fileName,sizeBytes,width,height},{fileName:attempt.outputs.image.materialId+'.png',sizeBytes:png.byteLength,width:8,height:6})
   const {rows:[reference]}=await pool.query(
     "SELECT material_id,payload FROM material_references WHERE project_id=$1 AND owner_type='workflow_output'",
     [draftId],
@@ -222,6 +230,8 @@ test('P0-03A image template, direct draft, result recovery and explicit Image Pr
   const historicalOutput=await output(runPath)
   assert.equal(historicalOutput.outputId,canvasOutput.outputId)
   assert.equal(historicalOutput.promotedAssetId,asset.asset.id)
+  assert.equal(historicalOutput.promotedVersionId,asset.version.id)
+  assert.equal(historicalOutput.promotedVersionNumber,asset.version.versionNumber)
   const history=await expect(200,`${canvasRoot}/assets/${asset.asset.id}/history`,owner)
   assert.deepEqual(history.versions.map(version=>version.id),[asset.version.id])
   assert.equal((await expect(201,promote,owner,promotionBody,promotionKey)).version.id,asset.version.id)
@@ -241,4 +251,74 @@ test('P0-03A image template, direct draft, result recovery and explicit Image Pr
     assert.equal((await expect(200,template,owner,{...input,prompt:text},requestKey)).executionId,failed.executionId)
     assert.equal(calls.filter(value=>value===text).length,1)
   }
+
+  await t.test('Canvas Output names are versioned independently from custom canvas layer names',async()=>{
+    await start({...runtime,multiImageFixture:true,image:{...runtime.image,referenceImages:true}})
+    const canvas=await expect(201,root+'/canvases',owner,{})
+    const canvasPath=root+'/canvases/'+canvas.id
+    const authoring=canvasPath+'/workflow-authoring'
+    const capability=await expect(200,authoring,owner)
+    assert.equal(capability.enabled,true)
+    const makeNode=(type,nodeSchemaVersion,parameters,name)=>{
+      const manifest=capability.manifests.find(item=>item.typeId===type&&item.nodeSchemaVersion===nodeSchemaVersion)
+      assert.ok(manifest?.executable,type)
+      return {id:randomUUID(),type,nodeSchemaVersion,registryVersion:manifest.registryVersion,parameters,name}
+    }
+    const inputNode=makeNode('asset.text@1',1,{text:prompt})
+    const generator=makeNode('ai.image.generate@1',2,{model})
+    const first=makeNode('output.canvas@1',1,{canvasId:canvas.id,strategy:'history'},'  Main illustration  ')
+    const second=makeNode('output.canvas@1',1,{canvasId:canvas.id,strategy:'history'})
+    const edge=(source,port,target,parameter)=>({id:randomUUID(),relationType:'data',
+      from:{nodeId:source.id,portId:port},to:{nodeId:target.id,portId:parameter}})
+    const draft={name:'Named outputs',expectedCanvasRevision:canvas.revision,nodes:[inputNode,generator,first,second],
+      edges:[edge(inputNode,'text',generator,'prompt'),edge(generator,'image',first,'image'),edge(generator,'image',second,'image')]}
+    const created=await expect(200,authoring,owner,draft)
+    const outputNode=(definition,id)=>definition.nodes.find(node=>node.id===id)
+    const layer=(saved,id)=>saved.canvas.objects.find(object=>object.id===id)
+    assert.equal(outputNode(created.definition,first.id).name,'Main illustration')
+    assert.equal(layer(created,first.id).content.name,'Main illustration')
+    assert.equal(layer(created,second.id).content.name,'Output')
+    const customLayer=layer(created,second.id)
+    const patched=await expect(200,canvasPath,owner,{expectedRevision:created.canvas.document.revision,deleteIds:[],
+      upsert:[{...customLayer,content:{...customLayer.content,name:'Custom layer'}}]},undefined,'PATCH')
+    const update={...draft,definitionId:created.definition.id,expectedRevision:created.definition.revision,
+      expectedCanvasRevision:patched.document.revision}
+    const saveNames=(firstName,secondName)=>({...update,nodes:[inputNode,generator,{...first,name:firstName},{...second,name:secondName}]})
+    await expect(422,authoring,owner,saveNames('A'.repeat(161),'Second illustration'))
+    const renamed=await expect(200,authoring,owner,saveNames('Cover','Second illustration'))
+    assert.equal(layer(renamed,first.id).content.name,'Cover')
+    assert.equal(layer(renamed,second.id).content.name,'Custom layer')
+    const reset=await expect(200,authoring,owner,{...saveNames('',undefined),
+      expectedRevision:renamed.definition.revision,expectedCanvasRevision:renamed.canvas.document.revision})
+    const reloaded=await expect(200,root+'/workflows/definitions/'+reset.definition.id,owner)
+    assert.equal(outputNode(reloaded,first.id).name,undefined)
+    assert.equal(outputNode(reloaded,second.id).name,'Second illustration')
+    assert.equal(layer(reset,first.id).content.name,'Output')
+    assert.equal(layer(reset,second.id).content.name,'Custom layer')
+
+    const declared=await expect(200,canvasPath+'/workflows/'+reset.definition.id,owner,{
+      name:reset.definition.name,expectedRevision:reset.definition.revision,expectedCanvasRevision:reset.canvas.document.revision,
+      workflowOutputs:[{nodeId:generator.id,portId:'image',name:'Published image'}],
+    },undefined,'PATCH')
+    assert.deepEqual(declared.nodes,reset.definition.nodes)
+    assert.deepEqual(declared.edges,reset.definition.edges)
+    assert.deepEqual(declared.workflowOutputs,[{nodeId:generator.id,portId:'image',name:'Published image'}])
+    assert.equal((await expect(200,root+'/workflows/definitions/'+declared.id+'?revision='+reset.definition.revision,owner)).workflowOutputs,undefined)
+    const withDeclaration=await expect(200,canvasPath,owner)
+    const layout=objects=>objects.map(({id,position,size,references})=>({id,position,size,references}))
+    assert.deepEqual(layout(withDeclaration.objects),layout(reset.canvas.objects))
+    const place=(canvasRevision)=>expect(200,canvasPath+'/workflow-placement',owner,{
+      definitionId:declared.id,definitionRevision:declared.revision,expectedCanvasRevision:canvasRevision,
+      position:{x:90,y:150},reuseLegacyDefinition:true,
+    })
+    const alreadyPlaced=await place(withDeclaration.document.revision)
+    assert.equal(alreadyPlaced.definitionId,declared.id)
+    assert.equal(alreadyPlaced.document.revision,withDeclaration.document.revision)
+    const cleared=await expect(200,canvasPath,owner,{expectedRevision:alreadyPlaced.document.revision,upsert:[],
+      deleteIds:alreadyPlaced.document.objectIds,objectIds:[]},undefined,'PATCH')
+    const rePlaced=await place(cleared.document.revision)
+    assert.equal(rePlaced.definitionId,declared.id)
+    assert.equal(rePlaced.objects.length,declared.nodes.length)
+    assert.deepEqual(new Set(rePlaced.objects.map(object=>object.content.workflowBinding.nodeId)),new Set(declared.nodes.map(node=>node.id)))
+  })
 })

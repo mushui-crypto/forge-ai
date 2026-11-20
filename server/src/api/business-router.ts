@@ -12,10 +12,12 @@ import {manualCompletion,productionExecutionHistory} from '../modules/production
 import {fixtureStartConfirmation,prepareProductionFixture,productionFixtureOptions,saveFixtureConfirmation,startProductionFixture} from '../modules/production-plans/fixture-execution.ts'
 import {ProductionPlans,ProductionPlanError} from '../modules/production-plans/service.ts'
 import type {PersistedWorkflowDefinition} from '../../../src/infrastructure/repository/domain.ts'
-import {canvasImageSource} from '../modules/workflow-runtime/executor.ts'
+import {readWorkflowDefinition} from '../../../src/infrastructure/repository/workflow-graph.ts'
+import {readWorkflowBinding} from '../../../src/infrastructure/repository/workflow-binding.ts'
+import {canvasImageSource,isCanvasOutputGenerator} from '../modules/workflow-runtime/executor.ts'
 import {canvasProjectionStatus,maxCanvasOutputs,projectCanvasOutput} from '../modules/workflow-runtime/canvas-projection.ts'
 import {eligibleWorkflowImages} from '../modules/workflow-runtime/canvas-image-options.ts'
-import { placeImageWorkflow, saveCanvasWorkflow } from '../modules/workflow-runtime/canvas-authoring.ts'
+import { copyCanvasOutputWorkflow, initializeBoundCanvasOutput, placeImageWorkflow, saveCanvasWorkflow } from '../modules/workflow-runtime/canvas-authoring.ts'
 import {fixtureMultiReference} from '../modules/workflow-runtime/multi-reference.ts'
 import {workflowGenerationLimit} from '../modules/workflow-runtime/generation-policy.ts'
 import {claimCanvasModelOperation, finishCanvasModelOperation, recordCanvasModelResult} from '../modules/server-mode/canvas-model-operation.ts'
@@ -30,7 +32,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { Pool, PoolClient } from 'pg'
 import type { ServerConfig } from '../config/env.ts'
-import {listManagedWorkflows,listManagedRevisions,managedCanvasLocations,workflowCopyInput} from '../modules/workflow-runtime/management.ts'
+import {listManagedWorkflows,listManagedRevisions,managedCanvasLocations,workflowAssetReferences,workflowCopyInput} from '../modules/workflow-runtime/management.ts'
 import { definitionProjection, relatedProjection, withoutCredentials } from '../modules/workflow-projection/response.ts'
 import type { ProjectAction, ProjectRole, ScopedResource } from '../modules/authorization/policy.ts'
 import { AuthorizationService } from '../modules/authorization/service.ts'
@@ -43,7 +45,10 @@ import { createStorageProviderFromEnvironment } from '../modules/storage/provide
 import { StorageError, StorageService } from '../modules/storage/service.ts'
 import { ServerAgentOrchestrator, AgentRuntimeError } from '../modules/agent-runtime/orchestrator.ts'
 import { AgentJobQueue } from '../modules/agent-runtime/job-queue.ts'
-import { WorkflowExecutionApi, WorkflowExecutionApiError } from '../modules/workflow-runtime/api.ts'
+import { outputError } from '../modules/workflow-runtime/canvas-output-authoring.ts'
+import { CanvasOutputRepository, requireProjectCanvasOutput } from '../modules/workflow-runtime/canvas-output-repository.ts'
+import type { CanvasOutputType } from '../modules/workflow-runtime/canvas-output-repository.ts'
+import { WorkflowExecutionApi, WorkflowExecutionApiError, type CanvasOutputCommand } from '../modules/workflow-runtime/api.ts'
 import {createCanvasTextWorkflow} from '../modules/workflow-runtime/canvas-text-authoring.ts'
 import { readTextTemplateInput, textTemplateDefinition, workflowImageTextTemplateId, workflowImageTemplateId, workflowTextTemplateId, type WorkflowTextIntegration } from '../modules/workflow-runtime/text-template.ts'
 import {readOutputContent} from '../modules/workflow-runtime/output-reader.ts'
@@ -52,6 +57,8 @@ import {OutputCards,parseOutputCardItems,parseOutputCardName,parseOutputCardRevi
 import {readCommittedInlineOutputs} from '../modules/workflow-runtime/outputs.ts'
 import {promoteOutput,readImagePromotion} from '../modules/workflow-runtime/promotion.ts'
 import { generateTextExport, readTextExport } from '../modules/server-mode/text-export.ts'
+import { findGameEngine } from '../../../src/game-engines/catalog.ts'
+import { gameStarterArchive } from '../modules/game-engines/starter.ts'
 
 export class BusinessApiError extends Error {
   readonly status: number
@@ -66,7 +73,7 @@ const DEV_COOKIE='forge_session', PROD_COOKIE='__Host-forge_session', CSRF_COOKI
 function cookie(request:IncomingMessage,name:string):string|undefined { return request.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith(`${name}=`))?.slice(name.length+1) }
 function sessionCookie(environment:ServerConfig['environment']):string{return environment==='production'?PROD_COOKIE:DEV_COOKIE}
 function decodeCookie(value:string|undefined):string|undefined { if(!value)return undefined;try{return decodeURIComponent(value)}catch{return undefined} }
-function isBusinessPath(path:string):boolean { return /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|agent-models|conversations|tasks|runs|workflows|reviews|exports|storage|production-plans)(?:\/.*)?|$)/.test(path) }
+export function isBusinessPath(path:string):boolean { return /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|agent-models|conversations|tasks|runs|workflows|reviews|exports|storage|production-plans|game-engines)(?:\/.*)?|$)/.test(path) }
 function pgError(error:unknown):BusinessApiError {
   if(error instanceof ProductionPlanError)return new BusinessApiError(error.status,error.code,error.message)
   if(error instanceof BusinessApiError)return error
@@ -97,7 +104,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
   const authorization=new AuthorizationService()
   const agentRuntime=pool&&identity?new ServerAgentOrchestrator(pool,identity,adapter):undefined
   const textForProject=(projectId:string)=>d2&&(d2.projectId===null||d2.projectId===projectId)?d2:undefined
-  const workflowRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,d2?{registry:d2.registry,d2ProjectId:d2.projectId,d2ImageModel:d2.imageModel,maxPromptBytes:d2.maxPromptBytes,dispatchLimits:d2.dispatchLimits,simulation:d2.simulation,multiImageFixture:d2.multiImageFixture}:workflowOptions):undefined
+  const workflowRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,d2?{registry:d2.registry,d2ProjectId:d2.projectId,d2ImageModel:d2.imageModel,d2TextModel:d2.model,maxPromptBytes:d2.maxPromptBytes,dispatchLimits:d2.dispatchLimits,simulation:d2.simulation,multiImageFixture:d2.multiImageFixture}:workflowOptions):undefined
   const storageProvider=createStorageProviderFromEnvironment()
   const storage=storageProvider?new StorageService(storageProvider,pool):undefined
   const agentModels=()=>{
@@ -175,6 +182,15 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         if(resource&&resourceId&&!await authorization.authorizeResource(authorizationDb,projectId,resource,resourceId,parentId))throw new BusinessApiError(404,'NOT_FOUND','Resource not found in this project.')
         return readRole
       }
+      const authorizeWorkflowAssetReferences=async(client:PoolClient,nodes:PersistedWorkflowDefinition['nodes'])=>{
+        const references=workflowAssetReferences(nodes)
+        if(!references.length)return
+        await authorization.authorizeProject(client,actor.userId,projectId,'asset.read',true)
+        for(const {assetId,versionId} of references){
+          if(!await authorization.authorizeResource(client,projectId,'asset_versions',versionId,assetId))
+            throw new BusinessApiError(404,'NOT_FOUND','图片资产版本在当前项目不可用。')
+        }
+      }
       const write=async<T>(action:ProjectAction,resourceType:string,resourceId:string|null,fn:(service:ServerModeService,repositories:ReturnType<typeof createPostgresRepositories>,audit:SecurityAuditService,client:PoolClient)=>Promise<T>):Promise<T>=>{
         try{return await withTransaction(pool,async({client})=>{
           await identity.lockActiveSession(client,session)
@@ -191,8 +207,30 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         return {status:501,error:new BusinessApiError(501,'CAPABILITY_UNAVAILABLE','This operation requires a server runtime that is not available in this phase.')}
       }
       let result:unknown, status=200
-      const tail=parts.slice(4)
-      if(tail[0]==='production-plans'){
+      const route=parts.slice(4)
+      const scopedWorkflow=route[0]==='canvases'&&route[2]==='workflows'&&
+        (method==='POST'&&route.length===3||method==='PATCH'&&route.length===4)
+      const workflowCanvasId=scopedWorkflow?route[1]:undefined
+      if(workflowCanvasId){
+        if(body.placeOnCanvas!==undefined||!Number.isSafeInteger(body.expectedCanvasRevision)||Number(body.expectedCanvasRevision)<1)
+          throw new BusinessApiError(422,'VALIDATION','画布或画布版本无效。')
+        body={...body,placeOnCanvas:workflowCanvasId}
+      }
+      const tail=workflowCanvasId?['workflows','definitions',...route.slice(3)]:route
+      if(tail[0]==='game-engines'&&tail[2]==='starter'&&tail.length===3&&method==='GET'){
+        await read('project.read')
+        const engine=findGameEngine(tail[1]!)
+        if(!engine)throw new BusinessApiError(404,'NOT_FOUND','游戏引擎不存在。')
+        await finishRead(true)
+        const {bytes,fileName}=await gameStarterArchive(engine)
+        return {status:200,file:{bytes,headers:{
+          'content-type':'application/zip',
+          'content-disposition':`attachment; filename*=UTF-8''${fileName}`,
+          'content-length':String(bytes.length),
+          'cache-control':'private, no-store',
+        }}}
+      }
+      else if(tail[0]==='production-plans'){
         const [,planId,resource,version]=tail
         if(method==='GET'&&planId&&(resource==='draft'&&version==='lineage'&&tail.length===4||
           resource==='revisions'&&tail[4]==='lineage'&&tail.length===5)){
@@ -441,12 +479,13 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         }
       }
       else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail[3]==='outputs'&&method==='GET'&&tail.length===4){
-        await read('workflow.read','workflow_executions',tail[2])
+        const role=await read('workflow.read','workflow_executions',tail[2])
         const query=new URL(request.url||path,'http://localhost').searchParams,limit=Number(query.get('limit')??20)
         if(!Number.isInteger(limit)||limit<1||limit>50)throw new BusinessApiError(400,'INVALID_LIMIT','Output limit must be from 1 to 50.')
         let after=''
         if(query.has('cursor')){try{const cursor=JSON.parse(Buffer.from(query.get('cursor')!,'base64url').toString('utf8'));if(cursor.projectId!==projectId||cursor.executionId!==tail[2]||typeof cursor.nodeRunId!=='string')throw Error();after=cursor.nodeRunId}catch{throw new BusinessApiError(400,'INVALID_CURSOR','Output cursor does not match this Run.')}}
-        const rows=await readCommittedInlineOutputs(readTransaction!,projectId,tail[2]!,after,limit,config.environment!=='production'&&query.get('includeTextPromotion')==='true'),page=rows.slice(0,limit)
+        const rows=await readCommittedInlineOutputs(readTransaction!,projectId,tail[2]!,after,limit,
+          config.environment!=='production'&&query.get('includeTextPromotion')==='true',role==='owner'||role==='editor'),page=rows.slice(0,limit)
         result={items:page.map(row=>({nodeRunId:row.nodeRunId,attempt:row.attempt,batchId:row.batchId,legacy:row.legacy,slots:row.slots})),nextCursor:rows.length>limit?Buffer.from(JSON.stringify({projectId,executionId:tail[2],nodeRunId:page.at(-1)!.nodeRunId})).toString('base64url'):null}
       }
       else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail[3]==='outputs'&&tail[5]==='content'&&method==='GET'&&tail.length===6){
@@ -539,11 +578,90 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       else if(tail[0]==='canvases'&&tail.length===2&&method==='GET'){await read('canvas.read','canvases',tail[1]);result=await svc.canvas(projectId,tail[1]!)}
       else if(tail[0]==='canvases'&&tail.length===4&&tail[2]==='workflow-binding-upgrades'&&tail[3]==='preview'&&method==='POST'){await read('canvas.read','canvases',tail[1]);if(Object.keys(body).some(k=>!['definitionId','sourceRevision','targetRevision','expectedCanvasRevision'].includes(k))||typeof body.definitionId!=='string'||![body.sourceRevision,body.targetRevision,body.expectedCanvasRevision].every(value=>Number.isSafeInteger(value)&&Number(value)>0))throw new BusinessApiError(422,'VALIDATION','Invalid upgrade preview.');result=await svc.previewCanvasBindingRevisionUpgrade(projectId,tail[1]!,body as never)}
       else if(tail[0]==='canvases'&&tail.length===3&&tail[2]==='workflow-binding-upgrades'&&method==='POST'){if(Object.keys(body).some(k=>!['definitionId','sourceRevision','targetRevision','expectedCanvasRevision'].includes(k))||typeof body.definitionId!=='string'||![body.sourceRevision,body.targetRevision,body.expectedCanvasRevision].every(value=>Number.isSafeInteger(value)&&Number(value)>0))throw new BusinessApiError(422,'VALIDATION','Invalid binding upgrade commit.');result=await write('canvas.write','canvas-binding-upgrade',tail[1]!,service=>service.commitCanvasBindingRevisionUpgrade(projectId,tail[1]!,{...body,actorId:actor.userId,idempotencyKey:key!} as never))}
+      else if(tail[0]==='canvases'&&tail.length===3&&tail[2]==='workflow-placement'&&method==='POST'){
+        const {definitionId,definitionRevision,expectedCanvasRevision,position,reuseLegacyDefinition}=body
+        const point=position as {x:number;y:number}|undefined
+        if(Object.keys(body).some(field=>!['definitionId','definitionRevision','expectedCanvasRevision','position','reuseLegacyDefinition'].includes(field))||
+          typeof definitionId!=='string'||!definitionId||![definitionRevision,expectedCanvasRevision].every(value=>Number.isSafeInteger(value)&&Number(value)>0)||
+          (reuseLegacyDefinition!==undefined&&typeof reuseLegacyDefinition!=='boolean')||
+          (position!==undefined&&(!point||!Number.isFinite(point.x)||!Number.isFinite(point.y)||Math.abs(point.x)>1e6||Math.abs(point.y)>1e6)))
+          throw new BusinessApiError(422,'VALIDATION','Workflow 或画布位置无效。')
+        const canvasId=tail[1]!
+        result=await write('canvas.write','canvas-workflow-placement',canvasId,async(service,repositories,_audit,client)=>{
+          await authorization.authorizeProject(client,actor.userId,projectId,'workflow.read',true)
+          const operationName='workflow.place',payloadHash=hash(JSON.stringify([actor.userId,canvasId,definitionId,definitionRevision,expectedCanvasRevision,point?.x,point?.y,
+            ...(reuseLegacyDefinition?[true]:[])]))
+          await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[JSON.stringify([projectId,operationName,key])])
+          const prior=await repositories.journal.findReceipt(projectId,'ServerModeApi',operationName,key!)
+          if(prior){
+            if(prior.payload_hash!==payloadHash)throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','请求已变更。')
+            return prior.result_snapshot
+          }
+          await client.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[projectId,'place-image-workflow'])
+          await client.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[projectId,canvasId])
+          const {rows:[head]}=await client.query<{revision:number}>(
+            'SELECT revision FROM workflow_definitions WHERE project_id=$1 AND id=$2 AND archived_at IS NULL FOR SHARE',[projectId,definitionId])
+          if(!head)throw new BusinessApiError(404,'NOT_FOUND','项目中没有此 Workflow。')
+          if(head.revision!==definitionRevision)throw new BusinessApiError(409,'REVISION_CONFLICT','Workflow 已更新，请刷新后重试。')
+          const definition=await service.workflowDefinition(projectId,definitionId,head.revision)
+          const graph=readWorkflowDefinition(definition,registry)
+          if(!graph.ok||graph.value.sourceSchemaVersion!==2||!graph.value.definition.nodes.length)
+            throw new BusinessApiError(422,'VALIDATION','此 Workflow 无法放到画布。')
+          const existing=await service.canvas(projectId,canvasId)
+          if(existing.document.revision!==expectedCanvasRevision)
+            throw new BusinessApiError(409,'REVISION_CONFLICT','画布已更新，请刷新后重试。')
+          const placeDefinition=async()=>{
+            let placed=graph.value.definition
+            const fixedOutput=placed.nodes.some(node=>node.type==='output.canvas@1')
+            if(!fixedOutput)await authorizeWorkflowAssetReferences(client,placed.nodes)
+            const bound=existing.objects.some(object=>readWorkflowBinding(object)?.workflowDefinitionId===definitionId)
+            if(fixedOutput&&reuseLegacyDefinition&&bound)return {...existing,definitionId}
+            if(!(fixedOutput&&reuseLegacyDefinition)&&(fixedOutput||bound)){
+              await authorization.authorizeProject(client,actor.userId,projectId,'workflow.write',true)
+              const baseName=`${placed.name.slice(0,148)} · 副本`
+              const {rows}=await client.query<{name:string}>(
+                "SELECT payload->>'name' AS name FROM workflow_definitions WHERE project_id=$1 AND archived_at IS NULL AND starts_with(payload->>'name',$2)",[projectId,baseName])
+              const names=new Set(rows.map(row=>row.name))
+              let name=baseName
+              for(let number=2;names.has(name);number++)name=`${baseName} ${number}`
+              if(fixedOutput){
+                const copied=await copyCanvasOutputWorkflow(service,repositories,client,registry,placed,existing,actor.userId,key!,name,point)
+                return {...copied.canvas,definitionId:copied.definition.id}
+              }
+              const {schemaVersion,nodes,edges,workflowOutputs}=placed
+              const copy=await service.saveWorkflowDefinition(projectId,{schemaVersion,nodes,edges,name,...(workflowOutputs?{workflowOutputs}:{})})
+              const parsed=readWorkflowDefinition(copy,registry)
+              if(!parsed.ok)throw new BusinessApiError(422,'VALIDATION','无法复制此 Workflow。')
+              placed=parsed.value.definition
+            }
+            await placeImageWorkflow(service,client,registry,projectId,placed,canvasId,undefined,expectedCanvasRevision,
+              {position:point,reuseLegacyDefinition:reuseLegacyDefinition===true})
+            return {...await service.canvas(projectId,canvasId),definitionId:placed.id}
+          }
+          const saved=await placeDefinition()
+          await repositories.journal.recordReceipt(projectId,{id:randomUUID(),service:'ServerModeApi',operationName,actorId:actor.userId,idempotencyKey:key!,payloadHash,resultSnapshot:saved,committedAt:new Date().toISOString()})
+          return saved
+        })
+      }
       else if(tail[0]==='canvases'&&tail.length===3&&tail[2]==='workflow-bindings'&&method==='GET'){await read('canvas.read','canvases',tail[1]);result=await svc.listCanvasWorkflowBindings(projectId,tail[1]!,readRole)}
       else if(tail[0]==='canvases'&&tail.length===4&&tail[2]==='workflow-bindings'&&method==='POST'){
-        result=await write('canvas.write','canvas-binding',tail[1]!,async service=>{
+        result=await write('canvas.write','canvas-binding',tail[1]!,async(service,repositories,_audit,client)=>{
           if(Object.keys(body).some(key=>!['expectedRevision','workflowDefinitionId','definitionRevision','nodeId'].includes(key))||typeof body.expectedRevision!=='number'||typeof body.workflowDefinitionId!=='string'||typeof body.nodeId!=='string'||!Number.isSafeInteger(body.definitionRevision))throw new BusinessApiError(422,'VALIDATION','Workflow binding request is invalid.')
-          return service.bindCanvasWorkflowNode(projectId,tail[1]!,body.expectedRevision,tail[3]!,{workflowDefinitionId:body.workflowDefinitionId,definitionRevision:Number(body.definitionRevision),nodeId:body.nodeId,bindingVersion:1})
+          const canvasId=tail[1]!,objectId=tail[3]!,definitionId=body.workflowDefinitionId,definitionRevision=Number(body.definitionRevision),nodeId=body.nodeId
+          const definition=await repositories.workflows.getDefinition(projectId,definitionId,definitionRevision)
+          const parsed=definition&&'schemaVersion' in definition&&definition.schemaVersion===2
+            ?readWorkflowDefinition(definition,registry):undefined
+          if(parsed&&!parsed.ok)throw new BusinessApiError(422,'VALIDATION','Workflow binding definition is invalid.')
+          const graph=parsed?.ok?parsed.value.definition:undefined
+          const node=graph?.nodes.find(node=>node.id===nodeId&&isCanvasOutputGenerator(node))
+          if(node){
+            await authorization.authorizeProject(client,actor.userId,projectId,'workflow.read',true)
+            await requireProjectCanvasOutput(client,projectId,canvasId)
+          }
+          const canvas=await service.bindCanvasWorkflowNode(projectId,canvasId,body.expectedRevision,objectId,
+            {workflowDefinitionId:definitionId,definitionRevision,nodeId,bindingVersion:1})
+          if(graph&&node)await initializeBoundCanvasOutput(new CanvasOutputRepository(client,projectId,canvasId),graph,node,objectId)
+          return canvas
         })
       }
       else if(tail[0]==='canvases'&&tail.length===4&&tail[2]==='workflow-bindings'&&method==='DELETE'){
@@ -919,8 +1037,10 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           let definition:PersistedWorkflowDefinition=source
           if(copy){
             const input=workflowCopyInput(source,name)
-            if(input.nodes.some(node=>node.type==='asset.image@1'||node.type==='output.canvas@1'))
-              throw new BusinessApiError(422,'WORKFLOW_COPY_REQUIRES_REBINDING','Workflow has private asset or Canvas targets that cannot be copied.')
+            if(input.nodes.some(node=>node.type==='output.canvas@1'||'inputs' in node&&node.inputs.some(port=>port.id==='source')&&
+              (node.type==='asset.image@1'||node.type==='asset.text@1'&&!node.parameters.text)))
+              throw new BusinessApiError(422,'WORKFLOW_COPY_REQUIRES_REBINDING','此 Workflow 引用了画布来源或写回目标，请在画布中重新绑定。')
+            await authorizeWorkflowAssetReferences(client,input.nodes)
             definition=await service.saveWorkflowDefinition(projectId,input)
           }else await repositories.workflows.archiveDefinition(projectId,definitionId,head.archive_revision)
           await repositories.journal.recordReceipt(projectId,{id:randomUUID(),service:'ServerModeApi',operationName,actorId:actor.userId,idempotencyKey:key!,payloadHash,resultSnapshot:definition,committedAt:new Date().toISOString()})
@@ -952,7 +1072,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           const definition=await service.saveWorkflowDefinition(projectId,body)
           const saved=(body.placeOnCanvas===true||canvasId!==undefined)&&'schemaVersion' in definition&&definition.schemaVersion===2
             ?{...definition,canvasId:await placeImageWorkflow(service,client,registry,projectId,definition,canvasId,undefined,
-              canvasId!==undefined?body.expectedCanvasRevision:undefined)}:definition
+              canvasId!==undefined?body.expectedCanvasRevision:undefined,workflowCanvasId?{allowInputOnly:true}:undefined)}:definition
           await repositories.journal.recordReceipt(projectId,{id:randomUUID(),service:'ServerModeApi',operationName:'workflow.create',actorId:actor.userId,idempotencyKey:key!,payloadHash:hash(inputHash),resultSnapshot:saved,committedAt:new Date().toISOString()})
           return saved
         });status=201
@@ -964,22 +1084,36 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           const previous=await repositories.journal.findReceipt(projectId,'ServerModeApi',operationName,key!)
           if(previous){if(previous.payload_hash!==payloadHash)throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','Idempotency key was reused with different input.');return previous.result_snapshot}
           const canvasId=typeof body.placeOnCanvas==='string'?body.placeOnCanvas:undefined
+          const metadataOnly=Boolean(workflowCanvasId)&&Object.keys(body).every(field=>
+            ['name','workflowOutputs','expectedRevision','expectedCanvasRevision','placeOnCanvas'].includes(field))
+          if(metadataOnly&&(typeof body.name!=='string'||!body.name.trim()||body.name.trim().length>160))
+            throw new BusinessApiError(422,'VALIDATION','请输入有效的 Workflow 名称。')
           let previousRevision:number|undefined
           if(canvasId){
             await authorization.authorizeProject(client,actor.userId,projectId,'canvas.write',true)
+            await client.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[projectId,'place-image-workflow'])
+            if(metadataOnly)await client.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[projectId,canvasId])
             const current=await service.workflowDefinition(projectId,tail[2]!)
             if(!('schemaVersion' in current)||current.schemaVersion!==2||current.revision!==body.expectedRevision||
-              !Array.isArray(body.nodes)||!Array.isArray(body.edges)||
-              !current.nodes.every(node=>(body.nodes as unknown[]).some(item=>isDeepStrictEqual(item,node)))||
-              !current.edges.every(edge=>(body.edges as unknown[]).some(item=>isDeepStrictEqual(item,edge))))
+              (!metadataOnly&&(!Array.isArray(body.nodes)||!Array.isArray(body.edges)))||
+              (!workflowCanvasId&&(!current.nodes.every(node=>(body.nodes as unknown[]).some(item=>isDeepStrictEqual(item,node)))||
+              !current.edges.every(edge=>(body.edges as unknown[]).some(item=>isDeepStrictEqual(item,edge))))))
               throw new BusinessApiError(409,'WORKFLOW_CHANGED','只可向当前画布 Workflow 追加变体。')
-            await client.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[projectId,'place-image-workflow'])
             await client.query('SELECT id FROM canvas_documents WHERE project_id=$1 AND id=$2 FOR UPDATE',[projectId,canvasId])
             previousRevision=current.revision
           }
-          const definition=await service.saveWorkflowDefinition(projectId,{...body,id:tail[2]})
-          const saved=canvasId&&'schemaVersion' in definition&&definition.schemaVersion===2
-            ?{...definition,canvasId:await placeImageWorkflow(service,client,registry,projectId,definition,canvasId,previousRevision)}:definition
+          const definition=await service.saveWorkflowDefinition(projectId,{...body,id:tail[2]},Boolean(workflowCanvasId))
+          let saved:PersistedWorkflowDefinition & {canvasId?:string}=definition
+          if(canvasId&&'schemaVersion' in definition&&definition.schemaVersion===2){
+            if(metadataOnly){
+              await service.commitCanvasBindingRevisionUpgrade(projectId,canvasId,{
+                definitionId:definition.id,sourceRevision:previousRevision!,targetRevision:definition.revision,
+                expectedCanvasRevision:Number(body.expectedCanvasRevision),actorId:actor.userId,idempotencyKey:`rename:${key}`,
+              })
+              saved={...definition,canvasId}
+            }else saved={...definition,canvasId:await placeImageWorkflow(service,client,registry,projectId,definition,
+              canvasId,previousRevision,workflowCanvasId?body.expectedCanvasRevision:undefined,workflowCanvasId?{allowInputOnly:true}:undefined)}
+          }
           await repositories.journal.recordReceipt(projectId,{id:randomUUID(),service:'ServerModeApi',operationName,actorId:actor.userId,idempotencyKey:key!,payloadHash,resultSnapshot:saved,committedAt:new Date().toISOString()})
           return saved
         })
@@ -1059,6 +1193,68 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           await client.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[projectId,tail[1]])
           return saveCanvasWorkflow(service,repos,client,registry,projectId,tail[1]!,actor.userId,key!,body)
         })
+      }
+      else if(tail[0]==='canvases'&&tail[2]==='workflow-outputs'){
+        if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow Runtime is unavailable.',true)
+        const canvasId=tail[1]!,instanceId=tail[3],section=tail[4]
+        if(method==='GET'&&tail.length<=5&&(!section||section==='history')){
+          await read('canvas.read')
+          const role=await read('workflow.read')
+          if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','Output is not available in this project.')
+          await requireProjectCanvasOutput(authorizationDb,projectId,canvasId)
+          const outputs=workflowRuntime.canvasOutputs(readTransaction!,projectId,canvasId)
+          if(!instanceId)result={items:await Promise.all((await outputs.instances.list()).map(output=>outputs.describe(output)))}
+          else if(section==='history'){
+            const query=new URL(request.url||path,'http://localhost').searchParams
+            const before=query.get('beforeVersion'),limit=query.get('limit')
+            result=await outputs.instances.history(instanceId,{
+              ...(before!==null&&{beforeVersion:Number(before)}),...(limit!==null&&{limit:Number(limit)}),
+            })
+          }else{
+            const output=await outputs.instances.get(instanceId)
+            if(!output)outputError(404,'NOT_FOUND','Output 不可用。')
+            result=await outputs.describe(output)
+          }
+        }else if(method==='POST'&&tail.length===5&&instanceId&&section==='executions'){
+          const command=parseCanvasOutputCommand(body)
+          const created=await workflowRuntime.createCanvasOutputExecution(projectId,canvasId,instanceId,actor.userId,session,key!,command,requestId)
+          status=created.status
+          result=created.data
+        }else if(method==='POST'&&tail.length===3||method==='PATCH'&&instanceId&&
+          (tail.length===4||tail.length===5&&section==='selection')){
+          const operation=method==='POST'?'canvas-output.create':section==='selection'?'canvas-output.select':'canvas-output.type'
+          result=await write('canvas.write','workflow-output',instanceId??canvasId,async(_service,repositories,_audit,client)=>{
+            await authorization.authorizeProject(client,actor.userId,projectId,'workflow.write',true)
+            await requireProjectCanvasOutput(client,projectId,canvasId)
+            if(section!=='selection'&&d2&&!textForProject(projectId))
+              outputError(503,'UNSUPPORTED_NODE_CAPABILITY','此项目未启用 Output 的生成能力。')
+            const digest=hash(JSON.stringify({canvasId,instanceId:instanceId??null,actorId:actor.userId,body:Object.fromEntries(Object.entries(body).sort(([a],[b])=>a.localeCompare(b)))}))
+            await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[JSON.stringify([projectId,operation,key])])
+            const previous=await repositories.journal.findReceipt(projectId,'ServerModeApi',operation,key!)
+            if(previous){
+              if(previous.payload_hash!==digest)throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','Idempotency key conflicts with a different request.')
+              return previous.result_snapshot
+            }
+            const outputs=workflowRuntime.canvasOutputs(client,projectId,canvasId)
+            let value
+            if(method==='POST'){
+              requireOutputFields(body,['definitionId','definitionRevision','nodeId','generationType','expectedCanvasRevision'])
+              value=await outputs.create({definitionId:outputIdField(body.definitionId),definitionRevision:outputRevision(body.definitionRevision),
+                nodeId:outputIdField(body.nodeId),generationType:parseOutputGenerationType(body.generationType),expectedCanvasRevision:outputRevision(body.expectedCanvasRevision)})
+            }else if(section==='selection'){
+              requireOutputFields(body,['expectedSelectionRevision','executionId','outputId'])
+              value=await outputs.instances.select(instanceId!,{executionId:outputIdField(body.executionId),outputId:outputIdField(body.outputId),
+                expectedSelectionRevision:outputRevision(body.expectedSelectionRevision,true)})
+            }else{
+              requireOutputFields(body,['generationType','expectedCanvasRevision'])
+              value=await outputs.changeType(instanceId!,parseOutputGenerationType(body.generationType),outputRevision(body.expectedCanvasRevision))
+            }
+            await repositories.journal.recordReceipt(projectId,{id:randomUUID(),service:'ServerModeApi',operationName:operation,
+              actorId:actor.userId,idempotencyKey:key!,payloadHash:digest,resultSnapshot:value,committedAt:new Date().toISOString()})
+            return value
+          })
+          if(method==='POST')status=201
+        }else throw new BusinessApiError(404,'NOT_FOUND','Workflow Output route not found.')
       }
       else if(tail[0]==='canvases'&&tail[2]==='workflow-executions'&&tail[4]==='projection'&&tail.length===5&&method==='GET'){
         await read('canvas.read','canvases',tail[1])
@@ -1150,4 +1346,47 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
   }
 }
 
+function requireOutputFields(body:Record<string,unknown>,fields:readonly string[]) {
+  if(body.version!==1||Object.keys(body).some(key=>key!=='version'&&!fields.includes(key))){
+    outputError(400,'INVALID_REQUEST','Output 请求版本或字段无效。')
+  }
+}
+function outputRevision(value:unknown,allowZero=false):number {
+  if(typeof value!=='number'||!Number.isSafeInteger(value)||value<(allowZero?0:1)||value>2147483647){
+    outputError(400,'INVALID_REQUEST','Output 请求中的版本号无效。')
+  }
+  return value
+}
+function outputIdField(value:unknown):string {
+  if(typeof value!=='string'||!value||value.length>200||value.includes('\0')){
+    outputError(400,'INVALID_REQUEST','Output 请求中的标识无效。')
+  }
+  return value
+}
+function parseOutputGenerationType(value:unknown):CanvasOutputType {
+  if(value!=='text'&&value!=='image')outputError(422,'UNSUPPORTED_NODE_CAPABILITY','Output 只支持文本或图片生成。')
+  return value
+}
+function parseCanvasOutputCommand(body:Record<string,unknown>):CanvasOutputCommand {
+  const {action,baseResult,instructionEdgeIds,name}=body
+  if(action!=='generate'&&action!=='iterate'&&action!=='branch')outputError(400,'INVALID_REQUEST','Output 执行操作无效。')
+  const expectedCanvasRevision=outputRevision(body.expectedCanvasRevision)
+  if(action==='generate'){
+    requireOutputFields(body,['action','expectedCanvasRevision'])
+    return {version:1,action,expectedCanvasRevision}
+  }
+  requireOutputFields(body,['action','expectedCanvasRevision','expectedSelectionRevision','baseResult','instructionEdgeIds',
+    ...(action==='branch'?['name']:[])])
+  if(!baseResult||typeof baseResult!=='object'||Array.isArray(baseResult)||
+    Object.keys(baseResult).some(key=>key!=='executionId'&&key!=='outputId')||
+    !Array.isArray(instructionEdgeIds)||instructionEdgeIds.length<1||instructionEdgeIds.length>100||
+    new Set(instructionEdgeIds).size!==instructionEdgeIds.length||
+    name!==undefined&&(typeof name!=='string'||!name.trim()||name.trim().length>160)){
+    outputError(400,'INVALID_REQUEST','请选择基准结果和已连接的修改指令。')
+  }
+  const base=baseResult as Record<string,unknown>
+  return {version:1,action,expectedCanvasRevision,expectedSelectionRevision:outputRevision(body.expectedSelectionRevision,true),
+    baseResult:{executionId:outputIdField(base.executionId),outputId:outputIdField(base.outputId)},
+    instructionEdgeIds:instructionEdgeIds.map(outputIdField),...(typeof name==='string'&&{name:name.trim()})}
+}
 function hash(value:string):string { return createHash('sha256').update(value).digest('hex') }

@@ -5,7 +5,7 @@ import {canvasObjectInput,canvasObjectView,type CanvasObjectView} from '@/presen
 import type {ConnectionCanvas} from '@/services/workflow/canvas-connections'
 
 type Saved={canvas:ConnectionCanvas;definitionId?:string}
-type Request=()=>Promise<Saved>
+type Request=(base:ConnectionCanvas)=>Promise<Saved>
 
 export function useDirectCanvasSave(enabled:boolean,data:ConnectionCanvas,onSaved:(data:ConnectionCanvas)=>Promise<void>){
   const id=data.document.id
@@ -56,7 +56,7 @@ export function useDirectCanvasSave(enabled:boolean,data:ConnectionCanvas,onSave
         }
         if(!pending.current)continue
         setStatus(base.document.revision?'Saving':'Creating')
-        const saved=await pending.current()
+        const saved=await pending.current(base)
         const savedExternal=pendingExternal.current
         pendingExternal.current=false
         pending.current=null
