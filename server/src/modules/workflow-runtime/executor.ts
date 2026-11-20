@@ -18,6 +18,13 @@ export const canvasImageSource = {
   registryVersion:'forge-workflow-d2-tokenbox-reference-v1',
 } as const
 
+export const canvasOutputExecutorSuffix = '-canvas-output-v1'
+
+export function isCanvasOutputGenerator(node: { type: string; registryVersion?: unknown }): boolean {
+  return (node.type === 'ai.text.generate@1' || node.type === 'ai.image.generate@1') &&
+    typeof node.registryVersion === 'string' && node.registryVersion.endsWith(canvasOutputExecutorSuffix)
+}
+
 export function isCanvasImageSource(node:{type:string;nodeSchemaVersion:number;registryVersion:string}):boolean {
   return node.type===canvasImageSource.type&&node.nodeSchemaVersion===canvasImageSource.nodeSchemaVersion&&node.registryVersion===canvasImageSource.registryVersion
 }

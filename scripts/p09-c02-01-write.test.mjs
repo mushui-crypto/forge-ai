@@ -51,6 +51,48 @@ test('C02-01 v2 controlled HTTP writes',async t=>{
   const result=await call('editor',url,'PATCH',{expectedRevision:1,name:'updated'});assert.equal(result.status,200,JSON.stringify(result.body));assert.equal(result.body.data.schemaVersion,2);assert.equal(result.body.data.revision,2)
   assert.deepEqual((await call('owner',url+'?revision=1')).body.data.edges,edges)
  })
+ await t.test('Workflow outputs persist by port across copy, placement, rename and execution snapshots',async()=>{
+  const definitions=root+'/workflows/definitions',outputs=[{nodeId:'a',portId:'text',name:' 中间产出 '},{nodeId:'b',portId:'text',name:'生成文本'}]
+  const created=await call('owner',definitions,'POST',{...input,workflowOutputs:outputs})
+  assert.equal(created.status,201,JSON.stringify(created.body))
+  const stored=created.body.data,endpoint=definitions+'/'+stored.id
+  const names=[{...outputs[0],name:'中间产出'},outputs[1]]
+  assert.deepEqual(stored.workflowOutputs,names)
+  assert.deepEqual(stored.edges,edges)
+  assert.equal((await call('viewer',endpoint)).body.data.workflowOutputs,undefined)
+  const copied=await call('owner',endpoint+'/copy','POST',{name:'Workflow copy',expectedRevision:1})
+  assert.equal(copied.status,201,JSON.stringify(copied.body))
+  assert.deepEqual(copied.body.data.workflowOutputs,names)
+  const canvas=await emptyCanvas(),placement=root+'/canvases/'+canvas.id+'/workflow-placement'
+  const place=(expectedCanvasRevision,x)=>call('owner',placement,'POST',{
+   definitionId:stored.id,definitionRevision:1,expectedCanvasRevision,position:{x,y:120},
+  })
+  const firstPlacement=await place(canvas.revision,120)
+  assert.equal(firstPlacement.status,200,JSON.stringify(firstPlacement.body))
+  assert.equal(firstPlacement.body.data.definitionId,stored.id)
+  const repeatedPlacement=await place(firstPlacement.body.data.document.revision,600)
+  assert.equal(repeatedPlacement.status,200,JSON.stringify(repeatedPlacement.body))
+  assert.notEqual(repeatedPlacement.body.data.definitionId,stored.id)
+  assert.equal(repeatedPlacement.body.data.objects.length,nodes.length*2)
+  const placedCopy=await call('owner',definitions+'/'+repeatedPlacement.body.data.definitionId)
+  assert.deepEqual(placedCopy.body.data.workflowOutputs,names)
+  const request={definitionId:stored.id,definitionRevision:1,scope:{kind:'all',nodeIds:[]},inputs:[],modelOverrides:[]}
+  const started=await call('owner',root+'/workflows/executions','POST',request)
+  assert.equal(started.status,202,JSON.stringify(started.body))
+  const runPath=root+'/workflows/executions/'+started.body.data.executionId
+  const renamed=await call('owner',endpoint,'PATCH',{expectedRevision:1,name:'Renamed Workflow'})
+  assert.equal(renamed.status,200,JSON.stringify(renamed.body));assert.deepEqual(renamed.body.data.workflowOutputs,names)
+  const invalidOutput=await call('owner',endpoint,'PATCH',{expectedRevision:2,name:'Invalid port',workflowOutputs:[{...names[0],portId:'missing'}]})
+  assert.equal(invalidOutput.status,422,JSON.stringify(invalidOutput.body))
+  const changed=await call('owner',endpoint,'PATCH',{expectedRevision:2,name:'Renamed Workflow',workflowOutputs:[{...names[0],name:'中间产出新名称'}]})
+  assert.equal(changed.status,200,JSON.stringify(changed.body));assert.deepEqual(changed.body.data.edges,edges)
+  const cleared=await call('owner',endpoint,'PATCH',{expectedRevision:3,name:'Renamed Workflow',workflowOutputs:[]})
+  assert.equal(cleared.status,200,JSON.stringify(cleared.body));assert.deepEqual(cleared.body.data.workflowOutputs,[])
+  assert.deepEqual((await call('owner',endpoint+'?revision=1')).body.data.workflowOutputs,names)
+  const run=await call('owner',runPath)
+  assert.equal(run.status,200,JSON.stringify(run.body));assert.deepEqual(run.body.data.definition.workflowOutputs,names)
+  assert.equal(run.body.data.execution.nodeCount,nodes.length)
+ })
  await t.test('G02 PostgreSQL Preview/Commit, transaction rollback, idempotency, conflicts and history',async()=>{
   const makeObject=(canvasId,binding,index)=>({id:randomUUID(),projectId,documentId:canvasId,kind:'reference',position:{x:index*20,y:0},size:{width:10,height:10},content:{label:`preserve-${index}`,...(binding?{workflowBinding:binding}:{})},references:[],source:{kind:'workflow'},revision:1})
   const legacyDefinition=(definitionId,name,nodeId=randomUUID())=>({id:definitionId,projectId,revision:1,name,createdAt:at,nodes:[{id:nodeId,type:'generate',parameters:{mock:true}}],edges:[]}),secondId=randomUUID(),secondDefinition=legacyDefinition(secondId,'other definition');await repos.workflows.saveDefinition(projectId,secondDefinition,null)

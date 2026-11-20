@@ -19,7 +19,7 @@ try {
  vite=await createServer({configFile:false,server:{middlewareMode:true},appType:'custom',logLevel:'silent'})
  server=http.createServer((req,res)=>{if(req.url==='/'){res.writeHead(200,{'Content-Type':'text/html'});res.end('<!doctype html><title>IndexedDB infrastructure test</title>')}else vite.middlewares(req,res)})
  await new Promise(resolve=>server.listen(port,'127.0.0.1',resolve))
- const url=`http://127.0.0.1:${port}/`,args=['--headless=new','--disable-gpu',`--remote-debugging-port=${debugPort}`,`--user-data-dir=${profile}`,url]
+ const url=`http://127.0.0.1:${port}/`,args=['--headless=new','--disable-gpu',`--remote-debugging-port=${debugPort}`,...(process.platform==='darwin'?['--use-mock-keychain']:[]),`--user-data-dir=${profile}`,url]
  if(process.platform==='linux'&&process.getuid?.()===0)args.unshift('--no-sandbox')
  browser=spawn(chrome,args,{stdio:'ignore'});await wait(async()=>(await fetch(`http://127.0.0.1:${debugPort}/json/version`)).ok,'Chrome')
  async function page(newTab=false){

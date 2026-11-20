@@ -21,3 +21,18 @@
 .ui-button.danger:not(.primary) {
   color: var(--color-danger);
 }
+
+/* Keep the keyboard indicator inside the control, including native controls. */
+:where(:focus-visible) {
+  outline: 2px solid var(--color-accent-cyan);
+  outline-offset: -2px;
+}
+
+[data-slot="button"]:focus-visible {
+  outline: 2px solid var(--color-accent-cyan);
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  :where(:focus-visible), [data-slot="button"]:focus-visible { outline-color: Highlight; }
+}

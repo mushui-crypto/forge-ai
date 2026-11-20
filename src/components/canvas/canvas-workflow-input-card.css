@@ -1,0 +1,249 @@
+.canvas-object[data-workflow-layer] > .canvas-workflow-input-card[data-input-editable],
+.canvas-workflow-input-card[data-input-editable] {
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--space-2);
+}
+
+.canvas-workflow-input-card[data-input-editable] {
+  font-family: var(--font-display);
+  border-radius: 12px;
+  border-width: 2px;
+  background: var(--color-surface);
+}
+
+.canvas-workflow-input-card[data-input-editable]:is([data-selected=true], :focus-within) {
+  border-color: transparent;
+  background:
+    linear-gradient(var(--color-surface), var(--color-surface)) padding-box,
+    linear-gradient(135deg, var(--color-accent-violet), var(--color-accent-cyan) 45%, var(--color-accent-orange)) border-box;
+}
+
+.canvas-workflow-input-card[data-input-editable] > header {
+  margin-inline: calc(-1 * var(--space-2));
+  padding: 0 var(--space-2) var(--space-2);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.canvas-workflow-input-card[data-input-editable] .workflow-node-icon {
+  color: var(--color-text-primary);
+  background: color-mix(in srgb, var(--color-accent-violet) 43%, var(--color-surface));
+}
+
+.canvas-workflow-input-card > header strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-workflow-input-mode {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  flex: none;
+  padding: 2px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 999px;
+  background: var(--control-fill);
+}
+
+.canvas-workflow-input-mode [role=radio] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-height: 26px;
+  padding: 2px var(--space-1);
+  border: 1px solid transparent;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+}
+
+.canvas-workflow-input-mode [role=radio]:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  background: var(--control-fill-hover, var(--color-border-subtle));
+}
+
+.canvas-workflow-input-mode [role=radio][aria-checked=true] {
+  color: var(--color-text-primary);
+  border-color: var(--color-accent-violet);
+  background: color-mix(in srgb, var(--color-accent-violet) 25%, var(--color-surface));
+}
+
+.canvas-workflow-input-mode [role=radio]:focus-visible,
+.canvas-workflow-input-drop button:focus-visible {
+  outline: 1px solid var(--color-accent-cyan);
+  outline-offset: 1px;
+}
+
+.canvas-workflow-input-mode [role=radio]:disabled:not([aria-checked=true]) {
+  opacity: .55;
+}
+
+.canvas-workflow-input-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.canvas-workflow-input-form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.canvas-workflow-input-form > textarea.workspace-field {
+  width: 100%;
+  min-height: 74px;
+  resize: none;
+  flex: 1;
+  user-select: text;
+}
+
+.canvas-workflow-input-drop {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-height: 60px;
+  padding: var(--space-1);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--control-fill);
+  color: var(--color-text-secondary);
+  text-align: center;
+}
+
+.canvas-workflow-input-drop:is([data-dragover=true], :focus-within) {
+  border-color: var(--color-accent-cyan);
+}
+
+.canvas-workflow-input-drop button {
+  min-height: 22px;
+  padding: 0 2px;
+  color: var(--color-accent-violet);
+  cursor: pointer;
+}
+
+.canvas-workflow-input-file {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 4px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--control-fill);
+}
+
+.canvas-workflow-input-file > div:last-child {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  color: var(--color-text-secondary);
+}
+
+.canvas-workflow-input-file strong {
+  overflow: hidden;
+  color: var(--color-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-workflow-input-form > textarea::placeholder {
+  color: var(--color-text-secondary);
+  opacity: 1;
+}
+
+.canvas-workflow-input-form .canvas-workflow-card-media {
+  min-height: 50px;
+  flex: 1 0 50px;
+}
+
+.canvas-workflow-input-form .canvas-workflow-card-media:has(> img) {
+  display: block;
+  position: relative;
+}
+
+.canvas-workflow-input-form .canvas-workflow-card-media > img {
+  position: absolute;
+  inset: 0;
+}
+
+.canvas-workflow-input-file .canvas-workflow-card-media {
+  width: 58px;
+  height: 42px;
+  min-height: 0;
+  flex: none;
+  text-align: center;
+}
+
+.canvas-workflow-input-file .canvas-workflow-card-media > img { object-fit: cover; }
+
+.canvas-workflow-input-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.canvas-workflow-input-readonly {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: 0;
+}
+
+.canvas-workflow-input-feedback {
+  display: flex;
+  align-items: start;
+  gap: var(--space-1);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.canvas-workflow-input-feedback.is-error { color: var(--color-danger); }
+.canvas-workflow-input-feedback.is-warning { color: var(--color-warning); }
+
+.canvas-workflow-input-assets {
+  z-index: var(--layer-popover);
+  min-width: min(208px, calc(100vw - 24px));
+  max-width: min(300px, calc(100vw - 24px));
+  max-height: min(260px, var(--radix-popover-content-available-height));
+  overflow: auto;
+  padding: var(--space-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-primary);
+  font-family: var(--font-display);
+  font-size: var(--font-size-xs);
+}
+
+.canvas-workflow-input-assets > p { padding: var(--space-2); }
+.canvas-workflow-input-assets > ul { margin: 0; padding: 0; list-style: none; }
+.canvas-workflow-input-assets li > button {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+}
+.canvas-workflow-input-assets li > button[aria-pressed=true] { color: var(--color-accent-cyan); }
+
+@media (forced-colors: active) {
+  .canvas-workflow-input-card[data-input-editable]:is([data-selected=true], :focus-within),
+  .canvas-workflow-input-mode [role=radio][aria-checked=true] { border-color: Highlight; }
+}

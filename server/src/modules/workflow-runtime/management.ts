@@ -1,6 +1,6 @@
 import type {DbExecutor} from '../../persistence/postgres.ts'
 import {IdentityError} from '../identity/service.ts'
-import type {PersistedWorkflowDefinition} from '../../../../src/infrastructure/repository/domain.ts'
+import type {PersistedWorkflowDefinition,WorkflowImageInput} from '../../../../src/infrastructure/repository/domain.ts'
 import {withoutCredentials} from '../workflow-projection/response.ts'
 
 const statuses=['pending','running','paused','awaiting_review','needs_revision','succeeded','failed','cancelled','never']
@@ -93,19 +93,35 @@ export async function managedCanvasLocations(db:DbExecutor,projectId:string,defi
   return {items:rows.map(row=>({...row,name:withoutCredentials(row.name)}))}
 }
 
-// Clone portable configuration only. Required Canvas and Asset references are
-// deliberately absent, so the existing graph validator refuses incomplete copies.
+export function workflowAssetReferences(nodes:PersistedWorkflowDefinition['nodes']):WorkflowImageInput[] {
+  const references=new Map<string,WorkflowImageInput>()
+  for(const node of nodes){
+    const parameters=node.parameters
+    const active=node.type==='asset.image@1'&&parameters&&typeof parameters==='object'&&!Array.isArray(parameters)
+      ?parameters as {assetId?:unknown;versionId?:unknown}:undefined
+    const inactive='inputSettings' in node?node.inputSettings?.image:undefined
+    for(const reference of [active,inactive]){
+      if(!reference)continue
+      const {assetId,versionId}=reference
+      if((assetId===undefined||assetId==='')&&(versionId===undefined||versionId===''))continue
+      if(typeof assetId!=='string'||!assetId.trim()||assetId.length>160||
+        typeof versionId!=='string'||!versionId.trim()||versionId.length>160)
+        throw new IdentityError('VALIDATION','请选择完整的图片资产版本。',422)
+      references.set(JSON.stringify([assetId,versionId]),{assetId,versionId})
+    }
+  }
+  return [...references.values()]
+}
+
 export function workflowCopyInput(source:PersistedWorkflowDefinition,name:string) {
   const safe=withoutCredentials(source) as PersistedWorkflowDefinition
-  const portable=new Set(['text','name','model','label','size'])
+  const portable=new Set(['text','name','model','label','size','instruction'])
   return {
     name,
     schemaVersion:'schemaVersion' in safe?safe.schemaVersion:1,
-    nodes:safe.nodes.map(node=>({
-      ...node,
-      parameters:Object.fromEntries(Object.entries(node.parameters??{}).filter(([key,value])=>
-        portable.has(key)&&typeof value==='string')),
-    })),
+    nodes:safe.nodes.map(node=>({...node,parameters:Object.fromEntries(Object.entries(node.parameters??{}).filter(([key,value])=>
+      typeof value==='string'&&(portable.has(key)||node.type==='asset.image@1'&&(key==='assetId'||key==='versionId'))))})),
     edges:safe.edges,
+    ...('schemaVersion' in safe&&safe.workflowOutputs?{workflowOutputs:safe.workflowOutputs}:{}),
   }
 }

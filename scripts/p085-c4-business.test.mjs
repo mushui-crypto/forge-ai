@@ -29,6 +29,19 @@ test('P08.5-C4 business APIs use C1 sessions, C3 scopes and PostgreSQL repositor
   assert.equal((await call(owner,'/api/v1/projects')).status,200)
   assert.equal((await call(owner,projectPath)).status,200)
   assert.equal((await call(owner,`${projectPath}/members`)).status,200)
+  await t.test('engine starters return ZIPs to project members',async()=>{
+    const starterPath=engine=>`${projectPath}/game-engines/${engine}/starter`
+    assert.equal((await request(starterPath('phaser'))).status,401)
+    assert.equal((await call(other,starterPath('phaser'))).status,404)
+    assert.equal((await call(owner,starterPath('unknown-engine'))).status,404)
+    for(const engine of ['godot','phaser','cocos']){
+      const download=await call(owner,starterPath(engine))
+      assert.equal(download.status,200)
+      assert.equal(download.headers.get('content-type'),'application/zip')
+      assert.equal(download.headers.get('content-disposition'),`attachment; filename*=UTF-8''forge-${engine}-starter.zip`)
+      assert.equal(Buffer.from(await download.arrayBuffer()).readUInt32LE(0),0x04034b50)
+    }
+  })
   assert.equal((await call(owner,`/api/v1/projects/${otherProject.id}/canvases`)).status,404)
   const creations=await Promise.all(['first','second','first'].map(key=>call(owner,`${projectPath}/canvases`,'POST',{},`canvas-${key}-${suffix}`)))
   assert.ok(creations.every(response=>response.status===201))

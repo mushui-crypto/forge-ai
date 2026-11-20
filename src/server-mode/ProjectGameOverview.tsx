@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { Dialog } from 'radix-ui'
 import { X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { GameEngineStarter } from './GameEngineStarter'
 
 const oldCityProject = '32170d2a-cea8-4cb1-9aad-de7e926c4083'
 
@@ -53,6 +54,7 @@ export function ProjectGameOverview({ projectId, name, description, visualStyle,
         {actions}
       </div>
 
+      <GameEngineStarter key={projectId} projectId={projectId} />
       {dashboard}
       {isDemo && <section className="server-game-gallery" aria-labelledby="game-screenshots-heading">
         <h2 id="game-screenshots-heading">游戏截图</h2>

@@ -11,6 +11,7 @@ const port=await freePort(),debugPort=await freePort(),origin=`http://127.0.0.1:
 const chrome=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome'].find(p=>p&&existsSync(p));assert.ok(chrome,'Real Chrome is required')
 const vite=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port',String(port),'--strictPort'],{env:{...process.env,FORGE_SERVER_PORT:new URL(f.base).port},stdio:['ignore','pipe','pipe']});let logs='',browser,socket;for(const stream of [vite.stdout,vite.stderr])stream.on('data',c=>{logs+=c})
 const evidence=await mkdtemp(path.join(os.tmpdir(),'forge-c0203-evidence-'));await mkdir(evidence,{recursive:true});const checks=[],exceptions=[],consoleEvents=[],network=[];const probes=[],timeline=[];let targetId,navSerial=0;const epoch=performance.now();const trace=(event,data={})=>timeline.push({at:new Date().toISOString(),elapsedMs:Math.round(performance.now()-epoch),targetId,event,...data});let call,evaluate,chromeLog='',launchError,version,smoke,watchdog;const startedAt=new Date().toISOString();const args=['--headless=new','--disable-gpu',`--remote-debugging-port=${debugPort}`,`--user-data-dir=${profile}`,'about:blank'];const pass=name=>{checks.push({name,at:new Date().toISOString(),cdpReady:!!smoke});console.log('PASS',name)};console.log('Evidence:',evidence)
+ if(process.platform==='darwin')args.unshift('--use-mock-keychain')
  watchdog=setTimeout(()=>{console.error('Global watchdog: run exceeded 15 minutes');process.exit(1)},900000);watchdog.unref?.()
 try{
  await until(async()=>{try{return(await fetch(origin+'/api/v1/health',{signal:AbortSignal.timeout(2000)})).ok}catch{return false}},'Vite proxy')
@@ -25,7 +26,6 @@ try{
  call=(method,params={})=>new Promise((resolve,reject)=>{const id=++serial;const timer=setTimeout(()=>{pending.delete(id);reject(Error(`CDP command timeout: ${method}`))},30000);pending.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params}))})
  evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description??r.exceptionDetails.text);return r.result.value}
  const wait=expression=>until(()=>evaluate(expression),expression,20000)
- const button=(text,disabled)=>`(()=>{const e=[...document.querySelectorAll('.canvas-execution button')].find(e=>e.textContent.trim()===${JSON.stringify(text)});return !!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&e.disabled===${disabled}})()`
  await call('Page.enable');await call('Network.enable');await call('Runtime.enable');await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1080,deviceScaleFactor:1,mobile:false})
  const screenshot=async name=>{const r=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await writeFile(`${evidence}/${name}.png`,Buffer.from(r.data,'base64'))}
  smoke={at:new Date().toISOString(),version:await call('Browser.getVersion'),url:await evaluate('location.href')};assert.equal(smoke.url,'about:blank');await writeFile(`${evidence}/cdp-smoke.json`,JSON.stringify(smoke,null,2))
@@ -52,20 +52,49 @@ try{
   }finally{socket.removeEventListener('message',listener)}
  }
  async function actor(role){const a=f.actors[role];const cookies=a.cookie.split('; ').map(pair=>{const i=pair.indexOf('=');return{name:pair.slice(0,i),value:pair.slice(i+1),url:origin}});await call('Network.setCookies',{cookies})}
- async function click(text){await wait(`[...document.querySelectorAll('button')].some(b=>b.textContent.trim()===${JSON.stringify(text)}&&!b.disabled)`);const p=await evaluate(`(()=>{const e=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(text)}&&!b.disabled);e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);await call('Input.dispatchMouseEvent',{type:'mousePressed',...p,button:'left',clickCount:1});await call('Input.dispatchMouseEvent',{type:'mouseReleased',...p,button:'left',clickCount:1})}
+ async function press(lookup){
+  const point=await until(()=>evaluate(`(()=>{const e=${lookup};if(!e||e.disabled||!e.getClientRects().length)return null;e.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return e.contains(document.elementFromPoint(x,y))?{x,y}:null})()`),lookup)
+  await call('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1})
+  await call('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1})
+ }
+ const click=(text,scope='button')=>press(`[...document.querySelectorAll(${JSON.stringify(scope)})].find(e=>e.textContent.trim()===${JSON.stringify(text)}&&e.getClientRects().length&&!e.disabled)`)
+ const clickSelector=selector=>press(`document.querySelector(${JSON.stringify(selector)})`)
+ async function openWorkflow(){
+  if(await evaluate("document.querySelector('#canvas-inspector').classList.contains('closed')"))await clickSelector('[title="展开属性"]')
+  await click('Workflow','.canvas-inspector-tabs button')
+  await wait("document.querySelector('#canvas-inspector').dataset.panel==='workflow'")
+ }
+ async function hoverWorkflow(name){
+  const selector=`.canvas-workflow-name[aria-label="选择 ${name}"]`
+  const point=await until(()=>evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e?.getClientRects().length)return null;e.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});const r=e.getBoundingClientRect();return{x:r.x+Math.min(16,r.width/4),y:r.y+r.height/2}})()`),'visible Workflow row')
+  await call('Input.dispatchMouseEvent',{type:'mouseMoved',...point,button:'none'})
+  return selector
+ }
+ async function selectWorkflow(name){
+  const selector=await hoverWorkflow(name)
+  await clickSelector(selector)
+  await wait(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('aria-pressed')==='true'`)
+ }
+ async function startWorkflow(name){
+  await hoverWorkflow(name)
+  await clickSelector(`.canvas-workflow-library-actions button[aria-label="开始 ${name}"]`)
+ }
  async function select(label,text){await evaluate(`document.querySelector('[aria-label="${label}"]').click()`);await wait(`[...document.querySelectorAll('[role=option]')].some(e=>e.textContent.includes(${JSON.stringify(text)}))`);await evaluate(`[...document.querySelectorAll('[role=option]')].find(e=>e.textContent.includes(${JSON.stringify(text)})).click()`)}
- const browserApi=(route,method='GET',body)=>evaluate(`(async()=>{const csrf=decodeURIComponent(document.cookie.match(/(?:^|; )forge_csrf=([^;]+)/)?.[1]||'');const r=await fetch(${JSON.stringify(route)},{method:${JSON.stringify(method)},headers:{'content-type':'application/json','x-csrf-token':csrf,'Idempotency-Key':crypto.randomUUID()},${body===undefined?'':'body:'+JSON.stringify(JSON.stringify(body))}});return{status:r.status,body:await r.json()}})()`)
  async function enterProject(role='owner'){
   await actor(role);await navigate('server')
-  if(!await evaluate("!!document.querySelector('#workspace-projects-title')"))await click('项目')
+  if(!await evaluate("!!document.querySelector('#workspace-projects-title')")){
+   await wait("[...document.querySelectorAll('.home-project-card strong')].some(e=>e.textContent==='Canvas Execution')")
+   await click('项目','.server-global-nav button')
+  }
   await wait(`[...document.querySelectorAll('.workspace-project-tile strong')].some(e=>e.textContent==='Canvas Execution')`)
-  await evaluate(`[...document.querySelectorAll('.workspace-project-tile')].find(e=>e.querySelector('strong')?.textContent==='Canvas Execution').click()`)
+  await press(`[...document.querySelectorAll('.workspace-project-tile')].find(e=>e.querySelector('strong')?.textContent==='Canvas Execution')`)
   await wait(`!!document.querySelector('.canvas-world')`)
  }
  if(process.env.FORGE_CANVAS_CONNECTION_RUN==='1'){
   const definition=await f.graph(['A','B','C'],[],{A:{delayMs:150},B:{delayMs:150},C:{delayMs:150}})
   const canvas=await f.canvas(definition)
   await enterProject()
+  await openWorkflow()
   const mouse=(type,p,buttons=0)=>call('Input.dispatchMouseEvent',{type,...p,button:type==='mouseMoved'&&!buttons?'none':'left',buttons,clickCount:type==='mouseMoved'?0:1})
   const center=selector=>evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`)
   async function connect(from,to,type){
@@ -73,7 +102,7 @@ try{
    const target=canvas.objects.find(object=>object.content.name===to)
    const point=await center(`[data-canvas-object-id="${source.id}"]`)
    await mouse('mouseMoved',point)
-   const anchor=`.connection-anchor[aria-label="从 ${from} 创建连接"]`
+   const anchor=`button[data-connection-anchor-id="${source.id}"][data-connection-anchor-side="right"]`
    await wait(`document.querySelector(${JSON.stringify(anchor)})?.disabled===false`)
    const start=await center(anchor),end=await center(`[data-canvas-object-id="${target.id}"]`)
    await mouse('mouseMoved',start);await mouse('mousePressed',start,1)
@@ -88,43 +117,33 @@ try{
   await connect('A','B','Data')
   await connect('B','C','Data')
   assert.equal(await evaluate("document.querySelectorAll('.workflow-edge').length"),0)
-  await click('Workflow')
-  await wait("document.querySelectorAll('.canvas-flow-list button').length===1&&document.querySelector('.canvas-flow-list button span').textContent==='A → B → C'")
-  assert.equal(await evaluate("document.querySelectorAll('.workflow-edge').length"),0)
   const tabHeight=()=>evaluate("document.querySelector('.canvas-inspector-tabs').getBoundingClientRect().height")
   const workflowTabHeight=await tabHeight()
-  await click('Agent 对话')
+  await click('Agent 对话','.canvas-inspector-tabs button')
   assert.equal(await tabHeight(),workflowTabHeight)
-  await click('属性')
+  await click('属性','.canvas-inspector-tabs button')
   assert.equal(await tabHeight(),workflowTabHeight)
   assert.equal(await evaluate("!!document.querySelector('.canvas-workflow-binding')"),false)
-  await click('Workflow')
-  const beforeFit=await evaluate("document.querySelector('.canvas-world').style.transform")
-  await evaluate("document.querySelector('.canvas-flow-list button').click()")
-  await wait("document.querySelectorAll('.canvas-object.selected').length===3&&document.querySelectorAll('.workflow-edge.data').length===2")
-  assert.notEqual(await evaluate("document.querySelector('.canvas-world').style.transform"),beforeFit)
-  assert.equal(await evaluate("document.querySelectorAll('.canvas-flow-details li').length"),2)
-  assert.equal(await evaluate("document.querySelector('.canvas-flow-list button').getAttribute('aria-pressed')"),'true')
-  const selectLayer=name=>evaluate(`document.querySelector('[data-canvas-object-id="${canvas.objects.find(object=>object.content.name===name).id}"]').click()`)
+  await openWorkflow()
+  const selectLayer=name=>clickSelector(`.canvas-layer-row[data-layer-id="${canvas.objects.find(object=>object.content.name===name).id}"] .canvas-layer-item`)
   await selectLayer('A')
   await wait("!!document.querySelector('.canvas-workflow-binding')&&document.querySelector('.canvas-workflow-binding').textContent.includes('已绑定')")
-  await wait("document.querySelectorAll('.workflow-edge.data').length===1&&document.querySelector('.workflow-edge.data').getAttribute('aria-label').endsWith('A → B')")
+  await wait("document.querySelectorAll('.workflow-edge.data').length===1&&document.querySelector('.workflow-edge.data').getAttribute('aria-label').includes('A → B')")
   await selectLayer('C')
-  await wait("document.querySelectorAll('.workflow-edge.data').length===1&&document.querySelector('.workflow-edge.data').getAttribute('aria-label').endsWith('B → C')")
+  await wait("document.querySelectorAll('.workflow-edge.data').length===1&&document.querySelector('.workflow-edge.data').getAttribute('aria-label').includes('B → C')")
   await selectLayer('B')
   await wait("document.querySelectorAll('.workflow-edge.data').length===2")
-  await click('属性')
+  await click('属性','.canvas-inspector-tabs button')
   await wait("document.querySelectorAll('.workflow-edge').length===0")
-  await click('Workflow')
+  await openWorkflow()
   await wait("document.querySelectorAll('.workflow-edge.data').length===2")
-  pass('Workflow 流程列表保留全部连线，画布仅显示选中图层的上下游')
+  pass('Workflow 面板只显示选中图层的上下游连线，切换到属性时隐藏')
   await f.launch('worker')
   async function run(){
    const previous=await f.call(f.actors.owner,f.root+'/workflows/executions?definitionId='+definition.id)
    assert.equal(previous.status,200)
    const known=new Set(previous.data.items.map(item=>item.id))
-   await click('检查执行条件')
-   await click('确认启动')
+   await startWorkflow(definition.name)
    const id=await until(async()=>{
     const runs=await f.call(f.actors.owner,f.root+'/workflows/executions?definitionId='+definition.id)
     return runs.data?.items.find(item=>!known.has(item.id))?.id
@@ -142,9 +161,8 @@ try{
    assert.equal(rows.length,3)
    return {id,nodes,attempts:Object.fromEntries(rows.map(row=>[row.node_id,row]))}
   }
-  await click('Workflow')
+  await openWorkflow()
   await wait(`!!document.querySelector('#canvas-inspector .canvas-execution')`)
-  await evaluate(`document.querySelector('.canvas-execution').open=true`)
   const before=await run()
   assert.deepEqual(before.nodes,{A:'A',B:'AB',C:'ABC'})
   assert.deepEqual(before.attempts.B.inputs.in,['A'])
@@ -152,7 +170,9 @@ try{
   assert.ok(before.attempts.B.started_at>=before.attempts.A.completed_at)
   assert.ok(before.attempts.C.started_at>=before.attempts.B.completed_at)
   pass('Worker 按 A → B → C 执行，端口传入 A、AB')
-  await evaluate(`[...document.querySelectorAll('.workflow-edge.data')].find(e=>e.getAttribute('aria-label').endsWith('B → C')).dispatchEvent(new MouseEvent('click',{bubbles:true}))`)
+  await selectLayer('B')
+  await wait("document.querySelectorAll('.workflow-edge.data').length===2")
+  await evaluate(`[...document.querySelectorAll('.workflow-edge.data')].find(e=>e.getAttribute('aria-label').includes('B → C')).dispatchEvent(new MouseEvent('click',{bubbles:true}))`)
   await click('删除连接')
   await wait(`document.querySelectorAll('.workflow-edge.data').length===1`)
   const after=await run()
@@ -163,52 +183,134 @@ try{
   assert.notEqual(after.id,before.id)
   pass('删掉 B → C 后重新执行，C 输出 C，A → B 仍传值')
   await writeFile(`${evidence}/canvas-connection-runs.json`,JSON.stringify({before,after},null,2))
+  await writeFile(`${evidence}/browser-results.json`,JSON.stringify({startedAt,version,smoke,completedAt:new Date().toISOString(),checks,pass:checks.length,fail:0,skipped:0,notApplicable:['旧服务端流程列表和整组定位'],exceptions},null,2)+'\n')
   console.log('Three-node canvas verification complete')
  }else{
- const d=await f.graph(['A','B','C'],[['A','B','data'],['B','C','dependency'],['C','A','reference']],{A:{delayMs:300},B:{delayMs:300},C:{delayMs:300}}),canvas=await f.canvas(d),empty=await f.canvas(d,[])
- async function openCanvas(id=canvas.document.id,role='owner'){
-  await actor(role);await navigate('server');await click('画布');await wait(`!!document.querySelector('.server-canvas-actions')`)
-  await evaluate(`(()=>{const record=[...document.querySelectorAll('.server-record')].find(e=>e.textContent.includes(${JSON.stringify(id)}));if(!record)throw Error('Canvas record missing');record.open=true;record.querySelector('.server-canvas-actions button').click()})()`)
-  await click('Workflow');await wait(`!!document.querySelector('#canvas-inspector .canvas-execution').getClientRects().length`);await evaluate(`document.querySelector('.canvas-execution').open=true`);await wait(`!document.querySelector('.canvas-execution').textContent.includes('正在读取 Workflow')`)
+ const d=await f.graph(['A','B','C'],[['A','B','data'],['B','C','dependency'],['C','A','reference']],{A:{delayMs:300},B:{delayMs:300},C:{delayMs:300}})
+ const canvas=await f.canvas(d),empty=await f.canvas(d,[])
+ const currentRun='.execution-current'
+ const state=status=>`!!document.querySelector('${currentRun} .run-${status}')`
+ async function openCanvas(item=canvas,role='owner'){
+  // The current project entry opens its primary document. Set the fixture
+  // document's order before navigating through the same project tile.
+  const updated=await f.pool.query("UPDATE canvas_documents SET created_at=(SELECT min(created_at)-interval '1 second' FROM canvas_documents WHERE project_id=$1) WHERE project_id=$1 AND id=$2",[f.projectId,item.document.id])
+  assert.equal(updated.rowCount,1)
+  await enterProject(role)
+  await wait(`!!document.querySelector('[data-canvas-object-id="${item.objects[0].id}"]')`)
+  await openWorkflow()
  }
- await openCanvas(empty.document.id);await wait(`document.querySelector('.canvas-execution').textContent.includes('尚未绑定')`);pass('普通 Canvas 对象不产生 Workflow 执行入口')
- await openCanvas();await wait(`document.querySelector('.canvas-execution').textContent.includes('Simulation / Fake Execution')`);pass('Simulation / Fake Execution 与 JSON 非资产标记')
- await click('检查执行条件');await wait(`document.querySelector('.canvas-execution').textContent.includes('将执行 3 个节点')`);pass('固定 Revision v1 预检与 DAG 范围确认')
- await click('确认启动');await wait(`!!document.querySelector('[aria-label="当前 Workflow Run"]')`);await wait(`document.querySelector('.execution-current .run-status')?.textContent==='pending'`);pass('Canvas 鼠标启动真实 Server Run；Worker 离线保持 Pending')
- let id=(await f.call(f.actors.owner,f.root+'/workflows/executions?definitionId='+d.id)).data.items[0].id;assert.ok(id)
- const count=()=>f.pool.query('SELECT count(*)::int n FROM workflow_executions WHERE workflow_definition_id=$1',[d.id]).then(r=>r.rows[0].n)
- assert.equal(await count(),1);pass('启动后无重复提交，持久化一个 Run')
- await openCanvas();await wait(`document.querySelector('.execution-run-id')?.textContent.includes('${id}')`);assert.equal(await count(),1);pass('刷新恢复当前 Run 与历史，未重复创建')
- await f.launch('worker');await wait(`document.querySelector('.execution-current .run-status')?.textContent==='succeeded'`);pass('独立 Worker 调度后状态与进度传播到 Canvas')
- await wait(`document.querySelectorAll('.canvas-node-run').length===3`);assert.equal(await evaluate(`[...document.querySelectorAll('.canvas-node-run')].every(e=>e.textContent==='succeeded')`),true);pass('节点状态仅按 Run Definition Revision 与 Binding 映射')
- await evaluate(`[...document.querySelectorAll('.execution-nodes button')].find(e=>e.textContent.startsWith('B')).click()`);await wait(`document.querySelector('[aria-label="节点 JSON 测试输出"]')?.textContent.includes('AB')`);pass('节点详情读取正式成功 Attempt JSON，Data 传值可见')
- assert.equal(await evaluate(`[...document.querySelectorAll('.execution-actions button')].filter(e=>e.textContent.includes('Retry')).every(e=>e.disabled)`),true);pass('Run Retry / Node Retry 分开且安全禁用')
- await select('执行范围','所选节点及依赖');await select('执行目标节点','C');await click('检查执行条件');await wait(`document.querySelector('.canvas-execution').textContent.includes('将执行 3 个节点')`);pass('依赖范围使用 Server Definition DAG 闭包')
- await select('执行范围','仅所选节点');await select('执行目标节点','A');await click('检查执行条件');await wait(`document.querySelector('.canvas-execution').textContent.includes('将执行 1 个节点')`);pass('Single 范围只执行明确选择节点')
+ await openCanvas(empty)
+ await selectWorkflow(d.name)
+ await wait("!document.querySelector('.canvas-workflow-binding .canvas-binding-status')")
+ assert.equal(await evaluate(`!!document.querySelector('${currentRun}')`),false)
+ pass('未绑定画布没有运行记录')
+ await openCanvas()
+ await startWorkflow(d.name)
+ await wait(state('pending'))
+ const id=(await f.call(f.actors.owner,f.root+'/workflows/executions?definitionId='+d.id)).data.items[0].id
+ assert.ok(id)
+ const count=async()=>(await f.pool.query('SELECT count(*)::int n FROM workflow_executions WHERE workflow_definition_id=$1',[d.id])).rows[0].n
+ assert.equal(await count(),1)
+ pass('用 Workflow 列表启动一次，Worker 离线时保持等待')
+ await openCanvas()
+ await selectWorkflow(d.name)
+ await wait(`document.querySelector('${currentRun}')?.dataset.runId===${JSON.stringify(id)}`)
+ assert.equal(await count(),1)
+ pass('刷新恢复同一 Run，没有重复创建')
+ await f.launch('worker')
+ await wait(state('succeeded'))
+ await wait("document.querySelectorAll('.canvas-node-run.run-succeeded').length===3")
+ pass('独立 Worker 完成后，三个绑定节点显示成功')
+ await clickSelector('.execution-nodes .execution-node:nth-child(2) button')
+ await wait(`document.querySelector('[aria-label="节点 JSON 测试输出"]')?.textContent.includes('AB')`)
+ pass('运行详情读取提交的节点 JSON')
  await screenshot('server-desktop')
- // Fixed old revision remains valid after a newer Definition; no automatic Binding upgrade.
- await f.repos.workflows.saveDefinition(f.projectId,{...d,revision:2,name:'Newer revision'},1,{schemaVersion:2,registry:f.registry});await click('刷新');await wait(`document.querySelector('.canvas-execution').textContent.includes('有新版本')`);assert.equal(await evaluate(`document.querySelector('[aria-label="执行 Workflow"]').textContent.includes('v1')`),true);pass('新 Revision 出现，旧 Binding 仍可运行且不自动升级')
- const other=await f.canvas({...d,revision:2});await openCanvas(other.document.id);await wait(`document.querySelector('[aria-label="执行 Workflow"]').textContent.includes('v2')`);pass('另一 Canvas 独立固定 Revision v2')
- const slow=await f.graph(['Slow'],[],{Slow:{delayMs:6000}}),slowCanvas=await f.canvas(slow);await openCanvas(slowCanvas.document.id);await click('检查执行条件');await click('确认启动');await wait(`document.querySelector('.execution-current .run-status')?.textContent==='running'`);await click('取消运行');await wait(`document.querySelector('.execution-current .run-status')?.textContent==='cancelled'||document.querySelector('.canvas-execution').textContent.includes('等待 Worker 确认停止')`);await wait(`document.querySelector('.execution-current .run-status')?.textContent==='cancelled'`);pass('取消请求与 Worker Cancelled 终态分开，实际停止后更新')
- const bad=await f.graph(['Fail','Down'],[['Fail','Down','data']],{Fail:{fail:true}}),badCanvas=await f.canvas(bad);await openCanvas(badCanvas.document.id);await click('检查执行条件');await click('确认启动');await wait(`document.querySelector('.execution-current .run-status')?.textContent==='failed'`);assert.ok(await evaluate(`document.querySelector('.execution-nodes').textContent.includes('cancelled')`));pass('上游失败与下游阻断投影')
- await openCanvas(canvas.document.id,'admin');await wait(`document.querySelector('.canvas-execution').textContent.includes('当前无法执行')`);await wait(button('确认启动',true));assert.ok(await evaluate(button('确认启动',true)));assert.equal(await evaluate(`!!document.querySelector('[aria-label="节点 JSON 测试输出"]')`),false);pass('Admin 安全只读，无启动/取消与 JSON 明细')
- await openCanvas(canvas.document.id,'viewer');await wait(`document.querySelector('.canvas-execution').textContent.includes('当前无法执行')`);pass('Viewer 安全只读与历史查询')
- await openCanvas(canvas.document.id,'editor');await wait(button('检查执行条件',false));await writeFile(`${evidence}/editor-ready.json`,JSON.stringify({at:new Date().toISOString(),url:await evaluate('location.href'),buttonPresentVisibleEnabled:true}));await wait(button('取消运行',true));assert.equal(await evaluate(`[...document.querySelectorAll('.canvas-execution button')].find(e=>e.textContent.trim()==='取消运行').disabled`),true);pass('Editor 可执行，不能取消 Owner 的 Run')
- // Narrow screen, keyboard access and existing visual canvas controls.
- await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});await evaluate(`document.querySelector('.canvas-execution summary').focus()`);await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});await evaluate(`document.querySelector('.canvas-execution').open=true;document.querySelector('.canvas-execution').scrollIntoView({block:'start'})`);assert.ok(await evaluate(`document.querySelector('.canvas-execution').getBoundingClientRect().width<=390`));await screenshot('server-narrow');pass('窄屏执行面板、键盘焦点与可读状态')
- await click('复位');await evaluate(`document.querySelector('[aria-label="放大画布"]').click()`);assert.ok((await evaluate(`document.querySelector('.canvas-world').style.transform`)).includes('1.25'));pass('既有画布缩放与复位保留')
- // Local mode real surface: no Server fallback or v1 execution.
- await navigate('local');await wait(`location.search==='?mode=local'&&[...document.querySelectorAll('button,a')].some(e=>e.textContent.trim()==='画布'&&e.isConnected&&e.getClientRects().length>0)`)
- // Use the existing navigation UI when present.
- const canvasNav=await evaluate(`(()=>{const b=[...document.querySelectorAll('button,a')].find(e=>e.textContent.trim()==='画布');if(b){b.click();return true}return false})()`)
- if(canvasNav){await wait(`!!document.querySelector('.local-execution-gate')`);if(await evaluate(`document.querySelector('#canvas-inspector').classList.contains('closed')`))await click('属性');await click('Workflow');await evaluate(`document.querySelector('.local-execution-gate').open=true`);assert.ok(await evaluate(`document.querySelector('.local-execution-gate').textContent.includes('Local Mode 不支持 Definition v2')`));pass('Local 画布明确 v2 执行门禁，不降级或调用 Server')}else throw Error('Local Canvas navigation missing')
- assert.deepEqual(exceptions,[]);pass('Chrome 无未捕获异常')
- assert.equal(checks.length,23);assert.ok(smoke);
- await writeFile(`${evidence}/browser-results.json`,JSON.stringify({startedAt,version,smoke,completedAt:new Date().toISOString(),browser:'Google Chrome headless / CDP',checks,pass:checks.length,fail:0,skipped:0,exceptions},null,2)+'\n')
- console.log('C02-03 Chrome checks:',checks.length)
+
+ const next={...d,revision:2,name:'Newer revision'}
+ await f.repos.workflows.saveDefinition(f.projectId,next,1,{schemaVersion:2,registry:f.registry})
+ await openCanvas()
+ await selectWorkflow(next.name)
+ await wait(`document.querySelector('.execution-run-details p')?.textContent.includes('v1')`)
+ assert.equal(await count(),1)
+ const other=await f.canvas(next)
+ await openCanvas(other)
+ await clickSelector(`[data-canvas-object-id="${other.objects[0].id}"]`)
+ await wait("document.querySelector('.canvas-binding-status')?.textContent.includes('v2')")
+ pass('原画布历史保留 v1，其他画布固定 v2')
+
+ const slow=await f.graph(['Slow'],[],{Slow:{delayMs:6000}})
+ const slowCanvas=await f.canvas(slow)
+ await openCanvas(slowCanvas)
+ await startWorkflow(slow.name)
+ await wait(state('running'))
+ await click('取消运行','[aria-label="当前 Workflow Run"] button')
+ await wait(state('cancelled'))
+ pass('实际取消执行并达到终态')
+ const bad=await f.graph(['Fail','Down'],[['Fail','Down','data']],{Fail:{fail:true},Down:{}})
+ const badCanvas=await f.canvas(bad)
+ await openCanvas(badCanvas)
+ await startWorkflow(bad.name)
+ await wait(state('failed'))
+ await wait("!!document.querySelector('.execution-nodes .run-skipped')")
+ const failedId=await evaluate(`document.querySelector('${currentRun}').dataset.runId`)
+ const failedNodes=await f.call(f.actors.owner,f.root+'/workflows/executions/'+failedId+'/nodes')
+ assert.equal(failedNodes.status,200)
+ assert.equal(failedNodes.data.items.find(node=>node.nodeId==='Down')?.status,'cancelled')
+ pass('上游失败时下游显示未执行，运行记录为取消')
+
+ for(const role of ['admin','viewer']){
+  await openCanvas(canvas,role)
+  assert.equal(await evaluate("document.querySelectorAll('.canvas-workflow-library-actions button[aria-label^=开始]').length"),0)
+  assert.equal(await evaluate("!!document.querySelector('[aria-label=\"节点 JSON 测试输出\"]')"),false)
+  pass(role+' 无启动入口与敏感 JSON')
+ }
+ await openCanvas(canvas,'editor')
+ await selectWorkflow(next.name)
+ await wait(`document.querySelector('${currentRun}')?.dataset.runId===${JSON.stringify(id)}`)
+ assert.equal(await evaluate("[...document.querySelectorAll('.execution-current button')].some(b=>b.textContent.trim()==='取消运行')"),false)
+ assert.ok(await evaluate(`!document.querySelector('.canvas-workflow-library-actions button[aria-label="开始 ${next.name}"]').disabled`))
+ pass('Editor 可启动，Owner 的既有 Run 没有取消入口')
+
+ await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false})
+ await click('属性','.canvas-inspector-tabs button')
+ await wait("document.querySelector('#canvas-inspector').dataset.panel==='properties'")
+ await openWorkflow()
+ const upgradeButton="[...document.querySelectorAll('#canvas-inspector .workflow-connection-panel button')].find(e=>e.textContent.trim()==='升级当前画布至 v2')"
+ await wait(`(()=>{const button=${upgradeButton};if(!button||button.disabled)return false;const r=button.getBoundingClientRect();return button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()`)
+ await wait("document.querySelector('.execution-run-details p')?.textContent.includes('v1')")
+ const pinned=await f.call(f.actors.owner,f.root+'/canvases/'+canvas.document.id+'/workflow-bindings')
+ assert.equal(pinned.status,200)
+ assert.equal(pinned.data.bindings.length,3)
+ assert.ok(pinned.data.bindings.every(item=>item.definitionRevision===1&&item.latestDefinitionRevision===2))
+ assert.ok(await evaluate(`(()=>{const r=document.querySelector('.canvas-execution').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth})()`))
+ await screenshot('server-narrow')
+ pass('390px 属性和 Workflow 可切换，升级按钮可操作，未升级仍固定 v1')
+ await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1080,deviceScaleFactor:1,mobile:false})
+ await clickSelector('.canvas-zoom button[aria-label="重置缩放"]')
+ await clickSelector('.canvas-zoom button[aria-label="放大"]')
+ await wait("document.querySelector('.canvas-world').style.transform.includes('1.25')")
+ pass('画布重置和放大控件可用')
+
+ await navigate('local')
+ await evaluate(`(async()=>{const {appRuntime}=await import('/src/app/bootstrap/runtime.ts');const access=await appRuntime.initializeFresh();if(!access.ok)throw Error(access.error.message);const seeded=await access.value.development.seed('SoulPact');if(!seeded.ok)throw Error(seeded.error.message);localStorage.setItem('forge-ui-current-project-v1',seeded.value.projectId)})()`)
+ await evaluate("window.__c0203Reload=true;location.hash='canvas'")
+ await call('Page.reload')
+ await wait("!window.__c0203Reload&&!!document.querySelector('.canvas-world')")
+ await openWorkflow()
+ await click('Workflow 执行','.local-execution-gate summary')
+ assert.ok(await evaluate("document.querySelector('.local-execution-gate[open]').innerText.includes('本地模式不支持执行 Workflow。')"))
+ pass('Local 画布显示执行门禁')
+ assert.deepEqual(exceptions,[])
+ pass('Chrome 无未捕获异常')
+ assert.ok(smoke)
+ const notApplicable=['旧独立预检按钮','浏览器单节点/依赖执行范围','旧 Run/Node Retry 占位控件','旧画布列表']
+ await writeFile(`${evidence}/browser-results.json`,JSON.stringify({startedAt,version,smoke,completedAt:new Date().toISOString(),browser:'Google Chrome headless / CDP',checks,pass:checks.length,fail:0,skipped:0,notApplicable,exceptions},null,2)+'\n')
+ console.log('C02-03 Chrome checks:',checks.length,'N/A:',notApplicable.join('、'))
+
  }
 }catch(error){
  console.error(error)
+ await writeFile(`${evidence}/fixture.log`,f.children.map(child=>child.logs).join('\n'))
  if(evaluate){try{await writeFile(`${evidence}/failure-dom.json`,JSON.stringify(await evaluate(`({url:location.href,body:document.body?.outerHTML.slice(0,100000),html:document.documentElement.outerHTML.slice(0,100000)})`),null,2))}catch(e){consoleEvents.push({diagnosticError:String(e)})}}
  if(call){try{const r=await call('Page.captureScreenshot',{format:'png'});await writeFile(`${evidence}/failure.png`,Buffer.from(r.data,'base64'))}catch(e){consoleEvents.push({screenshotError:String(e)})}}
  await writeFile(`${evidence}/browser-results.json`,JSON.stringify({startedAt,failedAt:new Date().toISOString(),error:error.stack,version,smoke,checks,pass:checks.length,fail:1,skipped:0,exceptions},null,2));throw error

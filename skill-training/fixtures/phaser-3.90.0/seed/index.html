@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>漏水舱</title>
+  </head>
+  <body>
+    <main class="game-shell">
+      <header class="game-header">
+        <div>
+          <h1>漏水舱</h1>
+          <p id="mission" role="status">载入游戏…</p>
+        </div>
+        <div class="game-actions" aria-label="游戏计数">
+          <output id="parts" aria-label="分数">0 分</output>
+          <output id="turns" aria-label="步数">0 步</output>
+        </div>
+      </header>
+      <div id="board" tabindex="0" role="region" aria-label="游戏区域" aria-describedby="controls"></div>
+      <p id="controls">方向键移动，空格原地等待。</p>
+      <div class="direction-pad" role="group" aria-label="游戏控制">
+        <button type="button" data-move="left" disabled>左移</button>
+        <button type="button" data-move="wait" disabled>等待</button>
+        <button type="button" data-move="right" disabled>右移</button>
+        <button id="pause" type="button" disabled>暂停</button>
+        <button id="reset" type="button" disabled>重开</button>
+      </div>
+      <noscript><p>启用 JavaScript 后开始游戏。</p></noscript>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

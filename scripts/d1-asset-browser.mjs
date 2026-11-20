@@ -16,7 +16,7 @@ let vite,browser,ws
 try{
  vite=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port',String(webPort),'--strictPort'],{stdio:'ignore'})
  await waitFor(async()=>(await fetch(`http://127.0.0.1:${webPort}/`)).ok,'Vite')
- const args=['--headless=new','--disable-gpu',`--remote-debugging-port=${debugPort}`,`--user-data-dir=${profile}`,`http://127.0.0.1:${webPort}/#assets`]
+ const args=['--headless=new','--disable-gpu',`--remote-debugging-port=${debugPort}`,...(process.platform==='darwin'?['--use-mock-keychain']:[]),`--user-data-dir=${profile}`,`http://127.0.0.1:${webPort}/#assets`]
  if(process.platform==='linux'&&process.getuid?.()===0)args.unshift('--no-sandbox')
  browser=spawn(chrome,args,{stdio:'ignore'})
  const tab=await waitFor(async()=>(await(await fetch(`http://127.0.0.1:${debugPort}/json`)).json()).find(t=>t.type==='page'),'Chrome')

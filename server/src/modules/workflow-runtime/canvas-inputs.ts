@@ -7,7 +7,8 @@ import { safeNodeValue } from './executor.ts'
 type Image = {kind:'material';materialId:string;sha256:string;byteLength:number;mediaType:string;simulation:boolean}
 export type CanvasInput = {nodeId:string;portId:string;objectId:string;value:string|Image}
 
-export async function captureCanvasInputs(db:DbExecutor,projectId:string,canvasId:string,graph:WorkflowDefinitionV2,selected:string[],lock=false):Promise<CanvasInput[]>{
+export async function captureCanvasInputs(db:DbExecutor,projectId:string,canvasId:string,graph:WorkflowDefinitionV2,selected:string[],lock=false,
+  includesPort?:(nodeId:string,portId:string)=>boolean):Promise<CanvasInput[]>{
   const invalid=(message:string):never=>{throw new CanvasExecutionGuardError(422,'INVALID_CANVAS_INPUT',message)}
   const result:CanvasInput[]=[]
   const {rows}=await db.query<{payload:CanvasObject}>('SELECT payload FROM canvas_objects WHERE project_id=$1 AND document_id=$2 ORDER BY id',[projectId,canvasId])
@@ -16,7 +17,7 @@ export async function captureCanvasInputs(db:DbExecutor,projectId:string,canvasI
   for(const source of objects){
     for(const ref of source.references){
       const link=ref.workflowInput
-      if(!link||link.definitionId!==graph.id||!selected.includes(link.nodeId))continue
+      if(!link||link.definitionId!==graph.id||!selected.includes(link.nodeId)||includesPort&&!includesPort(link.nodeId,link.portId))continue
       const target=ref.objectId?byId.get(ref.objectId):undefined
       const binding=target?readWorkflowBinding(target):null
       const port=graph.nodes.find(node=>node.id===link.nodeId)?.inputs.find(port=>port.id===link.portId)

@@ -50,7 +50,7 @@ const directory=await mkdtemp(path.join(os.tmpdir(),'forge-c03-browser-')),profi
 await mkdir(downloads);await mkdir(evidence)
 const chrome=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome'].find(file=>file&&existsSync(file));assert.ok(chrome,'Real Chrome required')
 const vite=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port',String(port),'--strictPort'],{env:{...process.env,FORGE_SERVER_PORT:new URL(f.base).port},stdio:['ignore','pipe','pipe']})
-const browser=spawn(chrome,[...(live||inspect?[]:['--headless=new']),'--disable-gpu',`--remote-debugging-port=${debugPort}`,`--user-data-dir=${profile}`,'about:blank'],{stdio:['ignore','pipe','pipe']})
+const browser=spawn(chrome,[...(live||inspect?[]:['--headless=new']),'--disable-gpu',`--remote-debugging-port=${debugPort}`,...(process.platform==='darwin'?['--use-mock-keychain']:[]),`--user-data-dir=${profile}`,'about:blank'],{stdio:['ignore','pipe','pipe']})
 let socket,call,evaluate,logs='';const checks=[],exceptions=[],downloadsSeen=[],downloadHeaders=[],requests=[]
 for(const child of[vite,browser])for(const stream of[child.stdout,child.stderr])stream.on('data',chunk=>{logs+=chunk})
 const pass=name=>{checks.push(name);console.log('PASS',name)}
@@ -176,7 +176,7 @@ try{
  const targetNode=nodes.items.find(node=>node.nodeId===nodeId)
  const attempt=(await f.pool.query('SELECT attempt,state,outputs FROM workflow_node_attempts WHERE project_id=$1 AND execution_id=$2 AND node_run_id=$3',[f.projectId,run.id,targetNode.id])).rows[0]
  assert.equal(detail.execution.id,run.id)
- await wait(`document.querySelector('.execution-run-id')?.textContent.includes(${JSON.stringify(run.id)})`)
+ await wait(`document.querySelector('.execution-current')?.dataset.runId===(${JSON.stringify(run.id)})`)
  await expandAttempt(nodeId)
  assert.equal(attempt.state,'succeeded')
  const taskRun=(await f.pool.query('SELECT payload FROM task_runs WHERE project_id=$1 AND id=$2',[f.projectId,run.taskRunId])).rows[0].payload

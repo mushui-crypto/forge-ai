@@ -1,0 +1,31 @@
+{
+  "id": "game-design",
+  "schemaVersion": 1,
+  "version": "0.1.0",
+  "status": "guidance_only",
+  "license": "LicenseRef-FORGE-Internal",
+  "maintainer": "FORGE AI",
+  "category": "Game Design",
+  "tags": ["experience-goals", "scope", "core-loop", "playtest"],
+  "applicability": {
+    "triggers": ["从游戏构想选择方向", "按资源缩减可试范围", "确定核心决策循环与验证方式"],
+    "exclusions": ["已定方向的机制时序和事件边界", "单一数值计算", "素材、文案或代码实现"],
+    "engine": "agnostic"
+  },
+  "toolRequirements": [],
+  "requiredSkillDependencies": [],
+  "output": "按需提供可评审的体验目标、硬约束、方向取舍、核心循环、最小可试范围与可证伪游测。",
+  "load": { "entryPoint": "SKILL.md", "attachments": ["examples/brief.md"], "defaultAttachments": [] },
+  "sourceRegistry": {
+    "version": "forge-game-sources@0.1.0",
+    "path": "../../references/source-register.md",
+    "sha256": "1012efca248792f84c652980b6051d38febf302e526d6946488dabc6828e877a",
+    "ids": ["MDA-2004", "OFFWORLD-GDC-2017", "MIT-PLAYTEST-2010"]
+  },
+  "evaluation": { "datasetVersion": "1.0.0", "purpose": "离线单 Skill 配对评测，独立核对设计取舍、范围和游测假设" },
+  "files": {
+    "SKILL.md": "2e3499a35506dda8a02513f868a2fa8156577646eba3ac7069dbf115a525f087",
+    "CHANGELOG.md": "ac6ee35bb85e116ba11f30b5af8b4af60871a498801e788f8f02d24916dfc359",
+    "examples/brief.md": "42735c0929c728e8deaca5d41343af2c9dee518547ab12dbc98808f7a58aa810"
+  }
+}

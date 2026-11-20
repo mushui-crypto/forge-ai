@@ -2,16 +2,17 @@ import { supportsImageSizeSelection, type WorkflowImageSize } from '@/infrastruc
 import {EmptyState} from '@/components/ui/empty-state'
 import { imagePromotionFailure } from './image-promotion-feedback'
 import {DirectCanvas,emptyDirectCanvas} from './DirectCanvas'
-import {readWorkflowBinding} from "@/infrastructure/repository/workflow-binding"
+import {planWorkflowRemoval,readWorkflowBinding} from "@/infrastructure/repository/workflow-binding"
 
 import {CanvasWorkflowAuthoring} from './CanvasWorkflowAuthoring'
-import {WorkflowDefinitionEditor} from './WorkflowDefinitionEditor'
-import {CanvasTextWorkflowForm} from './CanvasTextWorkflowForm'
+import {CanvasWorkflowEditorButton} from './CanvasWorkflowEditorButton'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { DangerConfirmation, type DangerAction } from '@/components/ui/danger-confirmation'
 import { canvasObjectView } from '@/presentation/canvas-mapper'
 import { CanvasOutputCardDialog } from './CanvasOutputCardDialog'
 import { OutputPreview, WorkflowOutputCards } from './WorkflowOutputCards'
+import { WorkflowOutputNode, workflowOutputKind } from './WorkflowOutputNode'
+import { declaredWorkflowOutputs, workflowOutputStatus } from '@/presentation/workflow-outputs'
 import { MaterialThumbnail } from './MaterialThumbnail'
 import { AgentOptionButton } from '@/components/canvas/AgentOptionButton'
 import { AgentComposer, type GenerationType } from '@/components/canvas/AgentComposer'
@@ -29,12 +30,15 @@ import { TextExportPanel, type TextExportRecord } from './TextExportPanel'
 import { CanvasWorkspaceView } from '@/components/canvas/CanvasWorkspace'
 import { CanvasExecutionPanel } from '@/components/canvas/CanvasExecutionPanel'
 import { requestCanvasTextImage, useServerCanvasController } from './useServerCanvasController'
+import { useProjectWorkflowNodes } from './useProjectWorkflowNodes'
+import type { CanvasOutputType } from '@/services/workflow/canvas-output'
 import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
 import type { CanvasDocument } from '@/infrastructure/repository/domain'
 import { lazy, useCallback, useEffect, useMemo, useRef, useState, Suspense, type ComponentProps, type ReactNode } from 'react'
-import { ArrowDownToLine, ArrowLeft, Box, Boxes, Cloud, Download, Ellipsis, Eye, File, FolderKanban, LayoutDashboard, LayoutGrid, Layers3, Link2, List, LogOut, Plus, PenLine, Menu, Unlink, X, Sparkles, Trash2, Upload, Workflow } from 'lucide-react'
+import { ArrowDownToLine, Copy, Minus, Play, ArrowLeft, Box, Boxes, Cloud, Download, Ellipsis, Eye, File, FolderKanban, LayoutGrid, Layers3, Link2, List, LogOut, Plus, PenLine, Menu, Unlink, X, Sparkles, Trash2, Upload, Workflow } from 'lucide-react'
 import { apiClient, ApiClientError } from '@/api/client'
 import { Button } from '@/components/ui/button'
+import { InlineName } from '@/components/ui/inline-name'
 import { Select } from '@/components/ui/select'
 import { classifyProjectAsset, projectAssetCategories, type ProjectAssetCategory } from '@/presentation/project-asset-categories'
 import './server-mode.css'
@@ -102,9 +106,11 @@ const promotionFailureMessages:Record<string,string>={
   IDEMPOTENCY_CONFLICT:'此输出已用其他参数保存，请刷新页面查看。',
 }
 
-type OutputRow = {outputId:string;portId?:string;dataType:string;mediaType?:string;simulation:boolean;promotedAssetId?:string|null}
+type OutputRow = {outputId:string;portId?:string;itemIndex?:number;dataType:string;mediaType?:string;simulation:boolean;promotedAssetId?:string|null}
 
-type OutputPage = {items:{nodeRunId:string;slots?:OutputRow[]}[];nextCursor:string|null}
+type OutputPage = {items:{nodeRunId:string;attempt?:number;slots?:OutputRow[]}[];nextCursor:string|null}
+const selectableOutput=(row:OutputRow)=>row.dataType==='text@1'||
+  row.dataType==='material.image@1'&&(row.mediaType==='image/png'||row.mediaType==='image/jpeg')
 
 function workflowOutputsPath(path:string,executionId:string,cursor:string|null){
   const query=cursor? `?cursor=${encodeURIComponent(cursor)}` : ''
@@ -127,7 +133,7 @@ function WorkflowOutputRows({executionId,run,path,userId,onPromote,onAddToOutput
   onPromote:(executionId:string,outputId:string,name:string)=>Promise<void>
 }){
   const [selected,setSelected]=useState(new Set<string>())
-  const [rows,setRows]=useState<(OutputRow&{nodeRunId:string})[]>([])
+  const [rows,setRows]=useState<(OutputRow&{nodeRunId:string;attempt?:number})[]>([])
   const [page,setPage]=useState({cursor:null as string|null,loading:true,error:''})
   const request=useRef<AbortController|null>(null)
   const seenCursors=useRef(new Set<string>())
@@ -141,7 +147,7 @@ function WorkflowOutputRows({executionId,run,path,userId,onPromote,onAddToOutput
       if(controller.signal.aborted)return
       if(value.nextCursor&&(value.nextCursor===cursor||seenCursors.current.has(value.nextCursor)))throw new Error('Repeated output cursor')
       if(cursor)seenCursors.current.add(cursor)
-      const additions=value.items.flatMap(item=>(item.slots??[]).map(slot=>({...slot,nodeRunId:item.nodeRunId}))).filter(row=>row.dataType==='text@1'||row.dataType==='material.image@1'&&(row.mediaType==='image/png'||row.mediaType==='image/jpeg'))
+      const additions=value.items.flatMap(item=>(item.slots??[]).map(slot=>({...slot,nodeRunId:item.nodeRunId,attempt:item.attempt})))
       setRows(previous=>[...new Map([...previous,...additions].map(row=>[row.outputId,row])).values()])
       setPage({cursor:value.nextCursor,loading:false,error:''})
     }catch{
@@ -165,13 +171,15 @@ function WorkflowOutputRows({executionId,run,path,userId,onPromote,onAddToOutput
     const index=pending.findIndex(node=>!edges.some(edge=>edge.to.nodeId===node.nodeId&&pending.some(other=>other.nodeId===edge.from.nodeId)))
     steps.push(...pending.splice(Math.max(0,index),1))
   }
-  function preview(row:typeof rows[number]){
+  function preview(row:typeof rows[number],label?:string){
     return <ul className="output-card-items workflow-run-image-preview" key={row.outputId}><OutputPreview index={rows.indexOf(row)} item={{...row,executionId}}
-      path={workflowOutputsPath(path,executionId,null).split('?')[0]+'/'+encodeURIComponent(row.outputId)+'/content' as `/api/v1/${string}`}/></ul>
+      path={`${workflowOutputsPath(path,executionId,null)}/${encodeURIComponent(row.outputId)}/content`} label={label}/></ul>
   }
   const [saving,setSaving]=useState(false)
   const [feedback,setFeedback]=useState('')
-  const chosen=rows.filter(row=>selected.has(row.outputId))
+  const selectable=rows.filter(selectableOutput)
+  const chosen=selectable.filter(row=>selected.has(row.outputId))
+  const declared=declaredWorkflowOutputs(run.definition)
   async function saveSelection(){
     if(saving)return
     setSaving(true)
@@ -195,7 +203,25 @@ function WorkflowOutputRows({executionId,run,path,userId,onPromote,onAddToOutput
     setFeedback(failed.length?'已保存 '+(chosen.length-failed.length)+' 项，剩余 '+failed.length+' 项可重试。':'所选 '+chosen.length+' 项已存入项目资产库。')
     setSaving(false)
   }
-  return <section className="workflow-step-list" aria-label="运行步骤">
+  return <>
+  {run.definition?.workflowOutputs!==undefined&&<section className="workflow-run-declared-outputs" aria-label="Workflow 输出">
+    <h3>Workflow 输出</h3>
+    {declared.length>0?<ul className="workflow-output-nodes">{declared.map(({selection,node,port},index)=>{
+      const sourceRun=steps.find(step=>step.nodeId===node.id)
+      const results=sourceRun?.status==='succeeded'?rows.filter(row=>row.nodeRunId===sourceRun.id&&
+        row.portId===port.id&&row.dataType===port.dataType&&row.attempt===sourceRun.attempts)
+        .sort((a,b)=>(a.itemIndex??0)-(b.itemIndex??0)):[]
+      const status=workflowOutputStatus(true,sourceRun&&displayedWorkflowNodeStatus(run,sourceRun),undefined,results.length>0)
+      return <li key={JSON.stringify([selection.nodeId,selection.portId])}>
+        <WorkflowOutputNode name={selection.name} kind={workflowOutputKind(port.dataType)} showPort={false}
+          index={declared.length>1?index:undefined} status={<span className={'run-status run-'+status.state}>{status.label}</span>}>
+          <span className="workflow-output-source">来自 {node.name||node.type} · {port.name}</span>
+          {results.map((row,itemIndex)=>preview(row,results.length>1?`${selection.name} · ${itemIndex+1}`:selection.name))}
+        </WorkflowOutputNode>
+      </li>
+    })}</ul>:<p className="d02-meta">未设置 Workflow 输出</p>}
+  </section>}
+  <section className="workflow-step-list" aria-label="运行步骤">
     <header><h3>运行步骤</h3>{onAddToOutput&&<>
       <Button variant="outline" size="sm" disabled={!chosen.length||saving} onClick={()=>void saveSelection()}>{saving?'正在保存…':'存入资产库'}</Button>
       <Button variant="outline" size="sm" disabled={!chosen.length||chosen.length>100||saving} onClick={event=>onAddToOutput(chosen.map(({outputId})=>({executionId,outputId})),event.currentTarget)}>加入 Output 卡片</Button>
@@ -204,28 +230,42 @@ function WorkflowOutputRows({executionId,run,path,userId,onPromote,onAddToOutput
     {chosen.length>100&&<p>每张 Output 卡片一次最多添加 100 项。</p>}
     {feedback&&<p role="status">{feedback}</p>}
     <div className="step-table-scroll"><table className="step-results-table"><thead><tr>
-      <th scope="col"><input aria-label="全选步骤" type="checkbox" disabled={!onAddToOutput||saving||!rows.length||page.loading||!!page.cursor||!!page.error} checked={!!rows.length&&chosen.length===rows.length}
-        ref={input=>{if(input)input.indeterminate=chosen.length>0&&chosen.length<rows.length}}
-        onChange={event=>setSelected(event.target.checked?new Set(rows.map(row=>row.outputId)):new Set())}/></th>
+      <th scope="col"><input aria-label="全选步骤" type="checkbox" disabled={!onAddToOutput||saving||!selectable.length||page.loading||!!page.cursor||!!page.error} checked={!!selectable.length&&chosen.length===selectable.length}
+        ref={input=>{if(input)input.indeterminate=chosen.length>0&&chosen.length<selectable.length}}
+        onChange={event=>setSelected(event.target.checked?new Set(selectable.map(row=>row.outputId)):new Set())}/></th>
       <th scope="col">步骤</th><th scope="col">输入内容</th><th scope="col">输出内容</th></tr></thead><tbody>{steps.map((node,index)=>{
-      const type=definitions.find(def=>def.id===node.nodeId)?.type??''
+      const definition=definitions.find(def=>def.id===node.nodeId)
+      const type=definition?.type??''
       const own=rows.filter(row=>row.nodeRunId===node.id)
+      const ownSelectable=own.filter(selectableOutput)
       const inputs=rows.filter(row=>edges.some(edge=>edge.relationType==='data'&&edge.to.nodeId===node.nodeId&&steps.find(step=>step.id===row.nodeRunId)?.nodeId===edge.from.nodeId&&(!edge.from.portId||edge.from.portId===row.portId)))
       const source=type.startsWith('asset.')
       const title=source?(type.includes('text')?'读取文本':'读取素材'):type==='ai.image.describe@1'||type.startsWith('ai.text')?'生成文本':type.startsWith('ai.image')?'生成图片':type.startsWith('output.canvas')?'放到画布':'处理内容'
       const status=displayedWorkflowNodeStatus(run,node)
-      return <tr key={node.id}><td><input type="checkbox" aria-label={'选择第 '+(index+1)+' 步'} disabled={!onAddToOutput||saving||!own.length} checked={!!own.length&&own.every(row=>selected.has(row.outputId))}
+      const isOutput=type==='output.canvas@1'
+      const incoming=isOutput?edges.find(edge=>edge.relationType==='data'&&edge.to.nodeId===node.nodeId):undefined
+      const outputSource=definitions.find(def=>def.id===incoming?.from.nodeId)
+      const outputPort=outputSource?.outputs?.find(port=>port.id===incoming?.from.portId)
+      const upstream=steps.find(step=>step.nodeId===outputSource?.id)
+      const result=status==='succeeded'&&upstream?.status==='succeeded'&&outputPort
+        ?inputs.filter(row=>row.nodeRunId===upstream.id&&row.portId===outputPort.id):[]
+      const outputStatus=workflowOutputStatus(!!outputPort,status,upstream?.status,result.length>0)
+      return <tr key={node.id}><td><input type="checkbox" aria-label={'选择第 '+(index+1)+' 步'} disabled={!onAddToOutput||saving||!ownSelectable.length} checked={!!ownSelectable.length&&ownSelectable.every(row=>selected.has(row.outputId))}
         onChange={event=>{const checked=event.target.checked;setSelected(current=>{
           const next=new Set(current)
-          for(const row of own){if(checked)next.add(row.outputId);else next.delete(row.outputId)}
+          for(const row of ownSelectable){if(checked)next.add(row.outputId);else next.delete(row.outputId)}
           return next
         })}}/></td><th scope="row"><small>第 {index+1} 步</small><strong>{title}</strong><span className={'run-status run-'+status}>{runStatusLabels[status]??status}</span></th>
-        <td>{inputs.length?inputs.map(preview):source?'从素材读取':'—'}</td>
-        <td>{own.length?own.map(preview):node.error?workflowStepErrors[node.error]??'步骤执行失败':'—'}</td></tr>
+        <td>{isOutput?outputSource?.name||outputPort?.name||'—':inputs.length?inputs.map(row=>preview(row)):source?'从素材读取':'—'}</td>
+        <td>{isOutput?<WorkflowOutputNode name={definition?.name} kind={workflowOutputKind(outputPort?.dataType)} showPort={false}
+          status={<span className={'run-status run-'+outputStatus.state}>{outputStatus.label}</span>}>
+          {result.map(row=>preview(row))}
+          {node.error&&<span className="d02-meta">{workflowStepErrors[node.error]??'步骤执行失败'}</span>}
+        </WorkflowOutputNode>:own.length?own.map(row=>preview(row)):node.error?workflowStepErrors[node.error]??'步骤执行失败':'—'}</td></tr>
     })}</tbody></table></div>
     {page.loading&&<p className="server-note" role="status">正在加载输出…</p>}
     {page.error&&<div><p className="server-note" role="alert">{page.error}</p><Button className="ui-button" onClick={()=>void loadPage(page.cursor)}>重试读取</Button></div>}
-  </section>
+  </section></>
 }
 
 function savedProject(userId: string) {
@@ -303,7 +343,7 @@ export default function ServerModeWorkspace() {
   const pendingDirector=user?readDirectorSubmission(user.id):null
   const pendingHome=pendingDirector&&!pendingDirector.conversationId&&!pendingDirector.output?.targetId?pendingDirector:null
   const canDirect=project?.role==='owner'||project?.role==='editor'
-  const globalView=['home','agent','library','projects','community'].includes(tab)
+  const globalView=['home','library','projects','community'].includes(tab)
   const fullWidthProjectView=!globalView&&tab!=='canvas'
   const library=useLibraryAssets(projects,Boolean(user)&&(tab==='home'||tab==='library'||tab==='community'),authEpoch)
   const refresh=useCallback(async()=>{
@@ -910,7 +950,7 @@ export default function ServerModeWorkspace() {
       }finally{submittingDirector.current=false;setDirectorRevision(value=>value+1)}
     }
     const navigate:ComponentProps<typeof CanvasWorkspaceView>['onNavigate']=page=>{
-      const routes={dashboard:'home',projects:'projects',context:'overview',creative:'agent',assets:'assets',workflow:'workflows',export:'exports',review:'reviews'} as const
+      const routes={dashboard:'home',projects:'projects',context:'overview',creative:'home',assets:'assets',workflow:'workflows',export:'exports',review:'reviews'} as const
       showTab(routes[page])
     }
     return <CloudCanvas key={canvas.document.id} data={canvas} project={project} actorId={user.id} authEpoch={authEpoch}
@@ -942,14 +982,11 @@ export default function ServerModeWorkspace() {
   return <div className="app-shell">
     <aside className={`sidebar ${sidebarOpen?'open':''}`} onKeyDown={event=>{if(event.key==='Escape')setSidebarOpen(false)}}>
       <div className="brand-row">
-        <button className="brand" onClick={()=>showTab('home')} aria-label="FORGE AI 首页"><img src="/assets/forge-mark.svg?v=d578c96" alt=""/><img src="/assets/forge-wordmark.svg?v=d578c96" alt="FORGE AI"/></button>
+        <button className="brand" onClick={()=>showTab('home')} aria-label="FORGE AI Game Agent"><img src="/assets/forge-mark.svg?v=d578c96" alt=""/><img src="/assets/forge-wordmark.svg?v=d578c96" alt="FORGE AI"/></button>
         <button className="icon-btn mobile-only" onClick={()=>setSidebarOpen(false)} aria-label="关闭导航"><X size={18}/></button>
       </div>
       <nav className="nav-list home-nav server-global-nav" aria-label="全局导航">
-        <div className="nav-group"><button className={`nav-item ${tab==='home'?'active':''}`} onClick={()=>{if(tab!=='home')showTab('home')}}><LayoutDashboard size={17}/><span>首页</span></button></div>
-        <div className="nav-group"><h2>AGENTS</h2>
-          <button className={`nav-item ${tab==='agent'?'active':''}`} aria-current={tab==='agent'?'page':undefined} onClick={()=>{if(tab!=='agent')showTab('agent')}}><Sparkles size={17}/><span>Game Agent</span></button>
-        </div>
+        <div className="nav-group"><button className={`nav-item ${tab==='home'?'active':''}`} aria-current={tab==='home'?'page':undefined} onClick={()=>{if(tab==='home')setSidebarOpen(false);else showTab('home')}}><Sparkles size={17} aria-hidden="true"/><span>Game Agent</span></button></div>
         <div className="nav-group"><h2>ASSETS</h2>
           <button className={`nav-item ${tab==='projects'||!globalView?'active':''}`} onClick={()=>showTab('projects')}><FolderKanban size={17}/><span>项目</span></button>
           <button className={`nav-item ${tab==='library'?'active':''}`} onClick={()=>showTab('library')}><Box size={17}/><span>资产库</span></button>
@@ -1008,16 +1045,6 @@ export default function ServerModeWorkspace() {
         </div>
       </section>}
       {tab==='community'&&<Suspense fallback={<p role="status">正在载入创作者社区…</p>}><Community projects={projects} assets={library.assets.map(asset=>({...asset,project:asset.projectId}))}/></Suspense>}
-      {tab==='agent'&&<section className="server-director-view workspace-wide-page" aria-labelledby="game-agent-title">
-        <header className="workspace-page-heading"><h1 id="game-agent-title">Game Agent</h1></header>
-        <DirectorHistory projects={projects} onOpen={openDirector} onNew={()=>{showTab('home');requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.home-composer textarea')?.focus())}} refreshKey={directorRevision+authEpoch}/>
-        <section aria-labelledby="server-task-records-title">
-          <div className="server-section-head"><h2 id="server-task-records-title">任务记录</h2>
-            <ProjectPicker projects={projects} projectId={projectId} onSelect={id=>{if(id!==projectId)selectProject(id)}}/>
-          </div>
-          {project&&renderAgentTasks()}
-        </section>
-      </section>}
       {!globalView&&(project||tab==='members')&&<section className={`workspace-project-page ${fullWidthProjectView?'workspace-wide-page':''}`}>
         <div className={draftAssetScope?'workspace-page-heading':'workspace-page-heading project-title-row'}>
           {!draftAssetScope&&<Button variant="ghost" size="icon" aria-label="返回项目列表" title="返回项目列表" onClick={()=>showTab('projects')}>
@@ -1028,7 +1055,12 @@ export default function ServerModeWorkspace() {
         </div>
         <div className="server-tabbar" role="tablist" aria-label="项目导航">{tabs.filter(item=>draftAssetScope?item.id==='assets':item.id!=='output'||canDirect).map(item=><button role="tab" aria-selected={tab===item.id}
           className={tab===item.id?'active':''} key={item.id} onClick={()=>{if(tab!==item.id||sidebarExport)showTab(item.id)}}>{item.label}</button>)}</div>
-        {tab==='members'?<Suspense fallback={<p role="status">正在载入成员…</p>}><MembershipWorkspace key={projectId} embedded initialProjectId={projectId}/></Suspense>:project&&(tab==='overview'?<div className="server-project-management">
+        {tab==='members'?<Suspense fallback={<p role="status">正在载入成员…</p>}><MembershipWorkspace key={projectId} embedded initialProjectId={projectId}/></Suspense>:project&&(tab==='agent'?<section className="server-director-view" aria-labelledby="server-task-records-title">
+          <div className="server-section-head"><h2 id="server-task-records-title">任务记录</h2>
+            <Button variant="outline" className="ui-button" onClick={()=>showTab('overview')}>返回项目管理</Button>
+          </div>
+          {renderAgentTasks()}
+        </section>:tab==='overview'?<div className="server-project-management">
           <Dialog.Root open={editingProject} onOpenChange={open=>{
             if(busy)return
             setEditingProject(open)
@@ -1253,6 +1285,20 @@ export default function ServerModeWorkspace() {
 }
 
 
+type WorkflowPlacement = {
+  key:string
+  body:{definitionId:string;definitionRevision:number;expectedCanvasRevision:number;position?:{x:number;y:number};reuseLegacyDefinition:true}
+  onPlaced?:(id:string,revision:number)=>void
+}
+function readWorkflowPlacement(storageKey:string):WorkflowPlacement|null{
+  try{
+    const pending=JSON.parse(sessionStorage.getItem(storageKey)??'null') as WorkflowPlacement|null
+    return pending&&typeof pending.key==='string'&&typeof pending.body?.definitionId==='string'&&
+      Number.isSafeInteger(pending.body.definitionRevision)&&Number.isSafeInteger(pending.body.expectedCanvasRevision)&&
+      pending.body.reuseLegacyDefinition===true?{key:pending.key,body:pending.body}:null
+  }catch{return null}
+}
+
 function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,onOutputAdded,onOpenAsset,error,...director}:{
   data:ConnectionCanvas;project:Project;actorId:string;authEpoch:number;canEdit:boolean;
   onSaved:(data?:ConnectionCanvas)=>Promise<void>;onOutputAdded:(id:string)=>void;onOpenAsset:(target:PromotedAsset)=>void;onNavigate:ComponentProps<typeof CanvasWorkspaceView>['onNavigate'];error:string;
@@ -1264,52 +1310,271 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
     data.objects.some(object=>readWorkflowBinding(object)?.workflowDefinitionId===definition.id)).map(definition=>definition.id)
   const refreshProjection=useCallback(()=>onSaved(),[onSaved])
   const [projection,setProjection]=useState<import('@/services/workflow/canvas-execution').RunDetail|null>(null)
-  const [createdTextWorkflow,setCreatedTextWorkflow]=useState<string>()
-  const [workflowDraftRevision,setWorkflowDraftRevision]=useState<number|null>(null)
+  const [rename,setRename]=useState<{id:string;name:string;revision:number}|null>(null)
+  const [selectedWorkflowId,setSelectedWorkflowId]=useState<string>()
+  const selectedWorkflowRow=useRef<HTMLLIElement>(null)
+  const workflowLocationRef=useRef<((ids:string[])=>void)|null>(null)
+  const [placementError,setPlacementError]=useState('')
+  const [placing,setPlacing]=useState(false)
+  const [removeWorkflow,setRemoveWorkflow]=useState<DangerAction|null>(null)
+  const [branchOutputId,setBranchOutputId]=useState<string>()
+  const placementLock=useRef(false)
+  const placementStorageKey=`forge.workflow.placement.v1:${JSON.stringify([actorId,project.id,data.document.id])}`
+  const [pendingPlacement,setPendingPlacement]=useState(()=>readWorkflowPlacement(placementStorageKey))
+  const bindingsById=new Map(data.objects.flatMap(object=>{
+    const binding=readWorkflowBinding(object)
+    return binding?[[binding.workflowDefinitionId,binding.definitionRevision] as const]:[]
+  }))
+  const placementReady=canEdit&&canvas.saveState==='Saved'&&!placing
+  const canPlaceWorkflow=placementReady&&!pendingPlacement
+  const canvasPath=`/api/v1/projects/${encodeURIComponent(project.id)}/canvases/${encodeURIComponent(data.document.id)}` as const
+  const workflowPath=`/api/v1/projects/${encodeURIComponent(project.id)}/workflows/definitions` as const
+  function selectWorkflowForNode(objectId:string){
+    const object=data.objects.find(item=>item.id===objectId)
+    const binding=object&&readWorkflowBinding(object)
+    if(!binding)return
+    setSelectedWorkflowId(binding.workflowDefinitionId)
+    requestAnimationFrame(()=>{
+      const row=selectedWorkflowRow.current
+      if(row?.getClientRects().length)row.scrollIntoView({block:'nearest',inline:'nearest'})
+    })
+  }
+  async function prepareWorkflowEdit(){
+    if(canvas.isSavePending())throw Error('请先等待画布保存。')
+    return data.document.revision
+  }
+  async function workflowSaved(){
+    await canvas.refreshConnections()
+    canvas.retryWorkflowBindings()
+  }
+  const nodes=useProjectWorkflowNodes({data,port:canvas.connectionPort,canEdit,authEpoch,prepare:prepareWorkflowEdit,refreshCanvas:workflowSaved})
+  useEffect(()=>{
+    if(!branchOutputId)return
+    const output=nodes.outputs.find(item=>item.id===branchOutputId)
+    if(!output||!canvas.objects.some(object=>object.id===output.objectId))return
+    workflowLocationRef.current?.([output.objectId])
+    setBranchOutputId(undefined)
+  },[branchOutputId,nodes.outputs,canvas.objects])
+  const activeDefinitions=canvas.workflowDefinitions.filter(item=>bindingsById.has(item.id)&&'schemaVersion' in item&&item.schemaVersion===2&&
+    !item.nodes.some(node=>node.type==='output.canvas@1'))
+  const targetDefinition=activeDefinitions.find(item=>item.id===selectedWorkflowId)??(activeDefinitions.length===1?activeDefinitions[0]:undefined)
+  const canAddNode=placementReady&&nodes.available&&(activeDefinitions.length<2||Boolean(targetDefinition))
+  function addWorkflowNode(role:'input'|'output',type:CanvasOutputType){
+    void updateWorkflow(async()=>{
+      setSelectedWorkflowId(await nodes.add(role,type,targetDefinition?.id))
+    })
+  }
+  async function updateWorkflow(operation:()=>Promise<void>){
+    if(!placementReady||placementLock.current)return
+    placementLock.current=true
+    setPlacing(true)
+    setPlacementError('')
+    try{await operation()}
+    catch(cause){setPlacementError(cause instanceof Error?cause.message:'操作未完成，请重试。')}
+    finally{placementLock.current=false;setPlacing(false)}
+  }
+  function editName(definition:{id:string;name:string;revision:number}){
+    if(!placementReady||placementLock.current)return
+    setPlacementError('')
+    const {id,name,revision}=definition
+    setSelectedWorkflowId(id)
+    setRename({id,name,revision})
+  }
+  async function saveName(draft:string){
+    if(!rename||!canEdit||placementLock.current)return
+    const name=draft.trim()
+    if(!name||name===rename.name){setRename(null);return}
+    placementLock.current=true
+    setPlacing(true)
+    setPlacementError('')
+    try{
+      const expectedCanvasRevision=await prepareWorkflowEdit()
+      const expectedRevision=rename.revision
+      const id=encodeURIComponent(rename.id)
+      const definition=canvas.workflowDefinitions.find(item=>item.id===rename.id)
+      const bound=definition&&'schemaVersion' in definition&&definition.schemaVersion===2&&bindingsById.get(rename.id)===expectedRevision
+      await apiClient.patch(bound?`${canvasPath}/workflows/${id}`:`${workflowPath}/${id}`,
+        {name,expectedRevision,...(bound?{expectedCanvasRevision}:{})})
+      setRename(null)
+      await workflowSaved()
+    }catch(cause){
+      setPlacementError(cause instanceof Error?cause.message:'无法保存名称。')
+    }finally{placementLock.current=false;setPlacing(false)}
+  }
+  function rememberPlacement(attempt:WorkflowPlacement|null){
+    setPendingPlacement(attempt)
+    try{
+      if(attempt)sessionStorage.setItem(placementStorageKey,JSON.stringify({key:attempt.key,body:attempt.body}))
+      else sessionStorage.removeItem(placementStorageKey)
+    }catch{
+      // The current view can still replay the original request.
+    }
+  }
+  async function submitPlacement(attempt:WorkflowPlacement){
+    let result:ConnectionCanvas & {definitionId:string}
+    try{
+      result=await apiClient.post(`${canvasPath}/workflow-placement`,attempt.body,attempt.key)
+      if(!result?.definitionId||result.document?.id!==data.document.id)return
+    }catch(cause){
+      if(cause instanceof ApiClientError&&(cause.status===0||cause.code==='INVALID_RESPONSE'||cause.retryable))return
+      rememberPlacement(null)
+      throw cause
+    }
+    rememberPlacement(null)
+    await onSaved(result)
+    attempt.onPlaced?.(result.definitionId,result.document.revision)
+  }
+  function placeWorkflow(id:string,position?:{x:number;y:number},onPlaced?:(id:string,revision:number)=>void){
+    if(!canPlaceWorkflow)return
+    const definition=canvas.workflowDefinitions.find(item=>item.id===id)
+    if(!definition)return
+    return updateWorkflow(async()=>{
+      const expectedCanvasRevision=await prepareWorkflowEdit()
+      const attempt:WorkflowPlacement={key:crypto.randomUUID(),body:{definitionId:id,definitionRevision:definition.revision,
+        expectedCanvasRevision,position,reuseLegacyDefinition:true},onPlaced}
+      rememberPlacement(attempt)
+      await submitPlacement(attempt)
+    })
+  }
+  function confirmRemove(id:string,name:string,opener:HTMLElement){
+    setRemoveWorkflow({
+      title:`将「${name}」移出画布？`,
+      description:'将移除当前画布中绑定到此 Workflow 的图层及其连线。可从项目中再次添加此 Workflow。',
+      confirmLabel:'移出画布',opener,
+      run:async()=>{
+        const expectedRevision=await prepareWorkflowEdit()
+        const change=planWorkflowRemoval(data.objects,data.document.objectIds,id)
+        if(change.deleteIds.length)await onSaved(await apiClient.patch<ConnectionCanvas>(canvasPath,{expectedRevision,...change}))
+        setSelectedWorkflowId(current=>current===id?undefined:current)
+      },
+    })
+  }
   const [outputSelection,setOutputSelection]=useState<{ids:string[];revision:number;opener:HTMLElement|null}|null>(null)
   return <><CanvasWorkspaceView project={{...project,genre:'',style:''}} onNavigate={onNavigate} canvas={canvas}
-    server={{...director,onGeneratedCanvasSaved:onSaved,canEdit,projection,error,
+    server={{...director,onGeneratedCanvasSaved:onSaved,canEdit,projection,error,workflowLocationRef,onSelectCanvasNode:selectWorkflowForNode,
+      workflowNodes:canEdit?{actorId,outputs:nodes.outputs,prepare:prepareWorkflowEdit,refresh:nodes.refresh,
+        inputTypes:nodes.inputTypes,outputTypes:nodes.outputTypes,
+        changeInput:nodes.changeInput,register:nodes.register,onBranch:setBranchOutputId,onOpenAsset}:undefined,
+      onDropWorkflow:canPlaceWorkflow?(id,position)=>void placeWorkflow(id,position):undefined,
       onAddToOutput:(ids,opener)=>setOutputSelection({ids,revision:data.document.revision,opener}),
       execution:
-      <>{canEdit&&<CanvasTextWorkflowForm key={data.document.id} projectId={project.id} canvasId={data.document.id}
-        revision={data.document.revision} ready={canvas.saveState==='Saved'} isSavePending={canvas.isSavePending}
-        onReload={canvas.refreshConnections} onOpenGraph={()=>setWorkflowDraftRevision(data.document.revision)} onSaved={async saved=>{
-          await onSaved(saved.canvas)
-          setCreatedTextWorkflow(saved.definitionId)
-        }}/>}
-      <CanvasWorkflowAuthoring key={data.document.id} canvas={data} definitions={canvas.workflowDefinitions}
-        ready={canvas.saveState==='Saved'} onSaved={async updated=>{await onSaved(updated);await canvas.refreshConnections()}}/>
-      <CanvasExecutionPanel projectId={project.id} canvasId={data.document.id} actorId={actorId} authEpoch={authEpoch} revision={data.document.revision} canvasSaved={canvas.saveState==='Saved'} onProjection={setProjection} wholeGraphIds={wholeGraphIds} preferredDefinitionId={createdTextWorkflow} onCanvasProjected={refreshProjection}
+      <CanvasExecutionPanel projectId={project.id} canvasId={data.document.id} actorId={actorId} authEpoch={authEpoch} revision={data.document.revision} canvasSaved={canvas.saveState==='Saved'} onProjection={setProjection} wholeGraphIds={wholeGraphIds} selectedWorkflowId={selectedWorkflowId} onCanvasProjected={refreshProjection}
+        workflowDefinitions={canvas.workflowDefinitions} prepareOutputRerun={async()=>{
+          if(!placementReady)throw Error('当前 Workflow 无法开始。')
+          return prepareWorkflowEdit()
+        }}
+        workflowLibrary={({start,canStart})=><section className="canvas-workflow-library" aria-label="项目 Workflow">
+          <header>
+            <h3>Workflow</h3>
+            {canEdit&&<CanvasWorkflowEditorButton iconOnly projectId={project.id} canvasId={data.document.id}
+              ready={placementReady} prepare={prepareWorkflowEdit} onSaved={workflowSaved}/>}
+          </header>
+          {canEdit&&<div className="canvas-workflow-node-actions">
+            {(['input','output'] as const).map(role=>{
+              const label=role==='input'?'添加 Input':'添加 Output'
+              const types=role==='input'?nodes.inputTypes:nodes.outputTypes
+              return <DropdownMenu.Root key={role}>
+                <DropdownMenu.Trigger asChild><Button type="button" variant="outline" size="sm"
+                  disabled={!canAddNode||!types.length}><Plus size={14} aria-hidden="true"/>{label}</Button></DropdownMenu.Trigger>
+                <DropdownMenu.Portal><DropdownMenu.Content className="select-content" align="start" sideOffset={6} collisionPadding={8}
+                  aria-label={label}>
+                  {(['text','image'] as const).map(type=><DropdownMenu.Item className="select-item" key={type}
+                    disabled={!types.includes(type)} onSelect={()=>addWorkflowNode(role,type)}>{type==='text'?'Text':'Image'}</DropdownMenu.Item>)}
+                </DropdownMenu.Content></DropdownMenu.Portal>
+              </DropdownMenu.Root>
+            })}
+          </div>}
+          {canEdit&&placementReady&&activeDefinitions.length>1&&!targetDefinition&&<p>选择要添加节点的 Workflow。</p>}
+          {nodes.error&&<p role="alert">{nodes.error} <Button type="button" variant="ghost" size="sm" onClick={()=>void nodes.reload()}>重试</Button></p>}
+          {canvas.workflowBindingError?<p role="alert">{canvas.workflowBindingError} <Button type="button" variant="outline" size="sm" onClick={canvas.retryWorkflowBindings}>重试</Button></p>:
+            canvas.workflowDefinitions.length>0?<ul>
+              {canvas.workflowDefinitions.map(definition=>{
+                const boundRevision=bindingsById.get(definition.id)
+                const versioned='schemaVersion' in definition&&definition.schemaVersion===2
+                const managed=nodes.outputs.some(item=>item.definitionId===definition.id)||
+                  (boundRevision===undefined||boundRevision===definition.revision)&&versioned&&
+                  definition.nodes.some(node=>node.registryVersion.endsWith('-canvas-output-v1'))
+                const fixedOutput=definition.nodes.some(node=>node.type==='output.canvas@1')
+                const portable=versioned&&!fixedOutput
+                const localOutput=fixedOutput&&definition.nodes.filter(node=>node.type==='output.canvas@1').every(node=>{
+                  const params=node.parameters
+                  return params&&typeof params==='object'&&!Array.isArray(params)&&'canvasId' in params&&params.canvasId===data.document.id
+                })
+                const editingName=rename?.id===definition.id?rename:null
+                const draggable=canPlaceWorkflow&&versioned&&(portable||localOutput&&boundRevision===undefined)
+                const selected=selectedWorkflowId===definition.id
+                const name=<InlineName value={editingName?.name??definition.name} fill selected={selected} edit={editingName?{
+                  label:'Workflow 名称',maxLength:160,readOnly:placing,onCommit:saveName,onCancel:()=>setRename(null),
+                }:undefined}/>
+                return <li key={definition.id} ref={selected?selectedWorkflowRow:undefined}>
+                  <div className="canvas-workflow-library-item" draggable={draggable&&!editingName} onDragStart={event=>{
+                    if(editingName||!draggable){event.preventDefault();return}
+                    event.dataTransfer.setData('application/x-forge-workflow',definition.id)
+                    event.dataTransfer.effectAllowed='copy'
+                  }}>
+                    {editingName?name:<button type="button" className="canvas-workflow-name"
+                      title={canEdit?'单击定位，双击重命名':'定位到画布'} aria-label={`选择 ${definition.name}`}
+                      aria-keyshortcuts={canEdit?'F2':undefined}
+                      aria-pressed={selected} onClick={()=>{
+                        setSelectedWorkflowId(definition.id)
+                        workflowLocationRef.current?.(data.objects.filter(object=>readWorkflowBinding(object)?.workflowDefinitionId===definition.id).map(object=>object.id))
+                      }}
+                      onDoubleClick={()=>editName(definition)} onKeyDown={event=>{
+                        if(canEdit&&event.key==='F2'){event.preventDefault();editName(definition)}
+                      }}>{name}</button>}
+                  </div>
+                  {canEdit&&<div className="canvas-workflow-library-actions" role="group" aria-label={`${definition.name} 操作`}>
+                    {fixedOutput&&boundRevision!==undefined?<CanvasWorkflowAuthoring compact canvas={data} definitions={canvas.workflowDefinitions}
+                      selectedId={definition.id} ready={placementReady} onSaved={async updated=>{await onSaved(updated);canvas.retryWorkflowBindings()}}/>:
+                      <CanvasWorkflowEditorButton iconOnly projectId={project.id} canvasId={data.document.id} selection={definition}
+                        label={`编辑 ${definition.name}`} bindToCanvas={portable&&boundRevision===definition.revision}
+                        ready={placementReady&&versioned&&!fixedOutput} prepare={prepareWorkflowEdit} onSaved={workflowSaved}/>}
+                    <Button type="button" variant="ghost" size="icon-sm" title={fixedOutput?'放到画布':'复制'} aria-label={`${fixedOutput?'放到画布':'复制'} ${definition.name}`}
+                      disabled={!placementReady||(fixedOutput?!canPlaceWorkflow||!localOutput||boundRevision!==undefined:definition.nodes.some(node=>
+                        node.type==='asset.image@1'&&'inputs' in node&&Array.isArray(node.inputs)&&node.inputs.length>0))}
+                      onClick={()=>fixedOutput?void placeWorkflow(definition.id):void updateWorkflow(async()=>{
+                        const baseName=`${definition.name.slice(0,148)} · 副本`
+                        const names=new Set(canvas.workflowDefinitions.map(item=>item.name))
+                        let name=baseName
+                        for(let number=2;names.has(name);number++)name=`${baseName} ${number}`
+                        await apiClient.post(`${workflowPath}/${encodeURIComponent(definition.id)}/copy`,
+                          {expectedRevision:definition.revision,name})
+                        canvas.retryWorkflowBindings()
+                      })}>{fixedOutput?<Layers3 size={16} aria-hidden="true"/>:<Copy size={16} aria-hidden="true"/>}</Button>
+                    {(!managed||boundRevision===undefined)&&<Button type="button" variant="ghost" size="icon-sm"
+                      title={managed?'放到画布':'开始'} aria-label={`${managed?'放到画布':'开始'} ${definition.name}`}
+                      disabled={!placementReady||(!managed&&!canStart)||(boundRevision===undefined&&!draggable)}
+                      onClick={event=>{
+                        const opener=event.currentTarget
+                        const begin=(id:string,canvasRevision:number)=>{
+                          setSelectedWorkflowId(id)
+                          if(!managed)start({id,canvasRevision,opener})
+                        }
+                        if(boundRevision===undefined)void placeWorkflow(definition.id,undefined,begin)
+                        else if(!canvas.isSavePending())begin(definition.id,data.document.revision)
+                      }}>{managed?<Layers3 size={16} aria-hidden="true"/>:<Play size={16} aria-hidden="true"/>}</Button>}
+                    <Button type="button" variant="ghost" size="icon-sm" title="移出画布" aria-label={`将 ${definition.name} 移出画布`}
+                      disabled={!placementReady||boundRevision===undefined}
+                      onClick={event=>confirmRemove(definition.id,definition.name,event.currentTarget)}><Minus size={16} aria-hidden="true"/></Button>
+                  </div>}
+                </li>
+              })}
+            </ul>:<p>暂无已保存的 Workflow</p>}
+          {placing&&<p role="status">{rename?'正在保存名称…':'正在处理…'}</p>}
+          {pendingPlacement&&!placing&&<div role="alert">放置结果尚未确认。
+            <Button type="button" variant="ghost" size="sm" disabled={!placementReady}
+              onClick={()=>void updateWorkflow(()=>submitPlacement(pendingPlacement))}>重试放置</Button>
+          </div>}
+          {placementError&&<p role="alert">{placementError}</p>}
+        </section>}
         resolveCanvasNode={(run,nodeId)=>{
           const binding=canvas.workflowBindings.find(item=>item.workflowDefinitionId===run.execution.workflowId&&
             item.definitionRevision===run.execution.definitionRevision&&item.nodeId===nodeId)
           const object=canvas.objects.find(item=>item.id===binding?.objectId)
           return object?{name:object.name,visible:!object.hidden}:undefined
-        }} onOpenAsset={onOpenAsset}/></>
+        }} onOpenAsset={onOpenAsset}/>
     }}/>
-    {workflowDraftRevision!==null&&<Dialog.Root open onOpenChange={open=>{if(!open)setWorkflowDraftRevision(null)}}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="workflow-manager-overlay"/>
-        <Dialog.Content className="workflow-manager-dialog workflow-canvas-editor" aria-describedby={undefined}
-          onCloseAutoFocus={event=>restoreDialogFocus(event,document.querySelector<HTMLElement>('[data-canvas-workflow-graph]'),document.querySelector<HTMLElement>('.canvas-stage-scroll'))}>
-          <WorkflowDefinitionEditor root={`/api/v1/projects/${encodeURIComponent(project.id)}/workflows`}
-            canvasTarget={{id:data.document.id,revision:workflowDraftRevision}} onCancel={()=>setWorkflowDraftRevision(null)}
-            onSaved={value=>{
-              setWorkflowDraftRevision(null)
-              setCreatedTextWorkflow(value.id)
-              void canvas.refreshConnections()
-            }} renderCreation={({cancel,graph,inspector})=><>
-              <header><Dialog.Title>新建 Workflow</Dialog.Title>{cancel}</header>
-              <div className="workflow-manager-dialog-body workflow-management">
-                <div className="d02-columns">
-                  <section className="server-card d02-list" aria-label="Workflow 画布">{graph}</section>
-                  <section className="server-card workflow-detail-card" aria-label="节点编辑">{inspector}</section>
-                </div>
-              </div>
-            </>}/>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>}
+    {removeWorkflow&&<DangerConfirmation action={removeWorkflow} onClose={()=>setRemoveWorkflow(null)} fallbackFocus={()=>document.querySelector<HTMLButtonElement>('button[aria-label="新建 Workflow"]')}/>}
     {outputSelection&&<CanvasOutputCardDialog projectId={project.id} source={{canvasId:data.document.id,ids:outputSelection.ids,revision:outputSelection.revision}} opener={outputSelection.opener} fallbackFocus={()=>document.querySelector<HTMLElement>('.canvas-stage-scroll')} onClose={()=>setOutputSelection(null)} onAdded={onOutputAdded}/>}
   </>
 }

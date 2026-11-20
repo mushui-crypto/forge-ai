@@ -172,7 +172,7 @@
 
 .home-composer:focus-within {
   border-color: #8b573b;
-  box-shadow: 0 0 0 1px #f4773330, 0 18px 48px #0002;
+  box-shadow: inset 0 0 0 1px #f4773330, 0 18px 48px #0002;
 }
 
 .home-composer textarea {

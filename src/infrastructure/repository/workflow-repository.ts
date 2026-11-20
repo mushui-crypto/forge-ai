@@ -53,7 +53,8 @@ export function createWorkflowRepository(config:RepositoryConfig){
       const definition=definitions[0],old=await tx.get<AggregateRow<DefinitionData>>('workflow_definitions',b.aggregateId),again=replay(old,b);if(again!==null)return again
       await requireJournal(tx,b.receipt,b.projectId,'workflow_definitions',b.aggregateId)
       const previous=old?.data.revisions.at(-1)
-      const versionGuard=guardWorkflowWriterVersion(previous??null,definition,2);if(!versionGuard.ok)err(versionGuard.error.code,versionGuard.error.message)
+      const versionGuard=guardWorkflowWriterVersion(previous??null,definition,2);if(!versionGuard.ok)return err(versionGuard.error.code,versionGuard.error.message)
+      const workflowOutputs=versionGuard.value.definition.workflowOutputs
       if(definition.id!==b.aggregateId||definition.projectId!==b.projectId||!isString(definition.name)||!isDate(definition.createdAt)||!Number.isInteger(definition.revision)||definition.revision!==(old?.data.revisions.length??0)+1)err('VALIDATION_ERROR','Workflow 定义版本无效。')
       if ('schemaVersion' in definition && definition.schemaVersion === 2) {
         const report = validateVersionedGraph(definition)
@@ -62,7 +63,8 @@ export function createWorkflowRepository(config:RepositoryConfig){
       if(!old)await requireAllocated(tx,'workflow_definition',definition.id,projectScope(b.projectId))
       for(const node of definition.nodes)if(!previous?.nodes.some(value=>value.id===node.id))await requireAllocated(tx,'workflow_node',node.id,projectScope(b.projectId))
       for(const edge of definition.edges)if(!previous?.edges.some(value=>value.id===edge.id))await requireAllocated(tx,'workflow_edge',edge.id,projectScope(b.projectId))
-      const row=createRow(old,b,{revisions:[...(old?.data.revisions??[]),definition]});await tx.put('workflow_definitions',row);return row.revision
+      const persistedDefinition=workflowOutputs?{...definition,workflowOutputs}:definition
+      const row=createRow(old,b,{revisions:[...(old?.data.revisions??[]),persistedDefinition]});await tx.put('workflow_definitions',row);return row.revision
     },{context,scope:projectScope(b.projectId),operationId:b.receipt.operationId})
    }
    if(starts.length>1||transitions.length>1||starts.length+transitions.length>1||executions.length>1||b.records.length!==starts.length+transitions.length+executions.length)err('VALIDATION_ERROR','Workflow 执行批次类型无效。')

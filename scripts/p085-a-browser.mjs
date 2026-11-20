@@ -33,7 +33,7 @@ let socket
 try {
   await wait(async () => (await fetch(`http://127.0.0.1:${apiPort}/api/v1/health`)).ok, 'independent API process')
   await wait(async () => (await fetch(`http://127.0.0.1:${webPort}/`)).ok, 'Vite frontend')
-  const args = ['--headless=new', '--disable-gpu', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`, `http://127.0.0.1:${webPort}/`]
+  const args = ['--headless=new', '--disable-gpu', `--remote-debugging-port=${debugPort}`, ...(process.platform==='darwin'?['--use-mock-keychain']:[]),`--user-data-dir=${profile}`, `http://127.0.0.1:${webPort}/`]
   if (process.platform === 'linux' && process.getuid?.() === 0) args.unshift('--no-sandbox')
   browser = spawn(chrome, args, { stdio: 'ignore' })
   await wait(async () => (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).ok, 'Chrome DevTools')

@@ -1,17 +1,46 @@
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {existsSync} from 'node:fs'
-import {mkdtemp,rm,writeFile} from 'node:fs/promises'
+import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises'
 import {once} from 'node:events'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {until} from './p09-c02-03-fixture.mjs'
 
+const textInput='.workflow-canvas-editor textarea[aria-label="Text 输入"]'
+
+export async function openProjectList(browser){
+  if(await browser.evaluate('Boolean(document.querySelector("#workspace-projects-title"))'))return
+  if(await browser.evaluate('innerWidth<=800')){
+    if(!await browser.evaluate('Boolean(document.querySelector(".sidebar.open"))'))
+      await browser.clickSelector('button[aria-label="打开导航"]')
+    await browser.wait('Boolean(document.querySelector(".sidebar.open")?.getBoundingClientRect().left>=-0.5)','mobile navigation open')
+  }
+  await browser.click('项目','.server-global-nav button')
+  await browser.wait('Boolean(document.querySelector("#workspace-projects-title"))','project and draft list')
+}
+
+export async function openTextWorkflowEditor(browser){
+  await browser.clickSelector('button[data-canvas-workflow-graph]')
+  await browser.wait(`Boolean(document.querySelector(${JSON.stringify(textInput)}))`,'Workflow editor')
+}
+
+export async function saveTextWorkflowEditor(browser,prompt){
+  await browser.type(textInput,prompt)
+  await browser.clickSelector('.workflow-canvas-editor button[aria-label="在右侧添加节点"]')
+  await browser.click('生成文本','[role=menuitem]')
+  await browser.click('设为 Output','.workflow-canvas-editor .workflow-detail-card button')
+  await browser.click('保存到画布','.workflow-canvas-editor button')
+  await browser.wait('!document.querySelector(".workflow-canvas-editor")','Workflow saved and editor closed')
+}
+
 export async function openChrome(){
   const chrome=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome'].find(file=>file&&existsSync(file))
   assert.ok(chrome,'Chrome executable required')
-  const profile=await mkdtemp(join(tmpdir(),'forge-w01-chrome-'))
-  const child=spawn(chrome,['--headless=new','--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{stdio:['ignore','ignore','pipe']})
+  const profile=await mkdtemp(join(tmpdir(),'forge-fixture-chrome-'))
+  const platformArgs=process.platform==='darwin'?['--use-mock-keychain']:[]
+  const child=spawn(chrome,['--headless=new','--no-first-run','--no-default-browser-check','--disable-background-networking',...platformArgs,
+    '--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{stdio:['ignore','ignore','pipe']})
   let socket
   async function close(){
     socket?.close()
@@ -26,10 +55,14 @@ export async function openChrome(){
     let port
     child.stderr.on('data',chunk=>{port??=String(chunk).match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/)?.[1]})
     await until(()=>port,'Chrome port')
-    const [target]=await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
+    const response=await fetch(`http://127.0.0.1:${port}/json/new?about:blank`,{method:'PUT'})
+    assert.ok(response.ok,`Chrome fixture tab creation failed: ${response.status}`)
+    const target=await response.json()
+    assert.equal(target.type,'page')
+    assert.ok(target.webSocketDebuggerUrl)
     socket=new WebSocket(target.webSocketDebuggerUrl)
     await once(socket,'open')
-    const pending=new Map(),requests=[],errors=[]
+    const pending=new Map(),listeners=new Map(),requests=[],errors=[]
     let sequence=0
     socket.addEventListener('message',event=>{
       const message=JSON.parse(event.data),reply=pending.get(message.id)
@@ -42,7 +75,14 @@ export async function openChrome(){
       const r=message.params?.request
       if(message.method==='Network.requestWillBeSent'&&r.method==='POST')
         requests.push({path:new URL(r.url).pathname,key:r.headers['Idempotency-Key']??r.headers['idempotency-key']})
+      listeners.get(message.method)?.forEach(listener=>listener(message.params))
     })
+    function onEvent(method,listener){
+      const handlers=listeners.get(method)??new Set()
+      listeners.set(method,handlers)
+      handlers.add(listener)
+      return ()=>handlers.delete(listener)
+    }
     function call(method,params={}){
       const id=++sequence
       return new Promise((resolve,reject)=>{
@@ -57,12 +97,18 @@ export async function openChrome(){
       return result.result.value
     }
     const wait=(expression,label)=>until(()=>evaluate(expression),label)
+    async function navigate(url){
+      const target=JSON.stringify(new URL(url).href)
+      await evaluate('window.fixtureNavigationPending=true; setTimeout(()=>location.assign('+target+'),0); true')
+      await wait('!window.fixtureNavigationPending&&location.href==='+target+'&&document.readyState!=="loading"','fixture document ready: '+url)
+    }
     const point=async expression=>await wait(`(() => {
       const element=${expression};
       if(!element||element.disabled||!element.getClientRects().length)return null
-      element.scrollIntoView({block:'center',inline:'nearest'})
+      element.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})
       const r=element.getBoundingClientRect()
-      return {x:r.x+r.width/2,y:r.y+r.height/2}
+      const x=r.x+r.width/2,y=r.y+r.height/2
+      return element.contains(document.elementFromPoint(x,y))?{x,y}:null
     })()`,'visible enabled control: '+expression)
     async function press(expression){
       const coordinates=await point(expression)
@@ -73,11 +119,12 @@ export async function openChrome(){
       `[...document.querySelectorAll(${JSON.stringify(selector)})].find(e=>e.getClientRects().length&&
         ${partial?'e.textContent.trim().includes('+JSON.stringify(text)+')':'e.textContent.trim()==='+JSON.stringify(text)})`)
     const clickSelector=selector=>press(`document.querySelector(${JSON.stringify(selector)})`)
-    async function activate(label){
+    async function activate(label,selector){
+      const lookup=selector?`document.querySelector(${JSON.stringify(selector)})`:
+        `[...document.querySelectorAll('button')].find(element=>element.textContent.trim()===${JSON.stringify(label)}&&!element.disabled&&element.getClientRects().length)`
       const focused=await wait(`(() => {
-        const button=[...document.querySelectorAll('button')].find(element=>
-          element.textContent.trim()===${JSON.stringify(label)}&&!element.disabled&&element.getClientRects().length)
-        if(!button)return false
+        const button=${lookup}
+        if(!button||button.disabled||!button.getClientRects().length)return false
         button.focus()
         return document.activeElement===button
       })()`, 'focus enabled control: '+label)
@@ -92,12 +139,13 @@ export async function openChrome(){
     }
     const capture=async(name,folder=process.env.FORGE_W01_EVIDENCE_DIR,selector='.execution-text-output')=>{
       if(!folder)return
+      await mkdir(folder,{recursive:true})
       await evaluate(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({block:'center'})`)
       const {data}=await call('Page.captureScreenshot',{format:'png'})
       await writeFile(join(folder,name+'.png'),Buffer.from(data,'base64'))
     }
     for(const domain of ['Page','Runtime','Network'])await call(domain+'.enable')
-    return {call,evaluate,wait,click,clickSelector,activate,type,capture,requests,errors,close}
+    return {call,onEvent,evaluate,wait,navigate,click,clickSelector,activate,type,capture,requests,errors,close}
   }catch(error){
     await close()
     throw error

@@ -48,6 +48,7 @@ try {
     {env:{PATH:process.env.PATH,FORGE_SERVER_PORT:String(server.address().port)},stdio:'ignore'})
   await until(async()=>(await fetch(origin)).ok,'Vite')
   const chromeArgs=['--headless=new','--disable-gpu',`--remote-debugging-port=${debugPort}`,`--user-data-dir=${profile}`,origin]
+  if(process.platform==='darwin')chromeArgs.unshift('--use-mock-keychain')
   if(process.platform==='linux'&&process.getuid()===0)chromeArgs.unshift('--no-sandbox')
   browser=spawn(chrome,chromeArgs,{stdio:'ignore'})
   const tab=await until(async()=>(await(await fetch(`http://${local}:${debugPort}/json`)).json()).find(item=>item.type==='page'),'Chrome')
@@ -183,6 +184,53 @@ try {
   const localReload=await snapshot(readLocal,data=>data.objects.length===2,'Local refresh')
   assert.deepEqual(localReload,branch)
   console.log('PASS Local consecutive history, stable text ID and redo invalidation')
+
+  const marquee=await run(()=>{
+    const board=document.querySelector('.canvas-stage-scroll')
+    const layers=[...board.querySelectorAll('[data-canvas-object-id]')].map(layer=>layer.getBoundingClientRect())
+    const start={x:Math.floor(Math.min(...layers.map(layer=>layer.left)))-24,
+      y:Math.floor(Math.min(...layers.map(layer=>layer.top)))-40}
+    const end={x:Math.ceil(Math.max(...layers.map(layer=>layer.right)))+24,
+      y:Math.ceil(Math.max(...layers.map(layer=>layer.bottom)))+24}
+    if(!document.elementFromPoint(start.x,start.y)?.matches('.canvas-stage-scroll,.canvas-world-space,.canvas-world')){
+      throw Error('Marquee fixture must start on a blank part of the canvas')
+    }
+    board.addEventListener('pointerdown',event=>{window.marqueeFixturePointer=event.pointerId},true)
+    return {start,end}
+  })
+  const marqueeMouse=(type,point,buttons)=>call('Input.dispatchMouseEvent',{type,...point,button:'left',buttons,clickCount:1})
+  const startMarquee=async()=>{
+    await marqueeMouse('mousePressed',marquee.start,1)
+    await marqueeMouse('mouseMoved',marquee.end,1)
+    await wait(()=>document.querySelector('.canvas-marquee')&&
+      document.querySelectorAll('[data-canvas-object-id].selected').length===2,'Both layers selected during marquee')
+  }
+  await startMarquee()
+  const camera=await run(()=>document.querySelector('.canvas-world').style.transform)
+  await call('Input.dispatchMouseEvent',{type:'mouseWheel',...marquee.end,deltaX:700,deltaY:0,buttons:1})
+  const afterWheel=await run(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    resolve(document.querySelector('.canvas-world').style.transform)
+  }))))
+  assert.equal(afterWheel,camera,'Trackpad scrolling must not move the canvas during marquee selection')
+  await marqueeMouse('mouseReleased',marquee.end,0)
+  assert.equal(await run(()=>document.querySelectorAll('[data-canvas-object-id].selected').length),2)
+  await key('Escape','Escape')
+  await wait(()=>!document.querySelector('[data-canvas-object-id].selected'),'Blank selection before testing capture loss')
+  await startMarquee()
+  await run(()=>{
+    const board=document.querySelector('.canvas-stage-scroll')
+    if(!board.hasPointerCapture(window.marqueeFixturePointer))throw Error('Expected canvas pointer capture')
+    board.releasePointerCapture(window.marqueeFixturePointer)
+  })
+  await marqueeMouse('mouseMoved',{...marquee.end,x:marquee.end.x+1},1)
+  await marqueeMouse('mouseReleased',marquee.end,0)
+  await wait(()=>!document.querySelector('.canvas-marquee')&&
+    document.querySelectorAll('[data-canvas-object-id].selected').length===2,'Marquee selection survives capture loss')
+  await key('Delete','Delete')
+  await snapshot(readLocal,data=>data.objects.length===0,'Local marquee delete')
+  await history('撤销')
+  await snapshot(readLocal,data=>JSON.stringify(data.document.objectIds)===JSON.stringify(localReload.document.objectIds),'Local undo marquee delete')
+
   const api=(url,method='GET',body)=>run(async(url,method,body)=>{
     const csrf=decodeURIComponent(document.cookie.match(/(?:^|; )forge_csrf=([^;]+)/)?.[1]??'')
     const response=await fetch(url,{method,headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID(),'x-csrf-token':csrf},
@@ -232,9 +280,10 @@ try {
   const boundImage=bound.data.objects.find(object=>object.id===image.id)
   const openServer=async()=>{
     await call('Page.navigate',{url:`${origin}/?mode=server&fixture=${randomUUID()}`})
+    await wait(name=>!!document.querySelector('#workspace-projects-title')||[...document.querySelectorAll('.home-project-card strong')].some(el=>el.innerText===name),'project list hydrated',project.name)
+    if(!await run(()=>!!document.querySelector('#workspace-projects-title')))await button('项目','.server-global-nav')
     await wait(name=>[...document.querySelectorAll('.workspace-project-tile strong')].some(el=>el.innerText===name),'project tile',project.name)
     await run(name=>[...document.querySelectorAll('.workspace-project-tile')].find(tile=>tile.querySelector('strong').innerText===name)?.click(),project.name)
-    await button('画布','.server-tabbar')
     await find(layerSelector(old.id))
   }
   const readServer=async()=>{

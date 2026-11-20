@@ -1,10 +1,14 @@
 import {canvasMainPromptLink,saveCanvasMainPromptLink} from './canvas-workflow-prompt-links'
+import {Dialog} from 'radix-ui'
+import {PenLine} from 'lucide-react'
 import {useEffect,useRef,useState} from 'react'
 import {apiClient} from '@/api/client'
 import {Button} from '@/components/ui/button'
+import {WorkflowOutputNode,workflowOutputKind} from './WorkflowOutputNode'
+import {WorkflowPortOutputSettings} from './WorkflowPortOutputSettings'
 import {Select} from '@/components/ui/select'
 import {readWorkflowBinding} from '@/infrastructure/repository/workflow-binding'
-import type {PersistedWorkflowDefinition,WorkflowDefinitionV2} from '@/infrastructure/repository/domain'
+import type {PersistedWorkflowDefinition,WorkflowDefinitionV2,WorkflowOutputDeclaration} from '@/infrastructure/repository/domain'
 import type {NodeManifest} from '@/infrastructure/repository/workflow-node-registry'
 import type {ConnectionCanvas} from '@/services/workflow/canvas-connections'
 
@@ -12,12 +16,11 @@ const types=['asset.text@1','asset.image@1','ai.image.generate@1','output.canvas
 const links=[
   {label:'Text Input → AI Generate',from:0,to:2,out:'text',input:'prompt'},
   {label:'Image Input → AI Generate',from:1,to:2,out:'image',input:'reference'},
-  {label:'AI Generate → Canvas Output',from:2,to:3,out:'image',input:'image'},
 ]
 type Reference={nodeId:string;objectId:string;connected:boolean}
 type Generator={nodeId:string;referenceId:string;useMainPrompt:boolean;mainPromptLink?:WorkflowDefinitionV2['edges'][number]}
-type OutputDraft={nodeId:string;generatorId:string;strategy:string;targetId:string;connected:boolean}
-type Draft={name:string;prompt:string;textId:string;extraPrompts?:{id:string;text:string;targets:string[]}[];references:Reference[];generators:Generator[];outputs:OutputDraft[];ids:string[];enabled:boolean[];definitionId?:string;revision?:number}
+type OutputDraft={nodeId:string;name?:string;generatorId:string;strategy:string;targetId:string;connected:boolean}
+type Draft={name:string;prompt:string;textId:string;extraPrompts?:{id:string;text:string;targets:string[]}[];references:Reference[];generators:Generator[];outputs:OutputDraft[];workflowOutputs?:readonly WorkflowOutputDeclaration[];ids:string[];enabled:boolean[];definitionId:string;revision:number}
 
 function referenceOptions(canvas:ConnectionCanvas){
   const options=canvas.objects.filter(object=>object.kind==='image'&&object.content&&typeof object.content==='object'&&!Array.isArray(object.content)&&object.content.material)
@@ -35,7 +38,7 @@ function draftFromVersion(definition:WorkflowDefinitionV2,canvas:ConnectionCanva
     const config=node.parameters as {strategy?:string;targetId?:string}|null
     const edge=definition.edges.find(edge=>edge.relationType==='data'&&edge.from.portId==='image'&&
       edge.to.nodeId===node.id&&edge.to.portId==='image')
-    return {nodeId:node.id,generatorId:edge?.from.nodeId??ids[2],strategy:config?.strategy??'auto',targetId:config?.targetId??'',
+    return {nodeId:node.id,name:node.name,generatorId:edge?.from.nodeId??ids[2],strategy:config?.strategy??'auto',targetId:config?.targetId??'',
       connected:Boolean(edge)}
   })
   const imageObject=(nodeId:string)=>options.find(object=>object.references.some(ref=>
@@ -57,20 +60,22 @@ function draftFromVersion(definition:WorkflowDefinitionV2,canvas:ConnectionCanva
     id:node.id,text:(node.parameters as {text?:string}|null)?.text??'',
     targets:definition.edges.filter(edge=>edge.relationType==='data'&&edge.from.nodeId===node.id&&edge.to.portId==='prompt').map(edge=>edge.to.nodeId),
   }))
-  return {name:definition.name,prompt:text?.text??'',textId:text?.text?.trim()?'':textSource?.id??'',extraPrompts,references,generators,outputs,
+  return {name:definition.name,prompt:text?.text??'',textId:text?.text?.trim()?'':textSource?.id??'',extraPrompts,references,generators,outputs,workflowOutputs:definition.workflowOutputs,
     ids,enabled:links.map(link=>definition.edges.some(edge=>edge.relationType==='data'&&edge.from.nodeId===ids[link.from]&&edge.to.nodeId===ids[link.to]&&edge.from.portId===link.out&&edge.to.portId===link.input)),definitionId:id,revision}
 }
 
-export function CanvasWorkflowAuthoring({canvas,definitions,ready,onSaved}:{
-  canvas:ConnectionCanvas;definitions:readonly PersistedWorkflowDefinition[];ready:boolean;onSaved:(canvas:ConnectionCanvas)=>Promise<void>
+export function CanvasWorkflowAuthoring({canvas,definitions,ready,onSaved,selectedId,compact=false}:{
+  compact?:boolean;selectedId?:string;canvas:ConnectionCanvas;definitions:readonly PersistedWorkflowDefinition[];ready:boolean;onSaved:(canvas:ConnectionCanvas)=>Promise<void>
 }){
   const path=`/api/v1/projects/${encodeURIComponent(canvas.document.projectId)}/canvases/${encodeURIComponent(canvas.document.id)}` as const
-  const [capability,setCapability]=useState<{enabled:boolean;model:string;manifests:NodeManifest[];maxReferenceImages?:number;maxCanvasOutputs?:number;maxGenerators?:number}|null>(null)
+  const [capability,setCapability]=useState<{enabled:boolean;model:string;manifests:NodeManifest[];maxReferenceImages?:number;maxGenerators?:number}|null>(null)
+  const editorTrigger=useRef<HTMLButtonElement>(null)
   const [draft,setDraft]=useState<Draft|null>(null)
+  const savedDraft=useRef<Draft|null>(null)
   const priorNodes=useRef<WorkflowDefinitionV2['nodes']>([])
   const [busy,setBusy]=useState(false)
   const [message,setMessage]=useState('')
-  const pending=useRef<{key:string;body:Record<string,unknown>}|null>(null)
+  const pending=useRef<{key:string;body:Record<string,unknown>;metadataOnly?:boolean}|null>(null)
   useEffect(()=>{
     const abort=new AbortController()
     let retry:ReturnType<typeof setTimeout>|undefined
@@ -79,7 +84,7 @@ export function CanvasWorkflowAuthoring({canvas,definitions,ready,onSaved}:{
     load(0)
     return ()=>{abort.abort();clearTimeout(retry)}
   },[path])
-  if(!capability?.enabled)return null
+  if(!capability?.enabled)return compact?<Button variant="ghost" size="icon-sm" aria-label="编辑 Workflow" disabled><PenLine size={16}/></Button>:null
   const canvasDefinitions=new Map(definitions.filter(definition=>definition.nodes.some(node=>node.type==='output.canvas@1'))
     .map(definition=>[definition.id,definition.name]))
   const existing=[...new Map(canvas.objects.flatMap(object=>{
@@ -93,13 +98,6 @@ export function CanvasWorkflowAuthoring({canvas,definitions,ready,onSaved}:{
   const missingText=Boolean(draft&&((draft.textId?!textOptions.some(option=>option.id===draft.textId):!draft.prompt.trim())||
     draft.extraPrompts?.some(item=>!item.text.trim())))
   const update=(fields:Partial<Draft>)=>setDraft(current=>current?{...current,...fields}:current)
-  const start=()=>{
-    setMessage('')
-    const ids=types.map(()=>crypto.randomUUID())
-    const next:Draft={name:'',prompt:'',textId:'',references:[],generators:[],outputs:[{nodeId:crypto.randomUUID(),generatorId:ids[2],strategy:'auto',targetId:'',connected:true}],ids,enabled:links.map(()=>true)}
-    priorNodes.current=[]
-    setDraft(next)
-  }
   const edit=async(id:string)=>{
     const binding=existing.find(binding=>binding.workflowDefinitionId===id)
     if(!binding)return
@@ -108,6 +106,7 @@ export function CanvasWorkflowAuthoring({canvas,definitions,ready,onSaved}:{
       const definition=await apiClient.get<WorkflowDefinitionV2>(`/api/v1/projects/${encodeURIComponent(canvas.document.projectId)}/workflows/definitions/${encodeURIComponent(id)}?revision=${binding.definitionRevision}`)
       const next=draftFromVersion(definition,canvas,definition.revision)
       priorNodes.current=definition.nodes
+      savedDraft.current=next
       setDraft(next)
     }catch(error){setMessage(error instanceof Error?error.message:'无法打开 Workflow。')}
     finally{setBusy(false)}
@@ -141,9 +140,15 @@ export function CanvasWorkflowAuthoring({canvas,definitions,ready,onSaved}:{
     finally{setBusy(false)}
   }
   const save=async()=>{
-    if(!draft||busy||missingText||draft.references.some(missingImage))return
+    if(!draft||busy||!canSave)return
     setBusy(true);setMessage('')
     try{
+      const workflowOutputs=draft.workflowOutputs===undefined?{}:
+        {workflowOutputs:declaredPorts.map(({output})=>({...output,name:output.name.trim()}))}
+      if(!pending.current&&metadataOnly){
+        pending.current={key:crypto.randomUUID(),metadataOnly:true,body:{name:draft.name.trim(),...workflowOutputs,
+          expectedRevision:draft.revision,expectedCanvasRevision:canvas.document.revision}}
+      }
       if(!pending.current){
         const multi=draft.references.length>1
         const node=(type:typeof types[number],id:string,parameters:Record<string,unknown>,ordered=false)=>{
@@ -161,10 +166,10 @@ export function CanvasWorkflowAuthoring({canvas,definitions,ready,onSaved}:{
           ...draft.references.map(ref=>node('asset.image@1',ref.nodeId,{})),
           node('ai.image.generate@1',draft.ids[2],modelParameters(draft.ids[2]),multi),
           ...draft.generators.map(generator=>node('ai.image.generate@1',generator.nodeId,modelParameters(generator.nodeId))),
-          ...draft.outputs.map(output=>node('output.canvas@1',output.nodeId,{
+          ...draft.outputs.map(output=>({...node('output.canvas@1',output.nodeId,{
             canvasId:canvas.document.id,strategy:output.strategy,
             ...(output.strategy==='target'?{targetId:output.targetId,targetRevision:options.find(option=>option.id===output.targetId)?.revision}:{})
-          }))]
+          }),name:output.name?.trim()??''}))]
         const edges:WorkflowDefinitionV2['edges'][number][]=links.flatMap((link,index)=>index===0&&draft.enabled[index]?[{id:`data-${index}`,relationType:'data',
           from:{nodeId:draft.ids[link.from],portId:link.out},to:{nodeId:draft.ids[link.to],portId:link.input}}]:[])
         for(const ref of draft.references.filter(ref=>ref.connected)){
@@ -183,16 +188,19 @@ export function CanvasWorkflowAuthoring({canvas,definitions,ready,onSaved}:{
           edges.push({id:draft.outputs.length===1?'data-2':`output-${output.nodeId}`,relationType:'data',
             from:{nodeId:output.generatorId,portId:'image'},to:{nodeId:output.nodeId,portId:'image'}})
         }
-        pending.current={key:crypto.randomUUID(),body:{name:draft.name,nodes,edges,
+        pending.current={key:crypto.randomUUID(),body:{name:draft.name,nodes,edges,...workflowOutputs,
           ...(multi?{imageSources:draft.references.map(({nodeId,objectId})=>({nodeId,objectId}))}:{imageObjectId:draft.references[0]?.objectId}),
           ...(draft.textId?{textObjectId:draft.textId}:{}),
-          expectedCanvasRevision:canvas.document.revision,...(draft.definitionId?{definitionId:draft.definitionId,expectedRevision:draft.revision}:{})}}
+          expectedCanvasRevision:canvas.document.revision,definitionId:draft.definitionId,expectedRevision:draft.revision}}
       }
-      const {key,body}=pending.current
-      const result=await apiClient.post<{canvas:ConnectionCanvas;definition:WorkflowDefinitionV2}>(`${path}/workflow-authoring`,body,key)
+      const {key,body,metadataOnly:metadataRequest}=pending.current
+      const result=metadataRequest?await (async()=>{
+        const definition=await apiClient.patch<WorkflowDefinitionV2>(`${path}/workflows/${encodeURIComponent(draft.definitionId)}`,body,key)
+        return {definition,canvas:await apiClient.get<ConnectionCanvas>(path)}
+      })():await apiClient.post<{canvas:ConnectionCanvas;definition:WorkflowDefinitionV2}>(`${path}/workflow-authoring`,body,key)
       await onSaved(result.canvas)
       pending.current=null
-      setDraft(null);setMessage(`已保存 v${result.definition.revision}`)
+      setDraft(null);setMessage(compact?'':`已保存 v${result.definition.revision}`)
     }catch(error){
       if(error&&typeof error==='object'&&'status'in error&&typeof error.status==='number'&&error.status>=400&&error.status<500)pending.current=null
       setMessage(error instanceof Error?error.message:'保存结果未知，请重试保存。')
@@ -214,9 +222,34 @@ export function CanvasWorkflowAuthoring({canvas,definitions,ready,onSaved}:{
     if(draft)update({outputs:draft.outputs.map(output=>output.nodeId===nodeId?{...output,...change}:output)})
   }
   const disabled=busy||Boolean(pending.current)
-  return <section className="canvas-side-section canvas-workflow-binding" aria-label="编辑 Workflow">
-    {!draft&&<Button type="button" disabled={busy||!ready} onClick={start}>新建图像 Workflow</Button>}
-    {!draft&&existing.map(binding=><Button key={binding.workflowDefinitionId} type="button" disabled={busy||!ready} onClick={()=>void edit(binding.workflowDefinitionId)}>编辑 {canvasDefinitions.get(binding.workflowDefinitionId)}</Button>)}
+  const generators=draft?[draft.ids[2],...draft.generators.map(generator=>generator.nodeId)]:[]
+  const outputSources=generators.map((id,index)=>{
+    const schema=index===0&&draft&&draft.references.length>1?3:2
+    const port=capability.manifests.find(manifest=>manifest.typeId==='ai.image.generate@1'&&manifest.nodeSchemaVersion===schema)
+      ?.outputs.find(output=>output.id==='image')
+    return {value:id,label:generators.length>1?`AI Generate ${index+1}`:'AI Generate',dataType:port?.dataType}
+  })
+  const availablePorts=draft?[
+    {id:draft.ids[0]!,type:'asset.text@1',version:2,label:'Text Input'},
+    ...(draft.extraPrompts??[]).map(({id},index)=>({id,type:'asset.text@1',version:2,label:`提示词 ${index+2}`})),
+    ...draft.references.map(({nodeId:id},index)=>({id,type:'asset.image@1',version:2,label:`参考图 ${index+1}`})),
+    ...outputSources.map(({value:id,label},index)=>({id,type:'ai.image.generate@1',version:index===0&&draft.references.length>1?3:2,label})),
+  ].flatMap(node=>(capability.manifests.find(manifest=>manifest.typeId===node.type&&manifest.nodeSchemaVersion===node.version)?.outputs??[])
+    .map(port=>({key:JSON.stringify([node.id,port.id]),nodeId:node.id,port,label:`${node.label} · ${port.name}`}))):[]
+  const declaredPorts=(draft?.workflowOutputs??[]).flatMap(output=>{
+    const source=availablePorts.find(item=>item.nodeId===output.nodeId&&item.port.id===output.portId)
+    return source?[{output,sourceLabel:source.label,dataType:source.port.dataType}]:[]
+  })
+  const outputChoices=availablePorts.filter(item=>!declaredPorts.some(({output})=>item.nodeId===output.nodeId&&item.port.id===output.portId))
+  const invalidOutputName=declaredPorts.some(({output})=>!output.name.trim())
+  const metadataOnly=Boolean(draft&&savedDraft.current&&(['prompt','textId','extraPrompts','references','generators','outputs','enabled'] as const)
+    .every(field=>draft[field]===savedDraft.current?.[field]))
+  const canSave=Boolean(ready&&draft?.name.trim()&&!invalidOutputName&&(metadataOnly||draft&&!missingText&&
+    !draft.references.some(missingImage)&&!draft.generators.some(generator=>generator.referenceId&&
+      !draft.references.some(ref=>ref.nodeId===generator.referenceId)&&!generators.includes(generator.referenceId))&&
+    !draft.outputs.some(output=>output.strategy==='target'&&!output.targetId)))
+  const form=<section className="canvas-side-section canvas-workflow-binding" aria-label="编辑 Workflow">
+    {!compact&&!draft&&existing.filter(binding=>binding.workflowDefinitionId===selectedId).map(binding=><Button key={binding.workflowDefinitionId} type="button" disabled={busy||!ready} onClick={()=>void edit(binding.workflowDefinitionId)}>编辑 Workflow</Button>)}
     {draft&&<>
       <label className="canvas-field">Workflow 名称<input value={draft.name} disabled={disabled} onChange={event=>update({name:event.target.value})}/></label>
       {textOptions.length>0&&<label className="canvas-field">文本来源<Select label="文本来源" value={draft.textId||'manual'} disabled={disabled}
@@ -286,43 +319,83 @@ export function CanvasWorkflowAuthoring({canvas,definitions,ready,onSaved}:{
       </div>)}
       {((capability.maxGenerators??1)>1||draft.generators.length>0)&&<Button type="button" disabled={disabled||draft.generators.length+1>=(capability.maxGenerators??1)}
         onClick={()=>update({generators:[...draft.generators,{nodeId:crypto.randomUUID(),referenceId:draft.references[0]?.nodeId??'',useMainPrompt:true}]})}>添加 AI Generate</Button>}
-      {draft.outputs.map((output,index)=><div key={output.nodeId} className="canvas-field">
-        <label>{draft.outputs.length===1?'Canvas Output':`Canvas Output ${index+1}`}
-          <Select label={index===0?'写回方式':`写回方式 ${index+1}`} value={output.strategy} disabled={disabled}
-            onValueChange={strategy=>updateOutput(output.nodeId,{strategy})}
-            options={[{value:'auto',label:'自动创建'},{value:'target',label:'绑定已有对象'},{value:'history',label:'仅保留运行历史'}]}/>
-        </label>
-        {draft.generators.length>0&&<label>生成来源
-          <Select label={`Output ${index+1} 生成来源`} value={output.generatorId} disabled={disabled}
-            onValueChange={generatorId=>updateOutput(output.nodeId,{generatorId})}
-            options={[draft.ids[2],...draft.generators.map(generator=>generator.nodeId)].map((id,i)=>({value:id,label:`AI Generate ${i+1}`}))}/>
-        </label>}
-        {output.strategy==='target'&&<label>输出目标
-          <Select label={index===0?'选择输出目标':`选择输出目标 ${index+1}`} value={output.targetId} disabled={disabled}
-            onValueChange={targetId=>updateOutput(output.nodeId,{targetId})}
-            options={options.filter(object=>!draft.references.some(ref=>ref.objectId===object.id)&&
-              !draft.outputs.some(item=>item.nodeId!==output.nodeId&&item.strategy==='target'&&item.targetId===object.id))
-              .map(object=>({value:object.id,label:String((object.content as {name?:string}).name??object.id)}))}/>
-        </label>}
-        {draft.outputs.length>1&&<Button type="button" variant="ghost" aria-label={`移除 Output ${index+1}`} disabled={disabled}
-          onClick={()=>update({outputs:draft.outputs.filter(item=>item.nodeId!==output.nodeId)})}>移除 Output</Button>}
-      </div>)}
-      <Button type="button" disabled={disabled||draft.outputs.length>=(capability.maxCanvasOutputs??1)}
-        onClick={()=>update({outputs:[...draft.outputs,{nodeId:crypto.randomUUID(),generatorId:draft.ids[2],strategy:'auto',targetId:'',connected:true}]})}>添加 Output</Button>
+      <ul className="workflow-output-nodes" aria-label="画布写回">{draft.outputs.map((output,index)=>{
+        const label=draft.outputs.length===1?'Output':`Output ${index+1}`
+        const source=outputSources.find(item=>item.value===output.generatorId)
+        const connectedSource=output.connected?source:undefined
+        const description=output.strategy==='target'?'替换所选图层的内容。':
+          output.strategy==='history'?'结果保留在运行记录中。':'在画布新增结果图层。'
+        return <li key={output.nodeId}>
+          <WorkflowOutputNode index={draft.outputs.length>1?index:undefined} kind={workflowOutputKind(connectedSource?.dataType)}
+            status={<span className="workflow-output-status" aria-live="polite">{connectedSource?'未执行':'等待连接'}</span>}
+            actions={draft.outputs.length>1&&<Button type="button" variant="ghost" aria-label={`移除 Output ${index+1}`} disabled={disabled}
+              onClick={()=>update({outputs:draft.outputs.filter(item=>item.nodeId!==output.nodeId)})}>移除</Button>}>
+            <div className="workflow-output-fields">
+              <label className="canvas-field">输出名称<input className="workspace-field" aria-label={`${label} 名称`} maxLength={160}
+                value={output.name??''} placeholder={label} disabled={disabled}
+                onChange={event=>updateOutput(output.nodeId,{name:event.target.value})}/></label>
+              {draft.generators.length>0?<label className="canvas-field">数据来源
+                <Select label={`Output ${index+1} 生成来源`} value={connectedSource?.value??''} placeholder="未连接"
+                  disabled={disabled||!output.connected} onValueChange={generatorId=>updateOutput(output.nodeId,{generatorId})} options={outputSources}/>
+              </label>:<div className="workflow-output-field"><span>数据来源</span><span>{connectedSource?.label??'未连接'}</span></div>}
+              <label className="canvas-field workflow-output-link">
+                <input type="checkbox" aria-label={`连接 ${label} 输入`} checked={output.connected} disabled={disabled}
+                  onChange={event=>updateOutput(output.nodeId,{connected:event.target.checked})}/>连接输入
+              </label>
+              <label className="canvas-field">写回方式
+                <Select label={index===0?'写回方式':`写回方式 ${index+1}`} value={output.strategy} disabled={disabled}
+                  onValueChange={strategy=>updateOutput(output.nodeId,{strategy})}
+                  options={[{value:'auto',label:'自动创建'},{value:'target',label:'绑定已有对象'},{value:'history',label:'仅保留运行历史'}]}/>
+              </label>
+              {output.strategy==='target'&&<label className="canvas-field">输出目标
+                <Select label={index===0?'选择输出目标':`选择输出目标 ${index+1}`} value={output.targetId} disabled={disabled}
+                  onValueChange={targetId=>updateOutput(output.nodeId,{targetId})}
+                  options={options.filter(object=>!draft.references.some(ref=>ref.objectId===object.id)&&
+                    !draft.outputs.some(item=>item.nodeId!==output.nodeId&&item.strategy==='target'&&item.targetId===object.id))
+                    .map(object=>({value:object.id,label:String((object.content as {name?:string}).name??object.id)}))}/>
+              </label>}
+              <div className="workflow-output-field"><span>输出说明</span><span>{description}</span></div>
+            </div>
+          </WorkflowOutputNode>
+        </li>
+      })}</ul>
+      {outputChoices.length>0&&<Select label="设为 Workflow 输出" value="" placeholder="设为 Workflow 输出" disabled={disabled}
+        options={outputChoices.map(item=>({value:item.key,label:item.label}))} onValueChange={key=>{
+          const source=outputChoices.find(item=>item.key===key)
+          if(source)update({workflowOutputs:[...(draft.workflowOutputs??[]),{nodeId:source.nodeId,portId:source.port.id,name:source.label}]})
+        }}/>}
+      <WorkflowPortOutputSettings outputs={declaredPorts} disabled={disabled}
+        onRename={(output,name)=>update({workflowOutputs:draft.workflowOutputs?.map(item=>item===output?{...item,name}:item)})}
+        onRemove={output=>update({workflowOutputs:draft.workflowOutputs?.filter(item=>item!==output)})}/>
       <fieldset disabled={disabled}><legend>连接端口</legend>{links.map((link,index)=>index===1?
         draft.references.map((ref,i)=><label key={ref.nodeId} className="canvas-field">
           <input type="checkbox" checked={ref.connected} onChange={event=>updateReference(ref.nodeId,{connected:event.target.checked})}/>
           {draft.references.length>1?`参考图 ${i+1} → AI Generate`:link.label}
-        </label>):index===2?draft.outputs.map((output,i)=><label key={output.nodeId} className="canvas-field">
-          <input type="checkbox" checked={output.connected} onChange={event=>updateOutput(output.nodeId,{connected:event.target.checked})}/>
-          {draft.outputs.length===1?link.label:`AI Generate → Canvas Output ${i+1}`}
         </label>):<label key={link.label} className="canvas-field">
           <input type="checkbox" checked={draft.enabled[index]} onChange={event=>update({enabled:draft.enabled.map((value,i)=>i===index?event.target.checked:value)})}/>
           {link.label}
         </label>)}</fieldset>
-      <Button type="button" disabled={busy||!ready||!draft.name.trim()||missingText||draft.references.some(missingImage)||draft.generators.some(generator=>generator.referenceId&&!draft.references.some(ref=>ref.nodeId===generator.referenceId)&&generator.referenceId!==draft.ids[2]&&!draft.generators.some(item=>item.nodeId===generator.referenceId))||draft.outputs.some(output=>output.strategy==='target'&&!output.targetId)} onClick={()=>void save()}>{pending.current?'重试保存':draft.definitionId?'保存新版本':'保存 Workflow'}</Button>
+      <Button type="button" disabled={busy||!canSave} onClick={()=>void save()}>{pending.current?'重试保存':'保存新版本'}</Button>
       <Button type="button" disabled={disabled} onClick={()=>setDraft(null)}>取消编辑</Button>
     </>}
     {message&&<p role="status">{message}</p>}
   </section>
+  if(!compact)return form
+  const name=canvasDefinitions.get(selectedId??'')??'Workflow'
+  return <>
+    <Button ref={editorTrigger} type="button" variant="ghost" size="icon-sm" title="编辑 Workflow" aria-label={`编辑 ${name}`}
+      disabled={busy||!ready||!selectedId} onClick={()=>{if(selectedId)void edit(selectedId)}}><PenLine size={16} aria-hidden="true"/></Button>
+    <Dialog.Root open={Boolean(draft)} onOpenChange={open=>{if(!open&&!disabled)setDraft(null)}}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="workflow-manager-overlay"/>
+        <Dialog.Content className="workflow-manager-dialog" aria-describedby={undefined} onCloseAutoFocus={event=>{
+          if(editorTrigger.current){event.preventDefault();editorTrigger.current.focus()}
+        }}>
+          <header><Dialog.Title>编辑 Workflow</Dialog.Title></header>
+          <div className="workflow-manager-dialog-body">{form}</div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+    {!draft&&message&&<p className="canvas-workflow-action-error" role="alert">{message}</p>}
+  </>
 }

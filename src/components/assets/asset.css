@@ -43,7 +43,7 @@
 .asset-search:focus-within {
   border-color: var(--color-accent-orange);
   outline: 2px solid color-mix(in srgb, var(--color-accent-orange) 32%, transparent);
-  outline-offset: 1px;
+  outline-offset: -2px;
 }
 
 .asset-search input {

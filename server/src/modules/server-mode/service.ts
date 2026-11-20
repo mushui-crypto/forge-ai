@@ -2,9 +2,9 @@ import {projectionLifetime,withProjectionLifetime} from './canvas-object-lifetim
 import { canvasNodeLifetime, closesCanvasReferenceCycle, isCanvasGenerationNode } from '../../../../src/infrastructure/repository/canvas-generation.ts'
 import { validCanvasHierarchy } from '../../../../src/infrastructure/repository/canvas-hierarchy.ts'
 import { previewWorkflowBindingUpgrade } from '../../../../src/infrastructure/repository/workflow-binding.ts'
-import { validateWorkflowDraft } from '../../../../src/infrastructure/repository/workflow-graph.ts'
+import { readWorkflowDefinition, validateCanvasInputDraft, validateWorkflowDraft } from '../../../../src/infrastructure/repository/workflow-graph.ts'
 import { workflowNodeRegistry, type NodeRegistry } from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
-import type { PersistedWorkflowDefinition } from '../../../../src/infrastructure/repository/domain.ts'
+import type { PersistedWorkflowDefinition, WorkflowDefinitionV2 } from '../../../../src/infrastructure/repository/domain.ts'
 import { randomUUID, createHash } from 'node:crypto'
 import type { Project, ProjectContext, CanvasDocument, CanvasObject, Asset, AssetSpecification, AssetVersion, WorkflowExecution, ReviewRecord, ApprovalAction, ExportRecord } from '../../../../src/infrastructure/repository/domain.ts'
 import type { PostgresRepositorySet } from '../../persistence/postgres.ts'
@@ -160,7 +160,8 @@ export class ServerModeService {
   }
   async listActiveAssetPage(projectId: string, after: string | null) {
     const rows = await this.repos().assets.listActivePage(projectId, after)
-    const assets = rows.slice(0, 50).map(row => ({...row.payload as Asset, materialId:row.material_id as string|null}))
+    const assets = rows.slice(0, 50).map(row => ({...row.payload as Asset, materialId:row.material_id as string|null,
+      materialMediaType:row.material_media_type as string|null, materialMock:row.material_mock===true}))
     return { assets, nextCursor: rows.length > 50 ? assets.at(-1)!.id : null }
   }
 
@@ -258,7 +259,7 @@ export class ServerModeService {
 
   async workflowDefinition(projectId: string, definitionId: string, revision?: number) { return await this.repos().workflows.getDefinition(projectId, definitionId, revision) ?? notFound() }
   async listWorkflowDefinitions(projectId: string) { return this.repos().workflows.listDefinitions(projectId) }
-  async saveWorkflowDefinition(projectId: string, input: Record<string, unknown>) {
+  async saveWorkflowDefinition(projectId: string, input: Record<string, unknown>, canvasInputDraft = false) {
     if ('kind' in input) throw new PersistenceError('VALIDATION', 'Response projections cannot be saved as definitions.')
     if (input.schemaVersion !== undefined && input.schemaVersion !== 1 && input.schemaVersion !== 2) throw new PersistenceError('UNSUPPORTED_SCHEMA', 'Workflow schema version is not writable through this API.')
     const definitionId = typeof input.id === 'string' ? input.id : id()
@@ -267,12 +268,17 @@ export class ServerModeService {
     if (prior && (!Number.isInteger(expectedRevision) || expectedRevision !== prior.revision)) throw new IdentityError('EMAIL_UNAVAILABLE', 'Workflow definition revision conflict.', 409)
     if (!prior && input.expectedRevision !== undefined && input.expectedRevision !== null) throw new IdentityError('EMAIL_UNAVAILABLE', 'Workflow definition revision conflict.', 409)
     const schemaVersion = input.schemaVersion ?? (prior as {schemaVersion?:number}|null)?.schemaVersion ?? 1
-    const definition = { ...(schemaVersion === 2 ? {schemaVersion:2} : {}), id: definitionId, projectId, revision: prior ? prior.revision + 1 : 1, name: input.name, nodes: Object.hasOwn(input,'nodes') ? input.nodes : prior?.nodes, edges: Object.hasOwn(input,'edges') ? input.edges : prior?.edges, createdAt: prior?.createdAt ?? (typeof input.createdAt === 'string' ? input.createdAt : now()) } as PersistedWorkflowDefinition
+    const declaredOutputs = Object.hasOwn(input,'workflowOutputs') ? {workflowOutputs:input.workflowOutputs}
+      : prior && 'workflowOutputs' in prior ? {workflowOutputs:prior.workflowOutputs} : {}
+    const definition = { ...(schemaVersion === 2 ? {schemaVersion:2} : {}), ...declaredOutputs, id: definitionId, projectId, revision: prior ? prior.revision + 1 : 1, name: input.name, nodes: Object.hasOwn(input,'nodes') ? input.nodes : prior?.nodes, edges: Object.hasOwn(input,'edges') ? input.edges : prior?.edges, createdAt: prior?.createdAt ?? (typeof input.createdAt === 'string' ? input.createdAt : now()) } as PersistedWorkflowDefinition
     if (schemaVersion === 2) {
-      const validation = validateWorkflowDraft(definition, this.workflowRegistry)
+      const previous=canvasInputDraft&&prior?readWorkflowDefinition(prior,this.workflowRegistry):null
+      const validation = previous?.ok&&previous.value.sourceSchemaVersion===2
+        ? validateCanvasInputDraft(definition as WorkflowDefinitionV2,previous.value.definition,this.workflowRegistry)
+        : validateWorkflowDraft(definition, this.workflowRegistry)
       if (!validation.structurallyValid || validation.issues.some(issue => ['UNKNOWN_NODE_TYPE','REGISTRY_VERSION_MISMATCH','NODE_SCHEMA_MISMATCH'].includes(issue.errorCode))) throw new PersistenceError('VALIDATION', 'Invalid versioned Workflow graph or registry manifest.')
     }
-    const result = await this.repos().workflows.saveDefinition(projectId, definition, expectedRevision, schemaVersion === 2 ? {schemaVersion:2,registry:this.workflowRegistry} : undefined)
+    const result = await this.repos().workflows.saveDefinition(projectId, definition, expectedRevision, schemaVersion === 2 ? {schemaVersion:2,registry:this.workflowRegistry,canvasInputDraft} : undefined)
     return result.payload as PersistedWorkflowDefinition
   }
   async workflowExecutions(projectId: string) { return this.repos().workflows.listExecutions(projectId) }

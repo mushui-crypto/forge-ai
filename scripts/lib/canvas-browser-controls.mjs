@@ -1,6 +1,44 @@
 import assert from 'node:assert/strict'
 
 export const textToolSelector = 'button[aria-label="添加画布文本"]'
+export const canvasFileInputSelector = 'input[aria-label="导入图片文件"]'
+
+export async function openCanvasFilePicker({call,evaluate,until,onEvent}){
+  await until(`!!document.querySelector(${JSON.stringify(canvasFileInputSelector)})`)
+  await call('Page.enable')
+  await call('Page.setInterceptFileChooserDialog',{enabled:true})
+  let chooser
+  const unsubscribe=onEvent?.('Page.fileChooserOpened',event=>{chooser=event})
+  if(!onEvent)await evaluate(`(() => {
+    window.canvasFilePickerOpened=false
+    document.querySelector(${JSON.stringify(canvasFileInputSelector)})
+      .addEventListener('click',()=>{window.canvasFilePickerOpened=true},{once:true})
+  })()`)
+  const trigger=`[...document.querySelectorAll('.canvas-topbar button')].find(button=>button.textContent.trim()==='文件')`
+  const importItem=`[...document.querySelectorAll('.canvas-file-menu [role="menuitem"]:not([data-disabled])')].find(item=>item.textContent.trim()==='导入')`
+  async function press(expression){
+    const point=await until(`(()=>{
+      const item=${expression}
+      if(!item||!item.getClientRects().length)return null
+      item.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'})
+      const rect=item.getBoundingClientRect(),x=rect.x+rect.width/2,y=rect.y+rect.height/2
+      return item.contains(document.elementFromPoint(x,y))?{x,y}:null
+    })()`)
+    await call('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1})
+    await call('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1})
+  }
+  try{
+    if(!await evaluate(`${trigger}?.getAttribute('aria-expanded')==='true'`))await press(trigger)
+    await press(importItem)
+    if(onEvent){
+      // The event confirms Chrome opened the chooser off the real pointer click.
+      for(let attempt=0;attempt<80&&!chooser;attempt++)await new Promise(resolve=>setTimeout(resolve,25))
+      assert.ok(chooser?.backendNodeId,'Chrome file chooser event was not emitted')
+    }else await until('window.canvasFilePickerOpened')
+    await until(`!document.querySelector('.canvas-file-menu [role="menuitem"]')`)
+    return chooser
+  }finally{unsubscribe?.()}
+}
 
 const blankCanvasPoint=(until,x,y)=>until(`(()=>{
   const board=document.querySelector('.canvas-stage-scroll'),r=board.getBoundingClientRect()

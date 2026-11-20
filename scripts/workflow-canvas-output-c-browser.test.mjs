@@ -1,0 +1,502 @@
+import assert from 'node:assert/strict'
+import {randomUUID} from 'node:crypto'
+import {once} from 'node:events'
+import {existsSync} from 'node:fs'
+import {mkdtemp, rm} from 'node:fs/promises'
+import {createServer} from 'node:http'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {setTimeout as delay} from 'node:timers/promises'
+import test from 'node:test'
+import sharp from 'sharp'
+import {createForgeServer} from '../server/src/index.ts'
+import {ModelProviderError, TokenBoxAdapter} from '../server/src/modules/agent-runtime/tokenbox-adapter.ts'
+import {createPostgresPool, migratePostgres} from '../server/src/persistence/postgres.ts'
+import {openChrome, openProjectList} from './lib/workflow-fixture-chrome.mjs'
+import {until} from './lib/p09-c02-03-fixture.mjs'
+
+const database = process.env.FORGE_OUTPUT_PHASE_C_FIXTURE_DATABASE
+const evidence = process.env.FORGE_OUTPUT_PHASE_C_EVIDENCE_DIR
+const password = 'Output-C-Browser-Fixture-2026!'
+const original = 'A: a quiet sea by night.'
+const instruction = 'C: add a lighthouse.'
+
+async function listen(server) {
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  return 'http://127.0.0.1:' + server.address().port
+}
+
+function close(server) {
+  return new Promise(resolve => { server.close(resolve); server.closeAllConnections() })
+}
+
+async function storage(t) {
+  const objects = new Map()
+  const server = createServer(async (req,res) => {
+    const path = new URL(req.url,'http://127.0.0.1').pathname
+    if (req.headers.origin?.startsWith('http://127.0.0.1:')) {
+      res.setHeader('access-control-allow-origin',req.headers.origin)
+      res.setHeader('access-control-allow-methods','GET, HEAD, PUT')
+      res.setHeader('access-control-allow-headers',req.headers['access-control-request-headers']??'*')
+    }
+    if (req.method==='OPTIONS'||path==='/forge-output-c-fixture') return res.writeHead(204).end()
+    if (req.method==='DELETE') { objects.delete(path); return res.writeHead(204).end() }
+    if (req.method==='PUT') {
+      if (req.headers['x-amz-copy-source']) {
+        const source = '/'+decodeURIComponent(req.headers['x-amz-copy-source']).replace(/^\//,'')
+        if (!objects.has(source)) return res.writeHead(404).end()
+        objects.set(path,objects.get(source))
+        return res.writeHead(200,{'content-type':'application/xml'}).end('<CopyObjectResult><ETag>"fixture"</ETag><LastModified>2026-01-01T00:00:00Z</LastModified></CopyObjectResult>')
+      }
+      if (req.headers['if-none-match']==='*'&&objects.has(path)) return res.writeHead(412).end()
+      const bytes=[]
+      for await (const chunk of req) bytes.push(chunk)
+      objects.set(path,Buffer.concat(bytes))
+      return res.end()
+    }
+    if (objects.has(path)&&(req.method==='GET'||req.method==='HEAD')) {
+      const bytes=objects.get(path)
+      return res.writeHead(200,{'content-type':'image/png','content-length':bytes.length}).end(req.method==='GET'?bytes:undefined)
+    }
+    res.writeHead(404).end()
+  })
+  t.after(()=>close(server))
+  return listen(server)
+}
+
+test('Phase C real Chrome, project Workflow, immutable results and directional handles', {
+  skip: database ? false : 'A fresh FORGE_OUTPUT_PHASE_C_FIXTURE_DATABASE is required', timeout: 180_000,
+},async t=>{
+  assert.equal(process.env.NODE_ENV,'test')
+  assert.ok(!process.env.TOKENBOX_LLM_API_KEY&&!process.env.TOKENBOX_IMAGE_API_KEY)
+  const url=new URL(database)
+  assert.equal(url.hostname,'127.0.0.1')
+  assert.match(url.pathname,/^\/forge_output_c_fixture_[a-f0-9]{16}$/)
+  assert.ok(existsSync(new URL('../dist/index.html',import.meta.url)),'Run npm run build first')
+  const pool=createPostgresPool(database)
+  let server,chrome
+  t.after(async()=>{
+    if(chrome)await chrome.close()
+    if(server)await close(server)
+    await pool.end()
+  })
+  assert.equal((await pool.query("SELECT to_regclass('public.projects') AS projects")).rows[0].projects,null)
+  await migratePostgres(pool)
+  const files=await mkdtemp(join(tmpdir(),'forge-output-c-files-'))
+  t.after(()=>rm(files,{recursive:true,force:true}))
+  const imageFile=join(files,'reference.png')
+  const replacementFile=join(files,'replacement.png')
+  await sharp({create:{width:16,height:12,channels:3,background:'#396770'}}).png().toFile(imageFile)
+  await sharp({create:{width:18,height:12,channels:3,background:'#986341'}}).png().toFile(replacementFile)
+  const settings={
+    FORGE_AGENT_RUNTIME_ENABLED:'false',FORGE_WORKFLOW_TEXT_ENABLED:'true',
+    FORGE_S3_ENDPOINT:await storage(t),FORGE_S3_BUCKET:'forge-output-c-fixture',FORGE_S3_FORCE_PATH_STYLE:'true',
+    FORGE_S3_ACCESS_KEY_ID:'browser-fixture-only',FORGE_S3_SECRET_ACCESS_KEY:'browser-fixture-only',
+  }
+  const oldEnv=Object.fromEntries(Object.keys(settings).map(key=>[key,process.env[key]]))
+  Object.assign(process.env,settings)
+  t.after(()=>{for(const [key,value] of Object.entries(oldEnv)){
+    if(value===undefined)delete process.env[key]
+    else process.env[key]=value
+  }})
+  const calls=[],corsOrigins=new Set()
+  const adapter=new TokenBoxAdapter({},async()=>assert.fail('An external Provider was requested'))
+  server=createForgeServer({environment:'test',corsOrigins,maxBodyBytes:262144,apiOnly:false,
+    sessionTtlSeconds:3600,sessionIdleSeconds:1800,registrationEnabled:true,loginFailureLimit:5,loginFailureWindowSeconds:60},
+  pool,{projectId:null,dispatchLimit:30,provider:{async generateText(input){
+    const text='Phase C result '+(calls.length+1)+' · Café'
+    calls.push({prompt:input.prompt,text})
+    if(input.prompt.includes('Reject fixture request'))throw new ModelProviderError('rejected')
+    return {text,requestId:'phase-c-fixture-'+calls.length,usage:{inputTokens:2,outputTokens:4,totalTokens:6}}
+  }},image:{model:'phase-c-browser-image',dispatchLimit:30,referenceImages:true,resolutionSelection:true,async generate(){
+    assert.fail('Image authoring and preview require no Image generation in this browser fixture')
+  }}},adapter)
+  const origin=await listen(server)
+  corsOrigins.add(origin)
+
+  let cookie,csrfToken
+  async function request(path,body){
+    const response=await fetch(origin+path,{method:body===undefined?'GET':'POST',
+      headers:{origin,'content-type':'application/json','idempotency-key':randomUUID(),...(cookie&&{cookie,'x-csrf-token':csrfToken})},
+      body:body===undefined?undefined:JSON.stringify(body)})
+    const envelope=await response.json()
+    assert.ok(response.ok,path+' '+response.status+' '+JSON.stringify(envelope.error))
+    if(path==='/api/v1/auth/register'){
+      cookie=response.headers.getSetCookie().map(value=>value.split(';',1)[0]).join('; ')
+      csrfToken=envelope.data.csrfToken
+    }
+    return envelope.data
+  }
+  const email='phase-c-'+randomUUID()+'@example.test'
+  await request('/api/v1/auth/register',{email,password,displayName:'Phase C Browser'})
+  const projectName='Workflow Output C Fixture'
+  const {project}=await request('/api/v1/projects',{name:projectName})
+  const projectPath='/api/v1/projects/'+project.id
+  const canvas=await request(projectPath+'/canvases',{})
+  const canvasPath=projectPath+'/canvases/'+canvas.id, outputPath=canvasPath+'/workflow-outputs'
+  const readCanvas=()=>request(canvasPath)
+  const readOutputs=async()=>(await request(outputPath)).items
+  const output=id=>request(outputPath+'/'+id)
+  const history=async id=>(await request(outputPath+'/'+id+'/history')).items
+  const graph=id=>request(projectPath+'/workflows/definitions/'+id)
+  chrome=await openChrome()
+  const {call,evaluate,wait,click,clickSelector,type,navigate}=chrome
+  const waitServer=(read,label)=>until(async()=>{await delay(100);return read()},label,25_000)
+  const query=selector=>'document.querySelector('+JSON.stringify(selector)+')'
+  const node=id=>'[data-canvas-object-id="'+id+'"]'
+  const preview=id=>node(id)+' .canvas-managed-output-preview'
+  const edge=(a,b)=>'[data-source-object="'+a+'"][data-target-object="'+b+'"]'
+  async function button(id,title){
+    const selector=node(id)+' button'
+    await wait('(()=>{if(document.querySelector("[role=dialog]"))return false;const button=[...document.querySelectorAll('+JSON.stringify(selector)+')].find(item=>!item.disabled&&'+
+      'item.textContent.trim()==='+JSON.stringify(title)+');button?.focus();return !!button&&document.activeElement===button})()',title+' control')
+    const enter={key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13}
+    await call('Input.dispatchKeyEvent',{type:'keyDown',...enter,text:'\r'})
+    await call('Input.dispatchKeyEvent',{type:'keyUp',...enter})
+  }
+  const rect=selector=>wait('(()=>{const e='+query(selector)+';if(!e?.getClientRects().length)return null;const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height}})()','bounds: '+selector)
+  const mouse=(type,x,y,down=false)=>call('Input.dispatchMouseEvent',{type,x,y,
+    button:type==='mouseMoved'&&!down?'none':'left',buttons:down?1:0,clickCount:type==='mouseMoved'?0:1})
+  async function drag(a,b){
+    await mouse('mouseMoved',a.x,a.y)
+    await mouse('mousePressed',a.x,a.y,true)
+    for(let step=1;step<=12;step++){
+      const f=step/12
+      await mouse('mouseMoved',a.x+(b.x-a.x)*f,a.y+(b.y-a.y)*f,true)
+      await delay(16)
+    }
+    await mouse('mouseReleased',b.x,b.y)
+  }
+  async function openCanvas(){
+    await wait('Boolean(document.querySelector(".server-global-nav"))','project navigation')
+    await wait('Array.from(document.querySelectorAll(".home-project-card, .workspace-project-tile")).some(e=>e.textContent.includes('+JSON.stringify(projectName)+'))','authenticated project list loaded')
+    await openProjectList(chrome)
+    await click(projectName,'button.workspace-project-tile',true)
+    await wait('Boolean(document.querySelector(".canvas-world"))','formal project Canvas opened')
+  }
+  async function add(role,kind='Text'){
+    const before=new Set((await readCanvas()).objects.map(item=>item.id))
+    const title='添加 '+role
+    await click(title,'.canvas-workflow-node-actions button')
+    await click(kind,'[role="menu"][aria-label="'+title+'"] [role="menuitem"]')
+    const object=await waitServer(async()=>(await readCanvas()).objects.find(item=>!before.has(item.id)),role+' persisted')
+    const layer=role==='Input'?'input':'managed-output'
+    await wait('Boolean('+query(node(object.id)+'[data-workflow-layer="'+layer+'"]')+')',role+' card')
+    return role==='Input'?object:await waitServer(async()=>(await readOutputs()).find(item=>item.objectId===object.id),'registered Output')
+  }
+  async function selectType(id,label,value){
+    if(label==='输入类型'){
+      const selected=node(id)+' [role="radio"][data-input-option="'+value.toLowerCase()+'"]'
+      await clickSelector(selected)
+      await wait('(()=>{const e='+query(selected)+';return !e?.disabled&&e?.getAttribute("aria-checked")==="true"})()',label+' rendered as '+value)
+      return
+    }
+    const field=node(id)+' [aria-label="'+label+'"]'
+    await clickSelector(field)
+    await click(value,'[role="option"]')
+    await wait('(()=>{const e='+query(field)+';return !e?.disabled&&e?.textContent.trim()==='+JSON.stringify(value)+'})()',label+' rendered as '+value)
+  }
+  async function upload(id,file,expectedWidth){
+    const field=node(id)+' input[type="file"]'
+    await wait('Boolean('+query(field)+')','Image upload control')
+    const {root}=await call('DOM.getDocument')
+    const {nodeId}=await call('DOM.querySelector',{nodeId:root.nodeId,selector:field})
+    await call('DOM.setFileInputFiles',{nodeId,files:[file]})
+    await wait(query(node(id)+' img[alt="输入图片"]')+'?.naturalWidth==='+expectedWidth,'verified Image preview')
+  }
+  async function edit(id,text){
+    const field=node(id)+' textarea[aria-label="输入文本"]'
+    await wait('(()=>{const field='+query(field)+';if(!field||field.readOnly)return false;field.focus();field.select();return document.activeElement===field})()','Text Input focus')
+    await call('Input.insertText',{text})
+    await chrome.activate('保存文本',node(id)+' form button[type="submit"]')
+    await wait('(()=>{const e='+query(field)+';return e?.value==='+JSON.stringify(text)+'&&!e.readOnly&&e.form.querySelector("button").disabled})()','Text saved: '+text)
+  }
+  async function place(id,x,y){
+    const object=(await readCanvas()).objects.find(item=>item.id===id), bounds=await rect(node(id))
+    const scale=await evaluate('new DOMMatrix(getComputedStyle(document.querySelector(".canvas-world")).transform).a')
+    const start={x:bounds.x+15,y:bounds.y+14}
+    await drag(start,{x:start.x+(x-object.position.x)*scale,y:start.y+(y-object.position.y)*scale})
+    await waitServer(async()=>{
+      const {position}=(await readCanvas()).objects.find(item=>item.id===id)
+      return Math.abs(position.x-x)<8&&Math.abs(position.y-y)<8&&
+        (position.x!==object.position.x||position.y!==object.position.y)
+    },'node drag persisted: '+id)
+  }
+  async function connect(a,b,side,entry){
+    const fromNode=await rect(node(a))
+    await mouse('mouseMoved',fromNode.x+15,fromNode.y+14)
+    const handle=await rect('button[data-connection-anchor-id="'+a+'"][data-connection-anchor-side="'+side+'"]:not(:disabled)')
+    const target=await rect(node(b))
+    const to={x:target.x+(entry==='left'?16:target.w/2),y:target.y+(entry==='top'?16:target.h/2)}
+    assert.equal(await evaluate('document.elementFromPoint('+to.x+','+to.y+')?.closest("[data-canvas-object-id]")?.dataset.canvasObjectId'),b,'drop point is inside the target Output')
+    await drag({x:handle.x+handle.w/2,y:handle.y+handle.h/2},to)
+    const elem=await wait('(()=>{const e='+query(edge(a,b))+';return e&&[e.dataset.edgeId,e.dataset.fromPort,e.dataset.toPort,e.dataset.sourceSide,e.dataset.targetSide]})()','real Data '+side+' → '+entry)
+    return elem
+  }
+  async function result(item,version){
+    const row=await waitServer(async()=>{
+      const status=await output(item.id)
+      return status.executionState==='completed'&&(await history(item.id)).find(value=>value.version===version&&value.outputId===status.currentOutputId)
+    },'committed Output v'+version)
+    await wait('Boolean('+query(preview(item.objectId))+')','current result preview')
+    return row
+  }
+  async function continueFrom(id,action){
+    await button(id,'继续创作')
+    const dialog='.canvas-output-continue-dialog'
+    await wait('Boolean('+query(dialog)+')','continuation dialog')
+    const choice='[...document.querySelectorAll('+JSON.stringify(dialog+' label')+')].find(label=>label.textContent.includes('+
+      JSON.stringify(instruction)+'))?.querySelector("input")'
+    await wait('Boolean('+choice+')','continuation instruction')
+    await evaluate('(()=>{const input='+choice+';if(input&&!input.checked)input.click()})()')
+    await wait(choice+'?.checked','continuation instruction selected')
+    await chrome.activate(action)
+    await wait('!'+query(dialog),'continuation accepted')
+  }
+  async function openOutputEditor(id){
+    await chrome.activate('编辑 Workflow','.canvas-workflow-library-actions button[data-canvas-workflow-graph]')
+    const editor='.workflow-canvas-editor'
+    await wait('Boolean('+query(editor)+')','bound Workflow editor opened')
+    await clickSelector(editor+' [data-graph-node="'+id+'"] button.workflow-graph-node')
+    await wait('Boolean('+query(editor+' .workflow-node-inspector')+')','Output selected in Workflow editor')
+    return editor
+  }
+
+  try {
+    await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1050,deviceScaleFactor:1,mobile:false})
+    await call('Page.addScriptToEvaluateOnNewDocument',{source:`window.phaseCTrace=[];
+      for(const type of ['pointerdown','pointermove','pointerup','gotpointercapture','lostpointercapture'])
+        window.addEventListener(type,event=>{
+          const anchor=event.target.closest?.('[data-connection-anchor-id]');
+          if(type==='pointermove'&&!event.buttons&&!anchor)return;
+          window.phaseCTrace.push([type,event.buttons,event.clientX,event.clientY,anchor?.dataset.connectionAnchorSide??null]);
+          if(window.phaseCTrace.length>25)window.phaseCTrace.shift();
+        },true);`})
+    await navigate(origin+'/?mode=server')
+    await type('.server-form input[autocomplete=username]',email)
+    await type('input[type=password]',password)
+    await click('登录')
+    await openCanvas()
+    if(!await evaluate('Boolean(document.querySelector(".canvas-inspector-tabs")?.getClientRects().length)'))
+      await clickSelector('button[title="展开属性"]')
+    await click('Workflow','.canvas-inspector-tabs button')
+    const zoom='input[aria-label="画布缩放百分比"]'
+    await clickSelector(zoom)
+    await evaluate(query(zoom)+'.select()')
+    await call('Input.insertText',{text:'70'})
+    await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+    await wait('document.querySelector(".canvas-world").style.transform.includes("scale(0.7)")','zoom set')
+    const A=await add('Input'), B=await add('Output')
+    await edit(A.id,original)
+    await selectType(B.objectId,'生成结果类型','Image')
+    await waitServer(async()=>(await output(B.id)).generationType==='image','unlocked Output Image')
+    await t.test('D1 Workflow editor saves managed Image resolution and reopens the pinned revision',async()=>{
+      const before=await graph(B.definitionId)
+      const priorOutput=await output(B.id)
+      const editor=await openOutputEditor(B.nodeId)
+      const size=editor+' [aria-label="分辨率"]'
+      await clickSelector(size)
+      await click('2K','[role="option"]',true)
+      await click('保存到画布',editor+' button')
+      await wait('!'+query(editor),'Image Output editor saved')
+      const after=await graph(B.definitionId)
+      const changed=after.nodes.find(node=>node.id===B.nodeId)
+      assert.equal(after.revision,before.revision+1)
+      assert.equal(changed.registryVersion,before.nodes.find(node=>node.id===B.nodeId).registryVersion)
+      assert.match(changed.registryVersion,/-canvas-output-v1$/)
+      assert.equal(changed.parameters.size,'2048x2048')
+      assert.deepEqual(await graph(B.definitionId+'?revision='+before.revision),before)
+      assert.deepEqual(await output(B.id),{...priorOutput,definitionRevision:after.revision})
+      await openOutputEditor(B.nodeId)
+      await wait(query(size)+'?.textContent.includes("2K")','saved Image resolution restored on reopen')
+      await click('取消',editor+' button')
+      await wait('!'+query(editor),'Workflow editor closed')
+    })
+    await selectType(B.objectId,'生成结果类型','Text')
+    await waitServer(async()=>(await output(B.id)).generationType==='text','unlocked Output Text')
+    await place(B.objectId,430,340)
+    await place(A.id,40,340)
+    const horizontal=await connect(A.id,B.objectId,'right','left')
+    assert.deepEqual(horizontal.slice(1),['text','prompt','right','left'])
+
+    await selectType(A.id,'输入类型','Image')
+    const invalid=edge(A.id,B.objectId)+'[data-invalid="true"]'
+    await wait('Boolean('+query(invalid)+')','existing connection retained and marked incompatible')
+    assert.equal(await evaluate(query(invalid)+'.dataset.edgeId'),horizontal[0])
+    const generate=node(B.objectId)+' button'
+    assert.ok(await evaluate('Array.from(document.querySelectorAll('+JSON.stringify(generate)+')).find(e=>e.textContent.trim()==="生成").disabled'))
+    const image=node(A.id)+' img[alt="输入图片"]'
+    await upload(A.id,imageFile,16)
+    await upload(A.id,replacementFile,18)
+    await button(A.id,'资产库')
+    await click('reference.png','[aria-label="选择图片资产"] button')
+    await wait(query(image)+'?.naturalWidth===16','existing AssetVersion picked and previewed')
+    await chrome.capture('phase-c-input-image',evidence,node(A.id))
+    await selectType(A.id,'输入类型','Text')
+    const textField=node(A.id)+' textarea'
+    await wait(query(textField)+'?.value==='+JSON.stringify(original),'Text restored')
+    await chrome.capture('phase-c-input-text',evidence,node(A.id))
+    assert.equal(await evaluate(query(edge(A.id,B.objectId))+'.dataset.edgeId'),horizontal[0])
+    assert.ok(!await evaluate(query(edge(A.id,B.objectId))+'.dataset.invalid'))
+    await edit(A.id,'Reject fixture request')
+    await button(B.objectId,'生成')
+    await waitServer(async()=>(await output(B.id)).executionState==='failed','rejected fixture status')
+    assert.equal((await output(B.id)).typeLocked,false)
+    assert.equal((await history(B.id)).length,0)
+    await edit(A.id,original)
+    await button(B.objectId,'重新生成')
+    const b1=await result(B,1), base1=calls.at(-1).text
+    assert.equal(calls.at(-1).prompt,original)
+    assert.equal((await output(B.id)).typeLocked,true)
+    assert.ok(!await evaluate('Boolean('+query(node(B.objectId)+' [aria-label="生成结果类型"]')+')'))
+    const lockedEditor=await openOutputEditor(B.nodeId)
+    await wait(query(lockedEditor+' .workflow-node-fields')+'?.textContent.includes("Text · 已锁定")','locked Text Output in Workflow editor')
+    assert.ok(!await evaluate('Boolean('+query(lockedEditor+' [aria-label="节点类型"]')+')'))
+    await click('取消',lockedEditor+' button')
+    await wait('!'+query(lockedEditor),'locked editor closed')
+
+    await place(A.id,430,28)
+    const vertical=await wait('(()=>{const e='+query(edge(A.id,B.objectId))+';return e?.dataset.sourceSide==="bottom"&&e.dataset.targetSide==="top"&&[e.dataset.edgeId,e.dataset.fromPort,e.dataset.toPort]})()','edge after vertical move')
+    assert.deepEqual(vertical,horizontal.slice(0,3))
+    await place(A.id,40,340)
+    const C=await add('Input')
+    await edit(C.id,instruction)
+    await place(C.id,430,28)
+    const mixed=await connect(C.id,B.objectId,'bottom','top')
+    assert.deepEqual(mixed.slice(1),['text','prompt','bottom','top'])
+    assert.equal((await graph(B.definitionId)).edges.filter(e=>e.to.nodeId===B.nodeId).length,2)
+    await chrome.capture('phase-c-mixed-ports',evidence,'.canvas-world')
+    await continueFrom(B.objectId,'继续迭代')
+    const b2=await result(B,2), base2=calls.at(-1).text
+    assert.deepEqual((await history(B.id)).map(item=>item.version),[2,1])
+    assert.notEqual(b2.outputId,b1.outputId)
+    assert.ok(calls.at(-1).prompt.includes(base1)&&calls.at(-1).prompt.includes(instruction))
+    await continueFrom(B.objectId,'创建新 Output')
+    const D=await waitServer(async()=>(await readOutputs()).find(item=>item.id!==B.id),'independent branch D')
+    const d1=await result(D,1)
+    assert.ok(calls.at(-1).prompt.includes(base2)&&calls.at(-1).prompt.includes(instruction))
+    assert.equal((await output(B.id)).currentOutputId,b2.outputId)
+    const branch=(await graph(B.definitionId)).edges.find(e=>e.from.nodeId===B.nodeId&&e.to.nodeId===D.nodeId)
+    assert.deepEqual([branch.relationType,branch.from.portId,branch.to.portId],['data','text','prompt'])
+    await chrome.capture('phase-c-mixed-and-branch',evidence,'.canvas-world')
+
+    await button(B.objectId,'历史')
+    const dialog='.canvas-output-history-dialog'
+    await wait('document.querySelectorAll("'+dialog+' li").length===2','two immutable history items')
+    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("'+dialog+' .canvas-output-history-entry > span")).map(e=>e.textContent)'),['v2','v1'])
+    const dispatchCount=calls.length
+    await chrome.activate('采用此版本',dialog+' li:last-child .canvas-output-history-entry button')
+    await waitServer(async()=>(await output(B.id)).currentOutputId===b1.outputId,'persisted B v1 selection')
+    await chrome.activate('关闭',dialog+' header button')
+    await wait('Boolean('+query(node(D.objectId)+' .canvas-managed-output-updated')+')','downstream hint')
+    assert.equal((await output(D.id)).currentOutputId,d1.outputId)
+    assert.equal(calls.length,dispatchCount)
+    await button(D.objectId,'重新执行')
+    await result(D,2)
+    assert.equal(calls.length,dispatchCount+1)
+    assert.ok(calls.at(-1).prompt.includes(base1)&&calls.at(-1).prompt.includes(instruction))
+
+    await call('Page.reload',{ignoreCache:true})
+    await openCanvas()
+    for(const id of [B.objectId,D.objectId])await wait('Boolean('+query(preview(id))+')','committed result after reopen')
+    assert.equal((await output(B.id)).currentOutputId,b1.outputId)
+    assert.equal((await output(D.id)).sourcesUpdated,false)
+    assert.equal((await history(D.id)).length,2)
+    assert.deepEqual((await graph(B.definitionId)).edges.filter(e=>e.to.nodeId===B.nodeId).map(e=>e.id),[horizontal[0],mixed[0]])
+    await wait('Boolean('+query(edge(B.objectId,D.objectId)+'[data-edge-id="'+branch.id+'"]')+')','same Data branch after reopen')
+    await selectType(A.id,'输入类型','Image')
+    await wait(query(image)+'?.naturalWidth===16','Image restored after reopen')
+    await selectType(A.id,'输入类型','Text')
+    await wait(query(textField)+'?.value==='+JSON.stringify(original),'Text restored after reopen')
+    await chrome.capture('phase-c-reopened',evidence,'.canvas-world')
+    await t.test('D2 saved Text Input flags only direct dependents until an explicit run',async()=>{
+      const hint=id=>node(id)+' .canvas-managed-output-updated'
+      const changed='A: a bright dawn behind the lighthouse.'
+      const submissions=()=>chrome.requests.filter(item=>item.path.startsWith(outputPath+'/')&&item.path.endsWith('/executions')).length
+      const resultText=async(id,text)=>{
+        const dialog='.output-card-dialog[role="dialog"]'
+        await chrome.activate('预览当前结果',preview(id)+' .output-card-preview')
+        await wait(query(dialog+' .output-card-full-text')+'?.textContent==='+JSON.stringify(text),'current committed text')
+        await chrome.activate('关闭',dialog+' header button')
+        await wait('!'+query(dialog),'result preview closed')
+      }
+
+      // Establish current results that consumed the complete graph before editing a direct Input.
+      await button(B.objectId,'重新执行')
+      const b3=await result(B,3), textB3=calls.at(-1).text
+      await button(D.objectId,'重新执行')
+      const d3=await result(D,3), textD3=calls.at(-1).text
+      assert.equal((await output(B.id)).sourcesUpdated,false)
+      assert.equal((await output(D.id)).sourcesUpdated,false)
+      const editedNodeId=(await readCanvas()).objects.find(item=>item.id===A.id).content.workflowBinding.nodeId
+      const incoming=(await graph(B.definitionId)).edges.filter(item=>item.relationType==='data'&&item.to.nodeId===D.nodeId)
+      assert.ok(!incoming.some(item=>item.from.nodeId===editedNodeId))
+      const draftCalls=calls.length, draftSubmissions=submissions()
+
+      await edit(A.id,changed)
+      await wait(query(hint(B.objectId))+'?.textContent.includes("上游输入已更新。当前结果已保留。")','edited Text Input marks B')
+      const staleB=await output(B.id), sameD=await output(D.id)
+      assert.equal(staleB.sourcesUpdated,true)
+      assert.equal(staleB.currentOutputId,b3.outputId)
+      assert.equal(staleB.lastExecutionId,b3.executionId)
+      assert.equal(sameD.sourcesUpdated,false)
+      assert.equal(sameD.currentOutputId,d3.outputId)
+      assert.equal(sameD.lastExecutionId,d3.executionId)
+      assert.ok(!await evaluate('Boolean('+query(hint(D.objectId))+')'))
+      await resultText(B.objectId,textB3)
+      await resultText(D.objectId,textD3)
+      assert.equal(calls.length,draftCalls)
+      assert.equal(submissions(),draftSubmissions)
+
+      await call('Page.reload',{ignoreCache:true})
+      await openCanvas()
+      await wait('Boolean('+query(hint(B.objectId))+')','pending Text Input change restored after reload')
+      await wait(query(textField)+'?.value==='+JSON.stringify(changed),'updated Text Input restored after reload')
+      await resultText(B.objectId,textB3)
+      await resultText(D.objectId,textD3)
+      await chrome.capture('phase-d2-text-input-updated',evidence,node(B.objectId))
+      assert.equal(calls.length,draftCalls)
+      assert.equal(submissions(),draftSubmissions)
+
+      await edit(A.id,original)
+      await wait('!'+query(hint(B.objectId)),'restoring original Text Input clears B status')
+      assert.equal((await output(B.id)).sourcesUpdated,false)
+      await edit(A.id,changed)
+      await wait('Boolean('+query(hint(B.objectId))+')','changed Text Input marks B again')
+      assert.equal(calls.length,draftCalls)
+      assert.equal(submissions(),draftSubmissions)
+      await button(B.objectId,'重新执行')
+      const b4=await result(B,4)
+      assert.notEqual(b4.outputId,b3.outputId)
+      assert.equal(calls.length,draftCalls+1)
+      assert.equal(submissions(),draftSubmissions+1)
+      assert.ok(calls.at(-1).prompt.includes(changed))
+      await wait('!'+query(hint(B.objectId))+'&&Boolean('+query(hint(D.objectId))+')','fresh B and stale D after explicit run')
+      assert.equal((await output(B.id)).sourcesUpdated,false)
+      assert.equal((await output(D.id)).currentOutputId,d3.outputId)
+      assert.deepEqual((await history(B.id)).find(item=>item.version===3),b3)
+    })
+    await t.test('390px can reopen committed Results and the same DAG',async()=>{
+      const left='.canvas-left-panel', right='.canvas-side:not(.closed)'
+      if(!await evaluate('Boolean('+query(right)+')'))await clickSelector('button[title="展开属性"]')
+      if(!await evaluate('Boolean('+query(left)+')'))await clickSelector('button[aria-controls="canvas-layers"]')
+      await wait('Boolean('+query(left)+')&&Boolean('+query(right)+')','desktop left and right panels open')
+      await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false})
+      await wait('!'+query(left)+'&&Boolean('+query(right)+')','narrow resize keeps the canvas visible beside the inspector')
+      await call('Page.reload',{ignoreCache:true})
+      await openCanvas()
+      await wait('Boolean('+query(preview(B.objectId))+')&&Boolean('+query(preview(D.objectId))+')','selected result previews on narrow canvas')
+      await wait('Boolean('+query(edge(B.objectId,D.objectId)+'[data-edge-id="'+branch.id+'"]')+')','same branch on narrow canvas')
+      assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'),true)
+    })
+    assert.deepEqual(chrome.errors,[])
+  } catch (error) {
+    await chrome.capture('phase-c-failed',evidence,'.canvas-world').catch(()=>{})
+    const alerts=await evaluate('Array.from(document.querySelectorAll("[role=alert]")).map(e=>e.textContent)').catch(()=>[])
+    if(alerts.length)t.diagnostic(JSON.stringify(alerts))
+    const pointers=await evaluate('window.phaseCTrace').catch(()=>undefined)
+    if(pointers?.length)t.diagnostic(JSON.stringify(pointers))
+    throw error
+  }
+})

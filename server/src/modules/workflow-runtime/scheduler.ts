@@ -9,15 +9,20 @@ import { createNodeRegistry, workflowNodeRegistry } from '../../../../src/infras
 import { readWorkflowDefinition, resolveWorkflowDependencies, validateWorkflowGraph } from '../../../../src/infrastructure/repository/workflow-graph.ts'
 import { WorkflowPersistence, type WorkflowJob } from './persistence.ts'
 import { WorkflowStateRepository, WorkflowLeaseLost } from './state.ts'
-import { isCanvasImageSource, NodeExecutorRegistry, NodeExecutionError, validatePortValues, type PortValues, type WorkflowModelResult } from './executor.ts'
+import { isCanvasImageSource, isCanvasOutputGenerator, NodeExecutorRegistry, NodeExecutionError, validatePortValues, type PortValues, type WorkflowModelResult } from './executor.ts'
 import {createStorageProviderFromEnvironment,type ObjectStorageProvider} from '../storage/provider.ts'
 import {stageMedia,mediaSha,mediaPolicy,verifyStoredOutput,type MediaEntry} from './output-staging.ts'
 import {decodeOutputImage} from './media.ts'
 import {assertMediaIsolation} from './media-isolation.ts'
 import {MediaAdmission} from './media-admission.ts'
 import {findAssetImage,isAssetImageSource,readAssetImage} from './asset-image-source.ts'
+import {frozenOutputImageLocation,frozenOutputValues} from './canvas-output-inputs.ts'
 // Provider jobs can wait beyond the decoder's interactive deadline while their lease is active.
 const mediaDispatchAdmission=new MediaAdmission(2,64,null)
+
+class CanvasOutputFinalizationError extends Error {
+  constructor(cause:unknown){super('Canvas Output terminal commit could not be confirmed.',{cause})}
+}
 
 export class WorkflowScheduler {
   readonly queue:WorkflowPersistence
@@ -62,15 +67,14 @@ export class WorkflowScheduler {
     const job=await this.queue.claim(this.workerId,projectId)
     if(!job)return false
     const controller=new AbortController();this.controllers.add(controller)
-    let heartbeatBusy=false,leaseLost=false
+    let heartbeat:Promise<void>|undefined,leaseLost=false
     const timer=setInterval(()=>{
-      if(heartbeatBusy)return
-      heartbeatBusy=true
-      void this.queue.renew(job,this.workerId).then(async valid=>{
+      if(heartbeat)return
+      heartbeat=this.queue.renew(job,this.workerId).then(async valid=>{
         if(!valid){leaseLost=true;controller.abort();return}
         await this.state.renewOutputRecovery(job,this.workerId)
         if(await this.state.control(job,this.workerId))controller.abort()
-      }).catch(()=>{leaseLost=true;controller.abort()}).finally(()=>{heartbeatBusy=false})
+      }).catch(()=>{leaseLost=true;controller.abort()}).finally(()=>{heartbeat=undefined})
     },this.heartbeatMs)
     timer.unref()
     try {
@@ -88,12 +92,25 @@ export class WorkflowScheduler {
       await this.schedule(job,controller)
     } catch(error) {
       if(error instanceof WorkflowLeaseLost || leaseLost)return true
+      if(error instanceof CanvasOutputFinalizationError){
+        const terminal=await this.pool.query(
+          "SELECT 1 FROM server_workflow_jobs WHERE project_id=$1 AND id=$2 AND state IN ('completed','cancelled','failed')",
+          [job.project_id,job.id])
+        if(terminal.rowCount)return true
+        // The succeeded attempt is already durable. Lease recovery can finish publication without a new dispatch.
+        throw error
+      }
       // A DB error after dispatch must never be converted into a retryable node failure.
       const status=error instanceof NodeExecutionError ? error.classification==='outcome_unknown'?'paused':error.classification==='cancelled'?'cancelled':'failed':error instanceof Error&&error.name==='PersistenceError'?'failed':'paused'
       await this.state.finalize(job,this.workerId,status)
       const {execution}=await this.state.read(job)
       if(hasMultipleGenerators(execution.definitionSnapshot))await this.projectSinks(job,execution.definitionSnapshot)
-    } finally {clearInterval(timer);this.controllers.delete(controller)}
+    } finally {
+      clearInterval(timer)
+      // No lease renewal from this invocation may outlive the Worker invocation.
+      await heartbeat
+      this.controllers.delete(controller)
+    }
     return true
   }
   private async schedule(job:WorkflowJob,controller:AbortController):Promise<void>{
@@ -109,10 +126,17 @@ export class WorkflowScheduler {
     if(report.issues.some(issue=>issue.severity==='error'&&issue.errorCode!=='REQUIRED_INPUT')||!deps.ok)throw new NodeExecutionError('graph_contract')
     const selected=new Set(plan.selectedNodeIds)
     if(selected.size!==plan.selectedNodeIds.length||plan.bindings.length!==selected.size)throw new NodeExecutionError('graph_contract')
+    const canvasOutput=fixed.snapshot.canvasOutput
+    const managed=graph.nodes.filter(node=>selected.has(node.id)&&isCanvasOutputGenerator(node))
+    if(canvasOutput?(canvasOutput.version!==1||selected.size!==1||managed.length!==1||managed[0]?.id!==canvasOutput.nodeId||
+      managed[0].type!==`ai.${canvasOutput.generationType}.generate@1`||
+      !managed[0].outputs.some(port=>port.id===canvasOutput.resultPortId&&
+        port.dataType===(canvasOutput.generationType==='text'?'text@1':'material.image@1'))):managed.length>0)
+      throw new NodeExecutionError('graph_contract')
     for(const b of plan.bindings){const n=graph.nodes.find(n=>n.id===b.nodeId);if(!n||!selected.has(n.id)||n.type!==b.type||n.nodeSchemaVersion!==b.nodeSchemaVersion||n.registryVersion!==b.registryVersion||n.type==='control.condition@1'||b.manifest.executorId!==b.executorId||b.manifest.adapterVersion!==b.executorVersion)throw new NodeExecutionError('graph_contract');this.executors.resolve(b)}
     const initial=await this.state.read(job)
     if(initial.execution.nodeRuns.length!==selected.size||initial.execution.nodeRuns.some(n=>!selected.has(n.nodeId)))throw new NodeExecutionError('graph_contract')
-    const independent=hasMultipleGenerators(graph)
+    const independent=!canvasOutput&&hasMultipleGenerators(graph)
     const active=new Map<string,Promise<void>>()
     let failure:unknown=null
     const start=async(nodeId:string):Promise<void>=>{
@@ -121,25 +145,27 @@ export class WorkflowScheduler {
       const assetSource=isAssetImageSource(node)
       const hasMedia=!referenceSource&&!assetSource&&executor.outputSchema.some(p=>p.dataType==='material.image@1')
       if(hasMedia){if(!mediaPolicy()||!this.outputStorage?.readObject)throw new NodeExecutionError('executor_unavailable');await assertMediaIsolation()}
-      const inputs:PortValues={}
-      for(const b of fixed.snapshot.inputBindings.filter(b=>b.nodeId===nodeId))inputs[b.portId]=b.versionId
-      const canvasInputs=(fixed.snapshot.canvasInputs??[]).filter(input=>input.nodeId===nodeId)
-      for(const input of canvasInputs){
-        const port=node.inputs.find(port=>port.id===input.portId)!
-        inputs[input.portId]=port.multiple?[input.value]:input.value
-      }
-      for(const edge of graph.edges.filter(e=>e.relationType==='data'&&e.to.nodeId===nodeId)) {
-        if(!selected.has(edge.from.nodeId)){if(!(edge.to.portId! in inputs))throw new NodeExecutionError('input_validation');continue}
-        const source=latest.execution.nodeRuns.find(n=>n.nodeId===edge.from.nodeId),output=latest.attempts.find(a=>a.node_run_id===source?.id&&a.attempt===source?.attempts&&a.state==='succeeded')?.outputs
-        if(!output||!(edge.from.portId! in output))throw new NodeExecutionError('input_validation')
-        const port=node.inputs.find(p=>p.id===edge.to.portId)!
-        if(port.multiple){const values=inputs[port.id]??[];if(!Array.isArray(values))throw new NodeExecutionError('input_validation');const sourcePort=graph.nodes.find(n=>n.id===edge.from.nodeId)?.outputs.find(p=>p.id===edge.from.portId);const value=output[edge.from.portId!]!;if(sourcePort?.multiple){if(!Array.isArray(value))throw new NodeExecutionError('input_validation');values.push(...value)}else values.push(value);inputs[port.id]=values}else inputs[port.id]=output[edge.from.portId!]
+      const inputs:PortValues=canvasOutput?frozenOutputValues(executor.inputSchema,canvasOutput.inputs):{}
+      const canvasInputs=canvasOutput?[]:(fixed.snapshot.canvasInputs??[]).filter(input=>input.nodeId===nodeId)
+      if(!canvasOutput){
+        for(const b of fixed.snapshot.inputBindings.filter(b=>b.nodeId===nodeId))inputs[b.portId]=b.versionId
+        for(const input of canvasInputs){
+          const port=node.inputs.find(port=>port.id===input.portId)!
+          inputs[input.portId]=port.multiple?[input.value]:input.value
+        }
+        for(const edge of graph.edges.filter(e=>e.relationType==='data'&&e.to.nodeId===nodeId)) {
+          if(!selected.has(edge.from.nodeId)){if(!(edge.to.portId! in inputs))throw new NodeExecutionError('input_validation');continue}
+          const source=latest.execution.nodeRuns.find(n=>n.nodeId===edge.from.nodeId),output=latest.attempts.find(a=>a.node_run_id===source?.id&&a.attempt===source?.attempts&&a.state==='succeeded')?.outputs
+          if(!output||!(edge.from.portId! in output))throw new NodeExecutionError('input_validation')
+          const port=node.inputs.find(p=>p.id===edge.to.portId)!
+          if(port.multiple){const values=inputs[port.id]??[];if(!Array.isArray(values))throw new NodeExecutionError('input_validation');const sourcePort=graph.nodes.find(n=>n.id===edge.from.nodeId)?.outputs.find(p=>p.id===edge.from.portId);const value=output[edge.from.portId!]!;if(sourcePort?.multiple){if(!Array.isArray(value))throw new NodeExecutionError('input_validation');values.push(...value)}else values.push(value);inputs[port.id]=values}else inputs[port.id]=output[edge.from.portId!]
+        }
       }
       const multi=isMultiReferenceGenerator(node)
       const ordered=node.type==='ai.image.generate@1'&&node.inputs.some(port=>port.id==='reference'&&port.multiple)
-      const orderedEdges=ordered?orderedReferenceSources(graph,nodeId):[]
+      const orderedEdges=ordered&&!canvasOutput?orderedReferenceSources(graph,nodeId):[]
       if(orderedEdges.length>fixtureMultiReference.maxImages)throw new NodeExecutionError('input_validation')
-      if(multi&&!validateMultiReferenceSources(graph,nodeId,fixed.snapshot.canvasInputs??[]))
+      if(!canvasOutput&&multi&&!validateMultiReferenceSources(graph,nodeId,fixed.snapshot.canvasInputs??[]))
         throw new NodeExecutionError('input_validation')
       const verifiedReferences:{bytes:Uint8Array;mediaType:string}[]=[]
       let referenceBytes=0
@@ -154,9 +180,22 @@ export class WorkflowScheduler {
       const verifiedImages=new Map<string,{bytes:Uint8Array;mediaType:string}>()
       for(const port of node.inputs.filter(p=>p.dataType==='material.image@1')){
         const value=inputs[port.id];if(value===undefined)continue
+        const frozenImages=canvasOutput?.inputs.filter(input=>input.portId===port.id)
         for(const [index,raw] of (port.multiple?value as import('../../../../src/infrastructure/repository/contract.ts').Json[]:[value]).entries()){
           if(!raw||typeof raw!=='object'||Array.isArray(raw)||typeof raw.materialId!=='string'||!this.outputStorage?.readObject)throw new NodeExecutionError('input_validation')
           const orderedPort=ordered&&port.id==='reference'
+          if(canvasOutput){
+            const frozen=frozenImages?.[index]
+            if(!frozen)throw new NodeExecutionError('input_validation')
+            const image=await frozenOutputImageLocation(this.pool,job.project_id,canvasOutput.canvasId,graph.id,frozen)
+            if(orderedPort&&!validReferenceSize(image.size,image.mediaType))throw new NodeExecutionError('input_validation')
+            const verified=await readAssetImage(this.outputStorage,image,controller.signal)
+            const decoded=await decodeOutputImage(verified.bytes,controller.signal,false,true)
+            if(decoded.mediaType!==image.mediaType)throw new NodeExecutionError('input_validation')
+            if(orderedPort)retainOrdered(verified.bytes,decoded)
+            else if(retainImage(port.id))verifiedImages.set(port.id,verified)
+            continue
+          }
           const sourceEdge=orderedPort?orderedEdges[index]:graph.edges.find(edge=>edge.relationType==='data'&&edge.to.nodeId===nodeId&&edge.to.portId===port.id)
           const sourceNode=graph.nodes.find(candidate=>candidate.id===sourceEdge?.from.nodeId)
           const sourceIsReference=sourceNode&&isCanvasImageSource(sourceNode)
@@ -270,8 +309,12 @@ export class WorkflowScheduler {
         await Promise.race(active.values())
       }
     } catch(error){controller.abort();await Promise.allSettled(active.values());throw failure??error}
-    await this.state.finalize(job,this.workerId,'succeeded')
-    await this.projectSinks(job,graph)
+    try{await this.state.finalize(job,this.workerId,'succeeded')}
+    catch(error){
+      if(canvasOutput)throw new CanvasOutputFinalizationError(error)
+      throw error
+    }
+    if(!canvasOutput)await this.projectSinks(job,graph)
   }
   private async projectSinks(job:WorkflowJob,graph:Parameters<typeof getCanvasOutputNodes>[0]){
     for(const sink of getCanvasOutputNodes(graph)){

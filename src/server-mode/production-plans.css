@@ -50,7 +50,7 @@
 
 .production-plans :is(input,select,textarea,summary):focus-visible {
   outline: 2px solid var(--color-accent-cyan);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 .production-plans textarea { resize: vertical; }

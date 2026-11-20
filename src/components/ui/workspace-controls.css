@@ -12,7 +12,7 @@
 }
 .workspace-search-field .workspace-search-input::placeholder{color:var(--color-text-secondary);opacity:1}
 .workspace-search-field:hover,.select-trigger.workspace-control:hover{background:var(--color-surface)}
-.workspace-search-field:focus-within,.select-trigger.workspace-control:focus-visible,.select-trigger.workspace-control[data-state=open],[data-slot=button].forge-primary-button:focus-visible{outline:2px solid var(--color-accent-cyan);outline-offset:2px}
+.workspace-search-field:focus-within,.select-trigger.workspace-control:focus-visible,.select-trigger.workspace-control[data-state=open],[data-slot=button].forge-primary-button:focus-visible{outline:2px solid var(--color-accent-cyan);outline-offset:-2px}
 .workspace-search-field[data-disabled]{opacity:.5;cursor:not-allowed}
 [data-slot=button].forge-primary-button{min-width:var(--control-min-width-primary);flex:none;padding:0 var(--space-3);border:0;font-weight:650}
 .select-option-label{display:inline-flex;align-items:center;gap:8px}
@@ -22,7 +22,7 @@
   background:var(--control-fill);color:var(--color-text-primary);
   font-size:var(--font-size-xs);line-height:1.4;
 }
-.app-shell .workspace-field:focus-visible{outline:2px solid var(--color-accent-cyan);outline-offset:2px}
+.app-shell .workspace-field:focus-visible{outline:2px solid var(--color-accent-cyan);outline-offset:-2px}
 .app-shell input.workspace-field{
   box-sizing:border-box;height:var(--control-height-md);padding-block:0;font-weight:400;
 }

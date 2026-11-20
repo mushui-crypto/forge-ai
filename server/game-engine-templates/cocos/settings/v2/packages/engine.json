@@ -1,0 +1,28 @@
+{
+  "__version__": "1.0.11",
+  "modules": {
+    "configs": {
+      "defaultConfig": {
+        "name": "Forge 2D",
+        "cache": {
+          "base": {"_value": true},
+          "gfx-webgl": {"_value": true},
+          "gfx-webgl2": {"_value": true},
+          "2d": {"_value": true},
+          "graphics": {"_value": true},
+          "ui": {"_value": true},
+          "3d": {"_value": false},
+          "physics": {"_value": false},
+          "physics-2d": {"_value": false},
+          "spine": {"_value": false},
+          "dragon-bones": {"_value": false},
+          "render-pipeline": {"_option": "custom-pipeline"}
+        },
+        "includeModules": ["base", "gfx-webgl", "gfx-webgl2", "2d", "graphics", "ui", "custom-pipeline"],
+        "noDeprecatedFeatures": {"value": false, "version": ""},
+        "flags": {}
+      }
+    },
+    "globalConfigKey": "defaultConfig"
+  }
+}

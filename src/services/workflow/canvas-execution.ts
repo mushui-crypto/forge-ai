@@ -3,7 +3,7 @@ import type { WorkflowBindingProjection } from '../../infrastructure/repository/
 
 export type RunSummary = {id:string;workflowId:string;definitionRevision:number;status:string;createdAt:string;completedAt?:string|null;nodeCount:number}
 export type RunNode = {id:string;nodeId:string;status:string;attempts:number;error:string|null;outputs?:unknown}
-export type RunDetail = {execution:RunSummary;revision:number;canCancel:boolean;cancelRequested:boolean;recoveryState:string;workerActive:boolean;mode:string;nodes:RunNode[];definition?:{name?:string;nodes:{id:string;type:string;nodeSchemaVersion?:number;parameters?:{canvasId?:unknown}}[];edges?:WorkflowDefinitionV2['edges']};committedOutputCount?:number}
+export type RunDetail = {execution:RunSummary;revision:number;canCancel:boolean;cancelRequested:boolean;recoveryState:string;workerActive:boolean;mode:string;nodes:RunNode[];definition?:{name?:string;nodes:{id:string;type:string;name?:string;nodeSchemaVersion?:number;parameters?:{canvasId?:unknown};outputs?:WorkflowDefinitionV2['nodes'][number]['outputs']}[];edges?:WorkflowDefinitionV2['edges'];workflowOutputs?:WorkflowDefinitionV2['workflowOutputs']};committedOutputCount?:number}
 export const runStatusLabels:Record<string,string>={
   pending:'等待',running:'运行中',paused:'已暂停',succeeded:'成功',failed:'失败',
   cancelled:'已取消',skipped:'未执行',awaiting_review:'等待审核',needs_revision:'待修订',
@@ -59,6 +59,7 @@ export class CanvasExecutionController {
   state:ExecutionState={groups:[],definitionId:'',executionId:null,history:[],nextCursor:null,detail:null,check:null,canExecute:false,mode:'runtime',loading:true,busy:false,error:'',pending:null}
   private listeners=new Set<()=>void>();private alive=false;private epoch=0;private timer:ReturnType<typeof setTimeout>|undefined;private abort:AbortController|undefined;private failures=0;private reading:Promise<void>|undefined;private storageError=false;private checkedCommand:string|null=null;private historyDepth=1
   private readonly savedKey:string;private readonly intentKey:string
+  private keepUnboundSelection=false
   readonly port:ExecutionPort;private storage:StoragePort;private interval:number
   constructor(port:ExecutionPort,storage:StoragePort,interval=1500){this.port=port;this.storage=storage;this.interval=interval;this.savedKey=`forge.canvas.run.selection:${port.storageScope??port.scope}`;this.intentKey=`forge.canvas.run.command:${port.storageScope??port.scope}`}
   subscribe=(listener:()=>void)=>{this.listeners.add(listener);return()=>{this.listeners.delete(listener)}}
@@ -70,7 +71,17 @@ export class CanvasExecutionController {
     if(pending&&typeof pending.key==='string'&&pending.command&&typeof pending.command.definitionId==='string')this.patch({pending})
   }catch{this.storageError=true;this.patch({error:'命令恢复记录不可读；启动已禁用，请保留记录并检查浏览器存储。'})}await this.refresh()}
   close(){this.alive=false;this.epoch++;clearTimeout(this.timer);this.abort?.abort()}
-  selectDefinition(id:string){if(this.state.busy||this.state.pending)return;this.historyDepth=1;this.patch({definitionId:id,executionId:null,detail:null,history:[],check:null,nextCursor:null});this.persistSelection();this.invalidate();void this.refresh()}
+  selectDefinition(id:string,keepUnbound=false){
+    if(this.state.busy||this.state.pending)return
+    if(keepUnbound&&this.keepUnboundSelection&&this.state.definitionId===id)return
+    this.keepUnboundSelection=keepUnbound
+    this.historyDepth=1
+    this.patch({definitionId:id,executionId:null,detail:null,history:[],check:null,nextCursor:null,
+      error:this.storageError?this.state.error:'',...(keepUnbound?{loading:true}:{})})
+    this.persistSelection()
+    this.invalidate()
+    void this.refresh()
+  }
   selectRun(id:string){if(this.state.busy)return;this.patch({executionId:id,detail:null});this.persistSelection();this.invalidate();void this.refresh()}
   invalidate(){this.checkedCommand=null;this.epoch++;this.abort?.abort();clearTimeout(this.timer);this.reading=undefined;this.patch({check:null})}
   refresh():Promise<void>{
@@ -80,7 +91,7 @@ export class CanvasExecutionController {
     const work=(async()=>{try{
       const [bindings,caps]=await Promise.all([this.port.bindings(abort.signal),this.port.capabilities(abort.signal)])
       if(!current())return
-      const groups=executionGroups(bindings),id=groups.some(g=>g.id===this.state.definitionId)?this.state.definitionId:groups[0]?.id??''
+      const groups=executionGroups(bindings),id=this.keepUnboundSelection||groups.some(g=>g.id===this.state.definitionId)?this.state.definitionId:groups[0]?.id??''
       const changed=id!==this.state.definitionId
       this.patch({groups,definitionId:id,canExecute:caps.canExecute&&!this.storageError,mode:caps.mode,...(changed?{executionId:null,detail:null,check:null}:{})})
       if(!id){this.patch({history:[],detail:null,executionId:null,loading:false});return}

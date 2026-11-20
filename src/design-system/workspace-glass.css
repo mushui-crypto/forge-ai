@@ -368,7 +368,7 @@
 
 .workspace-project-tile:focus-visible {
   outline: 2px solid var(--color-accent-orange);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 .workspace-project-preview {
@@ -1099,7 +1099,7 @@
 
 .app-shell .server-game-screenshots button:focus-visible {
   outline: 2px solid var(--color-accent-orange);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 .server-project-dialog.server-game-lightbox {

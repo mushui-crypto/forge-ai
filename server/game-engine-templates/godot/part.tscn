@@ -1,0 +1,19 @@
+[gd_scene load_steps=2 format=3]
+
+[sub_resource type="CircleShape2D" id="CircleShape2D_part"]
+radius = 17.0
+
+[node name="Part" type="Area2D"]
+collision_layer = 0
+monitorable = false
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="."]
+shape = SubResource("CircleShape2D_part")
+
+[node name="Marker" type="Polygon2D" parent="."]
+color = Color(0.941, 0.541, 0.235, 1)
+polygon = PackedVector2Array(0, -15, 15, 0, 0, 15, -15, 0)
+
+[node name="Center" type="Polygon2D" parent="Marker"]
+color = Color(0.11, 0.094, 0.086, 1)
+polygon = PackedVector2Array(0, -5, 5, 0, 0, 5, -5, 0)
