@@ -1,5 +1,9 @@
 # FORGE AI 架构审查与演进方案
 
+## 工作区入口（2026-11-21）
+
+应用入口统一加载 Server Mode，`/admin` 继续加载站点管理；旧 `mode=local`、`phase03` 和 `forge-reset` 查询参数不再打开浏览器 Demo 工作空间。已移除专属的 `App.tsx` 与 `LocalWorkspace.tsx` 组合入口及登录页返回旧首页的链接。云端使用的画布、领域契约、API 客户端和共享组件继续保留；服务端身份、授权、存储与执行逻辑不变。早期 Local/Server 双入口的说明属于历史状态。
+
 Game Runtime 与 Sandbox 的当前能力审计、Web 2D 试点和实施门槛见 [首轮技术方案（待确认）](game-runtime-sandbox.md)。
 
 > **状态补充（2026-11-11）：** 下方 2026-11-07 的“当前实现”和“目标结构”保留为历史审查快照。P08.5-A/B/C1/C2/C3/C4/E/D 已由产品负责人阶段验收；实现仍在本地集成候选中，尚未提交、推送或合并。当前代码能力、集成验证与未决的生产运维事项以 [P08.5 最终集成审计](../audits/phase-08.5-final/EXECUTION-STATE.md) 和各阶段报告为准。
