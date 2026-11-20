@@ -55,7 +55,7 @@ export function layoutWorkflowGraph(nodes:readonly Node[],edges:WorkflowDefiniti
   const sizes=new Map(nodes.map(node=>{
     const rightOutput=Boolean(inputSourceMode(node))
     const leftInput=node.type==='output.canvas@1'
-    return [node.id,editable&&rightOutput?{width:224,height:164,rightOutput,leftInput}:{width:156,height:54,rightOutput,leftInput}]
+    return [node.id,editable&&rightOutput?{width:224,height:194,rightOutput,leftInput}:{width:156,height:54,rightOutput,leftInput}]
   }))
   const widest=Math.max(156,...Array.from(sizes.values(),size=>size.width))
   const columnGap=widest+78

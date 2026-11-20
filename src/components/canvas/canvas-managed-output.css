@@ -2,47 +2,68 @@
   flex-wrap: nowrap;
 }
 
-.canvas-managed-output .workflow-output-heading h4 {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.canvas-managed-output .workflow-output-status {
-  flex: none;
-}
-
-.canvas-managed-output-type,
-.canvas-managed-output-promotion {
+.canvas-managed-output-type {
   display: flex;
-  flex-wrap: wrap;
+  flex: 1;
   align-items: center;
   gap: var(--space-2);
-}
-
-.canvas-managed-output-type {
-  justify-content: space-between;
+  min-width: 0;
   color: var(--color-text-secondary);
 }
 
 .canvas-managed-output-type > span {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: var(--space-1);
 }
 
+.canvas-managed-output-type .canvas-managed-output-version {
+  margin-inline-start: auto;
+}
+
 .canvas-managed-output-type .select-trigger {
-  width: auto;
-  min-width: 8rem;
+  min-width: 4.5rem;
+  max-width: 8rem;
+  min-height: 32px;
+}
+
+.canvas-managed-output .workflow-output-actions {
+  flex: none;
+  justify-content: flex-end;
+  margin-block-start: auto;
+}
+
+.canvas-managed-output .workflow-output-actions > button {
+  padding-inline: var(--space-2);
+  font-size: var(--font-size-xs);
+}
+
+.canvas-managed-output-result {
+  position: relative;
+  flex: none;
+  min-width: 0;
 }
 
 .canvas-managed-output-preview .output-card-item {
   min-width: 0;
-  padding: var(--space-1);
+  padding: 0;
   background: var(--control-fill);
   border: 0;
+}
+
+.canvas-managed-output-preview .output-card-preview {
+  min-height: var(--canvas-workflow-text-height);
+  padding: var(--space-2);
+}
+
+.canvas-managed-output-preview[data-output-type=text] .output-card-preview {
+  align-items: flex-start;
+  padding-inline-end: calc(var(--space-8) + 2 * var(--space-2));
+}
+
+.canvas-managed-output-preview[data-output-type=text] .output-card-excerpt {
+  -webkit-line-clamp: 5;
 }
 
 .canvas-managed-output-preview .output-card-preview:has(img) {
@@ -51,7 +72,25 @@
 
 .canvas-managed-output-preview .output-card-preview img {
   width: 100%;
-  height: 5.25rem;
+  height: calc(var(--canvas-workflow-text-height) - 2 * var(--space-2));
+}
+
+.canvas-managed-output-promotion {
+  position: absolute;
+  inset-block-start: var(--space-1);
+  inset-inline-end: var(--space-1);
+  color: var(--color-accent-cyan);
+}
+
+.canvas-managed-output-promotion button {
+  background: var(--color-surface);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .canvas-managed-output:not(:hover):not(:focus-within) [data-canvas-asset-action]:not([aria-expanded=true]) {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 
 .canvas-managed-output-empty,
@@ -72,14 +111,6 @@
 
 .canvas-managed-output-feedback {
   color: var(--color-text-primary);
-}
-
-.canvas-managed-output-promotion .execution-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin: 0;
 }
 
 .canvas-output-history-list .output-card-item {

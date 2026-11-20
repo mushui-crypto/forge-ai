@@ -10,6 +10,7 @@ import type {WorkflowDefinitionV2,WorkflowImageInput,WorkflowOutputDeclaration} 
 import {WORKFLOW_OUTPUT_NAME_MAX_LENGTH} from '@/infrastructure/repository/workflow-graph'
 import type {NodeManifest} from '@/infrastructure/repository/workflow-node-registry'
 import type {CanvasOutput} from '@/services/workflow/canvas-output'
+import {workflowNodeRole,workflowNodeTitle} from '@/presentation/workflow-node-titles'
 import {layoutWorkflowGraph,NodeIcon,nodeNumber} from './workflow-editor-graph'
 import {imageResolutionManifest,isManagedOutputVersion} from './workflow-editor-manifests'
 import {WorkflowInputFields} from './WorkflowInputFields'
@@ -263,7 +264,7 @@ function DraftGraph({nodes,edges,workflowOutputs,selected,highlighted,onHighligh
                 drag.current={kind:'node',id:node.id,pointer:event.pointerId,start:{x:event.clientX,y:event.clientY}}
               }}>
               <span className="workflow-node-icon"><NodeIcon type={mode?'input':node.type}/></span>
-              <strong>{node.name||title(node)}</strong>
+              <strong title={title(node)}>{title(node)}</strong>
             </button>
           return <div key={node.id} className="workflow-graph-node-wrap" data-graph-node={node.id}
             data-input-card={mode||undefined} data-swap-target={target===node.id} data-connected-highlight={highlighted.includes(node.id)}
@@ -291,7 +292,7 @@ function DraftGraph({nodes,edges,workflowOutputs,selected,highlighted,onHighligh
                     [(input?edge.from:edge.to).nodeId]:[]
                 }))}
                 onMouseLeave={()=>onHighlight('',[])}
-                aria-label={`${node.name||title(node)} ${input?'输入':'输出'} ${name}${mark}`}
+                aria-label={`${title(node)} ${input?'输入':'输出'} ${name}${mark}`}
                 onClick={event=>{
                   if(!input&&node.previewInputMode)return
                   if(!input&&event.detail===0)setSource(endpoint)
@@ -304,8 +305,8 @@ function DraftGraph({nodes,edges,workflowOutputs,selected,highlighted,onHighligh
                 }}/>
             }))}
             <div className="workflow-graph-node-actions">
-              {!isLegacyOutput(node)&&<Button variant="outline" size="icon-sm" title="复制节点" aria-label={`复制 ${node.name||title(node)}`} onClick={()=>onCopy(node,point.level)}><Copy size={15}/></Button>}
-              <Button variant="outline" size="icon-sm" disabled={node.id===nodes[0]?.id||uploads.has(node.id)} title="删除节点" aria-label={`删除 ${node.name||title(node)}`} onClick={()=>onDelete(node.id)}><Trash2 size={15}/></Button>
+              {!isLegacyOutput(node)&&<Button variant="outline" size="icon-sm" title="复制节点" aria-label={`复制 ${title(node)}`} onClick={()=>onCopy(node,point.level)}><Copy size={15}/></Button>}
+              <Button variant="outline" size="icon-sm" disabled={node.id===nodes[0]?.id||uploads.has(node.id)} title="删除节点" aria-label={`删除 ${title(node)}`} onClick={()=>onDelete(node.id)}><Trash2 size={15}/></Button>
             </div>
             {selected===node.id&&<>
               <div className="workflow-graph-add-right">{addNodeMenu('在右侧添加节点',point.level,node.id)}</div>
@@ -431,9 +432,14 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
     }])
   },[creating,initialInput])
   const nodeTitle=(node:Node)=>{
-    if(visualEditor&&inputSourceMode(node))return 'Input'
+    const role=visualEditor?workflowNodeRole(node):undefined
+    if(role)return workflowNodeTitle(role)
     const item=registry.find(manifest=>keyFor(manifest)===nodeKey(node))
     return item?manifestTitle(item):nodeLabels[node.type]??node.type
+  }
+  const displayNodeTitle=(node:Node)=>{
+    const role=visualEditor?workflowNodeRole(node):undefined
+    return role?workflowNodeTitle(role,node.name):node.name?.trim()||nodeTitle(node)
   }
   function insertNode(node:Node,level:number,after?:string){
     setNodes(current=>{
@@ -665,7 +671,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
     </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>:null
   }
   const graph=visualEditor&&<div className="workflow-create-graph">
-      <DraftGraph nodes={nodes} edges={edges} workflowOutputs={workflowOutputs} selected={activeNode?.id??''} highlighted={highlighted} onHighlight={highlight} onSelect={setSelected} title={nodeTitle}
+      <DraftGraph nodes={nodes} edges={edges} workflowOutputs={workflowOutputs} selected={activeNode?.id??''} highlighted={highlighted} onHighlight={highlight} onSelect={setSelected} title={displayNodeTitle}
         incompatibleEdges={incompatibleEdges} uploads={uploads} renderInput={(node,mode)=><WorkflowInputFields
           root={root} mode={mode} values={workflowInputValues(node)} disabled={busy} uploading={uploads.has(node.id)} hasImageMode={Boolean(imageInput)}
           onModeChange={value=>changeInputMode(node,value)} onTextChange={text=>updateInput(node.id,{text})}
@@ -680,7 +686,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
   const outputSettings=workflowOutputs.flatMap(output=>{
     const node=nodes.find(item=>item.id===output.nodeId)
     const port=node?.outputs.find(item=>item.id===output.portId)
-    return node&&port?[{output,sourceLabel:`${node.name||nodeTitle(node)} · ${port.name}`,dataType:port.dataType}]:[]
+    return node&&port?[{output,sourceLabel:`${displayNodeTitle(node)} · ${port.name}`,dataType:port.dataType}]:[]
   })
   const inspector=<div className="d02-editor">
       {visualEditor&&!activeNode&&<p className="muted">选择一个节点以编辑。</p>}
@@ -688,7 +694,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
         if(visualEditor&&node.id!==activeNode?.id)return <div className="workflow-node-summary-row" data-connected-highlight={highlighted.includes(node.id)} key={node.id}>
           <span className="workflow-node-number">{nodeNumber(index)}</span>
           <button type="button" className="workflow-node-summary" aria-expanded={false} onClick={()=>{highlight('',[]);setSelected(node.id)}}>
-          <strong>{node.name||nodeTitle(node)}</strong>
+          <strong>{displayNodeTitle(node)}</strong>
           {([true,false] as const).map(input=>{
             const label=input?'输入':'输出'
             const peers=[...new Set(portConnections(node.id,input).map(({peer})=>peer.nodeId))]
@@ -746,7 +752,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
         }
         const canAdd=Boolean((!visualEditor||canvasTarget)&&variantManifest&&config?.executable&&node.type==='ai.image.generate@1'&&parameters.model)
         if(fixed&&node.type!=='ai.image.generate@1')return null
-        const typeOptions=index===0?editorOptions.filter(isInputManifest):editorOptions
+        const typeOptions=(index===0?editorOptions.filter(isInputManifest):editorOptions).filter(item=>!inputMode||!inputManifestMode(item))
         function setParam(key:string,value:string|number|boolean|undefined){
           const next={...parameters}
           if(value===undefined)delete next[key]
@@ -754,7 +760,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
           setNodes(current=>current.map(item=>item.id===node.id?{...item,parameters:next}:item))
         }
         return <section className={visualEditor?'workflow-node-inspector':'d02-node'} key={node.id} data-connected-highlight={highlighted.includes(node.id)} aria-label={`节点 ${index+1}`}>
-          <div className="d02-heading"><strong>{visualEditor?<><span className="workflow-node-number">{nodeNumber(index)}</span><NodeIcon type={inputMode?'input':node.type}/>{node.name||nodeTitle(node)}</>:<>{index+1}. {nodeTitle(node)}</>}{config?.executable||config&&isInputManifest(config)?'':' · 不可执行'}</strong>
+          <div className="d02-heading"><strong>{visualEditor?<><span className="workflow-node-number">{nodeNumber(index)}</span><NodeIcon type={inputMode?'input':node.type}/>{displayNodeTitle(node)}</>:<>{index+1}. {nodeTitle(node)}</>}{config?.executable||config&&isInputManifest(config)?'':' · 不可执行'}</strong>
             <div className="workflow-node-header-actions">{visualEditor&&!isLegacyOutput(node)&&<Button variant="outline" size="icon-sm" aria-label="复制节点" onClick={()=>{
               insertNode({...node,id:crypto.randomUUID()},levels.get(node.id)??0,node.id)
             }}><Copy size={16}/></Button>}
@@ -778,9 +784,12 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
               {bindingIssue?<small role={canvasOutputs.loading?'status':'alert'}>{bindingIssue}</small>:
                 instance&&!instance.typeLocked?<small className="d02-meta">首次成功前，可在画布 Output 中切换类型。</small>:null}
               {requiresBinding&&canvasOutputs.error&&<Button type="button" size="sm" variant="outline" onClick={canvasOutputs.retry}>重新读取 Output</Button>}
-            </div>:(!inputMode||typeOptions.length>1)&&<div className="workflow-inspector-field"><span>节点类型</span>
-              <Select label="节点类型" appearance="workspace" value={inputMode&&initialInput?keyFor(initialInput):nodeKey(node)} disabled={busy||uploads.has(node.id)}
-                options={typeOptions.map(item=>({value:keyFor(item),label:inputManifestMode(item)?'Input':manifestTitle(item),icon:<NodeIcon type={inputManifestMode(item)?'input':item.typeId}/>}))}
+            </div>:(!inputMode||typeOptions.length>0)&&<div className="workflow-inspector-field"><span>节点类型</span>
+              <Select label="节点类型" appearance="workspace" value={nodeKey(node)} disabled={busy||uploads.has(node.id)}
+                options={[
+                  ...(inputMode?[{value:nodeKey(node),label:'Input',icon:<NodeIcon type="input"/>}]:[]),
+                  ...typeOptions.map(item=>({value:keyFor(item),label:inputManifestMode(item)?'Input':manifestTitle(item),icon:<NodeIcon type={inputManifestMode(item)?'input':item.typeId}/>})),
+                ]}
                 onValueChange={value=>{const next=typeOptions.find(item=>keyFor(item)===value);if(next)changeNodeType(node,next)}}/>
             </div>}
             {([['输入端口',node.inputs],['输出端口',node.outputs]] as const).map(([label,ports])=>
@@ -805,7 +814,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
                     return <small className="workflow-inspector-port-link" key={edgeId}
                       onMouseEnter={()=>highlight(node.id,[peer.nodeId])}
                       onMouseLeave={()=>highlight(node.id,connected.map(({peer})=>peer.nodeId))}>
-                      {input?'来自':'连接到'} <span className="workflow-node-number">{nodeNumber(peerIndex)}</span> {peerNode.name||nodeTitle(peerNode)} · {peer.portId}
+                      {input?'来自':'连接到'} <span className="workflow-node-number">{nodeNumber(peerIndex)}</span> {displayNodeTitle(peerNode)} · {peer.portId}
                     </small>
                   })}
                 </div>}):<span className="workflow-inspector-port-empty workspace-field-display">—</span>}

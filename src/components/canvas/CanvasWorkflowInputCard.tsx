@@ -134,8 +134,15 @@ export function CanvasWorkflowInputCard({projectId,kind,selected,asset,name='Inp
     {showPort&&<span className="canvas-workflow-input-port" aria-hidden="true"/>}
     <header>
       <span className="workflow-node-icon">{editable?<Braces size={16} aria-hidden="true"/>:<ArrowRightToLine size={16} aria-hidden="true"/>}</span>
-      <strong title={name}>{name}</strong>
-      {!onModeChange&&<span>{kind}</span>}
+      <strong className="sr-only">{name}</strong>
+      {onModeChange?<RadioGroup.Root className="canvas-workflow-input-mode" data-workflow-input-controls
+        aria-label="输入类型" value={mode} orientation="horizontal" onValueChange={switchMode} disabled={inactive}
+        onPointerDown={event=>event.stopPropagation()} onKeyDown={event=>event.stopPropagation()}>
+        {inputOptions.map(({value:option,label,icon:Icon})=><RadioGroup.Item key={option} type="button" data-input-option={option}
+          value={option} disabled={Boolean(availableTypes&&!availableTypes.includes(option)&&option!==mode)}>
+          <Icon size={14} aria-hidden="true"/>{label}
+        </RadioGroup.Item>)}
+      </RadioGroup.Root>:<span>{kind}</span>}
     </header>
     {!editable?(connectionIssue?<div className="canvas-workflow-input-readonly">
       {content}
@@ -144,15 +151,8 @@ export function CanvasWorkflowInputCard({projectId,kind,selected,asset,name='Inp
       <div className="canvas-workflow-input-controls" data-workflow-input-controls aria-busy={Boolean(busy)}
         onPointerDown={event=>{if((event.target as Element).closest('button,input,textarea'))event.stopPropagation()}}
         onClick={event=>event.stopPropagation()} onDoubleClick={event=>event.stopPropagation()} onKeyDown={event=>event.stopPropagation()}>
-        {onModeChange&&<RadioGroup.Root className="canvas-workflow-input-mode" aria-label="输入类型" value={mode}
-          orientation="horizontal" onValueChange={switchMode} disabled={inactive}>
-          {inputOptions.map(({value:option,label,icon:Icon})=><RadioGroup.Item key={option} type="button" data-input-option={option}
-            value={option} disabled={Boolean(availableTypes&&!availableTypes.includes(option)&&option!==mode)}>
-            <Icon size={14} aria-hidden="true"/>{label}
-          </RadioGroup.Item>)}
-        </RadioGroup.Root>}
         {kind==='Text'?onTextSave?<form className="canvas-workflow-input-form" onSubmit={event=>{event.preventDefault();saveText()}}>
-          <textarea aria-label="输入文本" className="workspace-field" value={value} placeholder="输入或粘贴文本" rows={2} readOnly={inactive}
+          <textarea aria-label="输入文本" className="workspace-field" value={value} placeholder="输入文本" readOnly={inactive}
             onChange={event=>setEditing({base:text,value:event.currentTarget.value})} onKeyDown={event=>{
               if(event.key==='Enter'&&(event.metaKey||event.ctrlKey)){event.preventDefault();saveText()}
             }}/>
@@ -173,9 +173,9 @@ export function CanvasWorkflowInputCard({projectId,kind,selected,asset,name='Inp
                 event.preventDefault();event.stopPropagation();setDropping(false);chooseFile(event.dataTransfer.files)
               }}>
               <ImageIcon size={19} aria-hidden="true"/>
-              <span>拖放图片或 <Button type="button" size="xs" variant="ghost" disabled={inactive} onClick={()=>fileInput.current?.click()}>
+              <Button type="button" size="xs" variant="ghost" disabled={inactive} onClick={()=>fileInput.current?.click()}>
                 {versionId?'替换图片':'上传图片'}
-              </Button></span>
+              </Button>
             </div>:media}
             {onImageSave&&versionId&&<div className="canvas-workflow-input-file">
               {media}

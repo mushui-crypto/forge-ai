@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, GitBranch, History, LockKeyhole, Play, RotateCcw } from 'lucide-react'
+import { Check, GitBranch, History, LockKeyhole, PackageCheck, Play, RotateCcw } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { ApiClientError } from '@/api/client'
 import { CanvasTextPromotion } from '@/server-mode/CanvasTextPromotion'
@@ -240,14 +240,23 @@ export function CanvasManagedOutput({
     ? currentRun?.execution.completedAt ?? undefined : undefined)
   const projectPath = `/api/v1/projects/${encodeURIComponent(projectId)}` as const
   const status = busy && pending ? '提交中' : currentRun?.cancelRequested && active ? '正在取消' : output.executionState
-    ? `${branchRun ? '分支' : ''}${executionLabels[output.executionState]}` : '未执行'
+    ? `${branchRun ? '分支' : ''}${executionLabels[output.executionState]}` : ''
   const feedback = error || recovery.error
   const failure = lastError && executionErrors[lastError]
 
-  return <WorkflowOutputNode heading={name} selected={selected} showPort={false} className="canvas-managed-output"
-    status={<span className={`workflow-output-status${output.executionState === 'failed' ? ' is-failed' : ''}`} role="status">{status}</span>}
+  return <WorkflowOutputNode heading={name} hideHeading selected={selected} showPort={false} className="canvas-managed-output"
+    status={<div className="canvas-managed-output-type">
+      {output.typeLocked ? <span title="结果类型已锁定"><LockKeyhole size={13} aria-hidden="true"/>{typeLabels[output.generationType]}<span className="sr-only"> · 结果类型已锁定</span></span>
+        : <Select label="生成结果类型" appearance="workspace" value={output.generationType}
+          options={(['text', 'image'] as const).map(type => {
+            const unavailable = type !== output.generationType && availableTypes && !availableTypes.includes(type)
+            return { value: type, label: `${typeLabels[type]}${unavailable ? ' · 项目未启用' : ''}`, disabled: unavailable }
+          })} disabled={disabled || busy || active || !!pending || output.executionState === 'outcome_unknown'} onValueChange={chooseType}/>}
+      {status && <span className={`workflow-output-status${current && output.executionState === 'completed' ? ' sr-only' : ''}${output.executionState === 'failed' ? ' is-failed' : ''}`} role="status">{status}</span>}
+      {current && <span className="canvas-managed-output-version" aria-label={`当前采用版本 ${current.version}`}>v{current.version}</span>}
+    </div>}
     actions={<>
-      <Dialog.Root open={historyOpen} onOpenChange={open => { setHistoryOpen(open); if (open) { setError(''); setHistoryRetry(value => value + 1) } }}>
+      {current && <Dialog.Root open={historyOpen} onOpenChange={open => { setHistoryOpen(open); if (open) { setError(''); setHistoryRetry(value => value + 1) } }}>
         <Dialog.Trigger asChild><Button type="button" size="sm" variant="ghost" disabled={!current}><History size={14} aria-hidden="true"/>历史</Button></Dialog.Trigger>
         <Dialog.Portal>
           <Dialog.Overlay className="server-project-overlay"/>
@@ -278,7 +287,7 @@ export function CanvasManagedOutput({
             </div>
           </Dialog.Content>
         </Dialog.Portal>
-      </Dialog.Root>
+      </Dialog.Root>}
       {pending && !continueOpen ? <Button type="button" size="sm" variant="brand" disabled={disabled || busy} onClick={() => void run(pending.input.action)}>{busy ? '提交中…' : '重试原提交'}</Button>
         : active && !continueOpen ? currentRun?.canCancel && <Button type="button" size="sm" variant="ghost" disabled={disabled || busy || currentRun.cancelRequested}
           onClick={() => output.lastExecutionId && void act(async () => {
@@ -331,33 +340,27 @@ export function CanvasManagedOutput({
             <Play size={14} aria-hidden="true"/>{['failed', 'cancelled'].includes(output.executionState ?? '') ? '重新生成' : '生成'}
           </Button>}
     </>}>
-    <div className="canvas-managed-output-type">
-      {output.typeLocked ? <span><LockKeyhole size={13} aria-hidden="true"/>{typeLabels[output.generationType]}<span className="sr-only"> · 结果类型已锁定</span></span>
-        : <Select label="生成结果类型" appearance="workspace" value={output.generationType}
-          options={(['text', 'image'] as const).map(type => {
-            const unavailable = type !== output.generationType && availableTypes && !availableTypes.includes(type)
-            return { value: type, label: `${typeLabels[type]}${unavailable ? ' · 项目未启用' : ''}`, disabled: unavailable }
-          })} disabled={disabled || busy || active || !!pending || output.executionState === 'outcome_unknown'} onValueChange={chooseType}/>}
-      {current && <span aria-label={`当前采用版本 ${current.version}`}>v{current.version}</span>}
-    </div>
-    {current && <ul className="output-card-items canvas-managed-output-preview">
-      <OutputPreview key={promotionIdentity(current)} path={`${canvasOutputResultPath(projectId, current)}/content`} index={0}
-        item={{ ...current, dataType: current.generationType === 'image' ? 'material.image@1' : 'text@1' }} label={`当前结果 v${current.version}`}/>
-    </ul>}
-    {!current && !executionBlocked && !failure && !feedback && <p className="canvas-managed-output-empty">{active ? '等待首个结果…' : '暂无结果'}</p>}
+    {(current || promotionResult) && <div className="canvas-managed-output-result">
+      {current && <ul className="output-card-items canvas-managed-output-preview" data-output-type={current.generationType}>
+        <OutputPreview key={promotionIdentity(current)} path={`${canvasOutputResultPath(projectId, current)}/content`} index={0}
+          item={{ ...current, dataType: current.generationType === 'image' ? 'material.image@1' : 'text@1' }} label={`${name} · v${current.version}`}/>
+      </ul>}
+      {(!disabled || promotion) && promotionResult && <div className="canvas-managed-output-promotion" key={promotionKey}>
+        {promotionResult.generationType === 'text' ? <CanvasTextPromotion projectId={projectId} actorId={actorId}
+          runId={promotionResult.executionId} outputId={promotionResult.outputId} workflowName={name} finishedAt={promotionFinishedAt}
+          onOpenAsset={onOpenAsset} onDialogOpenChange={onPromotionOpen} sourceLabel="来源节点" iconOnly/> : promotionKey && savedImage ? <>
+            <span className="sr-only" role="status">已保存为资产 · v{savedImage.version}</span>
+            {savedImage.target && onOpenAsset ? <Button type="button" size="icon-sm" variant="outline" aria-label="查看资产" title="查看资产"
+              onClick={() => onOpenAsset(savedImage.target!)}><PackageCheck aria-hidden="true"/></Button>:<PackageCheck size={16} aria-hidden="true"/>}
+          </> : <OutputCardAssetDialog path={`${canvasOutputResultPath(projectId, promotionResult)}/promote`} projectPath={projectPath}
+            userId={actorId} outputId={promotionResult.outputId} image disabled={!!disabled} onDialogOpenChange={onPromotionOpen} iconOnly
+            onSaved={(version, target) => promotionKey && setSaved(previous => ({ ...previous, [promotionKey]: { version, target } }))}/>}
+      </div>}
+    </div>}
+    {!current && !status && !executionBlocked && !failure && !feedback && <p className="canvas-managed-output-empty">暂无结果</p>}
     {output.sourcesUpdated && <p className="canvas-managed-output-updated" role="status">上游输入已更新。当前结果已保留。</p>}
     {executionBlocked && <p className="canvas-managed-output-feedback" role="status">{executionBlocked}</p>}
     {failure && <p className="canvas-managed-output-feedback">{failure}</p>}
     {feedback && !historyOpen && !continueOpen && <p className="canvas-managed-output-feedback" role="alert">{feedback}</p>}
-    {(!disabled || promotion) && promotionResult && <div className="canvas-managed-output-promotion" key={promotionKey}>
-      {promotionResult.generationType === 'text' ? <CanvasTextPromotion projectId={projectId} actorId={actorId}
-        runId={promotionResult.executionId} outputId={promotionResult.outputId} workflowName={name} finishedAt={promotionFinishedAt}
-        onOpenAsset={onOpenAsset} onDialogOpenChange={onPromotionOpen}/> : promotionKey && savedImage ? <>
-          <span role="status">已保存为资产 · v{savedImage.version}</span>
-          {savedImage.target && onOpenAsset && <Button type="button" size="sm" variant="outline" onClick={() => onOpenAsset(savedImage.target!)}>查看资产</Button>}
-        </> : <OutputCardAssetDialog path={`${canvasOutputResultPath(projectId, promotionResult)}/promote`} projectPath={projectPath}
-          userId={actorId} outputId={promotionResult.outputId} image disabled={!!disabled} onDialogOpenChange={onPromotionOpen}
-          onSaved={(version, target) => promotionKey && setSaved(previous => ({ ...previous, [promotionKey]: { version, target } }))}/>}
-    </div>}
   </WorkflowOutputNode>
 }

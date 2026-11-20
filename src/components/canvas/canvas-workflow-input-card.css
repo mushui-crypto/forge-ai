@@ -18,29 +18,16 @@
     linear-gradient(135deg, var(--color-accent-violet), var(--color-accent-cyan) 45%, var(--color-accent-orange)) border-box;
 }
 
-.canvas-workflow-input-card[data-input-editable] > header {
-  margin-inline: calc(-1 * var(--space-2));
-  padding: 0 var(--space-2) var(--space-2);
-  border-bottom: 1px solid var(--color-border-subtle);
-}
-
 .canvas-workflow-input-card[data-input-editable] .workflow-node-icon {
   color: var(--color-text-primary);
   background: color-mix(in srgb, var(--color-accent-violet) 43%, var(--color-surface));
-}
-
-.canvas-workflow-input-card > header strong {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .canvas-workflow-input-mode {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 2px;
-  flex: none;
+  flex: 1;
   padding: 2px;
   border: 1px solid var(--color-border-subtle);
   border-radius: 999px;
@@ -95,16 +82,20 @@
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-2);
   min-width: 0;
 }
 
 .canvas-workflow-input-form > textarea.workspace-field {
   width: 100%;
-  min-height: 74px;
+  height: var(--canvas-workflow-text-height);
+  flex: none;
   resize: none;
-  flex: 1;
   user-select: text;
+}
+
+.canvas-workflow-input-form:has(> textarea) > .canvas-workflow-input-actions {
+  justify-content: flex-end;
 }
 
 .canvas-workflow-input-drop {

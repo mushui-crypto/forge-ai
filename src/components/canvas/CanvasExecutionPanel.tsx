@@ -3,6 +3,7 @@ import type {PromotedAsset} from '@/server-mode/promotion-intent'
 import type {PersistedWorkflowDefinition,WorkflowDefinitionV2,WorkflowPort} from '@/infrastructure/repository/domain'
 import {workflowOutputKind} from '@/server-mode/WorkflowOutputNode'
 import {declaredWorkflowOutputs,workflowOutputStatus} from '@/presentation/workflow-outputs'
+import {workflowNodeRole,workflowNodeTitle} from '@/presentation/workflow-node-titles'
 import {ApiClientError,apiClient} from '@/api/client'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Play, RefreshCw, Square } from 'lucide-react'
@@ -32,10 +33,14 @@ const canvasNodeTitles:Record<string,string>={
   'asset.text@1':'Text Input','asset.image@1':'Image Input','ai.image.generate@1':'AI Generate',
   'ai.text.generate@1':'生成文本','ai.image.describe@1':'生成文本','output.canvas@1':'Canvas Output',
 }
-function frozenNodeName(run:RunDetail,nodeId:string,wholeGraph:boolean){
+function frozenNodeName(run:RunDetail,nodeId:string,wholeGraph:boolean,layerName?:string){
   const nodes=run.definition?.nodes??[]
   const node=nodes.find(item=>item.id===nodeId)
-  if(!node)return 'Workflow 节点'
+  if(!node)return layerName||'Workflow 节点'
+  const role=workflowNodeRole(node)
+  if(role)return workflowNodeTitle(role,layerName,node.name)
+  const name=layerName||node.name?.trim()
+  if(name)return name
   const title=!wholeGraph&&node.type==='ai.image.generate@1'
     ?node.nodeSchemaVersion===1?'文生图':node.nodeSchemaVersion&&node.nodeSchemaVersion>=2?'图生图':'图片生成'
     :canvasNodeTitles[node.type]??node.type
@@ -343,7 +348,7 @@ export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revis
             <p>流程版本 v{detail.execution.definitionRevision}{group&&detail.execution.definitionRevision!==group.revision?' · 与当前绑定不同':''}</p>
             <ul className="execution-nodes">{orderedNodes?.map(node=>{
               const boundNode=resolveCanvasNode?.(detail,node.nodeId)
-              const name=boundNode?.name??frozenNodeName(detail,node.nodeId,wholeGraph)
+              const name=frozenNodeName(detail,node.nodeId,wholeGraph,boundNode?.name)
               const status=displayedWorkflowNodeStatus(detail,node)
               const reason=node.error?nodeErrorLabels[node.error]??'执行详情不可用':
                 node.status==='failed'?'节点执行失败':node.status==='cancelled'&&runStatus==='cancelled'?'节点已取消':null
