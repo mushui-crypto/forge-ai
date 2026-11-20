@@ -724,17 +724,12 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
   width:100%;
 }
 .canvas-object[data-workflow-layer] > :is(.canvas-workflow-input-card,.workflow-output-node){
+  --canvas-workflow-text-height:7rem;
   width:100%;height:100%;min-height:0;align-content:stretch;
-  grid-template-rows:auto minmax(0,1fr);
+  grid-template-rows:auto minmax(0,1fr);padding:var(--space-3);
 }
 .canvas-object[data-workflow-layer="managed-output"] > .workflow-output-node.canvas-managed-output{
-  grid-template-rows:none;align-content:start;
-}
-.canvas-object[data-workflow-layer] > .workflow-output-node:has(.workflow-output-name){
-  grid-template-rows:auto auto minmax(0,1fr);
-}
-.canvas-object[data-workflow-layer] .workflow-output-name{
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  display:flex;flex-direction:column;overflow:auto;
 }
 .canvas-workflow-input-card{
   position:relative;display:grid;gap:var(--space-2);padding:var(--space-2);
@@ -743,7 +738,6 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 }
 .canvas-workflow-input-card[data-selected=true]{border-color:var(--color-accent-cyan)}
 .canvas-workflow-input-card>header{display:flex;align-items:center;gap:var(--space-2);min-width:0}
-.canvas-workflow-input-card>header strong{margin-inline-end:auto;font-size:13px}
 .canvas-workflow-input-card>header span:last-child{color:var(--color-text-secondary)}
 .canvas-workflow-input-card .workflow-node-icon{
   display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:6px;

@@ -1,6 +1,7 @@
 import { imageCardPromotionStorageKey, readImageCardPromotionIntent, retainImageCardPromotionIntent, type ImageCardPromotionIntent } from './image-card-promotion-intent'
 import { imagePromotionFailure, imagePromotionRunning } from './image-promotion-feedback'
 import { useEffect, useId, useState } from 'react'
+import { PackagePlus } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { apiClient, ApiClientError } from '@/api/client'
 import { Button } from '@/components/ui/button'
@@ -11,9 +12,9 @@ type ApiPath = `/api/v1/${string}`
 type Asset = { id: string; name: string; type: string; revision: number }
 type Promotion = { assetId: string; versionId: string; versionNumber: number }
 
-export function OutputCardAssetDialog({ path, projectPath, userId, image, disabled, onSaved, outputId, onDialogOpenChange }: {
+export function OutputCardAssetDialog({ path, projectPath, userId, image, disabled, onSaved, outputId, onDialogOpenChange, iconOnly = false }: {
   path: ApiPath; projectPath: string; userId: string; image: boolean; disabled: boolean; onSaved: (version: number, target?: PromotedAsset) => void; outputId?: string
-  onDialogOpenChange?: (open: boolean) => void
+  onDialogOpenChange?: (open: boolean) => void; iconOnly?: boolean
 }) {
   // Direct Output promotion creates an asset. Only a confirmed Output Card can target an existing asset.
   const canAppendVersion = outputId === undefined
@@ -63,7 +64,10 @@ export function OutputCardAssetDialog({ path, projectPath, userId, image, disabl
       setError('')
     }
   }}>
-    <Dialog.Trigger asChild><Button className="ui-button" disabled={disabled}>{dialogTitle}</Button></Dialog.Trigger>
+    <Dialog.Trigger asChild>{iconOnly
+      ? <Button type="button" variant="outline" size="icon-sm" disabled={disabled} aria-label={dialogTitle} title={dialogTitle}
+        data-canvas-asset-action><PackagePlus aria-hidden="true"/></Button>
+      : <Button className="ui-button" disabled={disabled}>{dialogTitle}</Button>}</Dialog.Trigger>
     <Dialog.Portal>
       <Dialog.Overlay className="server-project-overlay" />
       <Dialog.Content className="server-card server-project-dialog output-card-dialog output-card-scroll-dialog output-card-promotion-dialog" aria-describedby={undefined}>

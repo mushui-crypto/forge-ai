@@ -1,4 +1,5 @@
 import {useId,useRef,useState} from 'react'
+import {PackageCheck,PackagePlus} from 'lucide-react'
 import {Dialog} from 'radix-ui'
 import {ApiClientError} from '@/api/client'
 import {Button} from '@/components/ui/button'
@@ -7,15 +8,16 @@ import {
   type PromotedAsset,type TextPromotionIntent,
 } from './promotion-intent'
 
-export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowName,finishedAt,onOpenAsset,onDialogOpenChange}:{
+export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowName,finishedAt,onOpenAsset,onDialogOpenChange,iconOnly=false,sourceLabel='来源流程'}:{
   projectId:string;actorId:string;runId:string;outputId:string;workflowName:string;finishedAt?:string;onOpenAsset?:(target:PromotedAsset)=>void
-  onDialogOpenChange?:(open:boolean)=>void
+  onDialogOpenChange?:(open:boolean)=>void;iconOnly?:boolean;sourceLabel?:string
 }){
   const route=textOutputPromotionPath(projectId,runId,outputId)
   const storageKey=textPromotionStorageKey(actorId,route)
   const formId=useId()
   const [open,setOpen]=useState(false)
-  const [name,setName]=useState(()=> (workflowName.trim()||'文本结果').slice(0,160))
+  const [draftName,setName]=useState<string>()
+  const name=draftName??(workflowName.trim()||'文本结果').slice(0,160)
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
   const [intent,setIntent]=useState<TextPromotionIntent|null>(()=>{
@@ -75,15 +77,23 @@ export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowNa
     }
   }
 
+  if(completed&&iconOnly)return <>
+    <span className="sr-only" role="status">资产保存成功</span>
+    {onOpenAsset?<Button type="button" size="icon-sm" variant="outline" aria-label="查看资产" title="查看资产"
+      onClick={()=>onOpenAsset(completed)}><PackageCheck aria-hidden="true"/></Button>:
+      <PackageCheck aria-hidden="true" size={16}/>}
+  </>
+
   if(completed)return <div className="execution-actions">
     <span role="status">资产保存成功</span>
     {onOpenAsset&&<Button variant="outline" onClick={()=>onOpenAsset(completed)}>查看资产</Button>}
   </div>
 
+  const triggerLabel=intent?'恢复保存':'保存为资产'
   return <Dialog.Root open={open} onOpenChange={next=>{if(!submitting.current){setOpen(next);onDialogOpenChange?.(next)}}}>
-    <div className="execution-actions">
-      <Dialog.Trigger asChild><Button variant="outline">{intent?'恢复保存':'保存为资产'}</Button></Dialog.Trigger>
-    </div>
+    {iconOnly?<Dialog.Trigger asChild><Button type="button" size="icon-sm" variant="outline"
+      aria-label={triggerLabel} title={triggerLabel} data-canvas-asset-action><PackagePlus aria-hidden="true"/></Button></Dialog.Trigger>:
+      <div className="execution-actions"><Dialog.Trigger asChild><Button variant="outline">{triggerLabel}</Button></Dialog.Trigger></div>}
     <Dialog.Portal>
       <Dialog.Overlay className="server-project-overlay"/>
       <Dialog.Content className="server-card server-project-dialog output-card-dialog output-card-scroll-dialog output-card-promotion-dialog canvas-text-promotion-dialog"
@@ -94,8 +104,7 @@ export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowNa
           <label>资产名称<input required maxLength={160} readOnly={busy||Boolean(intent)}
             value={intent?.name??name} onChange={event=>setName(event.target.value)}/></label>
           <dl className="canvas-promotion-source">
-            <div><dt>保存目标</dt><dd>创建新资产</dd></div>
-            <div><dt>来源流程</dt><dd>{workflowName}</dd></div>
+            <div><dt>{sourceLabel}</dt><dd>{workflowName}</dd></div>
             {finishedAt&&<div><dt>生成时间</dt><dd><time dateTime={finishedAt}>{new Date(finishedAt).toLocaleString('zh-CN')}</time></dd></div>}
           </dl>
         </form>

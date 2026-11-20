@@ -13,6 +13,7 @@ import type { PromotedAsset } from '@/server-mode/promotion-intent'
 import { WorkflowOutputNode, workflowOutputKind } from '@/server-mode/WorkflowOutputNode'
 import { inputSourceMode, workflowInputValues } from '@/server-mode/workflow-input-draft'
 import { workflowOutputStatus } from '@/presentation/workflow-outputs'
+import { workflowNodeTitle } from '@/presentation/workflow-node-titles'
 import type { WorkflowDefinitionV2 } from '@/infrastructure/repository/domain'
 import { useWorkflowImagePreviews } from './useWorkflowImagePreviews'
 import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
@@ -649,11 +650,11 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     definitions.set(key(definition.id,definition.revision),definition)
   }
   type Commands={id:string;revision:number;nodeId:string}
-  const cards=new Map<string,
+  const cards=new Map<string,{name?:string}&(
    {role:'input';mode:'text'|'image';values:ReturnType<typeof workflowInputValues>;edit?:Commands;connectionIssue?:string}|
    {role:'managed-output';output:CanvasOutput;instructions:{id:string;label:string}[];executionBlocked?:string}|
    {role:'enroll-output';edit:Commands;kind:CanvasOutputType}|
-   {role:'output';source?:{nodeId:string;portId:string};kind?:ReturnType<typeof workflowOutputKind>;name?:string}>()
+   {role:'output';source?:{nodeId:string;portId:string};kind?:ReturnType<typeof workflowOutputKind>})>()
   const outputNames=new Map<string,string[]>()
   const formalInputObjectIds=new Set<string>()
   const formalOutputObjectIds=new Set<string>((managedOutputs??[]).map(item=>item.objectId))
@@ -682,25 +683,25 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      const source=definition.nodes.find(item=>item.id===edge.from.nodeId)
      if(!source||inputSourceMode(source)!=='text')return []
      const sourceBinding=canvas.workflowBindings.find(item=>item.workflowDefinitionId===definition.id&&item.nodeId===source.id)
-     const label=(sourceBinding?.objectId&&objectName.get(sourceBinding.objectId))||source.name||'文本输入'
+     const label=workflowNodeTitle('input',sourceBinding?.objectId?objectName.get(sourceBinding.objectId):undefined,source.name)
      const text=workflowInputValues(source).text?.trim().replace(/\s+/g,' ')
      return [{id:edge.id,label:text?`${label} · ${text.slice(0,32)}`:label}]
     })
-    cards.set(binding.objectId,{role:'managed-output',output,instructions,
-     executionBlocked:definition.edges.some(mismatch)?'存在类型不兼容的连线。请检查标记的端口。':undefined})
+    cards.set(binding.objectId,{role:'managed-output',name:node.name,output,instructions,
+     executionBlocked:definition.edges.some(mismatch)?'连线类型不兼容':undefined})
     continue
    }
    const mode=inputSourceMode(node)
    if(mode){
     const edit=formal&&!externallyBound.has(JSON.stringify([definition.id,node.id]))?command:undefined
     if(edit&&(node.name==='Input'||managedOutputs?.some(item=>item.definitionId===definition.id)))formalInputObjectIds.add(binding.objectId)
-    cards.set(binding.objectId,{role:'input',mode,values:workflowInputValues(node),edit,
+    cards.set(binding.objectId,{role:'input',name:node.name,mode,values:workflowInputValues(node),edit,
      connectionIssue:definition.edges.some(edge=>edge.from.nodeId===node.id&&mismatch(edge))?'连线类型不兼容':undefined})
     continue
    }
    if(formal&&node.name==='Output'&&!node.registryVersion.endsWith('-canvas-output-v1')&&
     (node.type==='ai.text.generate@1'||node.type==='ai.image.generate@1')){
-    cards.set(binding.objectId,{role:'enroll-output',edit:command,kind:node.type==='ai.text.generate@1'?'text':'image'})
+    cards.set(binding.objectId,{role:'enroll-output',name:node.name,edit:command,kind:node.type==='ai.text.generate@1'?'text':'image'})
     continue
    }
    if(node.type==='output.canvas@1'){
@@ -715,6 +716,10 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  },[canvas.workflowBindings,canvas.workflowDefinitions,canvas.objects,pinnedDefinitions,project.id,managedOutputs])
  const workflowCardFor=(object:CanvasObject)=>object.domainKind==='text'&&!object.container&&!object.shape&&!object.gameHtml&&
   !object.image&&!object.material&&!readCanvasOutputDraft(object.domainContent)?workflowCards.get(object.id):undefined
+ const layerTitle=(object:CanvasObject)=>{
+  const card=workflowCardFor(object)
+  return card?workflowNodeTitle(card.role==='input'?'input':'output',object.name,card.name):object.name
+ }
  const autoHeightText=(object:CanvasObject)=>(editingTextId===object.id||!workflowCardFor(object))&&(object.textSizing==='auto-height'||(
   object.textSizing===undefined&&!object.container&&!object.shape&&!object.image&&!object.material&&
   (object.domainKind==='text'||object.text!==undefined)&&
@@ -792,8 +797,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    return {...object,width:Math.max(256,object.width),height:Math.max(height,object.height)}
   }
   if(card?.role==='input'&&card.edit){
-   const height=card.mode==='image'?272:236
-   return {...object,width:Math.max(248,object.width),height:Math.max(height,object.height)}
+   const height=card.mode==='image'?272:216
+   return {...object,width:Math.max(256,object.width),height:Math.max(height,object.height)}
   }
   if(card)return {...object,height:Math.max(88,object.height,image?object.width/image.aspect:0)}
   if(image)return {...object,height:Math.max(1,object.width/image.aspect)}
@@ -815,6 +820,12 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const selectedObjects=objects.filter(object=>selected.includes(object.id)&&!hiddenIds.has(object.id))
  const editableSelectionCount = rootLayers(objects,selectedObjects.map(object=>object.id)).filter(object=>!lockedIds.has(object.id)).length
  const selectedObject=selectedObjects.find(object=>object.id===selected[0])??selectedObjects[0]
+ const selectedWorkflowCard=selectedObject?workflowCardFor(selectedObject):undefined
+ const selectedWorkflowType=selectedWorkflowCard&&(selectedWorkflowCard.role==='input'?selectedWorkflowCard.mode:
+  selectedWorkflowCard.role==='managed-output'?selectedWorkflowCard.output.generationType:
+  selectedWorkflowCard.role==='enroll-output'?selectedWorkflowCard.kind:selectedWorkflowCard.kind?.toLowerCase())
+ const selectedWorkflowLabel=selectedWorkflowCard&&(selectedWorkflowType==='text'?'Workflow · 文本':
+  selectedWorkflowType==='image'?'Workflow · 图片':'Workflow 节点')
  const selectedWorkflowImage=selectedObject?workflowResultFor(selectedObject):undefined
  const selectedFamily=selectedObject?layerFamily(objects,[selectedObject.id]):[]
  const transformDisabled=!canEdit||selectedFamily.some(object=>lockedIds.has(object.id))
@@ -887,11 +898,11 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   setSelected([id])
   setRenamingLayer({id,surface})
  }
- const renderLayerName=(object:CanvasObject,editing:boolean,fill=false)=><InlineName value={object.name} fill={fill} selected={selected.includes(object.id)} edit={editing?{
+ const renderLayerName=(object:CanvasObject,editing:boolean,fill=false)=><InlineName value={layerTitle(object)} fill={fill} selected={selected.includes(object.id)} edit={editing?{
   label:'图层名称',
   onCommit:draft=>{
    const name=draft.trim()
-   if(name&&name!==object.name&&canEdit&&!lockedIds.has(object.id))patch(object.id,{name})
+   if(name&&name!==layerTitle(object)&&canEdit&&!lockedIds.has(object.id))patch(object.id,{name})
    setRenamingLayer(null)
   },
   onCancel:()=>setRenamingLayer(null),
@@ -2049,6 +2060,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      const workflowImage=workflowResultFor(o)
      const nodeStatus=node&&projectedRun?displayedWorkflowNodeStatus(projectedRun,node):undefined
      const card=workflowCardFor(o)
+     const title=layerTitle(o)
      const ownsEditor=card?.role==='managed-output'||card?.role==='enroll-output'||card?.role==='input'&&Boolean(card.edit)
      const canEditText=!ownsEditor&&!workflowImage&&textLayer&&canEdit&&!lockedIds.has(o.id)
      const editText=canEditText&&editingTextId===o.id&&tool==='select'
@@ -2071,7 +2083,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       const value=o.text==='文本输入'?presentation.values.text:o.text??presentation.values.text
       const edit=presentation.edit
       const change=edit&&projectWorkflowNodes?(value:CanvasInputChange)=>projectWorkflowNodes.changeInput(edit.id,edit.revision,edit.nodeId,value):undefined
-      workflowCard=<CanvasWorkflowInputCard projectId={project.id} kind={presentation.mode==='text'?'Text':'Image'} name={o.name}
+      workflowCard=<CanvasWorkflowInputCard projectId={project.id} kind={presentation.mode==='text'?'Text':'Image'} name={title}
        selected={selected.includes(o.id)} asset={presentation.values.image} text={presentation.values.text}
        availableTypes={projectWorkflowNodes?.inputTypes}
        disabled={!canEdit||lockedIds.has(o.id)||canvas.saveState!=='Saved'} showPort={!edit}
@@ -2082,7 +2094,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       </CanvasWorkflowInputCard>
      }else if(presentation?.role==='managed-output'&&projectWorkflowNodes&&canvas.document){
       workflowCard=<CanvasManagedOutput key={presentation.output.id} projectId={project.id} canvasId={canvas.document.id}
-       actorId={projectWorkflowNodes.actorId} name={o.name} output={presentation.output} selected={selected.includes(o.id)}
+       actorId={projectWorkflowNodes.actorId} name={title} output={presentation.output} selected={selected.includes(o.id)}
        availableTypes={projectWorkflowNodes.outputTypes}
        instructions={presentation.instructions} executionBlocked={presentation.executionBlocked}
        disabled={!canEdit||lockedIds.has(o.id)||canvas.saveState!=='Saved'}
@@ -2090,7 +2102,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
        onBranch={projectWorkflowNodes.onBranch} onOpenAsset={projectWorkflowNodes.onOpenAsset}/>
      }else if(presentation?.role==='enroll-output'&&projectWorkflowNodes){
       const {edit,kind}=presentation
-      workflowCard=<WorkflowOutputNode kind={kind==='text'?'Text':'Image'} showPort={false} selected={selected.includes(o.id)}>
+      workflowCard=<WorkflowOutputNode heading={title} hideHeading kind={kind==='text'?'Text':'Image'} showPort={false} selected={selected.includes(o.id)}>
        <Button type="button" size="sm" variant="outline" disabled={!canEdit||lockedIds.has(o.id)||canvas.saveState!=='Saved'}
         onPointerDown={event=>event.stopPropagation()} onClick={()=>void projectWorkflowNodes.register(edit.id,edit.revision,edit.nodeId,kind)
          .catch(error=>setMessage(error instanceof Error?error.message:'无法启用 Output。'))}>启用 Output</Button>
@@ -2105,9 +2117,9 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
        ?workflowImage??workflowImages?.[sourceRun.id]:undefined
       const resultReady=nodeStatus==='succeeded'&&(!!image||text!==undefined)
       const status=workflowOutputStatus(!!source,nodeStatus,sourceRun?.status,resultReady)
-      workflowCard=<WorkflowOutputNode name={presentation.name===o.name?undefined:presentation.name} kind={presentation.kind} showPort={false} selected={selected.includes(o.id)}
+      workflowCard=<WorkflowOutputNode heading={title} hideHeading kind={presentation.kind} showPort={false} selected={selected.includes(o.id)}
        status={<span className={`workflow-output-status${status.state==='failed'?' is-failed':''}`}>{status.label}</span>}>
-       {resultReady&&image&&fillVisible&&<div className="canvas-workflow-card-media"><img src={image.src} alt={o.name+'的生成结果'} draggable={false}/></div>}
+       {resultReady&&image&&fillVisible&&<div className="canvas-workflow-card-media"><img src={image.src} alt={title+'的生成结果'} draggable={false}/></div>}
        {resultReady&&text!==undefined&&<div className="canvas-workflow-card-text">{text||'空文本'}</div>}
       </WorkflowOutputNode>
      }
@@ -2188,7 +2200,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      }
      return <div key={o.id} className={`canvas-object ${o.width===0?'is-zero-width':''} ${o.height===0?'is-zero-height':''} ${o.container==='frame'?'canvas-frame':''} ${o.gameHtml?'canvas-game-object':''} ${outputDraft&&o.group==='note'?'canvas-note':''} ${textLayer?'canvas-object-text':''} ${textLayer&&autoHeightText(o)&&!workflowImage?'canvas-text-auto':''} ${imageLayer&&o.image?'canvas-object-image':''} ${o.shape?`canvas-object-${o.shape}`:''} ${selected.includes(o.id)?'selected':''} ${isAssetMarked(o)?'canvas-saved-asset':''} ${agentPreview&&agentIds.includes(o.id)?'agent-selected':''}`} data-canvas-object-id={o.id}
       data-workflow-layer={presentation?.role}
-      data-text-valign={textLayer&&!autoHeightText(o)&&!workflowCard?o.textVerticalAlign:undefined} style={{left:o.x+50,top:o.y+68,width:workflowCard?viewObject.width:o.width,height:workflowCard||workflowImage||autoHeightText(o)?viewObject.height:o.height,opacity:o.opacity/100,transform:o.rotation||o.flippedX||o.flippedY?`rotate(${o.rotation??0}deg) scale(${o.flippedX?-1:1}, ${o.flippedY?-1:1})`:undefined,...(textLayer?{backgroundColor:ownsEditor?'transparent':textSurface??'transparent'}:transparentImage?{backgroundColor:'transparent'}:{})}} role={ownsEditor?'group':'button'} tabIndex={0} aria-label={`${o.name}，${o.gameHtml?'可玩游戏预览':o.result?'画布结果':'画布对象'}`} aria-pressed={ownsEditor?undefined:selected.includes(o.id)} onKeyDown={e=>{
+      data-text-valign={textLayer&&!autoHeightText(o)&&!workflowCard?o.textVerticalAlign:undefined} style={{left:o.x+50,top:o.y+68,width:workflowCard?viewObject.width:o.width,height:workflowCard||workflowImage||autoHeightText(o)?viewObject.height:o.height,opacity:o.opacity/100,transform:o.rotation||o.flippedX||o.flippedY?`rotate(${o.rotation??0}deg) scale(${o.flippedX?-1:1}, ${o.flippedY?-1:1})`:undefined,...(textLayer?{backgroundColor:ownsEditor?'transparent':textSurface??'transparent'}:transparentImage?{backgroundColor:'transparent'}:{})}} role={ownsEditor?'group':'button'} tabIndex={0} aria-label={`${title}，${o.gameHtml?'可玩游戏预览':o.result?'画布结果':'画布对象'}`} aria-pressed={ownsEditor?undefined:selected.includes(o.id)} onKeyDown={e=>{
       if(e.target!==e.currentTarget||(e.key!=='Enter'&&e.key!==' '))return
       e.preventDefault()
       if(e.key==='Enter'&&selected.includes(o.id)&&tool==='select'){
@@ -2205,7 +2217,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       if(tool==='select')startDrag(e,'move',pickLayer(o.id,e.altKey))
       else if(tool==='hand')startDrag(e,'pan')
      }} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={()=>{if(!cancelLayerDrag())endDrag()}}>
-     {workflowCard??(workflowImage?<img className="canvas-workflow-image" src={workflowImage.src} alt={o.name+'的生成结果'} draggable={false}/>:outputDraft?<div className={`canvas-output-draft${imageGenerating?' is-image-generating':''}`} style={{'--canvas-output-layout-width':`${o.width}px`} as CSSProperties}>
+     {workflowCard??(workflowImage?<img className="canvas-workflow-image" src={workflowImage.src} alt={title+'的生成结果'} draggable={false}/>:outputDraft?<div className={`canvas-output-draft${imageGenerating?' is-image-generating':''}`} style={{'--canvas-output-layout-width':`${o.width}px`} as CSSProperties}>
       <strong>生成节点 · {outputDraft.type==='image'?'图片':'文本'}</strong>
       {loading?<div className="canvas-generation-skeleton" aria-hidden="true">{!imageGenerating&&<><i/><i/></>}</div>:<>
        <small>{missingReference?'所选参考图已不可用，请重新选择':waiting?'等待来源结果':
@@ -2537,8 +2549,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
         }}>
          {itemContent}
         </button>}
-        <button className="canvas-icon" disabled={!canEdit} aria-label={`${object.locked?'解锁':'锁定'} ${object.name}`} onClick={()=>patch(object.id,{locked:!object.locked})}>{object.locked?<Lock size={12}/>:<Unlock size={12}/>}</button>
-        <button className="canvas-icon" disabled={!canEdit} aria-label={`${object.hidden?'显示':'隐藏'} ${object.name}`} onClick={()=>patch(object.id,{hidden:!object.hidden})}>{object.hidden?<EyeOff size={12}/>:<Eye size={12}/>}</button>
+        <button className="canvas-icon" disabled={!canEdit} aria-label={`${object.locked?'解锁':'锁定'} ${layerTitle(object)}`} onClick={()=>patch(object.id,{locked:!object.locked})}>{object.locked?<Lock size={12}/>:<Unlock size={12}/>}</button>
+        <button className="canvas-icon" disabled={!canEdit} aria-label={`${object.hidden?'显示':'隐藏'} ${layerTitle(object)}`} onClick={()=>patch(object.id,{hidden:!object.hidden})}>{object.hidden?<EyeOff size={12}/>:<Eye size={12}/>}</button>
        </div>
      })}
     </div>
@@ -2632,7 +2644,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    {inspectorOpen&&narrowCanvas&&canvas.connectionPort&&view==='canvas'&&<div className="canvas-workflow-upgrades" ref={setWorkflowUpgradePanel}/>}
    {panel==='info'&&<div className="canvas-side-section"><h3>画布内容</h3><div className="canvas-info-row"><span><ImagePlus size={16}/> 图像</span><span>{objects.filter(o=>o.image).length}</span></div><div className="canvas-info-row"><span><Type size={16}/> 文本</span><span>{objects.filter(o=>o.text).length}</span></div><div className="canvas-info-row"><span><Layers3 size={16}/> 分组</span><span>{new Set(objects.map(o=>o.group).filter(x=>x!=='note')).size}</span></div></div>}
    {panel==='workflow'&&!server&&view==='canvas'&&canvas.connectionPort&&<div className="canvas-side-section" ref={setFlowList}/>}
-   {panel==='workflow'&&selectedObject&&!multiSelection&&<div className="canvas-side-section canvas-workflow-binding"><h3>Workflow 节点</h3>{canvas.workflowBindingError&&<><p role="alert">{canvas.workflowBindingError}</p><Button className="ui-button canvas-wide" onClick={()=>void canvas.retryWorkflowBindings()}>重新读取节点</Button></>}{selectedBinding?<><p className="canvas-binding-status">{selectedBinding.status==='valid'?'已绑定':selectedBinding.status==='node_removed'?'固定版本中节点缺失':'固定版本不可用'} · {selectedBinding.definitionName||'Workflow'} / {selectedBinding.nodeId} · v{selectedBinding.definitionRevision}</p>{selectedBinding.updateAvailable&&<p className="canvas-binding-status" role="status">新版本 v{selectedBinding.latestDefinitionRevision} 可用，当前绑定保持 v{selectedBinding.definitionRevision}</p>}<Button className="ui-button canvas-wide" disabled={bindingBusy||!canEdit||canvas.saveState!=='Saved'} onClick={()=>void changeWorkflowBinding()}>解除绑定</Button></>:<><label className="canvas-field">Definition<Select label="选择 Workflow Definition" value={bindingDefinitionId} onValueChange={value=>{setBindingDefinitionId(value);setBindingNodeId('')}} placeholder="选择 Definition" options={[...canvas.workflowDefinitions.map(definition=>({value:definition.id,label:`${definition.name} · v${definition.revision}`}))]}/></label>{bindingDefinitionId&&<label className="canvas-field">节点<Select label="选择 Workflow Node" value={bindingNodeId} onValueChange={setBindingNodeId} placeholder="选择节点" options={[...definitionNodes.map(node=>({value:node.id,label:`${node.id} · ${node.type}`}))]}/></label>}<Button className="ui-button primary canvas-wide" disabled={bindingBusy||!canEdit||!selectedDefinition||!definitionNodes.some(node=>node.id===bindingNodeId)||canvas.saveState!=='Saved'} onClick={()=>void changeWorkflowBinding()}>绑定节点</Button></>}</div>}
+   {panel==='workflow'&&selectedObject&&!multiSelection&&<div className="canvas-side-section canvas-workflow-binding"><h3>Workflow 节点</h3>{canvas.workflowBindingError&&<><p role="alert">{canvas.workflowBindingError}</p><Button className="ui-button canvas-wide" onClick={()=>void canvas.retryWorkflowBindings()}>重新读取节点</Button></>}{selectedBinding?<><p className="canvas-binding-status" title={selectedBinding.nodeId}>{selectedBinding.status==='valid'?'已绑定':selectedBinding.status==='node_removed'?'固定版本中节点缺失':'固定版本不可用'} · {selectedBinding.definitionName||'Workflow'} · v{selectedBinding.definitionRevision}</p>{selectedBinding.updateAvailable&&<p className="canvas-binding-status" role="status">新版本 v{selectedBinding.latestDefinitionRevision} 可用，当前绑定保持 v{selectedBinding.definitionRevision}</p>}<Button className="ui-button canvas-wide" disabled={bindingBusy||!canEdit||canvas.saveState!=='Saved'} onClick={()=>void changeWorkflowBinding()}>解除绑定</Button></>:<><label className="canvas-field">Definition<Select label="选择 Workflow Definition" value={bindingDefinitionId} onValueChange={value=>{setBindingDefinitionId(value);setBindingNodeId('')}} placeholder="选择 Definition" options={[...canvas.workflowDefinitions.map(definition=>({value:definition.id,label:`${definition.name} · v${definition.revision}`}))]}/></label>{bindingDefinitionId&&<label className="canvas-field">节点<Select label="选择 Workflow Node" value={bindingNodeId} onValueChange={setBindingNodeId} placeholder="选择节点" options={[...definitionNodes.map(node=>({value:node.id,label:`${node.id} · ${node.type}`}))]}/></label>}<Button className="ui-button primary canvas-wide" disabled={bindingBusy||!canEdit||!selectedDefinition||!definitionNodes.some(node=>node.id===bindingNodeId)||canvas.saveState!=='Saved'} onClick={()=>void changeWorkflowBinding()}>绑定节点</Button></>}</div>}
    <div className="canvas-side-section canvas-execution-section" hidden={panel!=='workflow'}>
     {server?server.execution:<LocalExecutionGate/>}
    </div>
@@ -2664,7 +2676,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      setSaveType('角色');setSaveCategory('graphics');setBatchAssets(assetCandidates)
     }}>添加进资产{multiSelection&&` · ${assetCandidates.length}`}</Button>
    </div>}
-   {panel==='properties'&&!multiSelection&&<>{selectedObject?<><div className="canvas-side-section object-summary">{(selectedWorkflowImage||selectedObject.image)&&<img src={selectedWorkflowImage?.src??selectedObject.image} alt=""/>}<div><strong>{selected.length>1?`已选择 ${selected.length} 个对象`:selectedObject.name}</strong><p>{selectedWorkflowImage?'图像 · Workflow 结果':selectedObject.materialStatus==='missing'?'素材缺失':selectedObject.materialStatus==='invalid'?'素材校验失败':selectedObject.shape?'图形':isTextLayer(selectedObject)?'画布文本':selectedObject.gameHtml?'可玩游戏原型 · 画布对象':selectedObject.result?'图像 · 画布结果':'图像 · 参考素材'}</p></div></div><div className="canvas-side-section">
+   {panel==='properties'&&!multiSelection&&<>{selectedObject?<><div className="canvas-side-section object-summary">{(selectedWorkflowImage||selectedObject.image)&&<img src={selectedWorkflowImage?.src??selectedObject.image} alt=""/>}<div><strong>{selected.length>1?`已选择 ${selected.length} 个对象`:layerTitle(selectedObject)}</strong><p>{selectedWorkflowLabel??(selectedWorkflowImage?'图像 · Workflow 结果':selectedObject.materialStatus==='missing'?'素材缺失':selectedObject.materialStatus==='invalid'?'素材校验失败':selectedObject.shape?'图形':isTextLayer(selectedObject)?'画布文本':selectedObject.gameHtml?'可玩游戏原型 · 画布对象':selectedObject.result?'图像 · 画布结果':'图像 · 参考素材')}</p></div></div><div className="canvas-side-section">
     <h3>位置</h3>
     <div className="canvas-position-caption">对齐</div>
     <div className="canvas-arrangement-controls canvas-property-alignment">
@@ -2783,7 +2795,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       </>}
      </fieldset>
     </>
-   })()}<div className="canvas-side-section"><h3>排列</h3><div className="canvas-arrange"><button onClick={duplicate} title="复制" aria-label="复制对象"><Copy size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([...objectsRef.current.filter(o=>o.id!==item.id),item])}} title="置于顶层" aria-label="置于顶层"><ArrowUp size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([item,...objectsRef.current.filter(o=>o.id!==item.id)])}} title="置于底层" aria-label="置于底层"><ArrowDown size={16}/></button><button onClick={deleteSelected} title="删除" aria-label="删除对象"><Trash2 size={16}/></button></div>{isImageLayer(selectedObject)&&<Button className="ui-button canvas-wide" disabled={!canReplace} onClick={event=>openReplace(event.currentTarget)}><ImagePlus size={14}/>替换图片</Button>}</div><div className="canvas-side-section"><h3>图层</h3><p>{selectedWorkflowImage?'Workflow 结果':groups[selectedObject.group]} / {selectedObject.name}</p>{!selectedWorkflowImage&&isTextLayer(selectedObject)&&<>
+   })()}<div className="canvas-side-section"><h3>排列</h3><div className="canvas-arrange"><button onClick={duplicate} title="复制" aria-label="复制对象"><Copy size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([...objectsRef.current.filter(o=>o.id!==item.id),item])}} title="置于顶层" aria-label="置于顶层"><ArrowUp size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([item,...objectsRef.current.filter(o=>o.id!==item.id)])}} title="置于底层" aria-label="置于底层"><ArrowDown size={16}/></button><button onClick={deleteSelected} title="删除" aria-label="删除对象"><Trash2 size={16}/></button></div>{isImageLayer(selectedObject)&&<Button className="ui-button canvas-wide" disabled={!canReplace} onClick={event=>openReplace(event.currentTarget)}><ImagePlus size={14}/>替换图片</Button>}</div><div className="canvas-side-section"><h3>图层</h3><p>{selectedWorkflowImage?'Workflow 结果':groups[selectedObject.group]} / {layerTitle(selectedObject)}</p>{!selectedWorkflowImage&&isTextLayer(selectedObject)&&<>
  <div className="canvas-note-properties">
   <label className="canvas-field">用途<Select label="便签用途" options={canvasTextPurposes.map(purpose=>({...purpose}))} value={selectedObject.textPurpose??'none'} disabled={!canEdit||lockedIds.has(selectedObject.id)} onValueChange={value=>{
    const purpose=canvasTextPurposes.find(option=>option.value===value)

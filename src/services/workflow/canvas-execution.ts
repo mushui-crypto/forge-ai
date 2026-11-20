@@ -3,7 +3,7 @@ import type { WorkflowBindingProjection } from '../../infrastructure/repository/
 
 export type RunSummary = {id:string;workflowId:string;definitionRevision:number;status:string;createdAt:string;completedAt?:string|null;nodeCount:number}
 export type RunNode = {id:string;nodeId:string;status:string;attempts:number;error:string|null;outputs?:unknown}
-export type RunDetail = {execution:RunSummary;revision:number;canCancel:boolean;cancelRequested:boolean;recoveryState:string;workerActive:boolean;mode:string;nodes:RunNode[];definition?:{name?:string;nodes:{id:string;type:string;name?:string;nodeSchemaVersion?:number;parameters?:{canvasId?:unknown};outputs?:WorkflowDefinitionV2['nodes'][number]['outputs']}[];edges?:WorkflowDefinitionV2['edges'];workflowOutputs?:WorkflowDefinitionV2['workflowOutputs']};committedOutputCount?:number}
+export type RunDetail = {execution:RunSummary;revision:number;canCancel:boolean;cancelRequested:boolean;recoveryState:string;workerActive:boolean;mode:string;nodes:RunNode[];definition?:{name?:string;nodes:{id:string;type:string;name?:string;nodeSchemaVersion?:number;registryVersion?:string;inputs?:WorkflowDefinitionV2['nodes'][number]['inputs'];parameters?:{canvasId?:unknown};outputs?:WorkflowDefinitionV2['nodes'][number]['outputs']}[];edges?:WorkflowDefinitionV2['edges'];workflowOutputs?:WorkflowDefinitionV2['workflowOutputs']};committedOutputCount?:number}
 export const runStatusLabels:Record<string,string>={
   pending:'等待',running:'运行中',paused:'已暂停',succeeded:'成功',failed:'失败',
   cancelled:'已取消',skipped:'未执行',awaiting_review:'等待审核',needs_revision:'待修订',

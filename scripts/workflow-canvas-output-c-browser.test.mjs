@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {randomUUID} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
 import {once} from 'node:events'
 import {existsSync} from 'node:fs'
 import {mkdtemp, rm} from 'node:fs/promises'
@@ -11,12 +11,14 @@ import test from 'node:test'
 import sharp from 'sharp'
 import {createForgeServer} from '../server/src/index.ts'
 import {ModelProviderError, TokenBoxAdapter} from '../server/src/modules/agent-runtime/tokenbox-adapter.ts'
+import {assertMediaIsolation} from '../server/src/modules/workflow-runtime/media-isolation.ts'
 import {createPostgresPool, migratePostgres} from '../server/src/persistence/postgres.ts'
 import {openChrome, openProjectList} from './lib/workflow-fixture-chrome.mjs'
 import {until} from './lib/p09-c02-03-fixture.mjs'
 
 const database = process.env.FORGE_OUTPUT_PHASE_C_FIXTURE_DATABASE
 const evidence = process.env.FORGE_OUTPUT_PHASE_C_EVIDENCE_DIR
+const requireMedia = process.env.FORGE_OUTPUT_PHASE_C_REQUIRE_MEDIA==='true'
 const password = 'Output-C-Browser-Fixture-2026!'
 const original = 'A: a quiet sea by night.'
 const instruction = 'C: add a lighthouse.'
@@ -65,15 +67,21 @@ async function storage(t) {
   return listen(server)
 }
 
-test('Phase C real Chrome, project Workflow, immutable results and directional handles', {
-  skip: database ? false : 'A fresh FORGE_OUTPUT_PHASE_C_FIXTURE_DATABASE is required', timeout: 180_000,
+test(requireMedia?'Image Output can be saved on hover and opened at the persisted asset version':
+  'Phase C real Chrome, project Workflow, immutable results and directional handles', {
+  skip: database||requireMedia ? false : 'A fresh FORGE_OUTPUT_PHASE_C_FIXTURE_DATABASE is required', timeout: 180_000,
 },async t=>{
   assert.equal(process.env.NODE_ENV,'test')
   assert.ok(!process.env.TOKENBOX_LLM_API_KEY&&!process.env.TOKENBOX_IMAGE_API_KEY)
+  assert.ok(database,'A fresh FORGE_OUTPUT_PHASE_C_FIXTURE_DATABASE is required')
   const url=new URL(database)
   assert.equal(url.hostname,'127.0.0.1')
   assert.match(url.pathname,/^\/forge_output_c_fixture_[a-f0-9]{16}$/)
   assert.ok(existsSync(new URL('../dist/index.html',import.meta.url)),'Run npm run build first')
+  if(requireMedia){
+    assert.ok(existsSync(process.env.FORGE_PROMOTION_WORKER_SOCKET??''),'The Promotion worker socket must be available')
+    await assertMediaIsolation()
+  }
   const pool=createPostgresPool(database)
   let server,chrome
   t.after(async()=>{
@@ -87,12 +95,15 @@ test('Phase C real Chrome, project Workflow, immutable results and directional h
   t.after(()=>rm(files,{recursive:true,force:true}))
   const imageFile=join(files,'reference.png')
   const replacementFile=join(files,'replacement.png')
+  const generatedImage=requireMedia?await sharp({create:{width:48,height:32,channels:3,background:'#507a88'}}).png().toBuffer():null
   await sharp({create:{width:16,height:12,channels:3,background:'#396770'}}).png().toFile(imageFile)
   await sharp({create:{width:18,height:12,channels:3,background:'#986341'}}).png().toFile(replacementFile)
   const settings={
     FORGE_AGENT_RUNTIME_ENABLED:'false',FORGE_WORKFLOW_TEXT_ENABLED:'true',
     FORGE_S3_ENDPOINT:await storage(t),FORGE_S3_BUCKET:'forge-output-c-fixture',FORGE_S3_FORCE_PATH_STYLE:'true',
     FORGE_S3_ACCESS_KEY_ID:'browser-fixture-only',FORGE_S3_SECRET_ACCESS_KEY:'browser-fixture-only',
+    ...(requireMedia&&{FORGE_OUTPUT_RUN_MEDIA_BYTES:'1048576',FORGE_OUTPUT_PROJECT_MEDIA_BYTES:'4194304',
+      FORGE_OUTPUT_PROJECT_STAGING_BYTES:'1048576'}),
   }
   const oldEnv=Object.fromEntries(Object.keys(settings).map(key=>[key,process.env[key]]))
   Object.assign(process.env,settings)
@@ -109,8 +120,11 @@ test('Phase C real Chrome, project Workflow, immutable results and directional h
     calls.push({prompt:input.prompt,text})
     if(input.prompt.includes('Reject fixture request'))throw new ModelProviderError('rejected')
     return {text,requestId:'phase-c-fixture-'+calls.length,usage:{inputTokens:2,outputTokens:4,totalTokens:6}}
-  }},image:{model:'phase-c-browser-image',dispatchLimit:30,referenceImages:true,resolutionSelection:true,async generate(){
-    assert.fail('Image authoring and preview require no Image generation in this browser fixture')
+  }},image:{model:'phase-c-browser-image',dispatchLimit:30,referenceImages:true,resolutionSelection:true,async generate(input){
+    assert.ok(generatedImage,'Image generation requires the isolated media fixture')
+    assert.equal(input.prompt,original)
+    return {bytes:generatedImage,modelId:'phase-c-browser-image',requestId:'phase-c-image-1',
+      usage:{inputTokens:2,outputTokens:4,totalTokens:6}}
   }}},adapter)
   const origin=await listen(server)
   corsOrigins.add(origin)
@@ -130,7 +144,7 @@ test('Phase C real Chrome, project Workflow, immutable results and directional h
   }
   const email='phase-c-'+randomUUID()+'@example.test'
   await request('/api/v1/auth/register',{email,password,displayName:'Phase C Browser'})
-  const projectName='Workflow Output C Fixture'
+  const projectName=requireMedia?'Workflow Image Promotion Fixture':'Workflow Output C Fixture'
   const {project}=await request('/api/v1/projects',{name:projectName})
   const projectPath='/api/v1/projects/'+project.id
   const canvas=await request(projectPath+'/canvases',{})
@@ -158,6 +172,15 @@ test('Phase C real Chrome, project Workflow, immutable results and directional h
   const rect=selector=>wait('(()=>{const e='+query(selector)+';if(!e?.getClientRects().length)return null;const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height}})()','bounds: '+selector)
   const mouse=(type,x,y,down=false)=>call('Input.dispatchMouseEvent',{type,x,y,
     button:type==='mouseMoved'&&!down?'none':'left',buttons:down?1:0,clickCount:type==='mouseMoved'?0:1})
+  async function renameLayer(id,name){
+    const selector='[data-canvas-label-id="'+id+'"]'
+    await evaluate(query(selector+' button')+'?.focus()')
+    await call('Input.dispatchKeyEvent',{type:'keyDown',key:'F2',code:'F2',windowsVirtualKeyCode:113})
+    await wait(query(selector+' input')+'===document.activeElement','layer name editor')
+    await call('Input.insertText',{text:name})
+    await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+    await waitServer(async()=>(await readCanvas()).objects.find(item=>item.id===id)?.content.name===name,'layer name saved')
+  }
   async function drag(a,b){
     await mouse('mouseMoved',a.x,a.y)
     await mouse('mousePressed',a.x,a.y,true)
@@ -175,6 +198,19 @@ test('Phase C real Chrome, project Workflow, immutable results and directional h
     await click(projectName,'button.workspace-project-tile',true)
     await wait('Boolean(document.querySelector(".canvas-world"))','formal project Canvas opened')
   }
+  async function openWorkflowPanel(){
+    if(!await evaluate('Boolean(document.querySelector(".canvas-inspector-tabs")?.getClientRects().length)'))
+      await clickSelector('button[title="展开属性"]')
+    await click('Workflow','.canvas-inspector-tabs button')
+  }
+  async function zoomTo70(){
+    const zoom='input[aria-label="画布缩放百分比"]'
+    await clickSelector(zoom)
+    await evaluate(query(zoom)+'.select()')
+    await call('Input.insertText',{text:'70'})
+    await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+    await wait('document.querySelector(".canvas-world").style.transform.includes("scale(0.7)")','zoom set')
+  }
   async function add(role,kind='Text'){
     const before=new Set((await readCanvas()).objects.map(item=>item.id))
     const title='添加 '+role
@@ -186,16 +222,19 @@ test('Phase C real Chrome, project Workflow, immutable results and directional h
     return role==='Input'?object:await waitServer(async()=>(await readOutputs()).find(item=>item.objectId===object.id),'registered Output')
   }
   async function selectType(id,label,value){
+    const title='[data-canvas-label-id="'+id+'"] button'
     if(label==='输入类型'){
       const selected=node(id)+' [role="radio"][data-input-option="'+value.toLowerCase()+'"]'
       await clickSelector(selected)
       await wait('(()=>{const e='+query(selected)+';return !e?.disabled&&e?.getAttribute("aria-checked")==="true"})()',label+' rendered as '+value)
+      assert.equal(await evaluate(query(title)+'?.textContent.trim()'),'Input')
       return
     }
     const field=node(id)+' [aria-label="'+label+'"]'
     await clickSelector(field)
     await click(value,'[role="option"]')
     await wait('(()=>{const e='+query(field)+';return !e?.disabled&&e?.textContent.trim()==='+JSON.stringify(value)+'})()',label+' rendered as '+value)
+    assert.equal(await evaluate(query(title)+'?.textContent.trim()'),'Output')
   }
   async function upload(id,file,expectedWidth){
     const field=node(id)+' input[type="file"]'
@@ -278,16 +317,61 @@ test('Phase C real Chrome, project Workflow, immutable results and directional h
     await type('input[type=password]',password)
     await click('登录')
     await openCanvas()
-    if(!await evaluate('Boolean(document.querySelector(".canvas-inspector-tabs")?.getClientRects().length)'))
-      await clickSelector('button[title="展开属性"]')
-    await click('Workflow','.canvas-inspector-tabs button')
-    const zoom='input[aria-label="画布缩放百分比"]'
-    await clickSelector(zoom)
-    await evaluate(query(zoom)+'.select()')
-    await call('Input.insertText',{text:'70'})
-    await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
-    await wait('document.querySelector(".canvas-world").style.transform.includes("scale(0.7)")','zoom set')
+    await openWorkflowPanel()
+    await zoomTo70()
+    if(requireMedia){
+      const prompt=await add('Input'), picture=await add('Output','Image')
+      await edit(prompt.id,original)
+      await place(picture.objectId,430,340)
+      await place(prompt.id,40,340)
+      assert.deepEqual((await connect(prompt.id,picture.objectId,'right','left')).slice(1),['text','prompt','right','left'])
+      await button(picture.objectId,'生成')
+      const image=await result(picture,1)
+      const outputRoute=projectPath+'/workflows/executions/'+image.executionId+'/outputs/'+image.outputId
+      const content=await request(outputRoute+'/content')
+      assert.equal(content.mediaType,'image/png')
+      assert.equal(content.content,generatedImage.toString('base64'))
+      await wait(query(preview(picture.objectId)+' img')+'?.naturalWidth>0','decoded Image Output preview')
+
+      const save=node(picture.objectId)+' button[aria-label="保存为新资产"]'
+      const bounds=await rect(node(picture.objectId))
+      await evaluate('document.activeElement.blur()')
+      await mouse('mouseMoved',5,5)
+      await wait('getComputedStyle('+query(save)+').opacity==="0"','Image save hidden at rest')
+      await mouse('mouseMoved',bounds.x+20,bounds.y+20)
+      await wait('getComputedStyle('+query(save)+').opacity==="1"','Image save revealed on hover')
+      await chrome.capture('image-output-hover',evidence,node(picture.objectId))
+      await clickSelector(save)
+      const dialog='.output-card-promotion-dialog'
+      const name='Workflow 图片资产'
+      await type(dialog+' input',name)
+      await click('保存',dialog+' button[type="submit"]')
+      const viewAsset=node(picture.objectId)+' button[aria-label="查看资产"]'
+      await wait('!'+query(dialog)+'&&Boolean('+query(viewAsset)+')','Image asset save confirmed')
+      const {assetId}=await request(outputRoute+'/promote')
+      assert.ok(assetId)
+      const {asset,versions}=await request(projectPath+'/assets/'+assetId)
+      assert.equal(asset.name,name)
+      assert.equal(asset.type,'image')
+      assert.equal(versions.length,1)
+      const [version]=versions
+      assert.equal(version.versionNumber,1)
+      const {materials}=await request(projectPath+'/assets/'+assetId+'/versions/'+version.id+'/materials')
+      assert.equal(materials.length,1)
+      assert.equal(materials[0].snapshot.sha256,createHash('sha256').update(generatedImage).digest('hex'))
+      await clickSelector(viewAsset)
+      await wait(query('.server-asset-detail .server-asset-metadata dd')+'?.textContent==='+JSON.stringify(name),'saved Image opened in Assets')
+      await wait(query('[aria-label="素材版本"]')+'?.textContent.trim()==="v1"','fixed Asset version v1 selected')
+      await clickSelector('.server-linked-preview')
+      await wait(query('.server-material-preview img')+'?.naturalWidth===48&&'+query('.server-material-preview img')+'?.naturalHeight===32',
+        'saved Asset preview decodes to the generated dimensions')
+      await chrome.capture('image-asset-opened',evidence,'.server-material-preview')
+      assert.deepEqual(chrome.errors,[])
+      return
+    }
     const A=await add('Input'), B=await add('Output')
+    await renameLayer(A.id,'文本输入')
+    await renameLayer(B.objectId,'生成文本')
     await edit(A.id,original)
     await selectType(B.objectId,'生成结果类型','Image')
     await waitServer(async()=>(await output(B.id)).generationType==='image','unlocked Output Image')
@@ -336,6 +420,7 @@ test('Phase C real Chrome, project Workflow, immutable results and directional h
     await selectType(A.id,'输入类型','Text')
     const textField=node(A.id)+' textarea'
     await wait(query(textField)+'?.value==='+JSON.stringify(original),'Text restored')
+    assert.equal(await evaluate(query(textField)+'?.offsetHeight'),112)
     await chrome.capture('phase-c-input-text',evidence,node(A.id))
     assert.equal(await evaluate(query(edge(A.id,B.objectId))+'.dataset.edgeId'),horizontal[0])
     assert.ok(!await evaluate(query(edge(A.id,B.objectId))+'.dataset.invalid'))
@@ -347,6 +432,24 @@ test('Phase C real Chrome, project Workflow, immutable results and directional h
     await edit(A.id,original)
     await button(B.objectId,'重新生成')
     const b1=await result(B,1), base1=calls.at(-1).text
+    const saveAsset=node(B.objectId)+' button[aria-label="保存为资产"]'
+    const outputRect=await rect(node(B.objectId))
+    await evaluate('document.activeElement.blur()')
+    await mouse('mouseMoved',5,5)
+    await wait('getComputedStyle('+query(saveAsset)+').opacity==="0"','asset action hidden at rest')
+    await mouse('mouseMoved',outputRect.x+20,outputRect.y+20)
+    await wait('getComputedStyle('+query(saveAsset)+').opacity==="1"','asset action revealed on hover')
+    await chrome.capture('phase-c-output-hover',evidence,node(B.objectId))
+    await mouse('mouseMoved',5,5)
+    await chrome.activate('保存为资产',saveAsset)
+    const saveDialog='.canvas-text-promotion-dialog'
+    await wait(query(saveDialog+' h2')+'?.textContent==="保存为资产"','asset dialog opens from keyboard')
+    await chrome.activate('取消',saveDialog+' button')
+    await wait('!'+query(saveDialog)+'&&document.activeElement==='+query(saveAsset),'closing restores focus to the save action')
+    const actions=node(B.objectId)+' .workflow-output-actions > button'
+    const actionCenters=await evaluate('[...document.querySelectorAll('+JSON.stringify(actions)+')].map(button=>{const rect=button.getBoundingClientRect();return rect.y+rect.height/2})')
+    assert.equal(actionCenters.length,3)
+    assert.ok(Math.max(...actionCenters)-Math.min(...actionCenters)<1,'result actions share one row')
     assert.equal(calls.at(-1).prompt,original)
     assert.equal((await output(B.id)).typeLocked,true)
     assert.ok(!await evaluate('Boolean('+query(node(B.objectId)+' [aria-label="生成结果类型"]')+')'))
@@ -416,7 +519,7 @@ test('Phase C real Chrome, project Workflow, immutable results and directional h
       const submissions=()=>chrome.requests.filter(item=>item.path.startsWith(outputPath+'/')&&item.path.endsWith('/executions')).length
       const resultText=async(id,text)=>{
         const dialog='.output-card-dialog[role="dialog"]'
-        await chrome.activate('预览当前结果',preview(id)+' .output-card-preview')
+        await chrome.activate('预览结果',preview(id)+' .output-card-preview')
         await wait(query(dialog+' .output-card-full-text')+'?.textContent==='+JSON.stringify(text),'current committed text')
         await chrome.activate('关闭',dialog+' header button')
         await wait('!'+query(dialog),'result preview closed')

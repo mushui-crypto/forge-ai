@@ -203,7 +203,8 @@ test('W03 promotes the selected committed Text Output through the normal Server'
       const source=await evaluate(`(() => {
         const dialog=document.querySelector('.canvas-text-promotion-dialog')
         const time=dialog.querySelector('time')
-        return {text:dialog.innerText,workflow:dialog.querySelectorAll('dd')[1]?.textContent,
+        const workflow=[...dialog.querySelectorAll('dt')].find(label=>label.textContent==='来源流程')
+        return {text:dialog.innerText,workflow:workflow?.nextElementSibling?.textContent,
           completedAt:time?.dateTime,displayTime:time?.textContent}
       })()`)
       assert.doesNotMatch(source.text,/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i)
