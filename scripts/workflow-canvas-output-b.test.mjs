@@ -276,6 +276,60 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
     assert.equal(textCalls.length, before + 1)
   })
 
+  await t.test('rerun creates a separate Output and prompt iterations wait for adoption', async () => {
+    const fixture = await setup('rerun and prompt iterations')
+    const {id} = await fixture.attach(fixture.target, 'text')
+    const initial = await fixture.submit(id, await fixture.commandBody('generate'))
+    await fixture.finish(initial.executionId)
+    const first = await fixture.output(id)
+    const baseText = textCalls.at(-1).text
+    const rerunBody = await fixture.commandBody('regenerate')
+    const key = randomUUID()
+    const rerun = await fixture.submit(id, rerunBody, 202, key)
+    assert.notEqual(rerun.outputInstanceId, id)
+    assert.equal((await fixture.submit(id, rerunBody, 200, key)).outputInstanceId, rerun.outputInstanceId)
+    await fixture.finish(rerun.executionId)
+    assert.equal(textCalls.at(-1).prompt, sourceText)
+    assert.deepEqual(reference(await fixture.output(id)), reference(first))
+    assert.equal((await fixture.history(rerun.outputInstanceId)).length, 1)
+
+    for (const instruction of ['Make it shorter.', 'Keep the original ending.']) {
+      const preview = await fixture.submit(id, await fixture.commandBody('iterate', {
+        baseResult: reference(first), expectedSelectionRevision: first.selectionRevision, instruction,
+      }))
+      await fixture.finish(preview.executionId)
+      assert.ok(textCalls.at(-1).prompt.includes(baseText))
+      assert.ok(textCalls.at(-1).prompt.includes(instruction))
+      assert.deepEqual(reference(await fixture.output(id)), reference(first))
+    }
+    const lost=await fixture.submit(id,await fixture.commandBody('iterate',{
+      baseResult:reference(first),expectedSelectionRevision:first.selectionRevision,instruction:'Uncertain fixture dispatch.',
+    }))
+    await fixture.finish(lost.executionId,'paused')
+    const unknown=await fixture.output(id)
+    assert.equal(unknown.retryIteration.instruction,'Uncertain fixture dispatch.')
+    assert.deepEqual(unknown.retryIteration.baseResult,reference(first))
+    const retry=await fixture.submit(id,await fixture.commandBody('iterate',{
+      baseResult:reference(first),expectedSelectionRevision:first.selectionRevision,instruction:'Recover this version.',
+    }))
+    assert.equal(retry.outputInstanceId,id)
+    await fixture.finish(retry.executionId)
+    assert.deepEqual(reference(await fixture.output(id)),reference(first))
+    const historyAfterRecovery=await fixture.history(id)
+    assert.equal(historyAfterRecovery.length,4)
+    const [,latest, previous] = historyAfterRecovery
+    assert.deepEqual([latest.version, previous.version], [3, 2])
+    await fixture.select(id, first, previous)
+    assert.equal((await fixture.output(id)).currentVersion, 2)
+    const historical = await fixture.submit(id, await fixture.commandBody('iterate', {
+      baseResult: reference(first), expectedSelectionRevision: (await fixture.output(id)).selectionRevision,
+      instruction: 'Change the first version.',
+    }))
+    await fixture.finish(historical.executionId)
+    assert.ok(textCalls.at(-1).prompt.includes(baseText))
+    assert.equal((await fixture.output(id)).currentVersion, 2)
+  })
+
   await t.test('single Input, immutable B history, D branch, actual downstream reads, and fixed asset Promotion', async () => {
     const fixture = await setup('continuous text creation')
     const firstOutput = await fixture.attach(fixture.target, 'text')

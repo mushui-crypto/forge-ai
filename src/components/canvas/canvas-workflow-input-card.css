@@ -10,7 +10,7 @@
 
 .canvas-workflow-input-card[data-input-editable] {
   font-family: var(--font-display);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   border-width: 1px;
   background: var(--color-surface);
 }
@@ -23,6 +23,11 @@
 .canvas-workflow-input-card[data-input-editable] .workflow-node-icon {
   color: var(--node-accent);
   background: color-mix(in srgb, var(--node-accent) 14%, var(--color-surface));
+}
+
+.canvas-workflow-input-card[data-input-editable] > header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .canvas-workflow-input-mode {
@@ -127,32 +132,6 @@
   cursor: pointer;
 }
 
-.canvas-workflow-input-file {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  padding: 4px;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--control-fill);
-}
-
-.canvas-workflow-input-file > div:last-child {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-  color: var(--color-text-secondary);
-}
-
-.canvas-workflow-input-file strong {
-  overflow: hidden;
-  color: var(--color-text-primary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .canvas-workflow-input-form > textarea::placeholder {
   color: var(--color-text-secondary);
   opacity: 1;
@@ -172,16 +151,6 @@
   position: absolute;
   inset: 0;
 }
-
-.canvas-workflow-input-file .canvas-workflow-card-media {
-  width: 58px;
-  height: 42px;
-  min-height: 0;
-  flex: none;
-  text-align: center;
-}
-
-.canvas-workflow-input-file .canvas-workflow-card-media > img { object-fit: cover; }
 
 .canvas-workflow-input-actions {
   display: flex;
@@ -248,4 +217,37 @@
 
 .canvas-workflow-input-card[data-input-issue] {
   border-color: var(--color-warning);
+}
+
+.canvas-object[data-workflow-layer] > .canvas-workflow-input-card[data-input-editable] {
+  height: auto;
+  flex: none;
+  grid-template-rows: auto auto;
+}
+
+.canvas-workflow-input-drop {
+  width: 100%;
+  aspect-ratio: 1;
+}
+
+.canvas-workflow-input-drop > button {
+  min-height: 32px;
+}
+
+.canvas-workflow-input-drop {
+  position: relative;
+  overflow: hidden;
+}
+
+.canvas-workflow-input-form .canvas-workflow-input-drop > .canvas-workflow-card-media {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.canvas-workflow-input-drop:has(.canvas-workflow-card-media) > button {
+  position: absolute;
+  inset-block-end: var(--space-2);
+  padding-inline: var(--space-2);
+  background: var(--color-surface);
 }

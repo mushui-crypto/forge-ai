@@ -69,7 +69,7 @@ async function terminalize(pool:Pool,tx:DbExecutor,job:WorkflowJob,status:'succe
     [job.project_id,job.execution_id,node.id,node.attempts,output.resultPortId])
     if(!slot)throw new NodeExecutionError('output_validation')
     await new CanvasOutputRepository(tx,job.project_id,output.canvasId).publish({
-      id:output.instanceId,executionId:job.execution_id,outputId:slot.output_id,selectionRevision:output.selectionRevision,
+      id:output.instanceId,executionId:job.execution_id,outputId:slot.output_id,selectionRevision:output.selectionRevision,keepSelection:output.keepSelection,
     })
   }
   const state=status==='succeeded'?'completed':status==='paused'?'outcome_unknown':status

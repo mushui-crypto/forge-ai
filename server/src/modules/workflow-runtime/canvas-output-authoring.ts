@@ -80,6 +80,17 @@ export class CanvasOutputAuthoring {
       ? await this.db.query<{state: string}>('SELECT state FROM server_workflow_jobs WHERE project_id=$1 AND execution_id=$2',
         [this.projectId, instance.lastExecutionId])
       : undefined
+    let retryIteration
+    if(['queued','running','waiting_approval','outcome_unknown'].includes(execution?.rows[0]?.state??'')&&instance.lastExecutionId){
+      const {rows:[latest]}=await this.db.query<{output:CanvasOutputExecutionV1}>(
+        "SELECT payload->'canvasOutput' AS output FROM workflow_execution_snapshots WHERE project_id=$1 AND execution_id=$2",
+        [this.projectId,instance.lastExecutionId])
+      const snapshot=latest?.output
+      const instruction=snapshot?.inputs.find(input=>input.source.kind==='instruction')?.value
+      if(snapshot?.action==='iterate'&&snapshot.baseResult&&typeof instruction==='string'){
+        retryIteration={baseResult:snapshot.baseResult,instruction,selectionRevision:snapshot.selectionRevision}
+      }
+    }
     if (!instance.currentExecutionId) return {...instance, executionState: execution?.rows[0]?.state ?? null, sourcesUpdated: false, source: null}
     const {definition} = await this.bound(instance)
     const {rows: [snapshot]} = await this.db.query<{output: CanvasOutputExecutionV1}>(
@@ -91,7 +102,7 @@ export class CanvasOutputAuthoring {
         ? {instanceId:upstream.id,nodeId,executionId:upstream.currentExecutionId,outputId:upstream.currentOutputId}
         : null
     })
-    return {...instance, executionState:execution?.rows[0]?.state ?? null,
+    return {...instance, ...(retryIteration&&{retryIteration}),executionState:execution?.rows[0]?.state ?? null,
       sourcesUpdated, source:canvasOutputVersionSource(snapshot?.output, definition.revision)}
   }
 
@@ -147,14 +158,14 @@ export class CanvasOutputAuthoring {
   }
 
   async branch(source: CanvasOutputInstance, definition: WorkflowDefinitionV2, node: Node, input: {
-    expectedCanvasRevision: number; instructionEdgeIds: readonly string[]; name?: string
+    expectedCanvasRevision: number; instructionEdgeIds: readonly string[]; name?: string; replayInputs?: boolean
   }) {
     if (definition.nodes.filter(item => generationMedia(item.type)).length >= workflowGenerationLimit()) {
       outputError(422, 'INVALID_WORKFLOW_GRAPH', '此 Workflow 已达生成节点数量上限。')
     }
     const existingNames = new Set(definition.nodes.map(item => item.name?.trim()).filter(Boolean))
     const sourceName = (node.name?.trim() || 'Output').replace(/\s+\d+$/, '')
-    const branchBase = `${sourceName.slice(0, 146)} · 分支`
+    const branchBase = `${sourceName.slice(0, 146)} · ${input.replayInputs?'重新生成':'分支'}`
     let branchName = input.name?.trim() || `${branchBase} 01`
     if (!input.name?.trim()) {
       for (let index = 2; existingNames.has(branchName); index += 1) {
@@ -162,10 +173,11 @@ export class CanvasOutputAuthoring {
       }
     }
     const branchNode = {...node, id: randomUUID(), name: branchName}
-    const baseEdge: Edge = {id: randomUUID(), relationType: 'data',
+    const baseEdge: Edge | undefined = input.replayInputs ? undefined : {id: randomUUID(), relationType: 'data',
       from: {nodeId: node.id, portId: source.resultPortId},
       to: {nodeId: branchNode.id, portId: source.generationType === 'image' ? 'reference' : 'prompt'}}
-    const instructions = input.instructionEdgeIds.map(id => {
+    const instructions = input.replayInputs ? definition.edges.filter(edge=>edge.relationType==='data'&&edge.to.nodeId===node.id)
+      .map(edge=>({...edge,id:randomUUID(),to:{...edge.to,nodeId:branchNode.id}})) : input.instructionEdgeIds.map(id => {
       const edge = definition.edges.find(item => item.id === id && item.relationType === 'data' &&
         item.to.nodeId === node.id && item.to.portId === 'prompt')
       if (!edge) outputError(422, 'INVALID_CANVAS_INPUT', '修改指令必须来自已连接的文本输入端口。')
@@ -173,12 +185,12 @@ export class CanvasOutputAuthoring {
     })
     const updated = await this.save(definition, {
       nodes: [...definition.nodes, branchNode],
-      edges: [...definition.edges, baseEdge, ...instructions],
-    }, input.expectedCanvasRevision)
+      edges: [...definition.edges, ...(baseEdge?[baseEdge]:[]), ...instructions],
+    }, input.expectedCanvasRevision, input.replayInputs?{from:node.id,to:branchNode.id}:undefined)
     const target = await this.instances.findByNode(updated.id, branchNode.id)
     if (!target) outputError(409, 'INVALID_WORKFLOW_BINDING', '分支节点未能绑定到当前画布。')
     return {target, definition: updated, node: branchNode,
-      baseEdgeId: baseEdge.id, instructionEdgeIds: instructions.map(edge => edge.id)}
+      baseEdgeId: baseEdge?.id, instructionEdgeIds: instructions.map(edge => edge.id)}
   }
 
   private configure(previous: Node, generationType: CanvasOutputType): Node {
@@ -209,7 +221,7 @@ export class CanvasOutputAuthoring {
     }, expectedRevision)
   }
 
-  private async save(definition: WorkflowDefinitionV2, changes: Partial<Pick<WorkflowDefinitionV2, 'nodes' | 'edges' | 'workflowOutputs'>>, expectedCanvasRevision: number) {
+  private async save(definition: WorkflowDefinitionV2, changes: Partial<Pick<WorkflowDefinitionV2, 'nodes' | 'edges' | 'workflowOutputs'>>, expectedCanvasRevision: number, cloneInputReferences?:{from:string;to:string}) {
     const next = {...definition, ...changes, revision: definition.revision + 1}
     if (!validateWorkflowDraft(next, this.registry).structurallyValid) {
       outputError(422, 'INVALID_WORKFLOW_GRAPH', '生成类型和现有连线不兼容，请调整端口后重试。')
@@ -219,7 +231,7 @@ export class CanvasOutputAuthoring {
       outputError(409, 'INVALID_WORKFLOW_BINDING', '保存后的 Workflow 版本无效。')
     }
     await placeImageWorkflow(this.service, this.db, this.registry, this.projectId, updated,
-      this.canvasId, definition.revision, expectedCanvasRevision)
+      this.canvasId, definition.revision, expectedCanvasRevision, cloneInputReferences&&{cloneInputReferences})
     return updated
   }
 }

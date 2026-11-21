@@ -1,5 +1,5 @@
 import type {ReactNode} from 'react'
-import {ArrowLeftToLine} from 'lucide-react'
+import {LogOut} from 'lucide-react'
 import './workflow-output-node.css'
 
 export type WorkflowOutputKind='Image'|'Video'|'Text'|'Audio'|'File'|'JSON'|'Boolean'|'Asset'|'Any'
@@ -29,7 +29,7 @@ export function WorkflowOutputNode({name,index,kind,status,selected,children,act
   return <article className={className?`workflow-output-node ${className}`:'workflow-output-node'} data-selected={selected||undefined} aria-label={name?`${title} · ${name}`:title}>
     {showPort&&<span className="workflow-output-port" aria-hidden="true"/>}
     <header className="workflow-output-heading">
-      <span className="workflow-node-icon"><ArrowLeftToLine size={16} aria-hidden="true"/></span>
+      <span className="workflow-node-icon"><LogOut size={16} aria-hidden="true"/></span>
       <h4 className={hideHeading?'sr-only':undefined} title={hideHeading?undefined:heading}>{title}</h4>
       {kind&&<span className="workflow-output-kind">{kind}</span>}
       {status}

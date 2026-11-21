@@ -9,6 +9,11 @@ export function normalizeTokenBoxBaseUrl(value = '') {
   return url.toString().replace(/\/$/, '')
 }
 
+export function imageRequestTimeout(env = process.env) {
+  const value = Number(env.TOKENBOX_IMAGE_TIMEOUT_MS)
+  return Number.isSafeInteger(value) && value >= 1000 && value <= 1800000 ? value : 600000
+}
+
 export function getTokenBoxConfig(env = process.env) {
   const llmKey = env.TOKENBOX_LLM_API_KEY?.trim() || ''
   const imageKey = env.TOKENBOX_IMAGE_API_KEY?.trim() || ''
@@ -108,7 +113,7 @@ export function createTokenBoxHandler({ env = process.env, fetchImpl = fetch, us
       res.on('close', () => { if (!res.writableEnded) abortController.abort() })
       let upstream
       try {
-        upstream = await fetchImpl(`${config.baseUrl}/v1/images/generations`, { method: 'POST', headers: { authorization: `Bearer ${activeProvider.key}`, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.any([abortController.signal, AbortSignal.timeout(180000)]) })
+        upstream = await fetchImpl(`${config.baseUrl}/v1/images/generations`, { method: 'POST', headers: { authorization: `Bearer ${activeProvider.key}`, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.any([abortController.signal, AbortSignal.timeout(imageRequestTimeout(env))]) })
       } catch (error) { return json(res, 502, { error: { message: error?.name === 'TimeoutError' ? 'TokenBox Image request timed out' : 'Could not connect to TokenBox Image' } }) }
       if (!upstream.ok) {
         return json(res, upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502, { error: { message: `TokenBox Image returned HTTP ${upstream.status}` } })

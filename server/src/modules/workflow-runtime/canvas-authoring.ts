@@ -243,7 +243,7 @@ export async function initializeBoundCanvasOutput(instances:CanvasOutputReposito
 
 export async function placeImageWorkflow(service:ServerModeService,db:DbExecutor,registry:NodeRegistry,
   projectId:string,definition:WorkflowDefinitionV2,canvasId?:string,previousRevision?:number,expectedCanvasRevision?:unknown,
-  placement?:{position?:{x:number;y:number};reuseLegacyDefinition?:boolean;allowInputOnly?:boolean}){
+  placement?:{position?:{x:number;y:number};reuseLegacyDefinition?:boolean;allowInputOnly?:boolean;cloneInputReferences?:{from:string;to:string}}){
   const outputs=getCanvasOutputNodes(definition)
   const managed=definition.nodes.filter(isCanvasOutputGenerator)
   const localLegacyPlacement=placement?.reuseLegacyDefinition&&canvasId!==undefined&&
@@ -318,8 +318,25 @@ export async function placeImageWorkflow(service:ServerModeService,db:DbExecutor
     return withWorkflowBinding(object,{bindingVersion:1,workflowDefinitionId:definition.id,definitionRevision:definition.revision,nodeId:node.id})
   })
   const removed=[...bound].filter(([id])=>!definition.nodes.some(node=>node.id===id)).map(([,object])=>withWorkflowBinding(object,null))
+  const clone=placement?.cloneInputReferences
+  const clonedTarget=clone&&upsert.find(object=>readWorkflowBinding(object)?.nodeId===clone.to)
+  if(clone&&clonedTarget){
+    const upsertById=new Map(upsert.map(object=>[object.id,object]))
+    for(const object of canvas.objects){
+      const copies=object.references.flatMap(reference=>{
+        const input=reference.workflowInput
+        if(input?.definitionId!==definition.id||input.nodeId!==clone.from)return []
+        return [{...reference,objectId:clonedTarget.id,workflowInput:{...input,nodeId:clone.to}}]
+      })
+      if(!copies.length)continue
+      const current=upsertById.get(object.id)??object
+      upsertById.set(object.id,{...current,references:[...current.references,...copies]})
+    }
+    upsert.splice(0,upsert.length,...upsertById.values())
+  }
+  const canvasObjectIds=new Set(canvas.document.objectIds)
   await service.applyCanvas(projectId,documentId,canvas.document.revision,{upsert:[...upsert,...removed],deleteIds:[],
-    objectIds:[...canvas.document.objectIds,...upsert.filter(object=>!bound.has(readWorkflowBinding(object)!.nodeId)).map(object=>object.id)]})
+    objectIds:[...canvas.document.objectIds,...upsert.filter(object=>!canvasObjectIds.has(object.id)).map(object=>object.id)]})
   if(managed.length){
     const instances=new CanvasOutputRepository(db,projectId,documentId)
     const objectIds=new Map(upsert.map(object=>[readWorkflowBinding(object)!.nodeId,object.id]))

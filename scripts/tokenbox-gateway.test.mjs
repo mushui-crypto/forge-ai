@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { createTokenBoxHandler, getTokenBoxConfig, normalizeTokenBoxBaseUrl } from '../server/tokenbox-gateway.mjs'
+import { createTokenBoxHandler, getTokenBoxConfig, imageRequestTimeout, normalizeTokenBoxBaseUrl } from '../server/tokenbox-gateway.mjs'
 import { capabilityRegistry, modelDefinition, providerRegistry } from '../src/ai/registry.ts'
 
 async function withApi({ env, fetchImpl }, run) {
@@ -224,3 +224,11 @@ test('model catalog proxy selects key by requested role and never returns keys',
   })
 })
 
+
+test('image timeout defaults to ten minutes and accepts bounded server configuration', () => {
+  assert.equal(imageRequestTimeout({}),600000)
+  assert.equal(imageRequestTimeout({TOKENBOX_IMAGE_TIMEOUT_MS:'900000'}),900000)
+  for(const value of ['0','NaN','1800001','1.5']) {
+    assert.equal(imageRequestTimeout({TOKENBOX_IMAGE_TIMEOUT_MS:value}),600000)
+  }
+})

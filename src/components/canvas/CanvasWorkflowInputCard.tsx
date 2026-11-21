@@ -1,4 +1,4 @@
-import {ArrowRightToLine,Braces,FolderOpen,Image as ImageIcon,Type} from 'lucide-react'
+import {LogIn,FolderOpen,Image as ImageIcon,Type} from 'lucide-react'
 import {Popover,RadioGroup} from 'radix-ui'
 import {useEffect,useRef,useState,type ReactNode} from 'react'
 import {apiClient} from '@/api/client'
@@ -23,11 +23,6 @@ type InputCardProps={
   onImageSave?:(value:WorkflowImageInput)=>Promise<void>
 }
 const inputOptions=[{value:'text',label:'文本',icon:Type},{value:'image',label:'图片',icon:ImageIcon}] as const
-
-function fileSize(size:number){
-  return new Intl.NumberFormat('zh-CN',{style:'unit',unit:size<1024?'byte':size<1048576?'kilobyte':'megabyte',maximumFractionDigits:1})
-    .format(size/(size<1024?1:size<1048576?1024:1048576))
-}
 
 export function CanvasWorkflowInputCard({projectId,kind,selected,asset,name='Input',text='',children,showPort=true,
   connectionIssue,availableTypes,disabled=false,saveError,draftText,onTextDraftChange,onPendingChange,onModeChange,onTextSave,onImageSave}:InputCardProps){
@@ -143,7 +138,7 @@ export function CanvasWorkflowInputCard({projectId,kind,selected,asset,name='Inp
   return <div className="canvas-workflow-input-card" data-selected={selected} data-input-editable={editable||undefined} data-input-mode={mode} data-input-issue={!!connectionIssue||undefined}>
     {showPort&&<span className="canvas-workflow-input-port" aria-hidden="true"/>}
     <header>
-      <span className="workflow-node-icon">{editable?<Braces size={16} aria-hidden="true"/>:<ArrowRightToLine size={16} aria-hidden="true"/>}</span>
+      <span className="workflow-node-icon"><LogIn size={16} aria-hidden="true"/></span>
       <strong className="sr-only">{name}</strong>
       {onModeChange?<RadioGroup.Root className="canvas-workflow-input-mode" data-workflow-input-controls
         aria-label="输入类型" value={mode} orientation="horizontal" onValueChange={switchMode} disabled={inactive}
@@ -182,16 +177,11 @@ export function CanvasWorkflowInputCard({projectId,kind,selected,asset,name='Inp
                 if(!event.dataTransfer.types.includes('Files'))return
                 event.preventDefault();event.stopPropagation();setDropping(false);chooseFile(event.dataTransfer.files)
               }}>
-              <ImageIcon size={19} aria-hidden="true"/>
-              <Button type="button" size="xs" variant="ghost" disabled={inactive} onClick={()=>fileInput.current?.click()}>
+              {versionId?media:<ImageIcon size={19} aria-hidden="true"/>}
+              <Button type="button" size="xs" variant="ghost" title={resolved?.fileName} disabled={inactive} onClick={()=>fileInput.current?.click()}>
                 {versionId?'替换图片':'上传图片'}
               </Button>
             </div>:media}
-            {onImageSave&&versionId&&<div className="canvas-workflow-input-file">
-              {media}
-              <div><strong title={resolved?.fileName}>{resolved?.fileName??'输入图片'}</strong>
-                {resolved?.sizeBytes!==undefined&&<span>{fileSize(resolved.sizeBytes)}</span>}</div>
-            </div>}
             {onImageSave&&<div className="canvas-workflow-input-actions">
               <input ref={fileInput} type="file" aria-label="上传输入图片" accept={workflowInputImageTypes.join(',')} hidden disabled={inactive}
                 onChange={event=>{

@@ -3,8 +3,20 @@ import {randomUUID} from 'node:crypto'
 import path from 'node:path'
 import {NodeExecutionError} from './executor.ts'
 
-/** No opt-in flag can substitute for a writable, delegated Linux cgroup v2 controller. */
+/**
+ * Local macOS development can opt into the same bounded decoder process without a
+ * Linux cgroup. This flag is deliberately ignored in production; deployed media
+ * handling still requires the delegated cgroup v2 controller below.
+ */
+function localDevelopmentMediaEnabled(){
+  return process.env.NODE_ENV!=='production'&&process.env.FORGE_OUTPUT_LOCAL_DEV_MEDIA==='true'
+}
+
 export async function createDecoderIsolation(){
+  if(localDevelopmentMediaEnabled())return{
+    async attach(){},
+    async close(){},
+  }
   const root=process.env.FORGE_OUTPUT_CGROUP_ROOT
   if(process.platform!=='linux'||!root||!path.isAbsolute(root))throw new NodeExecutionError('executor_unavailable')
   const directory=path.join(root,`forge-output-${randomUUID()}`)

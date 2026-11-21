@@ -139,10 +139,14 @@ export class CanvasOutputRepository {
     return instance
   }
 
-  async checkIdle(instance:CanvasOutputInstance) {
+  async checkIdle(instance:CanvasOutputInstance,allowUnknown=false) {
     if(!instance.lastExecutionId)return
     const active=await this.db.query(`SELECT 1 FROM server_workflow_jobs WHERE project_id=$1 AND execution_id=$2
-      AND state IN ('queued','running','waiting_approval','outcome_unknown') LIMIT 1`,[this.projectId,instance.lastExecutionId])
+      AND (state IN ('queued','running','waiting_approval') OR state='outcome_unknown' AND (
+        NOT $3::boolean OR lease_expires_at>now() OR EXISTS (
+          SELECT 1 FROM workflow_output_operations o WHERE o.project_id=$1 AND o.execution_id=$2
+          AND (o.state IN ('frozen','staged','recovery_blocked') OR o.manifest_state='frozen' OR o.staging_payload IS NOT NULL)
+        ))) LIMIT 1`,[this.projectId,instance.lastExecutionId,allowUnknown])
     if(active.rowCount)fail(409,'OUTPUT_BUSY','Workflow Output already has an active or unresolved execution.')
   }
 
@@ -161,10 +165,10 @@ export class CanvasOutputRepository {
     return this.require(id)
   }
 
-  async reserve(id:string,executionId:string) {
+  async reserve(id:string,executionId:string,allowUnknown=false) {
     const instance=await this.require(id,true)
     if(instance.lastExecutionId===executionId)return
-    await this.checkIdle(instance)
+    await this.checkIdle(instance,allowUnknown)
     await this.db.query('UPDATE workflow_canvas_outputs SET last_execution_id=$4 WHERE project_id=$1 AND canvas_id=$2 AND id=$3',
       [this.projectId,this.canvasId,id,executionId])
   }
@@ -208,7 +212,7 @@ export class CanvasOutputRepository {
   }
 
   /** Called after saving the successful Run, in that Run's terminal transaction. */
-  async publish(input:ResultIdentity & {id:string;selectionRevision:number}):Promise<CanvasOutputInstance> {
+  async publish(input:ResultIdentity & {id:string;selectionRevision:number;keepSelection?:boolean}):Promise<CanvasOutputInstance> {
     const instance=await this.require(input.id,true)
     if(await this.result(input.id,input.executionId,input.outputId))return instance
     if(instance.lastExecutionId!==input.executionId)
@@ -219,7 +223,7 @@ export class CanvasOutputRepository {
       WHERE project_id=$1 AND canvas_id=$2 AND instance_id=$3 RETURNING version`,
     [this.projectId,this.canvasId,input.id,input.executionId,input.outputId])
     if(!result)throw new Error('Workflow Output history publication failed.')
-    if(instance.currentVersion===null||instance.selectionRevision===input.selectionRevision) {
+    if(instance.currentVersion===null||!input.keepSelection&&instance.selectionRevision===input.selectionRevision) {
       await this.db.query(`UPDATE workflow_canvas_outputs SET type_locked=true,current_version=$4,
         selection_revision=selection_revision+1 WHERE project_id=$1 AND canvas_id=$2 AND id=$3`,
       [this.projectId,this.canvasId,input.id,result.version])

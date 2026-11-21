@@ -1,4 +1,4 @@
-import {ArrowLeftToLine,ArrowRightToLine,Image,Sparkles,Type,Workflow} from 'lucide-react'
+import {LogOut,LogIn,Image,Sparkles,Type,Workflow} from 'lucide-react'
 import type {WorkflowDefinitionV2} from '@/infrastructure/repository/domain'
 import {inputSourceMode} from './workflow-input-draft'
 import {WorkflowOutputNode,workflowOutputKind} from './WorkflowOutputNode'
@@ -30,7 +30,7 @@ function roundedRoute(points:readonly Point[]){
 
 export function NodeIcon({type}:{type:string}){
   const kind=type.split('.')[0]
-  const Icon=type==='input'?ArrowRightToLine:type==='output.canvas@1'?ArrowLeftToLine:kind==='ai'?Sparkles:
+  const Icon=type==='input'?LogIn:type==='output.canvas@1'?LogOut:kind==='ai'?Sparkles:
     type==='asset.text@1'?Type:kind==='output'||type==='asset.image@1'?Image:Workflow
   return <Icon size={16} aria-hidden="true"/>
 }

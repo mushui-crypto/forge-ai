@@ -1368,25 +1368,27 @@ function parseOutputGenerationType(value:unknown):CanvasOutputType {
   return value
 }
 function parseCanvasOutputCommand(body:Record<string,unknown>):CanvasOutputCommand {
-  const {action,baseResult,instructionEdgeIds,name}=body
-  if(action!=='generate'&&action!=='iterate'&&action!=='branch')outputError(400,'INVALID_REQUEST','Output 执行操作无效。')
+  const {action,baseResult,name,instruction}=body
+  const instructionEdgeIds=body.instructionEdgeIds===undefined&&typeof instruction==='string'?[]:body.instructionEdgeIds
+  if(action!=='generate'&&action!=='regenerate'&&action!=='iterate'&&action!=='branch')outputError(400,'INVALID_REQUEST','Output 执行操作无效。')
   const expectedCanvasRevision=outputRevision(body.expectedCanvasRevision)
-  if(action==='generate'){
+  if(action==='generate'||action==='regenerate'){
     requireOutputFields(body,['action','expectedCanvasRevision'])
     return {version:1,action,expectedCanvasRevision}
   }
   requireOutputFields(body,['action','expectedCanvasRevision','expectedSelectionRevision','baseResult','instructionEdgeIds',
-    ...(action==='branch'?['name']:[])])
+    ...(action==='branch'?['name']:['instruction'])])
   if(!baseResult||typeof baseResult!=='object'||Array.isArray(baseResult)||
     Object.keys(baseResult).some(key=>key!=='executionId'&&key!=='outputId')||
-    !Array.isArray(instructionEdgeIds)||instructionEdgeIds.length<1||instructionEdgeIds.length>100||
+    !Array.isArray(instructionEdgeIds)||(!instructionEdgeIds.length&&instruction===undefined)||instructionEdgeIds.length>100||
+    instruction!==undefined&&(typeof instruction!=='string'||!instruction.trim()||Buffer.byteLength(instruction)>1024*1024)||
     new Set(instructionEdgeIds).size!==instructionEdgeIds.length||
     name!==undefined&&(typeof name!=='string'||!name.trim()||name.trim().length>160)){
-    outputError(400,'INVALID_REQUEST','请选择基准结果和已连接的修改指令。')
+    outputError(400,'INVALID_REQUEST','请选择基准结果，并提供有效的修改指令。')
   }
   const base=baseResult as Record<string,unknown>
   return {version:1,action,expectedCanvasRevision,expectedSelectionRevision:outputRevision(body.expectedSelectionRevision,true),
     baseResult:{executionId:outputIdField(base.executionId),outputId:outputIdField(base.outputId)},
-    instructionEdgeIds:instructionEdgeIds.map(outputIdField),...(typeof name==='string'&&{name:name.trim()})}
+    instructionEdgeIds:instructionEdgeIds.map(outputIdField),...(typeof instruction==='string'&&{instruction:instruction.trim()}),...(typeof name==='string'&&{name:name.trim()})}
 }
 function hash(value:string):string { return createHash('sha256').update(value).digest('hex') }
