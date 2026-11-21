@@ -1,3 +1,4 @@
+import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import {EmptyState} from '@/components/ui/empty-state'
 import { useEffect, useRef, useState } from 'react'
 import { Download } from 'lucide-react'
@@ -74,6 +75,6 @@ export function TextExportPanel({path,canExport,records,onSaved}:Props){
     {error&&<p className="server-error" role="alert">{error}</p>}
     <p role="status" aria-live="polite">{notice}</p>
     {!loading&&!error&&!visible.length&&(!canExport||!!assets.length)&&<EmptyState title="暂无导出记录"/>}
-    <div className="server-text-export-results">{visible.map(record=>{const source=record.sourceSnapshot[0];return <article key={record.id} className="server-text-export-result"><div><strong>{record.file?.fileName??source.asset.name}</strong><p>v{source.version.versionNumber} · {statuses[record.status]??record.status}{source.version.material.mock?' · Simulation':''}{record.file?` · ${record.file.sizeBytes} B`:''}</p>{record.failure&&<p>{record.failure.message}</p>}</div>{canExport&&(record.status==='ready'?<Button className="ui-button" disabled={busy} aria-label={`下载 ${record.file?.fileName??source.asset.name}`} onClick={()=>void download(record)}><Download size={14}/>下载 .txt</Button>:record.status==='prepared'&&<Button className="ui-button" disabled={busy} onClick={()=>void run(()=>generate(record.id))}>生成 .txt</Button>)}</article>})}</div>
+    <div className="server-text-export-results">{visible.map(record=>{const source=record.sourceSnapshot[0];return <article key={record.id} className="server-text-export-result"><div><strong>{record.file?.fileName??source.asset.name}</strong><p>v{source.version.versionNumber} · {record.status==='generating'?<span className="generation-status-inline"><GenerationSpinner size={12}/>生成中</span>:statuses[record.status]??record.status}{source.version.material.mock?' · Simulation':''}{record.file?` · ${record.file.sizeBytes} B`:''}</p>{record.failure&&<p>{record.failure.message}</p>}</div>{canExport&&(record.status==='ready'?<Button className="ui-button" disabled={busy} aria-label={`下载 ${record.file?.fileName??source.asset.name}`} onClick={()=>void download(record)}><Download size={14}/>下载 .txt</Button>:record.status==='prepared'&&<Button className="ui-button" disabled={busy} onClick={()=>void run(()=>generate(record.id))}>生成 .txt</Button>)}</article>})}</div>
   </section>
 }

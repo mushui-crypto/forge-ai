@@ -301,7 +301,7 @@ export function useProjectWorkflowNodes({data,port,canEdit,authEpoch,prepare,ref
           inputs:manifest.inputs,outputs:manifest.outputs,parameters:{...change.image},
           ...(text&&{inputSettings:{text}})}
       }
-      await save({name:graph.name,nodes:graph.nodes.map(item=>item.id===nodeId?edited:item),edges:switchInputOutput(graph.edges,node,edited),
+      await save({name:graph.name,nodes:graph.nodes.map(item=>item.id===nodeId?edited:item),edges:switchInputOutput(graph.edges,node,edited,graph.nodes),
         ...(graph.workflowOutputs&&{workflowOutputs:graph.workflowOutputs.map(output=>{
           const port=edited.outputs[0]
           return output.nodeId===node.id&&port?{...output,portId:port.id}:output

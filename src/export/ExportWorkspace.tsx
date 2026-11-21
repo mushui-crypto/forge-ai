@@ -1,3 +1,4 @@
+import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import {EmptyState} from '@/components/ui/empty-state'
 import {useEffect,useRef,useState} from 'react'
 import type {Asset,AssetVersion,ExportRecord,ExportFormat} from '@/infrastructure/repository/domain'
@@ -66,7 +67,7 @@ export function ExportWorkspace({backend,projectName,embedded=false}:{backend:Ex
      <div className="export-detail-sources">{current.sourceSnapshot.map(snapshot=><div className="export-detail-source" key={snapshot.version.id}><strong>{snapshot.asset.name} · V1.{snapshot.version.versionNumber-1}</strong><small>{snapshot.material.originalFileName??'文件名未知'} · {snapshot.material.mediaType??'MIME 未知'} · {snapshot.material.sizeBytes} bytes</small></div>)}</div>
      {current.failure&&<p role="alert" className="export-format-error">{current.failure.message}</p>}
      {current.file&&<dl className="export-file-meta"><dt>文件</dt><dd>{current.file.fileName}</dd><dt>MIME</dt><dd>{current.file.mediaType}</dd><dt>大小</dt><dd>{current.file.sizeBytes} bytes</dd><dt>SHA-256</dt><dd>{current.file.sha256}</dd></dl>}
-     {current.status==='ready'?<Button className="ui-button primary" disabled={busy} onClick={()=>void download()}>{busy?'正在准备…':'下载文件'}</Button>:<Button className="ui-button primary" disabled={busy||current.failure?.retryable===false} onClick={()=>void generate()}>{busy?'正在生成…':current.status==='failed'?'重试生成':'生成文件'}</Button>}
+     {current.status==='ready'?<Button className="ui-button primary" disabled={busy} onClick={()=>void download()}>{busy?'正在准备…':'下载文件'}</Button>:<Button className="ui-button primary" disabled={busy||current.failure?.retryable===false} onClick={()=>void generate()}>{busy?<><GenerationSpinner size={14}/>正在生成…</>:current.status==='failed'?'重试生成':'生成文件'}</Button>}
     </PanelContent></Panel>}
     </div>
    </div>}

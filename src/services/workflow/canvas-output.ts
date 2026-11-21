@@ -1,4 +1,5 @@
 import { apiClient, ApiClientError } from '@/api/client'
+import type { WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import type { RunDetail } from './canvas-execution'
 
 export const canvasOutputExecutionErrors: Record<string, string> = {
@@ -35,6 +36,8 @@ export type CanvasOutput = {
   nodeId: string
   resultPortId: string
   generationType: CanvasOutputType
+  imageResult?: { width: number; height: number; aspectRatio?: string }
+  imageDefaults?: { size?: WorkflowImageSize; resolutionSelection: boolean }
   typeLocked: boolean
   currentVersion: number | null
   currentExecutionId: string | null
@@ -66,7 +69,7 @@ type CreateInput = ConfigureInput & { definitionId: string; definitionRevision: 
 type SelectInput = CanvasOutputResultRef & { expectedSelectionRevision: number }
 type ContinuationInput = { baseResult: CanvasOutputResultRef; expectedSelectionRevision: number }
 export type CanvasOutputExecution = { expectedCanvasRevision: number } & (
-  | { action: 'generate' | 'regenerate' }
+  | { action: 'generate' | 'regenerate'; aspectRatio?: string; imageSize?: WorkflowImageSize }
   | ({ action: 'iterate' } & ContinuationInput & ({ instruction: string; instructionEdgeIds?: string[] } | { instruction?: never; instructionEdgeIds: string[] }))
   | ({ action: 'branch'; name?: string; instructionEdgeIds: string[] } & ContinuationInput)
 )
@@ -112,6 +115,12 @@ export function readCanvasOutputHistory(projectId: string, canvasId: string, id:
 
 export function selectCanvasOutputResult(projectId: string, canvasId: string, id: string, input: SelectInput) {
   return apiClient.patch(`${instancePath(projectId, canvasId, id)}/selection`, { version: 1, ...input })
+}
+
+export function createCanvasOutputRegenerationDraft(projectId: string, canvasId: string, id: string, expectedCanvasRevision: number) {
+  return apiClient.post<CanvasOutputMutation & { outputInstanceId: string }>(
+    `${instancePath(projectId, canvasId, id)}/regeneration-draft`, { version: 1, expectedCanvasRevision },
+  )
 }
 
 export function executeCanvasOutput(projectId: string, canvasId: string, id: string, input: CanvasOutputExecution, key?: string) {

@@ -1,3 +1,4 @@
+import type { WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import type { Json } from '../../../../src/infrastructure/repository/contract.ts'
 import type { DeepReadonly, WorkflowPort } from '../../../../src/infrastructure/repository/domain.ts'
 import type { NodeManifest, NodeRegistry } from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
@@ -30,7 +31,7 @@ export function isCanvasImageSource(node:{type:string;nodeSchemaVersion:number;r
 }
 
 export type VerifiedImageInput = {bytes: Uint8Array; mediaType: string}
-export type NodeExecutionContext = { projectId: string; executionId: string; nodeRunId: string; attempt: number; operationId: string; fencingToken: string; parameters: DeepReadonly<Json>; inputs: PortValues; verifiedImageInput?:(portId:string)=>VerifiedImageInput|undefined; verifiedImageInputs?:(portId:string)=>readonly VerifiedImageInput[]; readAssetImage?:()=>Promise<Json>; signal: AbortSignal; reserveModelDispatch?:(limit:number|null,provider?:'stub'|'tokenbox',kind?:'text'|'image')=>Promise<void>; recordModelResult?:(result:WorkflowModelResult)=>void }
+export type NodeExecutionContext = { projectId: string; executionId: string; nodeRunId: string; attempt: number; operationId: string; fencingToken: string; parameters: DeepReadonly<Json>; outputImage?: {aspectRatio?: string; imageSize?: WorkflowImageSize}; inputs: PortValues; verifiedImageInput?:(portId:string)=>VerifiedImageInput|undefined; verifiedImageInputs?:(portId:string)=>readonly VerifiedImageInput[]; readAssetImage?:()=>Promise<Json>; signal: AbortSignal; reserveModelDispatch?:(limit:number|null,provider?:'stub'|'tokenbox',kind?:'text'|'image')=>Promise<void>; recordModelResult?:(result:WorkflowModelResult)=>void }
 export interface NodeExecutor {
   type: string; nodeSchemaVersion: number; registryVersion: string; executorId: string; executorVersion: string
   inputSchema: readonly WorkflowPort[]; outputSchema: readonly WorkflowPort[]

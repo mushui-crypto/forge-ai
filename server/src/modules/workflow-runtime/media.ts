@@ -15,8 +15,24 @@ export async function decoderHasExited(pid:number,readStatus=(file:string)=>read
   }
 }
 
+type DecodedImage = {width:number;height:number;mediaType:string;thumbnail?:string}
+type CropSize = {width:number;height:number}
+
+export async function decodeOutputImage(bytes:Uint8Array,signal?:AbortSignal,thumbnail=false,allowWebP=false):Promise<DecodedImage>{
+  return runImageDecoder(bytes, signal, thumbnail, allowWebP, undefined, (output, mediaType) => {
+    const decoded = JSON.parse(output.toString('utf8')) as DecodedImage
+    if (decoded.mediaType !== mediaType) throw new NodeExecutionError('output_validation')
+    return decoded
+  })
+}
+
+export async function cropOutputImage(bytes:Uint8Array, size:CropSize, signal?:AbortSignal):Promise<Buffer>{
+  return runImageDecoder(bytes, signal, false, false, size, output => output)
+}
+
 /** Hard native-memory isolation is mandatory; monitoring failure also fails closed. */
-export async function decodeOutputImage(bytes:Uint8Array,signal?:AbortSignal,thumbnail=false,allowWebP=false):Promise<{width:number;height:number;mediaType:string;thumbnail?:string}>{
+async function runImageDecoder<T>(bytes:Uint8Array, signal:AbortSignal|undefined, thumbnail:boolean,
+  allowWebP:boolean, crop:CropSize|undefined, readOutput:(output:Buffer,mediaType:string)=>T):Promise<T>{
   if(!bytes.byteLength||bytes.byteLength>50*1024*1024)throw new NodeExecutionError('output_validation')
   const png=bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71
   const jpeg=bytes[0]===255&&bytes[1]===216&&bytes[2]===255
@@ -28,8 +44,10 @@ export async function decodeOutputImage(bytes:Uint8Array,signal?:AbortSignal,thu
   try{
     isolation=await createDecoderIsolation()
     return await new Promise((resolve,reject)=>{
-      const child=spawn(process.execPath,['--max-old-space-size=128',fileURLToPath(new URL('./image-decode.mjs',import.meta.url)),...(thumbnail?['--thumbnail']:[]),...(webp?['--webp-input']:[])],{stdio:['pipe','pipe','ignore']})
-      let text='',error:NodeExecutionError|undefined,busy=false,monitor:ReturnType<typeof setInterval>|undefined
+      const child=spawn(process.execPath,['--max-old-space-size=128',fileURLToPath(new URL('./image-decode.mjs',import.meta.url)),...(thumbnail?['--thumbnail']:[]),...(webp?['--webp-input']:[]),...(crop?['--crop',String(crop.width),String(crop.height)]:[])],{stdio:['pipe','pipe','ignore']})
+      const chunks: Buffer[] = []
+      const maxOutputBytes = crop ? 50*1024*1024 : thumbnail ? 65536 : 1024
+      let outputBytes=0,error:NodeExecutionError|undefined,busy=false,monitor:ReturnType<typeof setInterval>|undefined
       const fail=(kind:'output_validation'|'executor_unavailable'|'cancelled')=>{error??=new NodeExecutionError(kind);child.kill('SIGKILL')}
       const abort=()=>fail('cancelled')
       const timeout=setTimeout(()=>fail('output_validation'),10000)
@@ -46,10 +64,14 @@ export async function decodeOutputImage(bytes:Uint8Array,signal?:AbortSignal,thu
         })
       })
       const cleanup=()=>{clearTimeout(timeout);clearInterval(monitor);signal?.removeEventListener('abort',abort)}
-      child.stdout.on('data',chunk=>{text+=chunk;if(text.length>(thumbnail?65536:1024))fail('output_validation')})
+      child.stdout.on('data',(chunk:Buffer)=>{
+        outputBytes+=chunk.length
+        if(outputBytes>maxOutputBytes)fail('output_validation')
+        else chunks.push(chunk)
+      })
       child.stdin.on('error',()=>{})
       child.once('error',()=>{cleanup();reject(new NodeExecutionError('executor_unavailable'))})
-      child.once('close',code=>{cleanup();try{if(error)throw error;if(code!==0)throw new NodeExecutionError('output_validation');const m=JSON.parse(text);if(m.mediaType!==(png?'image/png':webp?'image/webp':'image/jpeg'))throw new NodeExecutionError('output_validation');resolve(m)}catch(e){reject(e instanceof NodeExecutionError?e:new NodeExecutionError('output_validation'))}})
+      child.once('close',code=>{cleanup();try{if(error)throw error;if(code!==0||!outputBytes)throw new NodeExecutionError('output_validation');resolve(readOutput(Buffer.concat(chunks,outputBytes),png?'image/png':webp?'image/webp':'image/jpeg'))}catch(e){reject(e instanceof NodeExecutionError?e:new NodeExecutionError('output_validation'))}})
       signal?.addEventListener('abort',abort,{once:true})
       void (async()=>{
         try{

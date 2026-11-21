@@ -1,3 +1,4 @@
+import { isWorkflowImageSize, supportsImageSizeSelection } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import { randomUUID } from 'node:crypto'
 import { createPostgresRepositories } from '../../persistence/postgres.ts'
 import type { Pool, PoolClient } from 'pg'
@@ -91,18 +92,34 @@ export class CanvasOutputAuthoring {
         retryIteration={baseResult:snapshot.baseResult,instruction,selectionRevision:snapshot.selectionRevision}
       }
     }
-    if (!instance.currentExecutionId) return {...instance, executionState: execution?.rows[0]?.state ?? null, sourcesUpdated: false, source: null}
-    const {definition} = await this.bound(instance)
-    const {rows: [snapshot]} = await this.db.query<{output: CanvasOutputExecutionV1}>(
-      "SELECT payload->'canvasOutput' AS output FROM workflow_execution_snapshots WHERE project_id=$1 AND execution_id=$2",
-      [this.projectId, instance.currentExecutionId])
+    const binding = instance.generationType === 'image' || instance.currentExecutionId ? await this.bound(instance) : undefined
+    const parameters = binding?.node.parameters as {size?: unknown; model?: unknown} | undefined
+    const imageDefaults = instance.generationType === 'image' ? {
+      resolutionSelection: supportsImageSizeSelection(parameters?.model),
+      ...(isWorkflowImageSize(parameters?.size) && {size: parameters.size}),
+    } : undefined
+    const settings = imageDefaults ? {imageDefaults} : {}
+    if (!instance.currentExecutionId || !binding) return {...instance, ...settings, executionState: execution?.rows[0]?.state ?? null, sourcesUpdated: false, source: null}
+    const {definition} = binding
+    const {rows: [snapshot]} = await this.db.query<{
+      output: CanvasOutputExecutionV1; width: number|null; height: number|null
+    }>(`
+      SELECT snap.payload->'canvasOutput' AS output, slot.width, slot.height
+      FROM workflow_execution_snapshots snap
+      LEFT JOIN workflow_output_slots slot ON slot.project_id=snap.project_id
+        AND slot.execution_id=snap.execution_id AND slot.output_id=$3 AND slot.data_type='material.image@1'
+      WHERE snap.project_id=$1 AND snap.execution_id=$2
+    `, [this.projectId, instance.currentExecutionId, instance.currentOutputId])
+    const imageResult = instance.generationType==='image' && snapshot?.width && snapshot.height ? {
+      width:snapshot.width,height:snapshot.height,aspectRatio:snapshot.output?.aspectRatio,
+    } : undefined
     const sourcesUpdated = !!snapshot?.output && await frozenOutputSourcesUpdated(this.db, snapshot.output, definition, async nodeId => {
       const upstream = await this.instances.findByNode(definition.id,nodeId)
       return upstream?.currentExecutionId && upstream.currentOutputId
         ? {instanceId:upstream.id,nodeId,executionId:upstream.currentExecutionId,outputId:upstream.currentOutputId}
         : null
     })
-    return {...instance, ...(retryIteration&&{retryIteration}),executionState:execution?.rows[0]?.state ?? null,
+    return {...instance, ...settings, ...(imageResult&&{imageResult}), ...(retryIteration&&{retryIteration}),executionState:execution?.rows[0]?.state ?? null,
       sourcesUpdated, source:canvasOutputVersionSource(snapshot?.output, definition.revision)}
   }
 
@@ -155,6 +172,19 @@ export class CanvasOutputAuthoring {
       definitionRevision: updated.revision, resultPortId: replacement.outputs[0]!.id, generationType,
     })
     return {output, canvasRevision: expectedCanvasRevision + 1, definitionRevision: updated.revision}
+  }
+
+  async createRegenerationDraft(id:string, expectedCanvasRevision:number) {
+    await this.lockCanvas(expectedCanvasRevision,true)
+    const source=await this.instances.get(id,true)
+    if(!source)outputError(404,'NOT_FOUND','Output 不可用。')
+    await this.instances.checkIdle(source,true)
+    const {definition,node}=await this.bound(source)
+    await this.validateRunBinding(definition,expectedCanvasRevision)
+    const draft=await this.branch(source,definition,node,{
+      expectedCanvasRevision,instructionEdgeIds:[],replayInputs:true,
+    })
+    return {outputInstanceId:draft.target.id,canvasRevision:expectedCanvasRevision+1,definitionRevision:draft.definition.revision}
   }
 
   async branch(source: CanvasOutputInstance, definition: WorkflowDefinitionV2, node: Node, input: {

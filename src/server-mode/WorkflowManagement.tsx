@@ -40,10 +40,11 @@ function ReadStatus({loading,error,retry}:{loading:boolean;error:string;retry:()
   return error?<div role="alert" className="server-error">{error} <Button size="sm" variant="outline" onClick={retry}>重试读取</Button></div>:
     loading?<p role="status" className="server-note">正在读取…</p>:null
 }
-export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutputs}:{
+export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutputs,initialWorkflowId='',onWorkflowSelect}:{
+  initialWorkflowId?:string;onWorkflowSelect?:(id:string)=>void;
   project:{id:string};canEdit:boolean;onCanvas:(id:string)=>void;onRun:()=>Promise<void>;renderRunOutputs?:(id:string,run:RunDetail)=>ReactNode
 }){
-  const [selection,onSelection]=useState<WorkflowSelection>({q:'',id:'',runId:''})
+  const [selection,onSelection]=useState<WorkflowSelection>({q:'',id:initialWorkflowId,runId:''})
   const [mode,setMode]=useState<'create'|'edit'|'variant'|'rename'|null>(null)
   const [deleteAction,setDeleteAction]=useState<DangerAction|null>(null)
   const listHeading=useRef<HTMLHeadingElement>(null)
@@ -74,6 +75,7 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
   const choose=(item:CatalogItem)=>{
     setBefore(null);setPageCursors([]);setPreview(null);setMode(null);setChecked(null);setCanvasPicker(false);setHistoryOpen(false);setError('');setNotice('')
     onSelection({...selection,id:item.id,runId:''})
+    onWorkflowSelect?.(item.id)
   }
   const info=definition.data
   const catalogItem=catalog.data?.items.find(item=>item.id===info?.id)
@@ -91,6 +93,7 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
   function finish(value:PersistedWorkflowDefinition, message:string){
     setMode(null);setPreview(null);setBefore(null);setPageCursors([]);setAfter(null);setChecked(null)
     onSelection({q:'',id:value.id,runId:''})
+    onWorkflowSelect?.(value.id)
     setNotice(message)
     catalog.retry();definition.retry();versions.retry();locations.retry()
   }
@@ -128,6 +131,7 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
         if(selection.id===item.id){
           setChecked(null);setPageCursors([]);setBefore(null);setPreview(null)
           onSelection({...selection,id:'',runId:''})
+          onWorkflowSelect?.('')
         }
         setAfter(null)
         setCreatedItem(current=>current?.id===item.id?null:current)
@@ -191,9 +195,11 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
             <Workflow className="workflow-list-icon" size={20} aria-hidden="true"/>
             <span className="d02-index-title">
               <strong><InlineName value={item.name} fill edit={editing?renameEdit:undefined}/></strong>
-              {item.recentRunStatus==='running'&&<span className="run-status run-running">运行中</span>}
             </span>
-            <span className="d02-meta">v{item.revision} · 更新 {dateText(item.updatedAt)}</span>
+            <span className="d02-meta">
+              <span>v{item.revision}</span><br/>
+              <time dateTime={item.updatedAt??undefined}>更新 {dateText(item.updatedAt)}</time>
+            </span>
           </>
           return <li key={item.id}>
             {editing?<div className="workflow-list-entry workflow-list-rename">{content}</div>:
@@ -252,7 +258,7 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
                     if(locations.data?.items.length===1)onCanvas(locations.data.items[0].id)
                     else setCanvasPicker(true)
                   }}><ExternalLink size={15}/>打开关联画布</Button>}
-                  {canEditGraph&&<Button variant="outline" data-action="edit" disabled={busy||Boolean(mode)} onClick={()=>setMode('edit')}><Pencil size={15}/>编辑 Workflow</Button>}
+                  {canEditGraph&&<Button variant="outline" data-action="edit" disabled={busy||Boolean(mode)} onClick={()=>setMode('edit')}><Workflow size={15} aria-hidden="true"/>编辑 Workflow</Button>}
                   <Button ref={historyButton} variant="outline" data-action="history" disabled={busy||Boolean(mode)} onClick={()=>setHistoryOpen(true)}><History size={15}/>查看版本历史</Button>
                   {editable&&<Button className="workflow-row-delete" variant="outline" data-action="delete" disabled={busy||Boolean(mode)} onClick={event=>confirmDelete(info,event.currentTarget)}><Trash2 size={15}/>删除</Button>}
                 </div>

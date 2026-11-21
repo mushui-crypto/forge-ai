@@ -1,3 +1,4 @@
+import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import type { WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import type { CanvasOutputRequest } from '@/infrastructure/repository/canvas-generation'
 import { History, Pause, Play, Square } from 'lucide-react'
@@ -226,7 +227,10 @@ export function DirectorThread({active,userId,scope,canWrite,onSubmitted,onCompl
             {run&&<article className="director-run-status">
              <strong>Game Director</strong>
              <div className="director-run-row">
-              <span role="status">{statusLabel(run)}</span>
+              <span className="generation-status-inline" role="status">
+                {run.jobState==='running'&&<GenerationSpinner size={14}/>}
+                {statusLabel(run)}
+              </span>
             {controllable&&<div className="director-run-controls" role="group" aria-label="任务操作">
               {run.jobState==='running'&&<Button type="button" variant="ghost" size="icon-xs" title="暂停" aria-label="暂停" disabled={busy} onClick={()=>void control(run.id,'pause')}><Pause/></Button>}
               {run.jobState==='paused'&&<Button type="button" variant="ghost" size="icon-xs" title="继续" aria-label="继续" disabled={busy} onClick={()=>void control(run.id,'resume')}><Play/></Button>}

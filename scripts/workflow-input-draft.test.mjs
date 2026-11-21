@@ -62,3 +62,18 @@ test('Video and File are draft modes and preserve the saved Input on switching b
     assert.equal(switchInputOutput(edges,draft,restored),edges)
   }
 })
+
+test('Switching Input mode reroutes the same wire between a managed Image Output prompt and reference',()=>{
+  const picture={...target,registryVersion:'fixture-canvas-output-v1',inputs:[
+    ...target.inputs,{id:'reference',direction:'input',dataType:'material.image@1'},
+  ]}
+  const withImage=switchInputSource(input,manifest('asset.image@1'))
+  const [imageWire]=switchInputOutput([edge],input,withImage,[input,picture])
+  assert.deepEqual(imageWire,{...edge,from:{...edge.from,portId:'image'},to:{...edge.to,portId:'reference'}})
+  assert.deepEqual(switchInputOutput([imageWire],withImage,input,[withImage,picture]),[edge])
+
+  const occupied={...imageWire,id:'other-wire',from:{nodeId:'other',portId:'image'}}
+  const [blocked,unchanged]=switchInputOutput([edge,occupied],input,withImage,[input,picture])
+  assert.equal(blocked.to.portId,'prompt')
+  assert.equal(unchanged,occupied)
+})

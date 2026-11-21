@@ -1,0 +1,20 @@
+.generation-spinner {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  animation: generation-spin 1s linear infinite;
+}
+
+.generation-status-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+@keyframes generation-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .generation-spinner { animation: none; }
+}

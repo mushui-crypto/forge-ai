@@ -19,12 +19,11 @@ import { AgentComposer, type GenerationType } from '@/components/canvas/AgentCom
 import { ProjectDashboard } from './ProjectDashboard'
 import { Dialog, DropdownMenu } from 'radix-ui'
 import { ProjectGameOverview } from './ProjectGameOverview'
-import { demoCover } from './demo-covers'
 import { displayedWorkflowNodeStatus,runStatusLabels,type RunDetail } from '@/services/workflow/canvas-execution'
 import { WorkflowManagement,workflowStepErrors } from './WorkflowManagement'
 import { CloudExportWorkspace } from './CloudExportWorkspace'
 import { DirectorHistory, DirectorModelControl, DirectorThread, submitDirector, readDirectorSubmission, resumeDirectorTarget, clearDirectorTarget, clearDirectorSubmission, type DirectorTarget } from './Director'
-import { CreationHome, GlobalAssetLibrary, NewProjectDialog, ProjectPicker, useLibraryAssets, type LibraryAsset, type WorkspaceEntry, type WorkspaceProject } from './CreationHome'
+import { CreationHome, GlobalAssetLibrary, NewProjectDialog, ProjectCover, ProjectPicker, useLibraryAssets, type LibraryAsset, type WorkspaceEntry, type WorkspaceProject } from './CreationHome'
 import { readTextPromotionIntent, submitTextPromotion, textPromotionStorageKey, writeTextPromotionIntent, type PromotedAsset } from './promotion-intent'
 import { TextExportPanel, type TextExportRecord } from './TextExportPanel'
 import { CanvasWorkspaceView } from '@/components/canvas/CanvasWorkspace'
@@ -75,7 +74,27 @@ type AssetRecord={id:string;name:string;type?:string;revision:number;currentVers
 type AssetVersionRecord={id:string;versionNumber:number}
 type ServerMaterial={projectId:string;materialId:string;uri:string;originalFileName:string;mediaType:string;sizeBytes:number;sha256:string;storageState:string;createdAt:string;content?:string}
 type UploadSession={id:string;original_file_name:string;declared_media_type:string;declared_size_bytes:string;status:string;expires_at:string}
+type UploadPhase='sending'|'finishing'|'cancelling'
+type ActiveUpload={phase:UploadPhase;request?:XMLHttpRequest}
 type Tab = 'agent'|'projects'|'community'|'home'|'library'|'overview'|'canvas'|'assets'|'workflows'|'output'|'reviews'|'exports'|'members'
+const workspaceViews: readonly Tab[]=['home','projects','library','community','overview','canvas','assets','workflows','output','exports','members','reviews','agent']
+type WorkspaceLocation={tab:Tab;projectId:string;canvasId?:string;workflowId?:string;draftId?:string}
+function readWorkspaceLocation():WorkspaceLocation|null{
+  const params=new URLSearchParams(location.search)
+  const tab=workspaceViews.find(view=>view===params.get('view'))
+  return tab?{tab,projectId:params.get('project')??'',canvasId:params.get('canvas')??undefined,
+    workflowId:params.get('workflow')??undefined,draftId:params.get('draft')??undefined}:null
+}
+function writeWorkspaceLocation(route:WorkspaceLocation,replace=false){
+  const url=new URL(location.href)
+  for(const key of ['view','project','canvas','workflow','draft','assetProject','asset','assetVersion'])url.searchParams.delete(key)
+  url.searchParams.set('view',route.tab)
+  if(route.projectId)url.searchParams.set('project',route.projectId)
+  if(route.canvasId)url.searchParams.set('canvas',route.canvasId)
+  if(route.workflowId)url.searchParams.set('workflow',route.workflowId)
+  if(route.draftId)url.searchParams.set('draft',route.draftId)
+  if(url.href!==location.href)history[replace?'replaceState':'pushState'](history.state,'',url)
+}
 const tabs: {id:Tab;label:string;icon:typeof Boxes}[] = [
   {id:'overview',label:'项目管理',icon:FolderKanban},{id:'canvas',label:'画布',icon:Boxes},{id:'assets',label:'资产',icon:Boxes},
   {id:'workflows',label:'Workflow',icon:Workflow},{id:'output',label:'Output',icon:Box},{id:'exports',label:'导出',icon:Cloud},
@@ -285,6 +304,7 @@ function rememberWorkflowPage(userId:string,open?:boolean){
 export default function ServerModeWorkspace() {
   const [sidebarOpen,setSidebarOpen]=useState(false),[signingOut,setSigningOut]=useState(false)
   const [activeOutputCard,setActiveOutputCard]=useState<{projectId:string;id:string}|null>(null)
+  const [communityPublishDirty,setCommunityPublishDirty]=useState(false)
   const [danger,setDanger]=useState<DangerAction|null>(null)
   const materialDangerMenu=useRef<string|null>(null)
   const workflowOutputOpener=useRef<HTMLElement|null>(null)
@@ -313,7 +333,8 @@ export default function ServerModeWorkspace() {
   const [assetTarget,setAssetTarget]=useState<AssetTarget|null>(null)
   const [canvas,setCanvas]=useState<ConnectionCanvas|null>(null)
   const [materials,setMaterials]=useState<ServerMaterial[]>([]),[uploads,setUploads]=useState<UploadSession[]>([]),[uploadFile,setUploadFile]=useState<File|null>(null),[uploadId,setUploadId]=useState(''),[uploadProgress,setUploadProgress]=useState<number|null>(null),[preview,setPreview]=useState<{url:string;material:ServerMaterial}|null>(null)
-  const uploadRequest=useRef<XMLHttpRequest|null>(null)
+  const activeUpload=useRef<ActiveUpload|null>(null)
+  const [uploadPhase,setUploadPhase]=useState<UploadPhase|null>(null)
   const [sidebarExport,setSidebarExport]=useState(false)
   const [materialView,setMaterialView]=useState<'list'|'grid'>('list')
   const [viewVersion,setViewVersion]=useState('')
@@ -332,6 +353,9 @@ export default function ServerModeWorkspace() {
   function setPromotionState(id:string,state:PromotionState){
     promotionStateRef.current[id]=state
   }
+  const workflowCanvasTarget=useRef<string|null>(null)
+  const [routeWorkflowId,setRouteWorkflowId]=useState('')
+  const [navigationRevision,setNavigationRevision]=useState(0)
   const requestEpoch=useRef(0),[authEpoch,setAuthEpoch]=useState(0)
   const [drafts,setDrafts]=useState<Project[]>([])
   const [directCanvas,setDirectCanvas]=useState<ConnectionCanvas|null>(null)
@@ -344,6 +368,8 @@ export default function ServerModeWorkspace() {
   const pendingHome=pendingDirector&&!pendingDirector.conversationId&&!pendingDirector.output?.targetId?pendingDirector:null
   const canDirect=project?.role==='owner'||project?.role==='editor'
   const globalView=['home','library','projects','community'].includes(tab)
+  const projectTabs=tabs.filter(item=>draftAssetScope?item.id==='assets':item.id!=='output'||canDirect)
+  const hasActiveProjectTab=projectTabs.some(item=>item.id===tab)
   const fullWidthProjectView=!globalView&&tab!=='canvas'
   const library=useLibraryAssets(projects,Boolean(user)&&(tab==='home'||tab==='library'||tab==='community'),authEpoch)
   const refresh=useCallback(async()=>{
@@ -372,6 +398,33 @@ export default function ServerModeWorkspace() {
           return
         }
         setPromotedAssetLocation(null)
+      }
+      const route=readWorkspaceLocation()
+      if(route&&!new URLSearchParams(location.search).has('invite')){
+        if(route.tab==='canvas'&&route.draftId&&personal.drafts.some(item=>item.id===route.draftId)){
+          const restored=await apiClient.get<ConnectionCanvas>(`/api/v1/canvas-drafts/${encodeURIComponent(route.draftId)}`)
+          if(epoch!==requestEpoch.current)return
+          activeDraftRef.current=restored.document.id
+          setProjectId(available.projects[0]?.id??'')
+          setTab('projects');setDirectCanvas(restored)
+          return
+        }
+        const requested=available.projects.find(item=>item.id===route.projectId)
+        const global=['home','library','projects','community'].includes(route.tab)
+        const allowed=Boolean(requested)&&!route.draftId&&(route.tab!=='output'||['owner','editor'].includes(requested!.role))
+        activeDraftRef.current=null
+        setDirectCanvas(null);setDirectorTarget(null);setDirectorCanvas(null);setDirectorOpen(false)
+        setProjectId(requested?.id??available.projects[0]?.id??'')
+        workflowCanvasTarget.current=allowed&&route.tab==='canvas'?route.canvasId??null:null
+        setRouteWorkflowId(allowed&&route.tab==='workflows'?route.workflowId??'':'')
+        const thread=resumeDirectorTarget(result.user.id)
+        if(allowed&&route.tab==='canvas'&&thread?.projectId===route.projectId&&(!route.canvasId||thread.canvasId===route.canvasId)){
+          setDirectorTarget(thread);setDirectorCanvas(thread);setDirectorOpen(true)
+        }
+        setNavigationRevision(value=>value+1)
+        setTab(global||allowed?route.tab:'projects')
+        if(!global&&!allowed)setError('此项目或页面不可访问。')
+        return
       }
       if(!new URLSearchParams(location.search).has('invite')&&rememberWorkflowPage(result.user.id)){
         const workflowProject=available.projects.find(item=>item.id===savedProject(result.user.id))
@@ -421,7 +474,12 @@ export default function ServerModeWorkspace() {
       }
     } finally {if(epoch===requestEpoch.current){setAuthEpoch(value=>value+1);setBusy(false)}}
   },[])
-  useEffect(()=>{void refresh()},[refresh])
+  useEffect(()=>{
+    void refresh()
+    const restoreLocation=()=>{void refresh()}
+    window.addEventListener('popstate',restoreLocation)
+    return ()=>window.removeEventListener('popstate',restoreLocation)
+  },[refresh])
   useEffect(()=>{
     const visibility=()=>{
       const draftId=activeDraftRef.current
@@ -508,7 +566,7 @@ export default function ServerModeWorkspace() {
   },[user,path,projectId,directorOpen])
   const configuredModel=agentModels?.projectId===projectId?agentModels[generationType]:null
   const selectedModel=modelChoice===configuredModel?configuredModel??undefined:undefined
-  const submitAuth=async(event:React.FormEvent)=>{event.preventDefault();setBusy(true);setError('');try{const body=authMode==='register'?{email,password,displayName}:{email:localLogin&&email.trim().toLowerCase()==='admin'?'admin@forge.example':email,password};await apiClient.post(`/api/v1/auth/${authMode}` as `/api/v1/${string}`,body);if(authMode==='login'&&new URLSearchParams(location.search).get('next')==='admin'){location.assign('/admin');return}await refresh();setTab(new URLSearchParams(location.search).has('invite')?'members':'home')}catch(reason){setError(reason instanceof Error?reason.message:'身份验证失败。')}finally{setBusy(false)}}
+  const submitAuth=async(event:React.FormEvent)=>{event.preventDefault();setBusy(true);setError('');try{const body=authMode==='register'?{email,password,displayName}:{email:localLogin&&email.trim().toLowerCase()==='admin'?'admin@forge.example':email,password};await apiClient.post(`/api/v1/auth/${authMode}` as `/api/v1/${string}`,body);if(authMode==='login'&&new URLSearchParams(location.search).get('next')==='admin'){location.assign('/admin');return}await refresh()}catch(reason){setError(reason instanceof Error?reason.message:'身份验证失败。')}finally{setBusy(false)}}
   function readActiveDraft(userId:string){
     try{return sessionStorage.getItem(`forge-server-active-draft:${userId}`)}
     catch{return null}
@@ -516,6 +574,7 @@ export default function ServerModeWorkspace() {
   function selectDraft(next:ConnectionCanvas|null){
     activeDraftRef.current=next?.document.id??null
     setDirectCanvas(next)
+    if(next)writeWorkspaceLocation({tab:'canvas',projectId:'',draftId:next.document.id})
     if(!user)return
     try{
       const key=`forge-server-active-draft:${user.id}`
@@ -559,15 +618,25 @@ export default function ServerModeWorkspace() {
       catch { /* selection remains available during this session */ }
     }
     requestEpoch.current++
+    workflowCanvasTarget.current=null
     setAssetCategory('all');setProjectId(id);setData(null);setCanvas(null);setAssetData(null);setAssetVersionMaterials({});setMaterialDraft(null)
     setDirectorTarget(null);setDirectorCanvas(null);setDirectorOpen(false);setAssetTarget(null);setMaterials([]);setUploads([]);setPreview(null);setUploadFile(null);setUploadId('')
     setNewName('');setContextDraft(null);setBusy(false);setTaskSelection('');setTaskDetails({});setError('')
   }
-  const workflowCanvasTarget=useRef<string|null>(null)
-  function showTab(next:Tab, fromSidebar=false) {
+  function showTab(next:Tab, fromSidebar=false, target: {projectId?:string;canvasId?:string;discardCommunityDraft?:boolean}={}) {
+    if(tab==='community'&&next!=='community'&&communityPublishDirty&&!target.discardCommunityDraft){
+      setDanger({title:'放弃本次模拟发布？',description:'已填写的发布信息将丢失。',confirmLabel:'放弃',
+        opener:document.activeElement instanceof HTMLElement?document.activeElement:null,
+        run:async()=>showTab(next,fromSidebar,{...target,discardCommunityDraft:true})})
+      return
+    }
     if(user)rememberWorkflowPage(user.id,next==='workflows')
-    setPromotedAssetLocation(null)
-    workflowCanvasTarget.current=null
+    if(!readWorkspaceLocation()&&!promotedAssetLocation()&&!new URLSearchParams(location.search).has('invite')){
+      writeWorkspaceLocation({tab,projectId,canvasId:tab==='canvas'?canvas?.document.id:undefined},true)
+    }
+    writeWorkspaceLocation({tab:next,projectId:target.projectId??projectId,canvasId:target.canvasId})
+    workflowCanvasTarget.current=target.canvasId??null
+    setRouteWorkflowId('')
     setEditingProject(false)
     setWorkflowOutputTarget(null)
     setSidebarExport(next==='exports'&&fromSidebar)
@@ -579,17 +648,17 @@ export default function ServerModeWorkspace() {
   }
   function enterProject(id:string) {
     selectProject(id)
-    showTab('canvas')
+    showTab('canvas',false,{projectId:id})
   }
   function enterAsset(asset:LibraryAsset) {
     selectProject(asset.projectId)
-    showTab('assets')
+    showTab('assets',false,{projectId:asset.projectId})
     setAssetTarget({projectId:asset.projectId,id:asset.id})
   }
   function openDirector(next:DirectorTarget){
     if(!projects.some(item=>item.id===next.projectId))return
     if(projectId!==next.projectId)selectProject(next.projectId)
-    if(tab!=='canvas')showTab('canvas')
+    if(tab!=='canvas'||projectId!==next.projectId)showTab('canvas',false,next)
     if(user){
       try{sessionStorage.setItem(`forge-director-target:${user.id}`,JSON.stringify(next))}catch{/* still open in the current session */}
     }
@@ -666,6 +735,11 @@ export default function ServerModeWorkspace() {
     else if(canDirect)void provisionCanvas()
   },[availableCanvases,firstCanvasId,directorCanvas,canvas,error,openCanvas,canDirect,provisionCanvas])
   const displayedCanvasId=canvas?.document.id
+  useEffect(()=>{
+    if(tab!=='canvas'||!projectId||!displayedCanvasId)return
+    const route=readWorkspaceLocation()
+    if(!route||route.tab==='canvas')writeWorkspaceLocation({tab:'canvas',projectId,canvasId:displayedCanvasId},true)
+  },[tab,projectId,displayedCanvasId])
   const updateCanvas=useCallback(async(next?:ConnectionCanvas)=>{
     if(next)setCanvas(current=>current?.document.id===next.document.id&&current.document.revision<=next.document.revision?next:current)
     else if(displayedCanvasId)await openCanvas(displayedCanvasId)
@@ -677,9 +751,97 @@ export default function ServerModeWorkspace() {
   useEffect(()=>{if(tab==='assets'&&assetTarget?.projectId===projectId)void openAsset(assetTarget.id,true,assetTarget.versionId)},[tab,assetTarget,projectId,authEpoch,openAsset])
   const saveAsset=()=>{if(!assetData)return;void mutate(async()=>{await apiClient.patch(`${path}/assets/${encodeURIComponent(assetData.asset.id)}` as `/api/v1/${string}`,{expectedRevision:assetData.asset.revision,name:assetName,description:assetDescription,tags:assetTags.split(',').map(tag=>tag.trim()).filter(Boolean)});await openAsset(assetData.asset.id)})}
   const toggleAssetTrash=()=>{if(!assetData)return;void mutate(async()=>{const route=`${path}/assets/${encodeURIComponent(assetData.asset.id)}${assetData.asset.deletedAt?'/restore':''}` as `/api/v1/${string}`;if(assetData.asset.deletedAt)await apiClient.post(route,{expectedRevision:assetData.asset.revision});else await apiClient.delete(route,{expectedRevision:assetData.asset.revision});await openAsset(assetData.asset.id)})}
-  const sendFile=(url:string,file:File,headers:Record<string,string>)=>new Promise<void>((resolve,reject)=>{const request=new XMLHttpRequest();uploadRequest.current=request;request.open('PUT',url);for(const [key,value] of Object.entries(headers))request.setRequestHeader(key,value);request.upload.onprogress=event=>{if(event.lengthComputable)setUploadProgress(Math.round(event.loaded/event.total*100))};request.onload=()=>request.status>=200&&request.status<300?resolve():reject(new Error(`对象存储上传失败 (${request.status})`));request.onerror=()=>reject(new Error('网络中断，上传未完成。'));request.onabort=()=>reject(new Error('上传已取消。'));request.onloadend=()=>{uploadRequest.current=null};request.send(file)})
-  const uploadMaterial=async()=>{if(!uploadFile)return;setBusy(true);setError('');setUploadProgress(0);try{let session: {uploadId:string;uploadUrl:string;headers:Record<string,string>};if(uploadId){try{await apiClient.post(`${path}/storage/uploads/${encodeURIComponent(uploadId)}/complete` as `/api/v1/${string}`,{});setUploadFile(null);setUploadId('');setUploadProgress(null);await loadTab();return}catch{const retry=await apiClient.post<{uploadUrl:string;headers:Record<string,string>}>(`${path}/storage/uploads/${encodeURIComponent(uploadId)}/retry` as `/api/v1/${string}`,{});session={...retry,uploadId}}}else session=await apiClient.post<{uploadId:string;uploadUrl:string;headers:Record<string,string>}>(`${path}/storage/uploads` as `/api/v1/${string}`,{fileName:uploadFile.name,mediaType:uploadFile.type,sizeBytes:uploadFile.size});setUploadId(session.uploadId);await sendFile(session.uploadUrl,uploadFile,session.headers);await apiClient.post(`${path}/storage/uploads/${encodeURIComponent(session.uploadId)}/complete` as `/api/v1/${string}`,{});setUploadFile(null);setUploadId('');setUploadProgress(null);await loadTab()}catch(reason){setError(reason instanceof Error?reason.message:'上传失败，可保留文件后重试。')}finally{setBusy(false)}}
-  const cancelUpload=async()=>{uploadRequest.current?.abort();if(uploadId)try{await apiClient.delete(`${path}/storage/uploads/${encodeURIComponent(uploadId)}` as `/api/v1/${string}`,{})}catch{setError('取消请求未完成，可从未完成上传列表重试。')}setUploadId('');setUploadFile(null);setUploadProgress(null);await loadTab()}
+  const uploadRoute=(id:string)=>`/api/v1/projects/${encodeURIComponent(projectId)}/storage/uploads/${encodeURIComponent(id)}` as const
+  const clearUpload=()=>{setUploadId('');setUploadFile(null);setUploadProgress(null)}
+  const uploadMaterial=async()=>{
+    if(!uploadFile||activeUpload.current)return
+    const epoch=requestEpoch.current
+    const operation:ActiveUpload={phase:uploadId?'finishing':'sending'}
+    activeUpload.current=operation
+    const changePhase=(phase:UploadPhase)=>{operation.phase=phase;setUploadPhase(phase)}
+    const cancelled=()=>operation.phase==='cancelling'
+    const current=()=>epoch===requestEpoch.current
+    let id=uploadId
+    setBusy(true);setError('');setUploadProgress(0)
+    setUploadPhase(operation.phase)
+    try{
+      type Ticket={uploadUrl:string;headers:Record<string,string>}
+      let ticket:Ticket
+      if(id){
+        try{
+          await apiClient.post(`${uploadRoute(id)}/complete`,{})
+          if(current()){clearUpload();await loadTab()}
+          return
+        }catch{
+          if(!current())return
+          changePhase('sending')
+          ticket=await apiClient.post<Ticket>(`${uploadRoute(id)}/retry`,{})
+        }
+      }else{
+        const session=await apiClient.post<Ticket&{uploadId:string}>(`${path}/storage/uploads` as `/api/v1/${string}`,
+          {fileName:uploadFile.name,mediaType:uploadFile.type,sizeBytes:uploadFile.size})
+        id=session.uploadId
+        ticket=session
+      }
+      if(cancelled())return
+      if(!current())return
+      setUploadId(id)
+      await new Promise<void>((resolve,reject)=>{
+        const request=new XMLHttpRequest()
+        operation.request=request
+        request.open('PUT',ticket.uploadUrl)
+        for(const [key,value] of Object.entries(ticket.headers))request.setRequestHeader(key,value)
+        request.upload.onprogress=event=>{if(current()&&event.lengthComputable)setUploadProgress(Math.round(event.loaded/event.total*100))}
+        request.onload=()=>request.status>=200&&request.status<300?resolve():reject(new Error(`对象存储上传失败 (${request.status})`))
+        request.onerror=()=>reject(new Error('网络中断，上传未完成。'))
+        request.onabort=()=>reject(new Error('上传已取消。'))
+        request.send(uploadFile)
+      })
+      if(cancelled()||!current())return
+      changePhase('finishing')
+      await apiClient.post(`${uploadRoute(id)}/complete`,{})
+      if(current()){clearUpload();await loadTab()}
+    }catch(reason){
+      if(current()&&!cancelled())setError(reason instanceof Error?reason.message:'上传失败，可保留文件后重试。')
+    }finally{
+      if(cancelled()){
+        try{
+          if(id)await apiClient.delete(uploadRoute(id),{})
+          if(current()){clearUpload();await loadTab()}
+        }catch{
+          if(current()){setUploadId(id);setError('取消请求未完成，可从未完成上传列表重试。')}
+        }
+      }
+      if(activeUpload.current===operation){
+        activeUpload.current=null
+        setUploadPhase(null)
+      }
+      if(current())setBusy(false)
+    }
+  }
+  const cancelUpload=async(id:string)=>{
+    const operation=activeUpload.current
+    if(operation){
+      if(operation.phase!=='sending')return
+      operation.phase='cancelling'
+      setUploadPhase('cancelling')
+      operation.request?.abort()
+      return
+    }
+    if(!id){clearUpload();return}
+    const epoch=requestEpoch.current
+    setBusy(true);setError('')
+    try{
+      await apiClient.delete(uploadRoute(id),{})
+      if(epoch!==requestEpoch.current)return
+      if(id===uploadId)clearUpload()
+      await loadTab()
+    }catch{
+      if(epoch===requestEpoch.current)setError('取消请求未完成，可从未完成上传列表重试。')
+    }finally{
+      if(epoch===requestEpoch.current)setBusy(false)
+    }
+  }
   const cleanupUpload=(id:string)=>void mutate(()=>apiClient.post(`${path}/storage/uploads/${encodeURIComponent(id)}/cleanup` as `/api/v1/${string}`,{}))
   const openMaterial=(material:ServerMaterial)=>{void (async()=>{setError('');try{const result=await apiClient.get<{url:string}>(`${path}/storage/materials/${encodeURIComponent(material.materialId)}/preview` as `/api/v1/${string}`);setPreview({url:result.url,material})}catch(reason){setError(reason instanceof Error?reason.message:'无法预览此文件。')}})()}
   const downloadMaterial=(material:ServerMaterial)=>{void (async()=>{setError('');try{const result=await apiClient.get<{url:string}>(`${path}/storage/materials/${encodeURIComponent(material.materialId)}/download` as `/api/v1/${string}`);window.open(result.url,'_blank','noopener,noreferrer')}catch(reason){setError(reason instanceof Error?reason.message:'下载链接获取失败。')}})()}
@@ -733,7 +895,7 @@ export default function ServerModeWorkspace() {
       selectDraft(null)
     }
     if(projectId!==scopeId)selectProject(scopeId,!fromDraft)
-    showTab('assets')
+    showTab('assets',false,{projectId:scopeId})
     const linked={projectId:scopeId,id:target.assetId,versionId:target.versionId}
     setPromotedAssetLocation(linked)
     setAssetTarget(linked)
@@ -871,6 +1033,16 @@ export default function ServerModeWorkspace() {
       if(activeDraftRef.current!==next.document.id)return
       setDirectCanvas(current=>current&&current.document.id===next.document.id&&current.document.revision<=next.document.revision?next:current)
     }}/>
+  if(tab==='canvas'&&project&&canvas?.document.projectId!==project.id&&!error&&
+    (!availableCanvases||firstCanvasId||canDirect||directorCanvas||workflowCanvasTarget.current)){
+    return <main className="server-canvas-loading">
+      <div className="server-canvas-loading-indicator" role="status">
+        <img src="/assets/forge-mark.svg?v=d578c96" alt=""/>
+        <span className="server-canvas-loading-track" aria-hidden="true"/>
+        <span>正在加载画布…</span>
+      </div>
+    </main>
+  }
   if(tab==='canvas'&&canvas&&project&&canvas.document.projectId===project.id){
     const retryCanvasChat=pendingHome?.projectId===projectId
     const history=<DirectorHistory compact projects={directorProjectScope} activeId={directorTarget?.conversationId}
@@ -1026,13 +1198,10 @@ export default function ServerModeWorkspace() {
           {workspaceEntries.map(item=>{
             const draft=item.kind==='draft'
             const Icon=draft?PenLine:FolderKanban
-            const cover=draft?undefined:demoCover(item.id)
             const updatedAt=item.lastActivityAt??item.updatedAt
             return <button className="workspace-project-tile" key={item.kind+':'+item.id} type="button"
               aria-label={draft?`草稿：${item.name}`:undefined} disabled={draft&&busy} onClick={()=>openWorkspaceEntry(item)}>
-              <div className="workspace-project-preview">
-                {cover?<img src={cover} alt="" loading="lazy"/>:<Icon size={32} aria-hidden="true"/>}
-              </div>
+              <ProjectCover entry={item} className="workspace-project-preview"/>
               <div className="workspace-project-meta">
                 <Icon size={16} aria-hidden="true"/>
                 <div>
@@ -1044,7 +1213,7 @@ export default function ServerModeWorkspace() {
           })}
         </div>
       </section>}
-      {tab==='community'&&<Suspense fallback={<p role="status">正在载入创作者社区…</p>}><Community projects={projects} assets={library.assets.map(asset=>({...asset,project:asset.projectId}))}/></Suspense>}
+      {tab==='community'&&<Suspense fallback={<p role="status">正在载入创作者社区…</p>}><Community projects={projects} onPublishDirtyChange={setCommunityPublishDirty} assets={library.assets.map(asset=>({...asset,project:asset.projectId}))}/></Suspense>}
       {!globalView&&(project||tab==='members')&&<section className={`workspace-project-page ${fullWidthProjectView?'workspace-wide-page':''}`}>
         <div className={draftAssetScope?'workspace-page-heading':'workspace-page-heading project-title-row'}>
           {!draftAssetScope&&<Button variant="ghost" size="icon" aria-label="返回项目列表" title="返回项目列表" onClick={()=>showTab('projects')}>
@@ -1053,8 +1222,30 @@ export default function ServerModeWorkspace() {
           <h1>{draftAssetScope?'草稿资产':project?.name??'成员'}</h1>
           {draftAssetScope&&<Button className="ui-button" onClick={()=>{showTab('projects');void openDraft(draftAssetScope.id)}}><ArrowLeft size={16}/>返回画布</Button>}
         </div>
-        <div className="server-tabbar" role="tablist" aria-label="项目导航">{tabs.filter(item=>draftAssetScope?item.id==='assets':item.id!=='output'||canDirect).map(item=><button role="tab" aria-selected={tab===item.id}
-          className={tab===item.id?'active':''} key={item.id} onClick={()=>{if(tab!==item.id||sidebarExport)showTab(item.id)}}>{item.label}</button>)}</div>
+        <div className="server-tabbar" role="tablist" aria-label="项目导航" onKeyDown={event=>{
+          const buttons=Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+          const index=buttons.indexOf(document.activeElement as HTMLButtonElement)
+          if(index<0)return
+          const next=event.key==='ArrowRight'?(index+1)%buttons.length:
+            event.key==='ArrowLeft'?(index+buttons.length-1)%buttons.length:
+            event.key==='Home'?0:event.key==='End'?buttons.length-1:-1
+          if(next<0)return
+          event.preventDefault()
+          buttons[next].tabIndex=0
+          buttons[index].tabIndex=next===index?0:-1
+          buttons[next].focus()
+        }}>{projectTabs.map((item,index)=><button role="tab" id={`project-tab-${item.id}`}
+          aria-controls="project-tab-panel" aria-selected={tab===item.id}
+          tabIndex={tab===item.id||(!hasActiveProjectTab&&index===0)?0:-1}
+          className={tab===item.id?'active':''} key={item.id} onBlur={event=>{
+            if(!event.currentTarget.parentElement?.contains(event.relatedTarget)) {
+              for(const button of event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')??[]){
+                button.tabIndex=button.id===`project-tab-${hasActiveProjectTab?tab:projectTabs[0]?.id}`?0:-1
+              }
+            }
+          }} onClick={()=>{if(tab!==item.id||sidebarExport)showTab(item.id)}}>{item.label}</button>)}</div>
+        <div id="project-tab-panel" role={hasActiveProjectTab?'tabpanel':undefined} aria-labelledby={hasActiveProjectTab?`project-tab-${tab}`:undefined}
+          tabIndex={hasActiveProjectTab?0:undefined}>
         {tab==='members'?<Suspense fallback={<p role="status">正在载入成员…</p>}><MembershipWorkspace key={projectId} embedded initialProjectId={projectId}/></Suspense>:project&&(tab==='agent'?<section className="server-director-view" aria-labelledby="server-task-records-title">
           <div className="server-section-head"><h2 id="server-task-records-title">任务记录</h2>
             <Button variant="outline" className="ui-button" onClick={()=>showTab('overview')}>返回项目管理</Button>
@@ -1106,8 +1297,9 @@ export default function ServerModeWorkspace() {
               aria-pressed={assetCategory===id} onClick={()=>setAssetCategory(id)}>{label}</Button>)}
           </div>}
           {tab==='workflows'?<>
-            <WorkflowManagement key={`${projectId}:${authEpoch}`} project={project} canEdit={canDirect}
-              onCanvas={id=>{workflowCanvasTarget.current=id;showTab('canvas');void openCanvas(id)}} onRun={refreshWorkflowExecutions} renderRunOutputs={renderWorkflowPromotions}/>
+            <WorkflowManagement key={`${projectId}:${authEpoch}:${navigationRevision}`} project={project} canEdit={canDirect}
+              initialWorkflowId={routeWorkflowId} onWorkflowSelect={id=>writeWorkspaceLocation({tab:'workflows',projectId,workflowId:id||undefined})}
+              onCanvas={id=>showTab('canvas',false,{canvasId:id})} onRun={refreshWorkflowExecutions} renderRunOutputs={renderWorkflowPromotions}/>
           </>:tab!=='assets'&&tab!=='output'&&renderData()}
           {tab==='workflows'&&canDirect&&workflowOutputTarget&&<CanvasOutputCardDialog projectId={projectId}
             source={{items:workflowOutputTarget}} opener={workflowOutputOpener.current} onClose={()=>setWorkflowOutputTarget(null)} onAdded={openOutputCard}/>}
@@ -1213,7 +1405,7 @@ export default function ServerModeWorkspace() {
           {tab==='assets'&&!draftAssetScope&&<section className="server-storage"><div className="server-storage-head"><h3>项目素材</h3><div className="server-material-toolbar"><div className="server-material-view" role="group" aria-label="素材视图">
             <Button type="button" variant="ghost" className="ui-button" aria-label="网格视图" title="网格视图" aria-pressed={materialView==='grid'} onClick={()=>setMaterialView('grid')}><LayoutGrid size={16}/></Button>
             <Button type="button" variant="ghost" className="ui-button" aria-label="列表视图" title="列表视图" aria-pressed={materialView==='list'} onClick={()=>setMaterialView('list')}><List size={16}/></Button>
-          </div>{['owner','editor'].includes(project?.role??'')&&<label className="server-file-picker ui-button"><Upload size={15}/>选择文件<input type="file" accept=".png,.jpg,.jpeg,.webp,.svg,.psd,.glb,.gltf,.fbx,.obj,.mp3,.wav,.ogg,.mp4,.mov,.zip,.json,.txt" onChange={event=>{const file=event.target.files?.[0]??null;setUploadFile(file);setUploadId(file?uploads.find(item=>item.original_file_name===file.name&&Number(item.declared_size_bytes)===file.size)?.id??'':'')}}/></label>}</div></div>{uploadFile&&<div className="server-upload-row"><span>{uploadFile.name} · {(uploadFile.size/1024/1024).toFixed(2)} MB</span>{uploadProgress!==null&&<progress value={uploadProgress} max={100} aria-label="上传进度"/>}<Button className="ui-button primary" disabled={busy} onClick={()=>void uploadMaterial()}>{uploadId?'继续上传':'上传'}</Button><Button variant="outline" className="ui-button" disabled={busy} onClick={()=>void cancelUpload()}>取消</Button></div>}{uploads.length>0&&<div className="server-pending-uploads" aria-live="polite"><strong>未完成上传</strong>{uploads.map(item=><div key={item.id}><span>{item.original_file_name} · {item.status}</span>{['completed','cancelled','expired'].includes(item.status)?<Button variant="outline" className="ui-button" disabled={busy} onClick={()=>cleanupUpload(item.id)}>清理临时对象</Button>:<><Button variant="outline" className="ui-button" disabled={busy} onClick={()=>{setUploadId(item.id);setUploadFile(null);void apiClient.post(`${path}/storage/uploads/${encodeURIComponent(item.id)}/complete` as `/api/v1/${string}`,{}).then(()=>loadTab()).catch(reason=>setError(reason instanceof Error?reason.message:'请重新选择原文件后重试。'))}}>检查并完成</Button><Button variant="outline" className="ui-button" disabled={busy} onClick={()=>{setUploadId(item.id);void cancelUpload()}}>取消</Button></>}</div>)}</div>}{assetCategoryEmpty&&<EmptyState title={error?'暂无关联资产':'此分类暂无内容'}/>}{visibleMaterials.length>0&&<div className="server-material-list" data-view={materialView}>{visibleMaterials.map(material=>{
+          </div>{['owner','editor'].includes(project?.role??'')&&<label className="server-file-picker ui-button"><Upload size={15}/>选择文件<input type="file" disabled={busy||uploadPhase!==null} accept=".png,.jpg,.jpeg,.webp,.svg,.psd,.glb,.gltf,.fbx,.obj,.mp3,.wav,.ogg,.mp4,.mov,.zip,.json,.txt" onChange={event=>{const file=event.target.files?.[0]??null;setUploadFile(file);setUploadId(file?uploads.find(item=>item.original_file_name===file.name&&Number(item.declared_size_bytes)===file.size)?.id??'':'')}}/></label>}</div></div>{uploadFile&&<div className="server-upload-row"><span>{uploadFile.name} · {(uploadFile.size/1024/1024).toFixed(2)} MB</span>{uploadProgress!==null&&<progress value={uploadProgress} max={100} aria-label="上传进度"/>}<Button className="ui-button primary" disabled={busy||uploadPhase!==null} onClick={()=>void uploadMaterial()}>{uploadId?'继续上传':'上传'}</Button><Button variant="outline" className="ui-button" disabled={uploadPhase?uploadPhase!=='sending':busy} onClick={()=>void cancelUpload(uploadId)}>{uploadPhase==='cancelling'?'正在取消…':'取消'}</Button></div>}{uploads.length>0&&<div className="server-pending-uploads" aria-live="polite"><strong>未完成上传</strong>{uploads.map(item=><div key={item.id}><span>{item.original_file_name} · {item.status}</span>{['completed','cancelled','expired'].includes(item.status)?<Button variant="outline" className="ui-button" disabled={busy} onClick={()=>cleanupUpload(item.id)}>清理临时对象</Button>:<><Button variant="outline" className="ui-button" disabled={busy} onClick={()=>{void apiClient.post(`${path}/storage/uploads/${encodeURIComponent(item.id)}/complete` as `/api/v1/${string}`,{}).then(()=>loadTab()).catch(reason=>setError(reason instanceof Error?reason.message:'请重新选择原文件后重试。'))}}>检查并完成</Button><Button variant="outline" className="ui-button" disabled={busy||uploadPhase!==null} onClick={()=>void cancelUpload(item.id)}>取消</Button></>}</div>)}</div>}{assetCategoryEmpty&&<EmptyState title={error?'暂无关联资产':'此分类暂无内容'}/>}{visibleMaterials.length>0&&<div className="server-material-list" data-view={materialView}>{visibleMaterials.map(material=>{
             const canPreviewImage=material.mediaType.startsWith('image/')&&material.mediaType!=='image/svg+xml'&&
               ['verified','referenced'].includes(material.storageState)
             const isLinked=linkedMaterialIds.has(material.materialId)
@@ -1279,7 +1471,7 @@ export default function ServerModeWorkspace() {
               </Dialog.Content>
             </Dialog.Portal>
           </Dialog.Root>}{tab==='exports'&&canDirect&&<CloudExportWorkspace key={projectId} projectId={projectId}/>}{tab==='exports'&&!canDirect&&<TextExportPanel key={`${user.id}:${projectId}:${authEpoch}`} path={path} canExport={['owner','editor'].includes(project?.role??'')} records={(data as {exports?:TextExportRecord[]}|null)?.exports??[]} onSaved={loadTab}/>}</div>
-        </>)}</section>}</div></main>
+        </>)}</div></section>}</div></main>
     {danger&&<DangerConfirmation action={danger} onClose={()=>setDanger(null)} fallbackFocus={()=>document.querySelector<HTMLElement>('.server-tabbar [aria-selected="true"]')??document.querySelector<HTMLElement>('.server-global-nav button')}/>}
   </div>
 }

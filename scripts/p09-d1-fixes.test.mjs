@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {fork} from 'node:child_process'
+import {S3Client,DeleteBucketCommand} from '@aws-sdk/client-s3'
 import {randomUUID} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
 import {MediaAdmission} from '../server/src/modules/workflow-runtime/media-admission.ts'
@@ -178,14 +179,30 @@ test('D1 fixes real PostgreSQL, HTTP and private object-store evidence',{timeout
    assert.equal(forged.status,400,JSON.stringify(forged.error))
  })
  await t.test('FIX-01 frozen real object survives injected GET timeout; cancellation does not execute again',async t=>{
+   const bucket=`forge-frozen-${randomUUID()}`
+   const endpoint='http://127.0.0.1:9000'
+   const credentials={accessKeyId:'forge-local-s3',secretAccessKey:'forge-local-only-secret'}
+   const mediaEnvironment={
+     FORGE_S3_ENDPOINT:endpoint,FORGE_S3_BUCKET:bucket,FORGE_S3_ACCESS_KEY_ID:credentials.accessKeyId,
+     FORGE_S3_SECRET_ACCESS_KEY:credentials.secretAccessKey,FORGE_S3_FORCE_PATH_STYLE:'true',
+     FORGE_OUTPUT_RUN_MEDIA_BYTES:'1048576',FORGE_OUTPUT_PROJECT_MEDIA_BYTES:'4194304',FORGE_OUTPUT_PROJECT_STAGING_BYTES:'1048576',
+     ...(process.platform==='darwin'&&{FORGE_OUTPUT_LOCAL_DEV_MEDIA:'true'}),
+   }
+   const previous=new Map(Object.keys(mediaEnvironment).map(key=>[key,process.env[key]]))
+   Object.assign(process.env,mediaEnvironment)
+   t.after(()=>{for(const [key,value] of previous){if(value===undefined)delete process.env[key];else process.env[key]=value}})
+
    const m={...f.manifest,typeId:'test.d1.frozen-image@1',outputs:[{id:'image',name:'image',direction:'output',dataType:'material.image@1',required:true}]},c=await custom([m]),job=await worker.queue.claim('fix-old',projectId),node=c.created.result.execution.nodeRuns[0],binding=(await worker.queue.getSnapshot(projectId,job.execution_id)).snapshot.executionPlan.bindings[0]
    await worker.state.begin(job,'fix-old',node.id,binding,{})
    const sharp=(await import('sharp')).default,bytes=await sharp({create:{width:2,height:3,channels:3,background:'red'}}).png().toBuffer(),materialId=randomUUID(),key=`projects/${projectId}/${materialId}`,outputs={image:{kind:'material',materialId,sha256:mediaSha(bytes)}},manifest=createOutputManifest(m.outputs,outputs)
-   const provider=new S3StorageAdapter({endpoint:'http://127.0.0.1:9000',region:'us-east-1',bucket:`forge-frozen-${randomUUID()}`,accessKeyId:'forge-local-s3',secretAccessKey:'forge-local-only-secret',forcePathStyle:true,allowedOrigins:['http://localhost']})
+   const provider=new S3StorageAdapter({endpoint,region:'us-east-1',bucket,...credentials,forcePathStyle:true,allowedOrigins:['http://localhost']})
+   const s3=new S3Client({endpoint,region:'us-east-1',credentials,forcePathStyle:true})
    t.after(async()=>{
-     try{await provider.delete(key)}
-     catch(error){if(error.name!=='NoSuchBucket')throw error}
-     finally{provider.close()}
+     try{
+       await provider.delete(key)
+       await s3.send(new DeleteBucketCommand({Bucket:bucket}))
+     }catch(error){if(error.name!=='NoSuchBucket')throw error}
+     finally{provider.close();s3.destroy()}
    })
    await provider.putObject(key,bytes,'image/png')
    await pool.query("UPDATE workflow_output_operations SET state='frozen',manifest_state='frozen',manifest=$2,manifest_digest=$3,staging_payload=$4 WHERE node_run_id=$1",[node.id,manifest,outputDigest(manifest),{outputs,media:[{materialId,key,sha256:mediaSha(bytes),byteLength:bytes.length,mediaType:'image/png',portId:'image',itemIndex:0,width:0,height:0}]}])

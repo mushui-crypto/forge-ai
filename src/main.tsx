@@ -20,6 +20,8 @@ function normalizeProductUrl(){
 }
 
 normalizeProductUrl()
-const selected = /^\/admin\/?$/.test(location.pathname) ? <SiteAdminWorkspace/> : <ServerModeWorkspace/>
+const selected = /^\/admin\/?$/.test(location.pathname) ? <SiteAdminWorkspace/>
+  : location.pathname === '/' ? <ServerModeWorkspace/>
+    : <main className="workspace-route-not-found"><section><h1>找不到页面</h1><a href="/">返回工作台</a></section></main>
 
 createRoot(document.getElementById('root')!).render(<React.StrictMode><React.Suspense fallback={<main role="status" aria-live="polite">正在载入工作区…</main>}>{selected}</React.Suspense></React.StrictMode>)

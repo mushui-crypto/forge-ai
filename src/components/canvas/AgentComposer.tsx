@@ -1,4 +1,5 @@
-import { isWorkflowImageSize, workflowImageSizes, type WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
+import { GenerationSpinner } from '@/components/ui/generation-spinner'
+import { isWorkflowImageSize, workflowImageSizes, workflowImageQualityOptions, workflowImageRatios, workflowImageRatioOptions, type WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import type { ReactNode } from 'react'
 import { ArrowUp, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -20,16 +21,13 @@ const generationOptions=[
  ...[['3d','3D资产'],['video','视频'],['gif','动图'],['audio','音频']].map(([value,label])=>({value,label:`${label}（TBD）`,disabled:true})),
 ]
 const imageCounts=[1,2,3,4].map(count=>({value:String(count),label:`${count} 张`}))
-const imageSizes=workflowImageSizes.map((value,index)=>({value,label:['1K','2K','4K'][index]!}))
-const ratios=['1:1','16:9','9:16','4:3','3:4','3:2','2:3','21:9']
-const ratioOptions=[...ratios.map(value=>({value,label:value})),{value:'custom',label:'自定义'}]
 
 export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,actions,generationType,onGenerationTypeChange,imageCount,onImageCountChange,
- modelControl,imageSize,onImageSizeChange,aspectRatio='1:1',onAspectRatioChange,referenceImage,onClearReference,sendLabel='发送'}:ComposerOptions&{
- label:string;value:string;onChange:(value:string)=>void;onSend:()=>void;disabled:boolean;readOnly?:boolean;sendLabel?:string;actions?:ReactNode
+ modelControl,imageSize,onImageSizeChange,aspectRatio='1:1',onAspectRatioChange,referenceImage,onClearReference,generating=false,sendLabel='发送'}:ComposerOptions&{
+ label:string;value:string;onChange:(value:string)=>void;onSend:()=>void;disabled:boolean;readOnly?:boolean;sendLabel?:string;generating?:boolean;actions?:ReactNode
  generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number)=>void
 }){
- const image=generationType!=='text',custom=!ratios.includes(aspectRatio)
+ const image=generationType!=='text',custom=!workflowImageRatios.includes(aspectRatio)
  const invalidRatio=image&&onAspectRatioChange&&parseCanvasRatio(aspectRatio)===null
  return <div className="canvas-agent-composer-wrap">
   {(modelControl||onGenerationTypeChange)&&<div className="canvas-agent-options" role="group" aria-label="生成设置">
@@ -38,9 +36,9 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,act
     onValueChange={value=>{if(value==='image'||value==='text')onGenerationTypeChange(value)}}/>}
    {image&&onImageCountChange&&<AgentOptionButton label="生成图片数量" value={String(imageCount??1)} disabled={readOnly} options={imageCounts} onValueChange={value=>onImageCountChange(Number(value))}/>}
    {image&&onImageSizeChange&&<AgentOptionButton label="图片分辨率" value={imageSize??workflowImageSizes[0]} disabled={readOnly}
-     options={imageSizes} onValueChange={value=>{if(isWorkflowImageSize(value))onImageSizeChange(value)}}/>}
+     options={workflowImageQualityOptions} onValueChange={value=>{if(isWorkflowImageSize(value))onImageSizeChange(value)}}/>}
    {image&&onAspectRatioChange&&<>
-    <AgentOptionButton label="图片比例" value={custom?'custom':aspectRatio} disabled={readOnly} options={ratioOptions}
+    <AgentOptionButton label="图片比例" value={custom?'custom':aspectRatio} disabled={readOnly} options={workflowImageRatioOptions}
      onValueChange={value=>onAspectRatioChange(value==='custom'?'':value)}/>
    </>}
   </div>}
@@ -54,7 +52,7 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,act
    }}/>
    <div className="canvas-agent-composer-actions">
     <div>{actions}</div>
-    <Button type="submit" size="icon" aria-label={sendLabel} title={sendLabel} disabled={disabled||Boolean(invalidRatio)}><ArrowUp size={18}/></Button>
+    <Button type="submit" size="icon" aria-label={sendLabel} title={sendLabel} disabled={disabled||Boolean(invalidRatio)}>{generating?<GenerationSpinner size={18}/>:<ArrowUp size={18}/>}</Button>
    </div>
   </form>
  </div>
