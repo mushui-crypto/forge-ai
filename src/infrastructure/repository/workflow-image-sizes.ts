@@ -1,4 +1,13 @@
 export const workflowImageSizes = ['1024x1024', '2048x2048', '4096x4096'] as const
+export const workflowImageQualityOptions = workflowImageSizes.map((value, index) => ({
+  value, label: ['1K', '2K', '4K'][index]!,
+}))
+export const workflowImageRatios = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9']
+export const workflowImageRatioOptions = [
+  ...workflowImageRatios.map(value => ({ value, label: value })),
+  { value: 'custom', label: '自定义' },
+]
+
 export type WorkflowImageSize = typeof workflowImageSizes[number]
 
 export function isWorkflowImageSize(value: unknown): value is WorkflowImageSize {

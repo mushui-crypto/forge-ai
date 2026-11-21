@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useState } from 'react'
 import { apiClient } from '@/api/client'
 import { Button } from '@/components/ui/button'
+import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import type { CanvasGenerationRun, CanvasNodeRun } from '@/infrastructure/repository/canvas-generation'
 import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
 
@@ -66,7 +67,7 @@ export function CanvasGenerationOverlay({projectId,canvasId,canEdit,canConfirm,o
     return candidate&&preview?<button type="button" className="canvas-generation-tile" key={candidate.id} style={style} aria-label={candidate.name} aria-pressed={checked}
      disabled={!canEdit||busy===run.runId} onClick={()=>setSelected(current=>({...current,[run.runId]:checked?ids.filter(id=>id!==candidate.id):[...ids,candidate.id]}))}>
      <img src={preview} alt="" draggable={false}/>
-    </button>:<div key={index} className={`canvas-generation-tile${run.interrupted?'':' is-loading'}`} style={style} aria-hidden="true"/>
+    </button>:<div key={index} className={`canvas-generation-tile${run.interrupted?'':' is-loading'}`} style={style} aria-hidden="true">{!run.interrupted&&!candidate&&<GenerationSpinner/>}</div>
    })}
    {emptySlot&&<div className="canvas-generation-tile is-empty" aria-hidden="true" style={{left:emptySlot.x-left,top:emptySlot.y-top,width:emptySlot.width,height:emptySlot.height}}/>}
    {isBatch&&<div className="canvas-generation-footer">

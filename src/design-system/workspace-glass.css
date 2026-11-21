@@ -418,7 +418,7 @@
 .app-shell .workspace-project-page > .server-tabbar {
   margin-bottom: var(--space-6);
 }
-.app-shell .workspace-project-page > .server-section-head:not(.workspace-page-heading) {
+.app-shell .workspace-project-page > #project-tab-panel > .server-section-head:not(.workspace-page-heading) {
   margin: 0 0 var(--space-4);
 }
 .app-shell .workspace-project-page .server-section-head:not(.workspace-page-heading) h2 {

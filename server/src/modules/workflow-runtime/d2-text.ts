@@ -1,4 +1,6 @@
-import {isWorkflowImageSize,type WorkflowImageSize} from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
+import {cropOutputImage} from './media.ts'
+import {parseCanvasRatio} from '../../../../src/infrastructure/repository/canvas-generation.ts'
+import {isWorkflowImageSize, workflowImageSizes,type WorkflowImageSize} from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import {fixtureMultiReference,validReferenceSize} from './multi-reference.ts'
 import {assetImageSource} from './asset-image-source.ts'
 import {createHash} from 'node:crypto'
@@ -213,8 +215,9 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
       const input=context.inputs.prompt
       let prompt=joinWorkflowPrompts(input)
       if(manifest.typeId==='ai.image.generate@1'){
-        const size=parameters.size
-        if(size!==undefined&&(!manifest.configSchema.properties.size||!isWorkflowImageSize(size)))
+        const size=context.outputImage?.imageSize??parameters.size
+        const sizeAllowed=context.outputImage?.imageSize?image?.resolutionSelection:manifest.configSchema.properties.size
+        if(size!==undefined&&(!sizeAllowed||!isWorkflowImageSize(size)))
           throw new NodeExecutionError('input_validation')
         const allowsMany=manifest.inputs.some(port=>port.id==='reference'&&port.multiple)
         const reference=manifest.nodeSchemaVersion===2&&!allowsMany?context.verifiedImageInput?.('reference'):undefined
@@ -228,6 +231,10 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
         if(input===undefined&&(reference||references.length))
           prompt='Create a new image inspired by the reference images. Preserve their main subjects and visual character, and blend their compatible elements into one coherent composition.'
         if(!image||parameters.model!==image.model||typeof prompt!=='string'||!prompt.trim())throw new NodeExecutionError('input_validation')
+        const ratioSetting=context.outputImage?.aspectRatio
+        const ratio=ratioSetting===undefined?1:parseCanvasRatio(ratioSetting)
+        if(ratio===null)throw new NodeExecutionError('input_validation')
+        if(ratio!==1)prompt+=` Compose the subject for a centered crop at aspect ratio ${ratioSetting}.`
         if(Buffer.byteLength(prompt)>limits.maxPromptBytes)throw new NodeExecutionError('prompt_too_long')
         if(!context.reserveModelDispatch||!context.recordModelResult)throw new NodeExecutionError('executor_unavailable')
         await context.reserveModelDispatch(image.dispatchLimit,'tokenbox','image')
@@ -240,6 +247,13 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
         const png=b[0]===137&&b[1]===80&&b[2]===78&&b[3]===71
         const jpeg=b[0]===255&&b[1]===216&&b[2]===255
         if((!png&&!jpeg)||b.byteLength>50*1024*1024)throw new NodeExecutionError('output_validation')
+        if(ratio!==1){
+          const edge=parseInt(size??workflowImageSizes[0],10)
+          const bytes=await cropOutputImage(b,{
+            width:Math.round(edge*Math.min(1,ratio)),height:Math.round(edge/Math.max(1,ratio)),
+          },context.signal)
+          return {outputs:{image:null},media:[{portId:'image',itemIndex:0,bytes,mediaType:'image/png'}]}
+        }
         return {outputs:{image:null},media:[{portId:'image',itemIndex:0,bytes:b,mediaType:png?'image/png':'image/jpeg'}]}
       }
       const visionPort=manifest.inputs.find(port=>port.id==='image')

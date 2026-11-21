@@ -1,3 +1,4 @@
+import type { WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import type { WorkflowDefinitionV2, WorkflowPort } from '../../../../src/infrastructure/repository/domain.ts'
 import type { DbExecutor } from '../../persistence/postgres.ts'
 import { findAssetImage, isAssetImageSource } from './asset-image-source.ts'
@@ -21,6 +22,7 @@ type FrozenSource =
   | FrozenOutputSource
 export type FrozenOutputInput = {portId:string; edgeId?:string; value:string|FrozenImage; source:FrozenSource}
 export type CanvasOutputExecutionV1 = {
+  aspectRatio?: string; imageSize?: WorkflowImageSize
   version:1; canvasId:string; instanceId:string; nodeId:string; resultPortId:string; generationType:'text'|'image'; selectionRevision:number
   /** The frozen Workflow revision makes historical Input provenance readable without replaying the run. */
   definitionRevision?:number

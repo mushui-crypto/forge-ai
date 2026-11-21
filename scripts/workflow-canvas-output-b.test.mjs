@@ -15,7 +15,7 @@ import {createNodeRegistry} from '../src/infrastructure/repository/workflow-node
 
 const database = process.env.FORGE_OUTPUT_PHASE_B_FIXTURE_DATABASE
 const textModel = 'fixture-output-text'
-const imageModel = 'fixture-output-image'
+const imageModel = 'gpt-image-2.6'
 const usage = {inputTokens: 3, outputTokens: 5, totalTokens: 8}
 const sourceText = '一个输入。Original premise.'
 const instructionText = '修改输入 C. Add a second sentence.'
@@ -110,7 +110,7 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
   let rejectImage = false
   const image = {model: imageModel, dispatchLimit: 60, referenceImages: true, resolutionSelection: true, async generate(input) {
     const bytes = pngs[imageCalls.length % pngs.length]
-    imageCalls.push({prompt: input.prompt, reference: input.reference, bytes})
+    imageCalls.push({prompt: input.prompt, reference: input.reference, size: input.size, bytes})
     if (rejectImage) throw new ModelProviderError('rejected')
     return {bytes, modelId: imageModel, requestId: `fixture-image-${imageCalls.length}`, usage}
   }}
@@ -935,13 +935,18 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
     const fixture = await setup('continuous image creation', 'image')
     const output = await fixture.attach(fixture.target, 'image')
     const decoderRoot = process.env.FORGE_OUTPUT_CGROUP_ROOT
+    const localMedia = process.env.FORGE_OUTPUT_LOCAL_DEV_MEDIA
     delete process.env.FORGE_OUTPUT_CGROUP_ROOT
+    delete process.env.FORGE_OUTPUT_LOCAL_DEV_MEDIA
     try {
       const result = await request(`${fixture.outputPath}/${output.id}/executions`, {actor, body: await fixture.commandBody('generate')})
       assert.equal(result.status, 503)
       assert.equal(result.error.code, 'WORKFLOW_MEDIA_UNAVAILABLE')
       assert.deepEqual(await fixture.history(output.id), [])
-    } finally { process.env.FORGE_OUTPUT_CGROUP_ROOT = decoderRoot }
+    } finally {
+      if (decoderRoot !== undefined) process.env.FORGE_OUTPUT_CGROUP_ROOT = decoderRoot
+      if (localMedia !== undefined) process.env.FORGE_OUTPUT_LOCAL_DEV_MEDIA = localMedia
+    }
     const firstRun = await fixture.submit(output.id, await fixture.commandBody('generate'))
     await fixture.finish(firstRun.executionId)
     assert.equal(imageCalls.at(-1).prompt, sourceText)
@@ -955,7 +960,7 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
       ? {...node, parameters:{...node.parameters, size:'2048x2048'}}
       : node), pinned.edges)
     assert.equal(original.revision, pinned.revision+1)
-    assert.deepEqual(await fixture.output(output.id), {...first, definitionRevision:original.revision})
+    assert.deepEqual(await fixture.output(output.id), {...first, definitionRevision:original.revision, imageDefaults:{resolutionSelection:true,size:'2048x2048'}})
     assert.deepEqual(await fixture.snapshot(firstRun.executionId), earlierRun)
     const placed = await expect(fixture.canvasPath + '/workflow-placement', 200, {actor, body: {
       definitionId: original.id, definitionRevision: original.revision, expectedCanvasRevision: await fixture.canvasRevision(),
@@ -965,8 +970,17 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
     assert.equal(fresh.generationType, 'image')
     assert.equal(fresh.typeLocked, false)
     assert.deepEqual(await fixture.history(fresh.id), [])
-    const copyRun=await fixture.submit(fresh.id, await fixture.commandBody('generate'))
+    const copyRun=await fixture.submit(fresh.id, await fixture.commandBody('generate', {
+      aspectRatio:'16:9', imageSize:'1024x1024',
+    }))
     await fixture.finish(copyRun.executionId)
+    assert.equal(imageCalls.at(-1).size, '1024x1024')
+    assert.match(imageCalls.at(-1).prompt, /aspect ratio 16:9/)
+    const {canvasOutput}=(await fixture.snapshot(copyRun.executionId)).payload
+    assert.equal(canvasOutput.aspectRatio, '16:9')
+    assert.equal(canvasOutput.imageSize, '1024x1024')
+    const dimensions=await Promise.all([...objects.values()].filter(bytes=>bytes[0]===137).map(bytes=>sharp(bytes).metadata()))
+    assert.ok(dimensions.some(({width,height})=>width===1024&&height===576))
     assert.equal((await fixture.history(fresh.id)).length, 1)
     assert.deepEqual(reference(await fixture.output(first.id)), reference(first))
     const {edge} = await withInstruction(fixture)

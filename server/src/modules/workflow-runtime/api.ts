@@ -1,10 +1,11 @@
+import { isWorkflowImageSize, supportsImageSizeSelection, type WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import {countWorkflowDispatches,generationMedia,workflowGenerationLimit} from './generation-policy.ts'
 import {fixtureMultiReference,isMultiReferenceGenerator,orderedReferenceSources,validateMultiReferenceSources} from './multi-reference.ts'
 import { getCanvasOutputNodes,maxCanvasOutputs,readCanvasOutputStrategy } from './canvas-projection.ts'
 import { captureCanvasInputs } from './canvas-inputs.ts'
 import { CanvasOutputAuthoring, outputError } from './canvas-output-authoring.ts'
 import { requireProjectCanvasOutput } from './canvas-output-repository.ts'
-import { freezeCanvasOutputInputs, frozenOutputValues } from './canvas-output-inputs.ts'
+import { freezeCanvasOutputInputs, frozenOutputValues, type CanvasOutputExecutionV1 } from './canvas-output-inputs.ts'
 import {joinWorkflowPrompts} from './d2-text.ts'
 import {createStorageProviderFromEnvironment} from '../storage/provider.ts'
 import {mediaPolicy} from './output-staging.ts'
@@ -46,6 +47,8 @@ export type CanvasOutputCommand = {
   instructionEdgeIds?: string[]
   name?: string
   instruction?: string
+  aspectRatio?: string
+  imageSize?: WorkflowImageSize
 }
 type ResolvedInput=InputBinding&{assetSnapshot:ExecutionContextSnapshot['assets'][number]}
 type Cursor={projectId:string;createdAt:string;id:string;filter:string;nodeId?:string;attempt?:number}
@@ -119,6 +122,10 @@ export class WorkflowExecutionApi {
           this.d2ProjectId!==undefined && this.d2ProjectId!==null && this.d2ProjectId!==projectId){
           outputError(503,'UNSUPPORTED_NODE_CAPABILITY','此项目未开启 Output 的生成能力。')
         }
+        if ((command.aspectRatio || command.imageSize) &&
+          (source.generationType !== 'image' || command.imageSize && !supportsImageSizeSelection(model))) {
+          outputError(422,'INVALID_REQUEST','当前 Output 不支持所选图片设置。')
+        }
         if(source.generationType==='image')await this.requireImageMedia()
 
         const continuation=command.action==='iterate'||command.action==='branch'?command:undefined
@@ -147,6 +154,21 @@ export class WorkflowExecutionApi {
             instruction:command.instruction,...(branch?.baseEdgeId&&{baseEdgeId:branch.baseEdgeId})}}),
         })
         if(source.generationType==='text'&&inputs.some(input=>typeof input.value!=='string'))await this.requireImageMedia(false)
+        let {aspectRatio,imageSize}=command
+        if(base&&target.generationType==='image'){
+          const {rows:[snapshot]}=await client.query<{
+            settings:CanvasOutputExecutionV1; graph:WorkflowDefinitionV2
+          }>(`
+            SELECT s.payload->'canvasOutput' AS settings,s.payload->'normalizedGraph' AS graph
+            FROM workflow_canvas_output_results r
+            JOIN workflow_execution_snapshots s USING (project_id,execution_id)
+            WHERE r.project_id=$1 AND r.canvas_id=$2 AND r.instance_id=$3 AND r.execution_id=$4 AND r.output_id=$5
+          `,[projectId,canvasId,source.id,base.executionId,base.outputId])
+          aspectRatio=snapshot?.settings?.aspectRatio
+          const baseNode=snapshot?.graph?.nodes.find(item=>item.id===snapshot.settings?.nodeId)
+          const baseSize=snapshot?.settings?.imageSize??(baseNode?.parameters as {size?:unknown}|null)?.size
+          if(supportsImageSizeSelection(model)&&isWorkflowImageSize(baseSize))imageSize=baseSize
+        }
         const prompt=joinWorkflowPrompts(frozenOutputValues(node.inputs,inputs).prompt)
         if(typeof prompt==='string'&&this.maxPromptBytes!==undefined&&Buffer.byteLength(prompt)>this.maxPromptBytes){
           outputError(422,'PROMPT_TOO_LONG','Output 使用的提示词太长。请缩短修改指令或更换基准结果。')
@@ -158,6 +180,8 @@ export class WorkflowExecutionApi {
           ...(command.instruction&&{keepSelection:true}),canvasId,instanceId:target.id,nodeId:node.id,
           definitionRevision:definition.revision,generationType:target.generationType,resultPortId:target.resultPortId,
           selectionRevision:target.selectionRevision,inputs,
+          ...(aspectRatio && {aspectRatio}),
+          ...(imageSize && {imageSize}),
           ...(command.baseResult&&{baseResult:command.baseResult}),
           ...(command.instructionEdgeIds?.length&&{instructionEdgeIds:[...command.instructionEdgeIds]}),
           ...(command.action==='branch'&&{requestedByInstanceId:source.id})}}

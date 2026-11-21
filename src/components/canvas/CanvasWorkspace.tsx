@@ -1,3 +1,4 @@
+import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import { displayedWorkflowNodeStatus, runStatusLabels } from '@/services/workflow/canvas-execution'
 import { assetCategoryOptions, classifyProjectAsset } from '@/presentation/project-asset-categories'
 import {ApiClientError} from '@/api/client'
@@ -29,7 +30,7 @@ import { AgentComposer } from './AgentComposer'
 import {WorkflowConnections,type OpenCanvasOutputPicker} from './WorkflowConnections'
 import { useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type ReactNode, type MouseEvent, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { AlignLeft, AlignCenter, AlignRight, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceBetween, AlignStartHorizontal, AlignStartVertical, AlignVerticalSpaceBetween, FlipHorizontal2, FlipVertical2, RotateCwSquare, RotateCw } from 'lucide-react'
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Eye, EyeOff, Lock, Unlock, ChevronDown, ChevronRight, Circle, ClipboardPaste, Copy, Eraser, Expand, File, GitBranch, Group, ImageUp, Scan, ExternalLink, Hand, ImagePlus, Layers3, LayoutDashboard, LoaderCircle, LogIn, LogOut, Minus, MousePointer2, Move, PackagePlus, Pencil, Plus, Redo2, Ruler, Save, Sparkles, Square, Trash2, Type, Undo2, UserRound, Workflow, X } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Eye, EyeOff, Lock, Unlock, ChevronDown, ChevronRight, Circle, ClipboardPaste, Copy, Eraser, Expand, File, GitBranch, Group, ImageUp, Scan, ExternalLink, Hand, ImagePlus, Layers3, LayoutDashboard, LogIn, LogOut, Minus, MousePointer2, Move, PackagePlus, Pencil, Plus, Redo2, Ruler, Save, Sparkles, Square, Trash2, Type, Undo2, UserRound, Workflow, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { InlineName } from '@/components/ui/inline-name'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
@@ -155,7 +156,7 @@ function GamePrototypeFrame({html,title,objectId}:{html:string;title:string;obje
 function GameGenerationAnimation(){
  const [motionAllowed,setMotionAllowed]=useState(()=>!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
  useEffect(()=>{const query=window.matchMedia('(prefers-reduced-motion: reduce)'),update=()=>setMotionAllowed(!query.matches);query.addEventListener('change',update);return()=>query.removeEventListener('change',update)},[])
- return <div className="canvas-game-loading-visual"><video src="/assets/game-preview-generating.mp4" autoPlay={motionAllowed} loop muted playsInline preload="auto" aria-hidden="true"/><div><strong>正在生成游戏原型</strong><small>Game Director 正在构建可玩的预览</small></div><span className="canvas-game-loading-progress"/></div>
+ return <div className="canvas-game-loading-visual"><video src="/assets/game-preview-generating.mp4" autoPlay={motionAllowed} loop muted playsInline preload="auto" aria-hidden="true"/><div><strong className="generation-status-inline"><GenerationSpinner/>正在生成游戏原型</strong><small>Game Director 正在构建可玩的预览</small></div><span className="canvas-game-loading-progress"/></div>
 }
 function CanvasNumberField({label,value,precision=0,readOnly,onValueChange}:{label:string;value:number;precision?:number;readOnly?:boolean;onValueChange:(value:number)=>void}){
  const format=(number:number)=>precision?number.toFixed(precision):String(number)
@@ -2099,7 +2100,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    }
    dropResource(event)
   }}>
-   {view==='canvas'?<div className="canvas-world-space" onPointerDown={startBlankGesture} style={{width:'100%',height:'100%'}}><div className="canvas-world" style={{transform:`translate(${camera.x}px, ${camera.y}px) scale(${zoom/100})`,'--canvas-zoom-scale':zoom/100} as CSSProperties} onPointerDown={startBlankGesture}>
+   {view==='canvas'?<div className="canvas-world-space" onPointerDown={startBlankGesture} style={{width:'100%',height:'100%','--canvas-zoom-scale':zoom/100} as CSSProperties}><div className="canvas-world" style={{transform:`translate(${camera.x}px, ${camera.y}px) scale(${zoom/100})`}} onPointerDown={startBlankGesture}>
     {server&&canvas.document&&canvas.document.revision>0&&<CanvasGenerationOverlay key={`${project.id}/${canvas.document.id}`} projectId={project.id} canvasId={canvas.document.id} canEdit={canEdit}
      onNodeRuns={setNodeRuns} onFocusGeneration={focusPendingGeneration} canConfirm={canvas.saveState==='Saved'} onSaved={server.onGeneratedCanvasSaved} onError={setMessage}/>}
     {canvas.connectionPort&&<WorkflowConnections key={canvas.connectionPort.scope} outputPickerRef={openWorkflowOutputPicker} port={canvas.connectionPort} objects={visibleObjects.map(displayObject)} allObjects={objects} onDefinitions={setPinnedDefinitions}
@@ -2142,6 +2143,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      const canEditText=!ownsEditor&&!workflowImage&&textLayer&&canEdit&&!lockedIds.has(o.id)
      const editText=canEditText&&editingTextId===o.id&&tool==='select'
      const presentation=!editText?card:undefined
+     const badgeStatus=presentation?.role==='managed-output'&&nodeStatus==='running'?undefined:nodeStatus
      const viewObject=displayObject(o)
      const beginTextEdit=()=>{
       if(!canEditText||tool!=='select')return false
@@ -2378,7 +2380,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
          {needsReview&&sourceReview.loaded&&<Button size="sm" onClick={()=>{setSourceReview(null);setSourceDetailId(null)}}>已核对来源</Button>}
         </Popover.Content>
        </Popover.Portal>
-      </Popover.Root>}{canEdit&&tool==='select'&&selected.length===1&&selected[0]===o.id&&!lockedIds.has(o.id)&&liveCropEditor?.id!==o.id&&renderResizeHandles(o,outputBox)}{node&&nodeStatus&&!workflowImage&&presentation?.role!=='output'&&<span className={`canvas-node-run run-${nodeStatus}`} aria-label={`节点执行状态 ${node.nodeId}`}>{runStatusLabels[nodeStatus]??nodeStatus}</span>}</div>})}
+      </Popover.Root>}{canEdit&&tool==='select'&&selected.length===1&&selected[0]===o.id&&!lockedIds.has(o.id)&&liveCropEditor?.id!==o.id&&renderResizeHandles(o,outputBox)}{node&&badgeStatus&&!workflowImage&&presentation?.role!=='output'&&<span className={`canvas-node-run run-${badgeStatus}`} aria-label={`节点执行状态 ${node.nodeId}`}>{runStatusLabels[badgeStatus]??badgeStatus}</span>}</div>})}
     {gameGenerating&&!objects.some(object=>object.gameHtml)&&<div className="canvas-game-loading canvas-game-object" role="status"><GameGenerationAnimation/></div>}{shapeDraft&&<div className={`canvas-object canvas-shape-preview ${shapeDraft.textMode==='canvas'?'canvas-text-preview':`canvas-object-${shapeDraft.shape}`}`} style={{left:shapeDraft.x+50,top:shapeDraft.y+68,width:shapeDraft.width,height:shapeDraft.height}}>{!shapeDraft.textMode&&<div className="canvas-shape" style={{backgroundColor:`color-mix(in srgb, ${shapeDraft.shapeFill} ${shapeDraft.shapeFillOpacity}%, transparent)`,borderColor:shapeDraft.shapeStroke,borderWidth:shapeDraft.shapeStrokeWidth,borderRadius:shapeDraft.shape==='ellipse'?'50%':shapeDraft.cornerRadius}}/>}</div>}{agentPreview&&<><div className="agent-preview-chip"><Sparkles size={13}/> Agent 建议 · 排列 {agentIds.length} 个对象</div>{agentTargets.map((o,i)=><div key={o.id} className="agent-target" style={{left:380+(i%2)*300,top:136+Math.floor(i/2)*260,width:o.width,height:o.height}}><span>{o.name}</span></div>)}</>}
     {textDraft&&textDraft.projectId===project.id&&textDraft.documentId===canvas.document?.id&&canEdit&&<textarea
      className="canvas-text-draft canvas-text-edit" aria-label="输入新图层文本" autoFocus
@@ -2451,7 +2453,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
        disabled={resourceDisabled||assetSaving||!textShortcut.text?.trim()} onClick={event=>openSave(event.currentTarget)}><Save size={15}/></button>
       {(!server||server.onTextToImage)&&<button type="button" title={textImageId?'正在生成图片':'文本转图片'} aria-label="文本转图片" aria-busy={textImageId===textShortcut.id}
        disabled={server?!canConvertText:!canEdit||imageSubmitting||!textShortcut.text?.trim()} onClick={()=>void generateFromText(textShortcut)}>
-       {textImageId===textShortcut.id?<LoaderCircle size={15} className="canvas-generation-spinner"/>:<Sparkles size={15}/>}
+       {textImageId===textShortcut.id?<GenerationSpinner size={15}/>:<Sparkles size={15}/>}
       </button>}
      </>:imageShortcut?<>
       <button disabled={resourceDisabled||!assetCandidates.length||assetSaving} onClick={isAssetMarked(imageShortcut)?removeImageAsset:event=>openSave(event.currentTarget)} aria-label={isAssetMarked(imageShortcut)?'移除资产':'添加为资产'}>{isAssetMarked(imageShortcut)?<Trash2 size={15}/>:<Save size={15}/>}</button>
@@ -2461,7 +2463,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
        const left=window.innerWidth-rect.right<326&&rect.left>=326
        setImageAction(current=>current?.id===imageShortcut.id?null:{id:imageShortcut.id,offset,left})
       }} aria-expanded={imageAction?.id===imageShortcut.id} aria-label="使用提示编辑"><Sparkles size={15}/></button>
-      <button disabled={!canUseImageAgent||removingBackground} onClick={()=>void removeImageBackground()} aria-label={removingBackground?'正在移除背景':'移除背景'} aria-busy={removingBackground}>{removingBackground?<LoaderCircle size={15} className="canvas-generation-spinner"/>:<Eraser size={15}/>}</button>
+      <button disabled={!canUseImageAgent||removingBackground} onClick={()=>void removeImageBackground()} aria-label={removingBackground?'正在移除背景':'移除背景'} aria-busy={removingBackground}>{removingBackground?<GenerationSpinner size={15}/>:<Eraser size={15}/>}</button>
       <button disabled={!canEdit} onClick={duplicate} aria-label="复制对象"><Copy size={15}/></button>
       {server&&imageAction?.id===imageShortcut.id&&<div className={`canvas-image-prompt-anchor${imageAction.left?' is-left':''}`} style={{top:imageAction.offset}}>
        <CanvasImagePrompt key={imageAction.id} name={imageShortcut.name} modelControl={server.imageModelControl}
@@ -2714,7 +2716,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     <Select label="生成类型" value={generationType} disabled={imageSubmitting} onValueChange={setGenerationType} options={['角色概念','场景概念','道具概念'].map(value=>({value,label:value}))}/></div>
     <div>{!server&&<span className="canvas-demo">演示生成</span>}<Button type="submit" className="ui-button primary"
      disabled={!canEdit||!prompt.trim()||imageSubmitting||progress!==null||(!!server&&canvas.saveState!=='Saved')}>
-     {imageSubmitting||progress!==null?'生成中':'生成'}
+     {imageSubmitting||progress!==null?<><GenerationSpinner size={14}/>生成中</>:'生成'}
     </Button></div>
    </div>
    {referenced.length>0&&<div className="canvas-composer-references">{referenced.map(object=><button key={object.id} type="button" className="canvas-chip"
@@ -2908,18 +2910,18 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   }}>复制为 Workflow 上下文</Button>}
  </div>
  </>}</div>{selectedObject.material&&<div className="canvas-side-section"><Button className="ui-button primary canvas-wide" onClick={event=>openSave(event.currentTarget)}><Save size={15}/>保存为资产</Button><button className="canvas-secondary-link" onClick={()=>{setView('compare');setPanel('compare');if(window.innerWidth<=800){setInspectorOpen(false);setLayersOpen(false)}else openPanel('compare')}}>查看版本探索 <ArrowRight size={14}/></button></div>}</>:<p className="canvas-side-empty">选择画布对象以查看属性</p>}</>}
-   {panel==='generate'&&<><div className="canvas-side-section"><h3>创作指令</h3><p className="canvas-instruction">{prompt||'输入创作指令以运行演示任务。'}</p><h3>参考素材</h3>{referenced.length?referenced.map(o=><p key={o.id}>{o.name} · 来自画布</p>):<p>未引用画布对象</p>}</div><div className="canvas-side-section canvas-form"><h3>生成设置</h3><label>生成类型<Select label="画布生成类型" value={generationType} onValueChange={setGenerationType} options={['角色概念','场景概念','道具概念'].map(value=>({value,label:value}))}/></label><label>模型<Select label="画布模型" defaultValue="演示模型" options={[{value:'演示模型',label:'演示模型'}]}/></label><label>画幅<Select label="画幅" value={frame} onValueChange={setFrame} options={['1024 × 1024','1024 × 768','768 × 1024'].map(value=>({value,label:value}))}/></label></div><div className="canvas-side-section"><h3>任务状态</h3><p>{progress!==null?`生成中 · ${progress}%`:'就绪'}</p>{progress!==null&&<div className="canvas-progress"><span style={{width:`${progress}%`}}/></div>}<p>任务由 Mock Agent 执行，输出关联到正式资产。</p>{progress===null&&selectedObject?.result&&<Button className="ui-button primary canvas-wide" onClick={event=>openSave(event.currentTarget)}>保存为资产</Button>}</div></>}
+   {panel==='generate'&&<><div className="canvas-side-section"><h3>创作指令</h3><p className="canvas-instruction">{prompt||'输入创作指令以运行演示任务。'}</p><h3>参考素材</h3>{referenced.length?referenced.map(o=><p key={o.id}>{o.name} · 来自画布</p>):<p>未引用画布对象</p>}</div><div className="canvas-side-section canvas-form"><h3>生成设置</h3><label>生成类型<Select label="画布生成类型" value={generationType} onValueChange={setGenerationType} options={['角色概念','场景概念','道具概念'].map(value=>({value,label:value}))}/></label><label>模型<Select label="画布模型" defaultValue="演示模型" options={[{value:'演示模型',label:'演示模型'}]}/></label><label>画幅<Select label="画幅" value={frame} onValueChange={setFrame} options={['1024 × 1024','1024 × 768','768 × 1024'].map(value=>({value,label:value}))}/></label></div><div className="canvas-side-section"><h3>任务状态</h3><p>{progress!==null?<span className="generation-status-inline"><GenerationSpinner size={14}/>{`生成中 · ${progress}%`}</span>:'就绪'}</p>{progress!==null&&<div className="canvas-progress"><span style={{width:`${progress}%`}}/></div>}<p>任务由 Mock Agent 执行，输出关联到正式资产。</p>{progress===null&&selectedObject?.result&&<Button className="ui-button primary canvas-wide" onClick={event=>openSave(event.currentTarget)}>保存为资产</Button>}</div></>}
    {panel==='compare'&&<><div className="canvas-side-section"><div className="canvas-compare-images">{resultObjects.slice(0,2).map((o,i)=><button key={o.id} onClick={()=>setSelected([o.id])}><small>V0{i+1} {o.name}</small>{o.image&&<img src={o.image} alt=""/>}</button>)}</div><h3>当前选择</h3><p>{selectedObject?.name||'请选择画布结果'}</p>{selectedObject?.result&&<><p>来源：{selectedObject.source||'画布结果'}</p><Button className="ui-button primary canvas-wide" onClick={event=>openSave(event.currentTarget)}>保存为资产</Button></>}</div></>}
    {panel==='agent'&&server&&<div className="canvas-server-director">{server.director}</div>}
    {panel==='agent'&&!server&&<div className="canvas-game-chat">
     <div className="canvas-game-messages" ref={localMessagesRef} role="log" aria-label="Game Director 对话" tabIndex={0}>
      {gameConversation.length?gameConversation.map((message,index)=><div key={index} className={`canvas-game-message ${message.role} ${message.state||''}`}>
-      <span>{message.role==='user'?'你':'Game Director'}</span><p>{message.text}</p>
+      <span>{message.role==='user'?'你':'Game Director'}</span><p>{message.state==='pending'?<span className="generation-status-inline"><GenerationSpinner size={14}/>{message.text}</span>:message.text}</p>
      </div>):<p className="canvas-agent-empty">{selectedObject?.gameHtml?'想怎么修改这个游戏？':'想做一个什么样的游戏？'}</p>}
     </div>
     <details className="canvas-agent-local-tools"><summary>画布对象任务</summary><div className="canvas-side-section"><h3>交给 Game Director</h3><p>{selectedObject?`当前对象：${selectedObject.name}`:'先选择一个画布对象'}</p><Button className="ui-button primary canvas-wide" disabled={!selectedObject||!agentPrompt.trim()||agentSubmitting||canvas.saveState!=='Saved'||selectedObject.id.startsWith('draft:')} onClick={async()=>{if(!selectedObject||agentSubmitting)return;setAgentSubmitting(true);try{const result=await canvas.submitAgentTask({objectId:selectedObject.id,intent:agentPrompt});if(result.ok){setAgentTaskResult(result);const label=result.status==='succeeded'?'已完成':result.status==='failed'?'失败':result.status==='running'?'执行中':'已创建';setMessage(`正式任务${label} · ${result.runId}`)}else setMessage(result.message)}catch{setMessage('任务提交异常，原画布内容已保留。')}finally{setAgentSubmitting(false)}}}>{agentSubmitting?'执行中…':'创建关联任务'}</Button>{canvas.agentTasks.filter(item=>item.task.source.canvasObjectId===selectedObject?.id).map(item=><p key={item.task.id}>正式任务 {item.task.id} · {item.run?.status||'已创建'} · 来源对象 {item.task.source.canvasObjectId}</p>)}{agentTaskResult&&agentTaskResult.sourceObjectId===selectedObject?.id&&<p role="status">正式任务 {agentTaskResult.taskId} · {agentTaskResult.status==='succeeded'?'已完成':agentTaskResult.status} · 来源对象 {agentTaskResult.sourceObjectId}{agentTaskResult.assetId?` · 资产 ${agentTaskResult.assetId}`:''}</p>}<p>结果是所选对象的本地副本，可撤销画布操作。</p></div><div className="canvas-side-section"><label className="canvas-field">你的指令<textarea value={agentPrompt} onChange={e=>{setAgentPrompt(e.target.value);setAgentPreview(false)}} rows={4}/></label><h3>引用的画布上下文</h3><p>{selected.length?`已选择 ${selected.length} 个对象`:`角色概念 · ${agentIds.length} 项`}</p></div><div className="canvas-side-section"><h3>执行步骤</h3><p><Check size={14}/> 读取画布对象</p><p><Check size={14}/> 分析对象与空间关系</p><p><span className="agent-step">3</span> 预览排列建议</p></div><div className="canvas-side-section"><h3>操作预览</h3><p>{agentPreview?`将排列 ${agentIds.length} 个画布对象。`:'演示操作将排列选中对象；先预览，再决定是否应用。'}</p>{agentPreview?<div className="button-row"><Button className="ui-button" onClick={()=>setAgentPreview(false)}>取消</Button><Button className="ui-button primary" onClick={applyAgent}>确认应用</Button></div>:<Button className="ui-button primary canvas-wide" disabled={!agentPrompt.trim()||!agentIds.length} onClick={()=>setAgentPreview(true)}>预览排列建议</Button>}<p>演示仅支持排列对象；应用后可撤销</p></div></details>
     <AgentComposer label="描述或修改游戏" value={gamePrompt} onChange={setGamePrompt} onSend={()=>void generateGame()}
-      disabled={!gamePrompt.trim()||gameGenerating||canvas.saveState!=='Saved'} sendLabel={gameGenerating?'生成中…':'发送'}/>
+      disabled={!gamePrompt.trim()||gameGenerating||canvas.saveState!=='Saved'} generating={gameGenerating} sendLabel={gameGenerating?'生成中…':'发送'}/>
    </div>}
    {saved&&<div className="canvas-saved-callout"><Check size={15}/> 已保存为正式资产</div>}
   </div><CanvasPanelResizeHandle side="right" width={rightPanelWidth} onResize={setRightPanelWidth}/></aside></ContextMenu.Trigger>

@@ -251,6 +251,7 @@ export class WorkflowScheduler {
       try {
         validatePortValues(executor.inputSchema,inputs,'input_validation')
         const result=await executor.execute({projectId:job.project_id,executionId:job.execution_id,nodeRunId:run.id,attempt,operationId,fencingToken:String(job.fencing_token),parameters:node.parameters,inputs,signal:controller.signal,
+          outputImage:canvasOutput?.generationType==='image'?canvasOutput:undefined,
           verifiedImageInput:portId=>verifiedImages.get(portId),
           readAssetImage:assetSource?async()=>{
             const image=await findAssetImage(this.pool,job.project_id,node.parameters)

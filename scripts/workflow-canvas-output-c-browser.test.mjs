@@ -19,6 +19,8 @@ import {until} from './lib/p09-c02-03-fixture.mjs'
 const database = process.env.FORGE_OUTPUT_PHASE_C_FIXTURE_DATABASE
 const evidence = process.env.FORGE_OUTPUT_PHASE_C_EVIDENCE_DIR
 const requireMedia = process.env.FORGE_OUTPUT_PHASE_C_REQUIRE_MEDIA==='true'
+const previewRatios = process.env.FORGE_OUTPUT_PHASE_C_PREVIEW_RATIOS==='true'
+const imageFixture = requireMedia || previewRatios
 const password = 'Output-C-Browser-Fixture-2026!'
 const original = 'A: a quiet sea by night.'
 const instruction = 'C: add a lighthouse.'
@@ -67,9 +69,9 @@ async function storage(t) {
   return listen(server)
 }
 
-test(requireMedia?'Image Output can be saved on hover and opened at the persisted asset version':
+test(previewRatios?'Image Output preserves generated image proportions on the canvas':requireMedia?'Image Output can be saved on hover and opened at the persisted asset version':
   'Phase C real Chrome, project Workflow, immutable results and directional handles', {
-  skip: database||requireMedia ? false : 'A fresh FORGE_OUTPUT_PHASE_C_FIXTURE_DATABASE is required', timeout: 180_000,
+  skip: database||imageFixture ? false : 'A fresh FORGE_OUTPUT_PHASE_C_FIXTURE_DATABASE is required', timeout: 180_000,
 },async t=>{
   assert.equal(process.env.NODE_ENV,'test')
   assert.ok(!process.env.TOKENBOX_LLM_API_KEY&&!process.env.TOKENBOX_IMAGE_API_KEY)
@@ -80,8 +82,8 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
   assert.ok(existsSync(new URL('../dist/index.html',import.meta.url)),'Run npm run build first')
   if(requireMedia){
     assert.ok(existsSync(process.env.FORGE_PROMOTION_WORKER_SOCKET??''),'The Promotion worker socket must be available')
-    await assertMediaIsolation()
   }
+  if(imageFixture)await assertMediaIsolation()
   const pool=createPostgresPool(database)
   let server,chrome
   t.after(async()=>{
@@ -95,14 +97,14 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
   t.after(()=>rm(files,{recursive:true,force:true}))
   const imageFile=join(files,'reference.png')
   const replacementFile=join(files,'replacement.png')
-  const generatedImage=requireMedia?await sharp({create:{width:48,height:32,channels:3,background:'#507a88'}}).png().toBuffer():null
+  const generatedImage=imageFixture?await sharp({create:{width:48,height:32,channels:3,background:'#507a88'}}).png().toBuffer():null
   await sharp({create:{width:16,height:12,channels:3,background:'#396770'}}).png().toFile(imageFile)
   await sharp({create:{width:18,height:12,channels:3,background:'#986341'}}).png().toFile(replacementFile)
   const settings={
     FORGE_AGENT_RUNTIME_ENABLED:'false',FORGE_WORKFLOW_TEXT_ENABLED:'true',
     FORGE_S3_ENDPOINT:await storage(t),FORGE_S3_BUCKET:'forge-output-c-fixture',FORGE_S3_FORCE_PATH_STYLE:'true',
     FORGE_S3_ACCESS_KEY_ID:'browser-fixture-only',FORGE_S3_SECRET_ACCESS_KEY:'browser-fixture-only',
-    ...(requireMedia&&{FORGE_OUTPUT_RUN_MEDIA_BYTES:'1048576',FORGE_OUTPUT_PROJECT_MEDIA_BYTES:'4194304',
+    ...(imageFixture&&{FORGE_OUTPUT_RUN_MEDIA_BYTES:'1048576',FORGE_OUTPUT_PROJECT_MEDIA_BYTES:'4194304',
       FORGE_OUTPUT_PROJECT_STAGING_BYTES:'1048576'}),
   }
   const oldEnv=Object.fromEntries(Object.keys(settings).map(key=>[key,process.env[key]]))
@@ -111,6 +113,7 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
     if(value===undefined)delete process.env[key]
     else process.env[key]=value
   }})
+  let rejectNextImage=false
   let holdIteration=true
   let releaseIteration
   const calls=[],corsOrigins=new Set()
@@ -124,10 +127,19 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
     if(input.prompt.includes('Reject fixture request'))throw new ModelProviderError('rejected')
     if(input.prompt.includes('Uncertain fixture request'))throw new ModelProviderError('unavailable')
     return {text,requestId:'phase-c-fixture-'+calls.length,usage:{inputTokens:2,outputTokens:4,totalTokens:6}}
-  }},image:{model:'phase-c-browser-image',dispatchLimit:30,referenceImages:true,resolutionSelection:true,async generate(input){
+  }},image:{model:'gpt-image-2.6',dispatchLimit:30,referenceImages:true,resolutionSelection:true,async generate(input){
     assert.ok(generatedImage,'Image generation requires the isolated media fixture')
-    assert.equal(input.prompt,original)
-    return {bytes:generatedImage,modelId:'phase-c-browser-image',requestId:'phase-c-image-1',
+    if(rejectNextImage){
+      rejectNextImage=false
+      throw new ModelProviderError('rejected')
+    }
+    if (previewRatios) {
+      assert.ok(input.prompt.startsWith(original)||input.prompt.startsWith(instruction))
+      if(input.prompt.startsWith(instruction))await new Promise(resolve=>{releaseIteration=resolve})
+    } else assert.equal(input.prompt,original)
+    const bytes=previewRatios&&input.size&&!input.prompt.includes('aspect ratio')?
+      await sharp({create:{width:1024,height:1024,channels:3,background:'#507a88'}}).png().toBuffer():generatedImage
+    return {bytes,modelId:'gpt-image-2.6',requestId:'phase-c-image-1',
       usage:{inputTokens:2,outputTokens:4,totalTokens:6}}
   }}},adapter)
   const origin=await listen(server)
@@ -168,7 +180,7 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
   async function button(id,title){
     const selector=node(id)+' button'
     await wait('(()=>{if(document.querySelector("[role=dialog]"))return false;const button=[...document.querySelectorAll('+JSON.stringify(selector)+')].find(item=>!item.disabled&&'+
-      'item.textContent.trim()==='+JSON.stringify(title)+');button?.focus();return !!button&&document.activeElement===button})()',title+' control')
+      '(item.getAttribute("aria-label")||item.textContent.trim())==='+JSON.stringify(title)+');button?.focus();return !!button&&document.activeElement===button})()',title+' control')
     const enter={key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13}
     await call('Input.dispatchKeyEvent',{type:'keyDown',...enter,text:'\r'})
     await call('Input.dispatchKeyEvent',{type:'keyUp',...enter})
@@ -298,7 +310,7 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
     await wait('!'+query(dialog),'iteration closed during generation')
     await button(id,'迭代版本')
     await wait(query(dialog+' textarea')+'?.value==='+JSON.stringify(text),'iteration prompt restored')
-    assert.ok(await evaluate(query(dialog)+'?.textContent.includes("停止生成")'))
+    assert.ok(await evaluate('Boolean('+query(dialog+' button[aria-label="停止生成"]')+')'))
     assert.equal(calls.length,submissions)
     await call('Page.reload',{ignoreCache:true})
     await openCanvas()
@@ -360,6 +372,155 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
     await openCanvas()
     await openWorkflowPanel()
     await zoomTo70()
+    if(previewRatios){
+      const prompt=await add('Input'), picture=await add('Output','Image')
+      await place(picture.objectId,430,340)
+      await place(prompt.id,40,340)
+      const [wireId]=await connect(prompt.id,picture.objectId,'right','left')
+      await edit(prompt.id,original)
+      await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,modifiers:2})
+      await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,modifiers:2})
+      await waitServer(async()=>(await graph((await output(picture.id)).definitionId)).nodes
+        .some(item=>item.parameters?.text===original),'connected prompt persisted')
+      async function assertCompactRoundControl(selector){
+        const [buttonWidth,buttonHeight,iconWidth,iconHeight,leftWidth,leftIconWidth,radius]=await evaluate(`(()=>{
+          const button=${query(selector)}
+          const icon=button.querySelector('svg')
+          const left=${query(node(picture.objectId)+' .workflow-node-icon')}
+          return [button.offsetWidth,button.offsetHeight,parseFloat(getComputedStyle(icon).width),
+            parseFloat(getComputedStyle(icon).height),left.offsetWidth,parseFloat(getComputedStyle(left.querySelector('svg')).width),
+            getComputedStyle(button).borderTopLeftRadius]
+        })()`)
+        assert.equal(buttonWidth,buttonHeight)
+        assert.ok(buttonWidth<=leftWidth&&iconWidth<=leftIconWidth&&iconHeight<=leftIconWidth)
+        assert.equal(radius,'50%')
+      }
+      await t.test('A failed first generation offers a visible retry on the same Output',async()=>{
+        await wait(`Boolean(${query(node(picture.objectId)+' button[aria-label="生成"] svg.lucide-play')})`,'first generation play icon')
+        await assertCompactRoundControl(node(picture.objectId)+' button[aria-label="生成"]')
+        rejectNextImage=true
+        await button(picture.objectId,'生成')
+        await waitServer(async()=>(await output(picture.id)).executionState==='failed','initial generation failed')
+        const retry=query(node(picture.objectId)+' button[aria-label="重试生成"]')
+        await wait(`${retry}?.textContent.trim()==="重试生成"`,'visible failure retry')
+        assert.equal((await history(picture.id)).length,0)
+      })
+      const img=preview(picture.objectId)+' img'
+      const cases=[
+        {label:'original 3:2',width:48,height:32},
+        {label:'square',ratio:'1:1',width:1024,height:1024},
+        {label:'landscape',ratio:'16:9',width:1024,height:576},
+        {label:'portrait',ratio:'9:16',width:576,height:1024},
+        {label:'ultrawide',ratio:'21:9',width:1024,height:439},
+        {label:'tall custom',ratio:'1:4',width:256,height:1024},
+      ]
+      for(const [index,item] of cases.entries()){
+        await t.test(item.label,async()=>{
+          const {document}=await readCanvas()
+          await request(outputPath+'/'+picture.id+'/executions',{
+            version:1,action:'generate',expectedCanvasRevision:document.revision,
+            ...(item.ratio&&{aspectRatio:item.ratio,imageSize:'1024x1024'}),
+          })
+          const generated=await waitServer(async()=>{
+            const status=await output(picture.id)
+            return status.executionState==='completed'&&(await history(picture.id))
+              .find(value=>value.version===index+1&&value.outputId===status.currentOutputId)
+          },'committed image '+item.label)
+          // The fixture submits via HTTP so it can reuse the same Output for every ratio.
+          await evaluate('window.dispatchEvent(new Event("focus"))')
+          const content=await request(projectPath+'/workflows/executions/'+generated.executionId+'/outputs/'+generated.outputId+'/content')
+          if(!item.ratio)assert.equal(content.content,generatedImage.toString('base64'))
+          await wait(query(img)+`?.naturalWidth===${item.width}&&`+query(img)+`?.naturalHeight===${item.height}`,
+            'decoded image dimensions for '+item.label)
+          const layout=await evaluate(`(()=>{
+            const image=${query(img)}
+            return {
+              bounds:image.getBoundingClientRect().toJSON(),
+              preview:image.closest('.output-card-preview').getBoundingClientRect().toJSON(),
+              card:image.closest('.canvas-managed-output').getBoundingClientRect().toJSON(),
+              objectFit:getComputedStyle(image).objectFit,
+            }
+          })()`)
+          const {bounds,preview:frame,card,objectFit}=layout
+          assert.equal(objectFit,'contain')
+          const settings=node(picture.objectId)+' .canvas-output-locked-setting'
+          const labels=await evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(settings)}),element=>element.textContent.trim())`)
+          assert.deepEqual(labels,[item.ratio??'3:2',item.ratio?'1K':'48 px'])
+          assert.equal(await evaluate(`${query(node(picture.objectId)+' [role="combobox"][aria-label="图片比例"]')}?.disabled`),true)
+          assert.ok(bounds.width>0&&bounds.height>0,JSON.stringify(layout))
+          assert.ok(Math.abs(bounds.height-bounds.width*item.height/item.width)<1,JSON.stringify(layout))
+          assert.ok(bounds.left>=frame.left-1&&bounds.right<=frame.right+1&&bounds.top>=frame.top-1&&
+            bounds.bottom<=frame.bottom+1&&bounds.bottom<=card.bottom+1,JSON.stringify(layout))
+        })
+      }
+      await t.test('Image iteration switches from play to stop while the new version generates',async()=>{
+        await wait(query(node(picture.objectId)+' button[aria-label="重新生成"]')+'?.textContent.trim()==="重新生成"','visible regeneration action')
+        await button(picture.objectId,'迭代版本')
+        const dialog='.canvas-output-continue-dialog'
+        await wait(`Boolean(${query(dialog+' button[aria-label="生成迭代版本"] svg.lucide-play')})`,'iteration start icon')
+        await type(dialog+' textarea',instruction)
+        await chrome.activate('生成迭代版本',dialog+' button[aria-label="生成迭代版本"]')
+        try{
+          await waitServer(()=>Boolean(releaseIteration),'image iteration is running')
+          await wait(`Boolean(${query(dialog+' button[aria-label="停止生成"] svg.lucide-square')})`,'iteration stop icon')
+          await assertCompactRoundControl(dialog+' button[aria-label="停止生成"]')
+          const spinner=query(dialog+' .canvas-iteration-placeholder .generation-spinner')
+          await wait(`Boolean(${spinner})&&getComputedStyle(${spinner}).animationName==="generation-spin"`,'spinner animates in the iteration pane')
+          await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]})
+          await wait(`getComputedStyle(${spinner}).animationName==="none"`,'reduced motion keeps the indicator static')
+        }finally{
+          releaseIteration?.()
+          await call('Emulation.setEmulatedMedia',{features:[]})
+        }
+        await wait(`!${query(dialog+' .canvas-iteration-placeholder .generation-spinner')}`,'spinner disappears when iteration completes')
+        await wait(query(dialog+' button[aria-label="预览v7"]')+'!==null','new version displayed')
+        await click('关闭',dialog+' button',true)
+      })
+      await t.test('Switching to Image and back keeps the original wire and updates its target port',async()=>{
+        const wire=query(edge(prompt.id,picture.objectId))
+        await selectType(prompt.id,'输入类型','Image')
+        await wait(wire+`?.dataset.toPort==="reference"&&! `+wire+'?.dataset.invalid','wire retargeted to reference')
+        assert.equal(await evaluate(wire+'.dataset.edgeId'),wireId)
+        await selectType(prompt.id,'输入类型','Text')
+        await wait(wire+`?.dataset.toPort==="prompt"&&! `+wire+'?.dataset.invalid','wire retargeted to prompt')
+        assert.equal(await evaluate(wire+'.dataset.edgeId'),wireId)
+      })
+      await t.test('Output hover outline follows the card radius below and above 100% zoom',async()=>{
+        await chrome.activate('Input','[data-canvas-label-id="'+prompt.id+'"] button')
+        const zoom='input[aria-label="画布缩放百分比"]'
+        const outline='.canvas-selection-outline.is-hovered:not(.is-selected)[data-workflow-output]'
+        const card=node(picture.objectId)+' .workflow-output-node'
+        for(const scale of [0.7,1.5]){
+          await clickSelector(zoom)
+          await evaluate(query(zoom)+'.select()')
+          await call('Input.insertText',{text:String(scale*100)})
+          await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
+          await wait(`new DOMMatrix(getComputedStyle(document.querySelector(".canvas-world")).transform).a===${scale}`,'zoom applied')
+          const layer=await rect('.canvas-layer-item[aria-pressed="false"]')
+          await mouse('mouseMoved',layer.x+layer.w/2,layer.y+layer.h/2)
+          await wait('Boolean('+query(outline)+')','hover outline visible')
+          const [outlineRadius,cardRadius]=await evaluate(`[${query(outline)},${query(card)}].map(element=>parseFloat(getComputedStyle(element).borderTopRightRadius))`)
+          assert.ok(Math.abs(outlineRadius-cardRadius*scale)<0.01)
+        }
+      })
+      await t.test('Regeneration prepares an editable Output without starting a job',async()=>{
+        const current=await output(picture.id)
+        const count=chrome.requests.filter(entry=>entry.path.endsWith('/executions')).length
+        await button(picture.objectId,'重新生成')
+        const draft=await waitServer(async()=>(await readOutputs()).find(item=>item.id!==picture.id),'regeneration draft created')
+        assert.equal(draft.lastExecutionId,null)
+        assert.equal(draft.currentVersion,null)
+        assert.equal(draft.typeLocked,false)
+        assert.equal((await output(picture.id)).currentOutputId,current.currentOutputId)
+        assert.equal(chrome.requests.filter(entry=>entry.path.endsWith('/executions')).length,count)
+        await wait(`Boolean(${query(node(draft.objectId)+' button[aria-label="生成"] svg.lucide-play')})`,'draft exposes start')
+        const ratio=query(node(draft.objectId)+' [role="combobox"][aria-label="图片比例"]')
+        await wait(`Boolean(${ratio})&&!${ratio}.disabled`,'draft ratio remains editable')
+        await wait(`Boolean(${query('[data-canvas-label-id="'+draft.objectId+'"].is-selected')})`,'new Output selected')
+      })
+      assert.deepEqual(chrome.errors,[])
+      return
+    }
     if(requireMedia){
       const prompt=await add('Input'), picture=await add('Output','Image')
       await edit(prompt.id,original)
@@ -416,6 +577,16 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
     await edit(A.id,original)
     await selectType(B.objectId,'生成结果类型','Image')
     await waitServer(async()=>(await output(B.id)).generationType==='image','unlocked Output Image')
+    await t.test('Image Output ratio and quality use the card dropdowns',async()=>{
+      const ratioControl=node(B.objectId)+' [aria-label="图片比例"]'
+      const qualityControl=node(B.objectId)+' [aria-label="图片清晰度"]'
+      await clickSelector(ratioControl)
+      await click('16:9','[role="option"]',true)
+      await wait(query(ratioControl)+'?.textContent.includes("16:9")','Output image ratio selected')
+      await clickSelector(qualityControl)
+      await click('4K','[role="option"]',true)
+      await wait(query(qualityControl)+'?.textContent.includes("4K")','Output image quality selected')
+    })
     await t.test('D1 Workflow editor saves managed Image resolution and reopens the pinned revision',async()=>{
       const before=await graph(B.definitionId)
       const priorOutput=await output(B.id)
@@ -432,7 +603,7 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
       assert.match(changed.registryVersion,/-canvas-output-v1$/)
       assert.equal(changed.parameters.size,'2048x2048')
       assert.deepEqual(await graph(B.definitionId+'?revision='+before.revision),before)
-      assert.deepEqual(await output(B.id),{...priorOutput,definitionRevision:after.revision})
+      assert.deepEqual(await output(B.id),{...priorOutput,definitionRevision:after.revision,imageDefaults:{resolutionSelection:true,size:"2048x2048"}})
       await openOutputEditor(B.nodeId)
       await wait(query(size)+'?.textContent.includes("2K")','saved Image resolution restored on reopen')
       await click('取消',editor+' button')
@@ -451,7 +622,7 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
     assert.equal(await evaluate(query(invalid)+'.dataset.edgeId'),horizontal[0])
     const generate=node(B.objectId)+' button'
     assert.equal(await evaluate('Boolean('+query(node(B.objectId)+' .canvas-managed-output-reveal')+')'),false)
-    assert.ok(await evaluate('Array.from(document.querySelectorAll('+JSON.stringify(generate)+')).find(e=>e.textContent.trim()==="生成").disabled'))
+    assert.ok(await evaluate('Array.from(document.querySelectorAll('+JSON.stringify(generate)+')).find(e=>e.getAttribute("aria-label")==="生成").disabled'))
     const image=node(A.id)+' img[alt="输入图片"]'
     const drop=await rect(node(A.id)+' .canvas-workflow-input-drop')
     assert.ok(Math.abs(drop.h-drop.w)<1,'image upload is square')
@@ -474,7 +645,7 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
     assert.equal((await output(B.id)).typeLocked,false)
     assert.equal((await history(B.id)).length,0)
     await edit(A.id,original)
-    await button(B.objectId,'重试')
+    await button(B.objectId,'重试生成')
     const b1=await result(B,1), base1=calls.at(-1).text
     const saveAsset=node(B.objectId)+' button[aria-label="保存为资产"]'
     const outputRect=await rect(node(B.objectId))
@@ -628,6 +799,9 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
       assert.equal(submissions(),draftSubmissions)
       await button(B.objectId,'重新生成')
       const rerun=await waitServer(async()=>(await readOutputs()).find(item=>item.id!==B.id&&item.id!==D.id),'new Output created')
+      assert.equal(rerun.lastExecutionId,null)
+      assert.equal(calls.length,draftCalls)
+      await button(rerun.objectId,'生成')
       const b4=await result(rerun,1)
       assert.notEqual(b4.outputId,b3.outputId)
       assert.equal(calls.length,draftCalls+1)

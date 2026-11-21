@@ -78,7 +78,11 @@ test('P08.5-E storage routes use PostgreSQL and real S3-compatible object bytes'
   assert.equal((await fetch(retryData.uploadUrl,{method:'PUT',headers:retryData.headers,body:Buffer.from('resume')})).status,200)
   assert.equal((await call(owner,`${projectPath}/storage/uploads/${resume.uploadId}/complete`,'POST',{})).status,201)
   const cancelResponse=await call(owner,`${projectPath}/storage/uploads`,'POST',{fileName:'cancel.txt',mediaType:'text/plain',sizeBytes:6}),cancelSession=(await cancelResponse.json()).data
+  const keepResponse=await call(owner,`${projectPath}/storage/uploads`,'POST',{fileName:'keep.txt',mediaType:'text/plain',sizeBytes:6}),keepSession=(await keepResponse.json()).data
   assert.equal((await call(owner,`${projectPath}/storage/uploads/${cancelSession.uploadId}`,'DELETE',{})).status,200)
+  assert.equal((await call(owner,`${projectPath}/storage/uploads/${cancelSession.uploadId}/retry`,'POST',{})).status,409)
+  assert.equal((await call(owner,`${projectPath}/storage/uploads/${keepSession.uploadId}/retry`,'POST',{})).status,200)
+  assert.equal((await call(owner,`${projectPath}/storage/uploads/${keepSession.uploadId}`,'DELETE',{})).status,200)
 
   // A real AssetVersion is seeded in the test database so the API can exercise its project/parent checks.
   const assetId=randomUUID(),versionA=randomUUID(),versionB=randomUUID(),stamp=new Date().toISOString()

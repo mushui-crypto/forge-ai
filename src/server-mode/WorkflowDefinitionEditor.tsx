@@ -549,7 +549,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
     const next=switchInputSource(node,manifest)
     keepWorkflowOutputs(node,next.outputs)
     setNodes(current=>current.map(item=>item.id===node.id?next:item))
-    setEdges(current=>switchInputOutput(current,node,next))
+    setEdges(current=>switchInputOutput(current,node,next,nodes))
   }
 
   function updateInput(nodeId:string,parameters:WorkflowImageInput|{text:string}){

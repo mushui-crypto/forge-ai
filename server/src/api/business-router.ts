@@ -1,3 +1,5 @@
+import { parseCanvasRatio } from '../../../src/infrastructure/repository/canvas-generation.ts'
+import { isWorkflowImageSize } from '../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { isCanvasGenerationNode } from '../../../src/infrastructure/repository/canvas-generation.ts'
 import {canvasDraftId,readCanvasDraftOwner,saveCanvasDraft} from '../modules/server-mode/canvas-draft.ts'
@@ -1220,9 +1222,10 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           const created=await workflowRuntime.createCanvasOutputExecution(projectId,canvasId,instanceId,actor.userId,session,key!,command,requestId)
           status=created.status
           result=created.data
-        }else if(method==='POST'&&tail.length===3||method==='PATCH'&&instanceId&&
-          (tail.length===4||tail.length===5&&section==='selection')){
-          const operation=method==='POST'?'canvas-output.create':section==='selection'?'canvas-output.select':'canvas-output.type'
+        }else if(method==='POST'&&(tail.length===3||tail.length===5&&instanceId&&section==='regeneration-draft')||
+          method==='PATCH'&&instanceId&&(tail.length===4||tail.length===5&&section==='selection')){
+          const operation=section==='regeneration-draft'?'canvas-output.regeneration-draft':
+            method==='POST'?'canvas-output.create':section==='selection'?'canvas-output.select':'canvas-output.type'
           result=await write('canvas.write','workflow-output',instanceId??canvasId,async(_service,repositories,_audit,client)=>{
             await authorization.authorizeProject(client,actor.userId,projectId,'workflow.write',true)
             await requireProjectCanvasOutput(client,projectId,canvasId)
@@ -1237,7 +1240,10 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
             }
             const outputs=workflowRuntime.canvasOutputs(client,projectId,canvasId)
             let value
-            if(method==='POST'){
+            if(section==='regeneration-draft'){
+              requireOutputFields(body,['expectedCanvasRevision'])
+              value=await outputs.createRegenerationDraft(instanceId!,outputRevision(body.expectedCanvasRevision))
+            }else if(method==='POST'){
               requireOutputFields(body,['definitionId','definitionRevision','nodeId','generationType','expectedCanvasRevision'])
               value=await outputs.create({definitionId:outputIdField(body.definitionId),definitionRevision:outputRevision(body.definitionRevision),
                 nodeId:outputIdField(body.nodeId),generationType:parseOutputGenerationType(body.generationType),expectedCanvasRevision:outputRevision(body.expectedCanvasRevision)})
@@ -1373,8 +1379,13 @@ function parseCanvasOutputCommand(body:Record<string,unknown>):CanvasOutputComma
   if(action!=='generate'&&action!=='regenerate'&&action!=='iterate'&&action!=='branch')outputError(400,'INVALID_REQUEST','Output 执行操作无效。')
   const expectedCanvasRevision=outputRevision(body.expectedCanvasRevision)
   if(action==='generate'||action==='regenerate'){
-    requireOutputFields(body,['action','expectedCanvasRevision'])
-    return {version:1,action,expectedCanvasRevision}
+    requireOutputFields(body,['action','expectedCanvasRevision','aspectRatio','imageSize'])
+    const {aspectRatio,imageSize}=body
+    if (aspectRatio !== undefined && (typeof aspectRatio !== 'string' || parseCanvasRatio(aspectRatio) === null) ||
+      imageSize !== undefined && !isWorkflowImageSize(imageSize)) {
+      outputError(422,'INVALID_REQUEST','图片比例或清晰度无效。')
+    }
+    return {version:1,action,expectedCanvasRevision,...(aspectRatio && {aspectRatio}),...(imageSize && {imageSize})}
   }
   requireOutputFields(body,['action','expectedCanvasRevision','expectedSelectionRevision','baseResult','instructionEdgeIds',
     ...(action==='branch'?['name']:['instruction'])])

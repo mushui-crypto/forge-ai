@@ -566,8 +566,11 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 .canvas-resource-footer .ui-button{padding-inline:4px;font-size:11px}
 
 .canvas-selection-outline,.canvas-multi-selection{position:absolute;z-index:4;outline:1px solid var(--cyan);outline-offset:-1px;pointer-events:none}
-.canvas-selection-outline[data-workflow-input]{outline-color:var(--color-workflow-input);border-radius:var(--radius-lg)}
-.canvas-selection-outline[data-workflow-output]{outline-color:var(--color-workflow-output);border-radius:var(--radius-lg)}
+.canvas-selection-outline:is([data-workflow-input],[data-workflow-output]){
+  border-radius:calc(var(--radius-lg) * var(--canvas-zoom-scale, 1));
+}
+.canvas-selection-outline[data-workflow-input]{outline-color:var(--color-workflow-input)}
+.canvas-selection-outline[data-workflow-output]{outline-color:var(--color-workflow-output)}
 .canvas-selection-outline.is-hovered:not(.is-selected)[data-workflow-input]{box-shadow:0 0 8px color-mix(in srgb,var(--color-workflow-input) 20%,transparent)}
 .canvas-selection-outline.is-hovered:not(.is-selected)[data-workflow-output]{box-shadow:0 0 8px color-mix(in srgb,var(--color-workflow-output) 20%,transparent)}
 .canvas-selection-outline.is-selected:is([data-workflow-input],[data-workflow-output]){outline:none}
@@ -583,7 +586,7 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 .canvas-world .canvas-resize {
   transform: translate(-50%,-50%) scale(calc(1 / var(--canvas-zoom-scale, 1)));
 }
-.canvas-snap-guide{position:absolute;z-index:5;pointer-events:none;background:#e88aac}
+.canvas-snap-guide{position:absolute;z-index:5;pointer-events:none;background:var(--color-accent-cyan)}
 .canvas-snap-guide.vertical{top:0;bottom:0;width:1px}
 .canvas-snap-guide.horizontal{left:0;right:0;height:1px}
 .canvas-arrangement-controls {

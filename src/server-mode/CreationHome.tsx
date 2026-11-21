@@ -1,13 +1,21 @@
 import {EmptyState} from '@/components/ui/empty-state'
 import homeAgentsSelectedIcon from '@/assets/home-agents-selected.svg'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
-import { defaultAssetCover } from './asset-library-covers'
 import { demoCover } from './demo-covers'
 import { useEffect, useRef, useState } from 'react'
+import { useWorkflowRead } from './workflow-read'
 import { Dialog, Popover } from 'radix-ui'
-import { ArrowRight, Box, ClipboardCheck, ArrowDownToLine, Grid2X2, Layers3, Sparkles, Workflow, Check, ChevronDown, FolderKanban, Image, PenLine, Plus, X } from 'lucide-react'
+import { ArrowRight, Box, ClipboardCheck, ArrowDownToLine, Grid2X2, Layers3, Sparkles, Workflow, Check, ChevronDown, FolderKanban, Image, FileText, AudioLines, Film, PenLine, Plus, X } from 'lucide-react'
+import { classifyProjectAsset, type ProjectAssetCategory } from '@/presentation/project-asset-categories'
 import { ApiClientError, apiClient } from '@/api/client'
 import { Button } from '@/components/ui/button'
+
+const assetPreviewIcons: Partial<Record<ProjectAssetCategory, typeof Image>> = {
+  text: FileText,
+  audio: AudioLines,
+  motion: Film,
+  other: Box,
+}
 
 export type WorkspaceProject = {
   id: string
@@ -28,6 +36,47 @@ export type LibraryAsset = {
   tags?: string[]
   currentVersionId: string | null
   updatedAt: string
+}
+
+export function ProjectCover({entry,className}:{entry:WorkspaceEntry;className:string}){
+  const draft=entry.kind==='draft'
+  const Icon=draft?PenLine:FolderKanban
+  const cover=draft?undefined:demoCover(entry.id)
+  return <div className={className+' home-card-preview'} aria-hidden="true">
+    {cover?<img className="concept-image" src={cover} alt="" loading="lazy"/>:
+      <div className="home-card-placeholder">
+        <strong>{Array.from(entry.name.trim())[0]?.toLocaleUpperCase()||<Icon size={28}/>}</strong>
+        <Icon className="home-card-kind" size={16}/>
+      </div>}
+  </div>
+}
+
+function AssetCover({asset,className}:{asset:LibraryAsset;className:string}){
+  const previewRef=useRef<HTMLDivElement>(null)
+  const [visible,setVisible]=useState(false)
+  const [failedUrls,setFailedUrls]=useState<string[]>([])
+  const root=`/api/v1/projects/${encodeURIComponent(asset.projectId)}` as const
+  useEffect(()=>{
+    if(!previewRef.current||visible)return
+    if(typeof IntersectionObserver==='undefined'){setVisible(true);return}
+    const observer=new IntersectionObserver(entries=>{
+      if(entries.some(entry=>entry.isIntersecting)){setVisible(true);observer.disconnect()}
+    },{rootMargin:'160px'})
+    observer.observe(previewRef.current)
+    return ()=>observer.disconnect()
+  },[visible])
+  const versions=useWorkflowRead<{versions:{id:string;material:{id:string;mediaType:string|null;mock:boolean}}[]}>(
+    visible&&asset.currentVersionId?`${root}/assets/${encodeURIComponent(asset.id)}/versions`:null)
+  const material=versions.data?.versions.find(version=>version.id===asset.currentVersionId)?.material
+  const preview=useWorkflowRead<{url:string}>(material&&!material.mock&&
+    ['image/png','image/jpeg','image/webp'].includes(material.mediaType??'')?
+      `${root}/storage/materials/${encodeURIComponent(material.id)}/preview`:null)
+  const cover=[preview.data?.url,demoCover(asset.id)].find(url=>url&&!failedUrls.includes(url))
+  const Icon=assetPreviewIcons[classifyProjectAsset(asset)]??Image
+  return <div ref={previewRef} className={className+' home-card-preview'} aria-hidden="true">
+    {cover?<img className="concept-image" src={cover} alt="" loading="lazy" onError={()=>setFailedUrls(urls=>[...urls,cover])}/>:
+      <div className="home-card-placeholder"><Icon size={28}/></div>}
+  </div>
 }
 
 export function useLibraryAssets(projects: WorkspaceProject[], enabled: boolean, authEpoch: number) {
@@ -212,11 +261,9 @@ export function CreationHome({ projects, entries, projectId, assets, prompt, onP
         {!draftBusy&&!recentEntries.length&&<EmptyState title="暂无最近项目"/>}
         {recentEntries.map(entry=>{
           const draft=entry.kind==='draft'
-          const Icon=draft?PenLine:FolderKanban
-          const cover=draft?undefined:demoCover(entry.id)
           return <button type="button" className="home-project-card" key={entry.kind+':'+entry.id}
             aria-label={draft?`草稿：${entry.name}`:undefined} disabled={draft&&draftBusy} onClick={()=>onEntry(entry)}>
-            <div className="home-project-art"><div className="project-cover cover-forest">{cover?<img className="concept-image" src={cover} alt="" loading="lazy"/>:<Icon size={32} aria-hidden="true"/>}</div></div>
+            <ProjectCover entry={entry} className="home-project-art"/>
             <div className="home-project-info"><strong>{entry.name}</strong><ArrowRight size={16} aria-hidden="true"/></div>
           </button>
         })}
@@ -226,7 +273,7 @@ export function CreationHome({ projects, entries, projectId, assets, prompt, onP
       <div className="home-section-heading"><h2 id="home-assets-title">最近创作</h2><button onClick={()=>onTools('library')}>查看全部 <ArrowRight size={14}/></button></div>
       <div className="asset-grid home-asset-grid">
         {recentAssets.map(asset=><button type="button" className="asset-card" key={asset.id} onClick={()=>onAsset(asset)}>
-          <div className="project-cover cover-forest">{demoCover(asset.id)?<img className="concept-image" src={demoCover(asset.id)} alt="" loading="lazy"/>:<Image size={24}/>}</div>
+          <AssetCover asset={asset} className="home-asset-preview"/>
           <div className="asset-card-info"><div><strong>{asset.name}</strong><small>{asset.type}</small></div></div>
         </button>)}
       </div>
@@ -246,7 +293,7 @@ export function GlobalAssetLibrary({ assets, projects, loaded, onAsset }: {
     <div className="server-global-assets">
     {!loaded ? <p role="status">正在加载资产…</p> : sorted.length === 0 ? <EmptyState title="暂无资产"/> : sorted.map(asset =>
       <button className="server-creation-item server-library-card" key={`${asset.projectId}:${asset.id}`} type="button" onClick={() => onAsset(asset)}>
-        <img className="server-library-cover" src={demoCover(asset.id) ?? defaultAssetCover(asset)} alt="" loading="lazy"/>
+        <AssetCover asset={asset} className="server-library-cover"/>
         <span className="server-library-meta">
           <strong title={asset.name}>{asset.name}</strong>
           <small>{asset.type} · {projects.find(project => project.id === asset.projectId)?.name}</small>

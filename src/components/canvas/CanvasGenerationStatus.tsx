@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { CircleAlert, Clock3, LoaderCircle } from 'lucide-react'
+import { CircleAlert, Clock3 } from 'lucide-react'
 import { Popover } from 'radix-ui'
 import { Button } from '@/components/ui/button'
+import { GenerationSpinner } from '@/components/ui/generation-spinner'
 
 export function CanvasGenerationStatus({message,loading,detail,children}:{
  message:string
@@ -19,14 +20,14 @@ export function CanvasGenerationStatus({message,loading,detail,children}:{
   return ()=>window.clearTimeout(timer)
  },[open,expanded,hovered])
 
- const Icon=loading?LoaderCircle:children||detail?CircleAlert:Clock3
+ const Icon=children||detail?CircleAlert:Clock3
  return <>
   <span className="canvas-generation-announcement" role="status">{message}</span>
   <Popover.Root open={open} onOpenChange={next=>{setOpen(next);setExpanded(next)}}>
    <Popover.Trigger asChild>
     <Button className="canvas-generation-status-trigger" size="icon-xs" variant="outline"
      aria-label={`生成状态：${message}`} onPointerDown={event=>event.stopPropagation()} onClick={event=>event.stopPropagation()}>
-     <Icon aria-hidden className={loading?'canvas-generation-spinner':undefined}/>
+     {loading?<GenerationSpinner size={14}/>:<Icon aria-hidden/>}
     </Button>
    </Popover.Trigger>
    <Popover.Portal>

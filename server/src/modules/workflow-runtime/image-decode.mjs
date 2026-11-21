@@ -1,5 +1,6 @@
 import {crc32} from 'node:zlib'
 import sharp from 'sharp'
+import {pipeline} from 'node:stream/promises'
 sharp.cache(false)
 sharp.concurrency(1)
 const chunks=[]
@@ -52,6 +53,13 @@ process.stdin.on('end',async()=>{
     const image=sharp(input,{limitInputPixels:40000000,failOn:'warning',sequentialRead:true})
     const m=await image.metadata()
     if(m.format!==(png?'png':process.argv.includes('--webp-input')?'webp':'jpeg')||!m.width||!m.height||Math.max(m.width,m.height)>16384||(m.pages??1)!==1)throw Error('invalid image')
+    const crop = process.argv.indexOf('--crop')
+    if (crop !== -1) {
+      const [width, height] = process.argv.slice(crop + 1, crop + 3).map(Number)
+      if (![width, height].every(side => Number.isInteger(side) && side > 0 && side <= 4096)) throw Error('invalid crop size')
+      await pipeline(image.rotate().resize(width,height,{fit:'cover'}).png(),process.stdout)
+      return
+    }
     let decoded=0
     const pixels=image.toColourspace('srgb').raw()
     if(process.env.FORGE_C02_04B_EXTERNAL_DEADLINE!=='1')pixels.timeout({seconds:9})

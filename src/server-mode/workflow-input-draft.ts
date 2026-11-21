@@ -50,11 +50,24 @@ export function switchInputSource(node:WorkflowDraftNode,manifest:NodeManifest):
   return next
 }
 
-export function switchInputOutput(edges:Edges,node:Node,next:Node):Edges {
-  const previousPort=node.outputs[0]?.id,nextPort=next.outputs[0]?.id
-  if(!previousPort||!nextPort||previousPort===nextPort)return edges
-  return edges.map(edge=>edge.from.nodeId===node.id&&edge.from.portId===previousPort?
-    {...edge,from:{...edge.from,portId:nextPort}}:edge)
+export function switchInputOutput(edges:Edges,node:Node,next:Node,nodes:readonly Node[]=[]):Edges {
+  const previousPort=node.outputs[0],nextPort=next.outputs[0]
+  if(!previousPort||!nextPort||previousPort.id===nextPort.id&&previousPort.dataType===nextPort.dataType)return edges
+  const targets=new Map(nodes.map(item=>[item.id,item]))
+  return edges.map(edge=>{
+    if(edge.from.nodeId!==node.id||edge.from.portId!==previousPort.id)return edge
+    const from={...edge.from,portId:nextPort.id}
+    const target=targets.get(edge.to.nodeId)
+    if(edge.relationType!=='data'||target?.type!=='ai.image.generate@1'||
+      !target.registryVersion.endsWith('-canvas-output-v1'))return {...edge,from}
+    const current=target.inputs.find(port=>port.id===edge.to.portId)
+    if(current?.dataType===nextPort.dataType)return {...edge,from}
+    const portId=nextPort.dataType==='material.image@1'?'reference':'prompt'
+    const port=target.inputs.find(item=>item.id===portId&&item.dataType===nextPort.dataType)
+    const occupied=port&&!port.multiple&&edges.some(item=>item.id!==edge.id&&item.relationType==='data'&&
+      item.to.nodeId===target.id&&item.to.portId===port.id)
+    return {...edge,from,to:port&&!occupied?{...edge.to,portId:port.id}:edge.to}
+  })
 }
 
 export function incompatibleInputConnections(nodes:readonly WorkflowDraftNode[],edges:Edges):Set<string> {
