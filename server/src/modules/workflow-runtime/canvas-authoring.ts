@@ -286,7 +286,10 @@ export async function placeImageWorkflow(service:ServerModeService,db:DbExecutor
     position?.y??canvas.objects.reduce((y,object)=>Math.max(y,object.position.y+object.size.height+64),80)
   const origin=bound.size?Math.min(...[...bound].map(([id,object])=>object.position.x-(columns.get(id)??0)*spacing)):position?.x??80
   const occupied=canvas.objects.slice()
-  const layoutOrder=definition.nodes.slice().sort((a,b)=>downstream[b.id]!.length-downstream[a.id]!.length)
+  // Updating a graph must not restore nodes the user removed from this canvas.
+  // Place only newly authored nodes and refresh bindings for surviving objects.
+  const layoutOrder=definition.nodes.filter(node=>bound.has(node.id)||!previousNodes.has(node.id))
+    .sort((a,b)=>downstream[b.id]!.length-downstream[a.id]!.length)
   const upsert=layoutOrder.map(node=>{
     let object=bound.get(node.id)
     const title=node.name?.trim()||defaultTitle(node)
@@ -340,7 +343,10 @@ export async function placeImageWorkflow(service:ServerModeService,db:DbExecutor
   if(managed.length){
     const instances=new CanvasOutputRepository(db,projectId,documentId)
     const objectIds=new Map(upsert.map(object=>[readWorkflowBinding(object)!.nodeId,object.id]))
-    for(const node of managed)await initializeBoundCanvasOutput(instances,definition,node,objectIds.get(node.id)!)
+    for(const node of managed){
+      const objectId=objectIds.get(node.id)
+      if(objectId)await initializeBoundCanvasOutput(instances,definition,node,objectId)
+    }
   }
   return documentId
 }

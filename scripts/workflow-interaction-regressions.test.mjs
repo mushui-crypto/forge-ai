@@ -65,6 +65,13 @@ function fixture(){
   return {
     get canvas(){return canvas},get definition(){return definition},
     object:id=>canvas.objects.find(object=>readWorkflowBinding(object)?.nodeId===id),
+    remove(id){
+      const object=this.object(id)
+      assert.ok(object)
+      canvas={document:{...canvas.document,revision:canvas.document.revision+1,
+        objectIds:canvas.document.objectIds.filter(value=>value!==object.id)},
+        objects:canvas.objects.filter(value=>value.id!==object.id)}
+    },
     async save(nodes=definition.nodes){
       const previous=canvas.objects.length?definition.revision:undefined
       const next={...definition,revision:previous?previous+1:1,nodes}
@@ -73,6 +80,33 @@ function fixture(){
     },
   }
 }
+
+test('appending Outputs never restores previously deleted canvas nodes',async()=>{
+  const f=fixture()
+  await f.save()
+  const inputId=f.object('input').id
+  f.remove('text')
+  for(let index=1;index<=3;index++){
+    const id=`output-${index}`
+    await f.save([...f.definition.nodes,{...text,id,name:`Output ${index}`}])
+    assert.equal(f.canvas.objects.length,2,'only the source and the newly added Output should be present')
+    assert.equal(f.object('input').id,inputId)
+    assert.ok(f.object(id))
+    assert.equal(new Set(f.canvas.document.objectIds).size,2)
+    f.remove(id)
+  }
+})
+
+test('consecutive Output additions preserve existing canvas objects',async()=>{
+  const f=fixture()
+  await f.save()
+  for(let index=1;index<=3;index++){
+    const previous=f.canvas.objects.map(object=>({id:object.id,position:object.position}))
+    await f.save([...f.definition.nodes,{...text,id:`output-${index}`}])
+    assert.equal(f.canvas.objects.length,2+index)
+    for(const object of previous)assert.deepEqual(f.canvas.objects.find(item=>item.id===object.id)?.position,object.position)
+  }
+})
 
 test('ordinary Workflow names persist on initial placement and subsequent rename without replacing results',async()=>{
   const f=fixture()
