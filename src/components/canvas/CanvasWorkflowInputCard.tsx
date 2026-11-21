@@ -15,6 +15,10 @@ type InputCardProps={
   name?:string;text?:string;disabled?:boolean;showPort?:boolean;connectionIssue?:string
   availableTypes?:readonly InputMode[]
   onModeChange?:(mode:InputMode,pendingText?:string)=>Promise<void>
+  saveError?:string
+  draftText?:string
+  onTextDraftChange?:(text:string)=>void
+  onPendingChange?:(task:Promise<void>,retainFailure:boolean)=>void
   onTextSave?:(text:string)=>Promise<void>
   onImageSave?:(value:WorkflowImageInput)=>Promise<void>
 }
@@ -26,7 +30,7 @@ function fileSize(size:number){
 }
 
 export function CanvasWorkflowInputCard({projectId,kind,selected,asset,name='Input',text='',children,showPort=true,
-  connectionIssue,availableTypes,disabled=false,onModeChange,onTextSave,onImageSave}:InputCardProps){
+  connectionIssue,availableTypes,disabled=false,saveError,draftText,onTextDraftChange,onPendingChange,onModeChange,onTextSave,onImageSave}:InputCardProps){
   const assetId=asset?.assetId,versionId=asset?.versionId
   const editable=Boolean(onModeChange||onTextSave||onImageSave)
   const [preview,setPreview]=useState<{projectId:string;assetId:string;versionId:string;url?:string;fileName?:string;sizeBytes?:number}>()
@@ -64,16 +68,22 @@ export function CanvasWorkflowInputCard({projectId,kind,selected,asset,name='Inp
   const fileInput=useRef<HTMLInputElement>(null)
   const pendingUpload=useRef<WorkflowInputImageUpload|null>(null)
   const inactive=disabled||Boolean(busy)
-  const value=editing?.base===text?editing.value:text
+  const value=draftText??(editing?.base===text?editing.value:text)
   const changed=value!==text
+  const feedback=error||saveError
   const mode=kind==='Text'?'text':'image'
 
-  async function save(action:()=>Promise<void>,label:string){
+  async function save(action:()=>Promise<void>,label:string,retainFailure=false){
     if(disabled||request.current)return false
     request.current=true
     setError('')
     setBusy(label)
-    try{await action();return true}
+    try{
+      const task=action()
+      onPendingChange?.(task,retainFailure)
+      await task
+      return true
+    }
     catch(cause){setError(cause instanceof Error?cause.message:'无法保存输入。请重试。');return false}
     finally{setBusy('');request.current=false}
   }
@@ -95,7 +105,7 @@ export function CanvasWorkflowInputCard({projectId,kind,selected,asset,name='Inp
     if(!onImageSave||disabled||request.current)return
     pendingUpload.current=upload
     const project=`/api/v1/projects/${encodeURIComponent(projectId)}` as const
-    void save(async()=>onImageSave(await uploadWorkflowInputImage(project,upload)),'正在上传图片…').then(saved=>{
+    void save(async()=>onImageSave(await uploadWorkflowInputImage(project,upload)),'正在上传图片…',true).then(saved=>{
       if(saved)pendingUpload.current=null
     })
   }
@@ -120,7 +130,7 @@ export function CanvasWorkflowInputCard({projectId,kind,selected,asset,name='Inp
       if(!ref?.mediaType||ref.mock||!workflowInputImageTypes.includes(ref.mediaType))
         throw new Error('请选择可用的 PNG、JPEG 或 WebP 图片版本。')
       await onImageSave({assetId:item.assetId,versionId:item.versionId})
-    },'正在保存图片…').then(saved=>{if(saved)setAssetsOpen(false)})
+    },'正在保存图片…',true).then(saved=>{if(saved)setAssetsOpen(false)})
   }
 
   const media=<div className="canvas-workflow-card-media">{src?
@@ -130,7 +140,7 @@ export function CanvasWorkflowInputCard({projectId,kind,selected,asset,name='Inp
     <span>{!versionId?'等待图片':resolved?'图片预览不可用':'加载图片…'}</span>}</div>
   const content=kind==='Text'?<div className="canvas-workflow-card-text">{children??(text||'等待文本')}</div>:media
 
-  return <div className="canvas-workflow-input-card" data-selected={selected} data-input-editable={editable||undefined} data-input-mode={mode}>
+  return <div className="canvas-workflow-input-card" data-selected={selected} data-input-editable={editable||undefined} data-input-mode={mode} data-input-issue={!!connectionIssue||undefined}>
     {showPort&&<span className="canvas-workflow-input-port" aria-hidden="true"/>}
     <header>
       <span className="workflow-node-icon">{editable?<Braces size={16} aria-hidden="true"/>:<ArrowRightToLine size={16} aria-hidden="true"/>}</span>
@@ -142,7 +152,7 @@ export function CanvasWorkflowInputCard({projectId,kind,selected,asset,name='Inp
           value={option} disabled={Boolean(availableTypes&&!availableTypes.includes(option)&&option!==mode)}>
           <Icon size={14} aria-hidden="true"/>{label}
         </RadioGroup.Item>)}
-      </RadioGroup.Root>:<span>{kind}</span>}
+      </RadioGroup.Root>:<span>{kind==='Text'?'文本':'图片'}</span>}
     </header>
     {!editable?(connectionIssue?<div className="canvas-workflow-input-readonly">
       {content}
@@ -153,12 +163,12 @@ export function CanvasWorkflowInputCard({projectId,kind,selected,asset,name='Inp
         onClick={event=>event.stopPropagation()} onDoubleClick={event=>event.stopPropagation()} onKeyDown={event=>event.stopPropagation()}>
         {kind==='Text'?onTextSave?<form className="canvas-workflow-input-form" onSubmit={event=>{event.preventDefault();saveText()}}>
           <textarea aria-label="输入文本" className="workspace-field" value={value} placeholder="输入文本" readOnly={inactive}
-            onChange={event=>setEditing({base:text,value:event.currentTarget.value})} onKeyDown={event=>{
+            onChange={event=>{setError('');setEditing({base:text,value:event.currentTarget.value});onTextDraftChange?.(event.currentTarget.value)}} onKeyDown={event=>{
               if(event.key==='Enter'&&(event.metaKey||event.ctrlKey)){event.preventDefault();saveText()}
             }}/>
-          <div className="canvas-workflow-input-actions">
+          {!onTextDraftChange&&<div className="canvas-workflow-input-actions">
             <Button type="submit" size="xs" variant={changed?'outline':'ghost'} disabled={inactive||!changed}>保存文本</Button>
-          </div>
+          </div>}
         </form>:content:
           <div className="canvas-workflow-input-form">
             {onImageSave?<div className="canvas-workflow-input-drop" data-dragover={dropping||undefined}
@@ -208,8 +218,8 @@ export function CanvasWorkflowInputCard({projectId,kind,selected,asset,name='Inp
             </div>}
           </div>}
         {busy&&<p className="canvas-workflow-input-feedback" role="status">{busy}</p>}
-        {error&&<div className="canvas-workflow-input-feedback is-error">
-          <p role="alert">{error}</p>
+        {feedback&&<div className="canvas-workflow-input-feedback is-error">
+          <p role="alert">{feedback}</p>
           {mode==='image'&&pendingUpload.current&&<Button type="button" size="xs" variant="ghost" disabled={inactive}
             onClick={()=>{if(pendingUpload.current)sendImage(pendingUpload.current)}}>重试</Button>}
         </div>}

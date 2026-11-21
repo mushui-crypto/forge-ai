@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, GitBranch, History, LockKeyhole, PackageCheck, Play, RotateCcw } from 'lucide-react'
+import { Check, GitBranch, GitCompare, History, LockKeyhole, LoaderCircle, PackageCheck, Play, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { ApiClientError } from '@/api/client'
 import { CanvasTextPromotion } from '@/server-mode/CanvasTextPromotion'
@@ -11,14 +11,15 @@ import {
   cancelCanvasOutputExecution, canvasOutputIsActive, canvasOutputProblem, canvasOutputResultPath,
   configureCanvasOutput, executeCanvasOutput, readCanvasOutputExecution, readCanvasOutputHistory,
   selectCanvasOutputResult, type CanvasOutput, type CanvasOutputExecution, type CanvasOutputMutation,
-  type CanvasOutputResult, type CanvasOutputResultRef, type CanvasOutputType,
+  type CanvasOutputResult, type CanvasOutputResultRef, type CanvasOutputType, type CanvasOutputVersionSource,
 } from '@/services/workflow/canvas-output'
-import type { RunDetail } from '@/services/workflow/canvas-execution'
+import type {WorkflowInputIssue} from '@/server-mode/workflow-output-readiness'
+import {displayedWorkflowNodeStatus,runStatusLabels,type RunDetail} from '@/services/workflow/canvas-execution'
 import { Button } from '../ui/button'
 import { Select } from '../ui/select'
 import './canvas-managed-output.css'
 
-type Instruction = { id: string; label: string }
+type Instruction = { id: string; label: string; text?: string; issue?: string; objectId?: string }
 type Command = { key: string; input: CanvasOutputExecution }
 type ResultTarget = CanvasOutputResultRef & { version: number | null; generationType: CanvasOutputType }
 type HistoryView = { key: string; items: CanvasOutputResult[]; next: number | null; error?: string }
@@ -32,14 +33,19 @@ type Props = {
   disabled?: boolean
   availableTypes?: readonly CanvasOutputType[]
   executionBlocked?: string
+  generationIssue?: WorkflowInputIssue
+  onLocateInput?: (objectId:string)=>void
   instructions: readonly Instruction[]
+  inputRevision: number
   attestCanvas: () => Promise<number>
   onChanged: (mutation?: CanvasOutputMutation) => Promise<void> | void
+  onDetailsToggle?: (open:boolean) => void
+  onOpenSettings?: () => void
   onBranch?: (outputInstanceId: string) => void
   onOpenAsset?: (target: PromotedAsset) => void
 }
 
-const typeLabels = { text: 'Text', image: 'Image' } as const
+const typeLabels = { text: '文本', image: '图片' } as const
 const executionLabels: Record<NonNullable<CanvasOutput['executionState']>, string> = {
   queued: '等待执行', running: '生成中', waiting_approval: '等待审核', completed: '已生成',
   failed: '生成失败', cancelled: '已取消', outcome_unknown: '结果待确认',
@@ -76,23 +82,56 @@ function promotionIdentity(result: CanvasOutputResultRef) {
   return JSON.stringify([result.executionId, result.outputId])
 }
 
+const sourceActionLabels: Record<NonNullable<CanvasOutputVersionSource['action']>, string> = {
+  generate: '直接生成', iterate: '基于上一版修改', branch: '从上一版创建分支',
+}
+function sourceActionLabel(source?: CanvasOutputVersionSource|null) {
+  return source?.action ? sourceActionLabels[source.action] : '来源不可用'
+}
+function sourceRevisionLabel(source?: CanvasOutputVersionSource|null, fallbackRevision?: number) {
+  const revision = source?.inputRevision ?? fallbackRevision
+  return revision ? `Input v${revision}` : 'Input 版本未知'
+}
+function sourceChangeLabel(source?: CanvasOutputVersionSource|null) {
+  if (!source) return '当前版本没有可读取的来源记录。'
+  if (source.action === 'generate') return '首次生成或重新生成，使用当时冻结的 Input。'
+  if (source.action === 'branch') return `从基准结果创建分支${source.instructionCount ? `，带入 ${source.instructionCount} 条修改指令。` : '。'}`
+  return source.instructionCount ? `沿用基准结果并应用 ${source.instructionCount} 条修改指令。` : '沿用基准结果重新生成。'
+}
+
+function VersionSourcePreview({source,history}:{source:CanvasOutputVersionSource;history:readonly CanvasOutputResult[]}) {
+  const baseVersion=source.baseResult&&history.find(item=>item.executionId===source.baseResult?.executionId&&item.outputId===source.baseResult?.outputId)?.version
+  return <div className="canvas-output-version-source">
+    <div className="canvas-output-version-source-heading"><strong>{sourceActionLabel(source)}</strong><span>{sourceRevisionLabel(source)}</span></div>
+    <p className="canvas-output-version-change">{sourceChangeLabel(source)}{baseVersion ? ` 基于 v${baseVersion}。` : source.baseResult ? ` 基准结果 ${source.baseResult.executionId.slice(0,8)}…。` : ''}</p>
+    {source.inputs.length>0&&<ul aria-label="Input 摘要">{source.inputs.map(input=><li key={`${input.portId}:${input.sourceLabel}`}><span>{input.portId}</span><span>{input.sourceLabel}{input.revision ? ` · v${input.revision}` : ''}</span>{input.detail&&<small>{input.detail}</small>}</li>)}</ul>}
+  </div>
+}
+
 export function CanvasManagedOutput({
-  projectId, canvasId, actorId, output, name, selected, disabled, availableTypes, executionBlocked, instructions,
-  attestCanvas, onChanged, onBranch, onOpenAsset,
+  projectId, canvasId, actorId, output, name, selected, disabled, availableTypes, executionBlocked, generationIssue, onLocateInput, instructions, inputRevision,
+  attestCanvas, onChanged, onDetailsToggle, onOpenSettings, onBranch, onOpenAsset,
 }: Props) {
   const [historyOpen, setHistoryOpen] = useState(false)
   const [continueOpen, setContinueOpen] = useState(false)
+  const [baseResult,setBaseResult]=useState<(ResultTarget & {selectionRevision:number})|null>(null)
+  const [preparingInput,setPreparingInput]=useState(false)
   const [instructionIds, setInstructionIds] = useState<string[]>([])
   const [history, setHistory] = useState<HistoryView>()
   const [historyRetry, setHistoryRetry] = useState(0)
+  const [expandedHistoryVersion, setExpandedHistoryVersion] = useState<number | null>(null)
   const [paging, setPaging] = useState(false)
   const pageRequest = useRef<AbortController | null>(null)
   const [detail, setDetail] = useState<{ id: string; state: CanvasOutput['executionState']; value: RunDetail }>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [errorInputKey, setErrorInputKey] = useState<string>()
+  const inputKey = JSON.stringify([output.definitionId, inputRevision, output.generationType, instructions])
   const [promotion, setPromotion] = useState<ResultTarget | null>(null)
   const [saved, setSaved] = useState<Record<string, { version: number; target?: PromotedAsset }>>({})
   const acting = useRef(false)
+  const mounted=useRef(false)
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[])
   const commandStorageKey = `forge.canvas-output.command.v1:${JSON.stringify([actorId, projectId, canvasId, output.id])}`
   const [recovery] = useState(() => {
     try { return { command: recoverCommand(commandStorageKey), error: '' } }
@@ -109,8 +148,13 @@ export function CanvasManagedOutput({
   } : null
   const promotionResult = promotion ?? current
   const selectedInstructionIds = instructions.filter(item => instructionIds.includes(item.id)).map(item => item.id)
+  const currentSource = output.source
   const canStart = !disabled && !busy && !active && !pending && !recovery.error &&
     !executionBlocked && output.executionState !== 'outcome_unknown'
+  const baseChanged=!!baseResult&&(baseResult.executionId!==current?.executionId||baseResult.outputId!==current?.outputId||baseResult.selectionRevision!==output.selectionRevision)
+  const canGenerate=canStart&&!generationIssue
+  const continuationIssue=instructions.find(item=>selectedInstructionIds.includes(item.id)&&item.issue)
+  const canContinue=canStart&&!!baseResult&&!baseChanged&&!continuationIssue
   const branchRun = !!currentRun?.nodes.length && !currentRun.nodes.some(node => node.nodeId === output.nodeId)
   const lastError = output.executionState === 'failed'
     ? currentRun?.nodes.find(node => node.nodeId === output.nodeId)?.error ?? currentRun?.nodes.find(node => node.error)?.error
@@ -167,10 +211,13 @@ export function CanvasManagedOutput({
     acting.current = true
     setBusy(true)
     setError('')
+    setErrorInputKey(undefined)
     try { await work() }
     catch (cause) {
       if (cause instanceof ApiClientError && cause.code === 'OUTPUT_SELECTION_CONFLICT') await refresh()
       setError(canvasOutputProblem(cause, fallback))
+      if (cause instanceof ApiClientError && ['INVALID_CANVAS_INPUT', 'INVALID_WORKFLOW_GRAPH'].includes(cause.code))
+        setErrorInputKey(inputKey)
     } finally {
       acting.current = false
       setBusy(false)
@@ -183,17 +230,20 @@ export function CanvasManagedOutput({
   }
 
   async function run(action: CanvasOutputExecution['action']) {
-    if (!pending && !canStart || disabled) return
+    if (!pending && !(action==='generate'?canGenerate:canContinue) || disabled) return
     await act(async () => {
       let command = pending
       if (!command) {
-        const revision = await attestCanvas()
-        const base = current && { executionId: current.executionId, outputId: current.outputId }
+        if(action!=='generate'&&(!baseResult||baseChanged))throw Error('当前采用版本已更新，请重新选择修改基准。')
+        setPreparingInput(true)
+        let revision:number
+        try{revision=await attestCanvas()}finally{setPreparingInput(false)}
+        if(!mounted.current)return
+        const base = baseResult && { executionId: baseResult.executionId, outputId: baseResult.outputId }
         const input: CanvasOutputExecution | null = action === 'generate'
           ? { action, expectedCanvasRevision: revision }
           : base && selectedInstructionIds.length ? { action, expectedCanvasRevision: revision, baseResult: base,
-            instructionEdgeIds: selectedInstructionIds, expectedSelectionRevision: output.selectionRevision,
-            ...(action === 'branch' && { name: `${name.slice(0, 152)} · 分支` }) } : null
+            instructionEdgeIds: selectedInstructionIds, expectedSelectionRevision: baseResult!.selectionRevision } : null
         if (!input) return
         command = { key: crypto.randomUUID(), input }
         sessionStorage.setItem(commandStorageKey, JSON.stringify(command))
@@ -239,10 +289,20 @@ export function CanvasManagedOutput({
   const promotionFinishedAt = promotionVersion?.createdAt ?? (promotionResult?.executionId === currentRun?.execution.id
     ? currentRun?.execution.completedAt ?? undefined : undefined)
   const projectPath = `/api/v1/projects/${encodeURIComponent(projectId)}` as const
-  const status = busy && pending ? '提交中' : currentRun?.cancelRequested && active ? '正在取消' : output.executionState
+  const status = preparingInput ? '正在保存输入' : busy && pending ? '正在提交' : busy ? '正在保存' : currentRun?.cancelRequested && active ? '正在取消' : output.executionState
     ? `${branchRun ? '分支' : ''}${executionLabels[output.executionState]}` : ''
-  const feedback = error || recovery.error
+  const feedback = (errorInputKey === undefined || errorInputKey === inputKey ? error : '') || recovery.error
   const failure = lastError && executionErrors[lastError]
+  const working=busy||active
+  const visibleFeedback=!historyOpen&&!continueOpen?feedback:''
+  const resultIssue=working?'':visibleFeedback||failure||executionBlocked||generationIssue?.message
+  const progress=working?status:output.executionState!=='completed'?status:''
+  const stateContent=(progress||resultIssue)?<div className="canvas-managed-output-state" data-error={!!(visibleFeedback||failure)||output.executionState==='failed'||undefined}>
+    {working&&<LoaderCircle className="canvas-managed-output-spinner" size={16} aria-hidden="true"/>}
+    <p role={visibleFeedback||failure?'alert':progress?'status':undefined}>{resultIssue||progress}</p>
+    {!working&&!visibleFeedback&&!failure&&!executionBlocked&&generationIssue?.objectId&&onLocateInput&&
+      <Button type="button" size="xs" variant="ghost" onClick={()=>onLocateInput(generationIssue.objectId!)}>定位 Input</Button>}
+  </div>:null
 
   return <WorkflowOutputNode heading={name} hideHeading selected={selected} showPort={false} className="canvas-managed-output"
     status={<div className="canvas-managed-output-type">
@@ -252,8 +312,9 @@ export function CanvasManagedOutput({
             const unavailable = type !== output.generationType && availableTypes && !availableTypes.includes(type)
             return { value: type, label: `${typeLabels[type]}${unavailable ? ' · 项目未启用' : ''}`, disabled: unavailable }
           })} disabled={disabled || busy || active || !!pending || output.executionState === 'outcome_unknown'} onValueChange={chooseType}/>}
-      {status && <span className={`workflow-output-status${current && output.executionState === 'completed' ? ' sr-only' : ''}${output.executionState === 'failed' ? ' is-failed' : ''}`} role="status">{status}</span>}
+
       {current && <span className="canvas-managed-output-version" aria-label={`当前采用版本 ${current.version}`}>v{current.version}</span>}
+      {onOpenSettings&&<Button type="button" size="icon-sm" variant="ghost" aria-label="编辑 Output 参数" title="生成参数" onClick={onOpenSettings}><SlidersHorizontal size={14} aria-hidden="true"/></Button>}
     </div>}
     actions={<>
       {current && <Dialog.Root open={historyOpen} onOpenChange={open => { setHistoryOpen(open); if (open) { setError(''); setHistoryRetry(value => value + 1) } }}>
@@ -274,13 +335,19 @@ export function CanvasManagedOutput({
               <ul className="output-card-items canvas-output-history-list">
                 {historyView?.items.map((item, index) => {
                   const adopted = item.outputId === current?.outputId && item.executionId === current.executionId
+                  const expanded = expandedHistoryVersion === item.version
                   return <OutputPreview key={promotionIdentity(item)} path={`${canvasOutputResultPath(projectId, item)}/content`}
-                    item={{ ...item, mediaType: item.mediaType ?? undefined }} index={index} label={`版本 ${item.version}`} actions={<div className="canvas-output-history-entry" data-adopted={adopted || undefined}>
-                      <span>v{item.version}</span>
-                      <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString('zh-CN')}</time>
-                      <Button type="button" size="sm" variant={adopted ? 'secondary' : 'outline'} aria-pressed={adopted}
-                        disabled={disabled || busy} onClick={() => choose(item)}>{adopted && <Check size={14} aria-hidden="true"/>}{adopted ? '当前采用' : '采用此版本'}</Button>
-                    </div>}/>
+                    item={{ ...item, mediaType: item.mediaType ?? undefined }} index={index} label={`版本 ${item.version}`} actions={<>
+                      <div className="canvas-output-history-entry" data-adopted={adopted || undefined}>
+                        <span>v{item.version}</span>
+                        <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString('zh-CN')}</time>
+                        {item.source&&<Button type="button" size="sm" variant="ghost" aria-expanded={expanded}
+                          onClick={() => setExpandedHistoryVersion(expanded ? null : item.version)}><GitCompare size={14} aria-hidden="true"/>{expanded ? '收起差异' : '查看来源'}</Button>}
+                        <Button type="button" size="sm" variant={adopted ? 'secondary' : 'outline'} aria-pressed={adopted}
+                          disabled={disabled || busy} onClick={() => choose(item)}>{adopted && <Check size={14} aria-hidden="true"/>}{adopted ? '当前采用' : '采用此版本'}</Button>
+                      </div>
+                      {expanded&&item.source&&<VersionSourcePreview source={item.source} history={historyView?.items??[]} />}
+                    </>}/>
                 })}
               </ul>
               {historyView?.next && <Button type="button" size="sm" variant="ghost" onClick={() => void loadOlder()} disabled={paging}>{paging ? '正在读取…' : '加载更早的结果'}</Button>}
@@ -297,54 +364,62 @@ export function CanvasManagedOutput({
             await refresh()
           }, '取消请求失败。')}>取消执行</Button>
           : current ? <>
-            <Button type="button" size="sm" variant="ghost" title={executionBlocked} disabled={!canStart} onClick={() => void run('generate')}>重新执行</Button>
+            <Button type="button" size="sm" variant="ghost" title={executionBlocked} disabled={!canGenerate} onClick={() => void run('generate')}>{feedback||output.executionState==='failed'?'重试':'重新生成'}</Button>
             <Dialog.Root open={continueOpen} onOpenChange={open => {
-              if (busy) return
+              if (busy || open && !canStart) return
               setContinueOpen(open)
-              if (open) { setError(''); setInstructionIds(instructions.length === 1 ? [instructions[0]!.id] : []) }
+              if (open) { setBaseResult(current?{...current,selectionRevision:output.selectionRevision}:null); setError(''); setInstructionIds(instructions.length === 1 ? [instructions[0]!.id] : []) }
             }}>
-              <Dialog.Trigger asChild><Button type="button" size="sm" variant="brand" title={executionBlocked} disabled={!canStart}>继续创作</Button></Dialog.Trigger>
+              <Dialog.Trigger asChild><Button type="button" size="sm" variant="brand" title={executionBlocked} disabled={!canStart}>基于 v{current.version} 修改</Button></Dialog.Trigger>
               <Dialog.Portal>
                 <Dialog.Overlay className="server-project-overlay"/>
                 <Dialog.Content className="server-card server-project-dialog output-card-dialog output-card-scroll-dialog canvas-output-continue-dialog" aria-describedby={undefined}>
                   <header className="output-card-dialog-header">
-                    <Dialog.Title>继续创作</Dialog.Title>
+                    <Dialog.Title>基于 v{baseResult?.version} 修改</Dialog.Title>
                     <Dialog.Close asChild><Button type="button" size="sm" variant="ghost" disabled={busy}>关闭</Button></Dialog.Close>
                   </header>
                   <div className="output-card-dialog-body">
-                    <p className="canvas-output-base">{name} · 基准 v{current.version}</p>
+                    {baseResult&&<ul className="output-card-items canvas-output-base-preview">
+                      <OutputPreview path={`${canvasOutputResultPath(projectId,baseResult)}/content`} item={{...baseResult,dataType:baseResult.generationType==='image'?'material.image@1':'text@1'}} index={0} label={`${name} · v${baseResult.version}`}/>
+                    </ul>}
+                    {baseChanged&&<p role="alert">当前采用版本已更新，请关闭后重新选择修改基准。</p>}
                     {instructions.length ? <fieldset className="canvas-output-instructions" disabled={busy || !!pending}>
                       <legend>修改指令</legend>
                       {instructions.map(item => <label key={item.id}>
                         <input type="checkbox" checked={selectedInstructionIds.includes(item.id)} onChange={event => setInstructionIds(previous =>
                           event.target.checked ? [...previous, item.id] : previous.filter(id => id !== item.id))}/>
-                        <span>{item.label}</span>
+                        <span>{item.label}{item.text&&<span className="canvas-output-instruction-text">{item.text}</span>}</span>
                       </label>)}
                     </fieldset> : <p>连接一个文本 Input 后选择修改指令。</p>}
+                    {continuationIssue&&<p role="alert">{continuationIssue.issue}
+                      {continuationIssue.objectId&&onLocateInput&&<Button type="button" size="xs" variant="ghost" onClick={()=>{setContinueOpen(false);onLocateInput(continuationIssue.objectId!)}}>定位 Input</Button>}
+                    </p>}
                     {feedback && <p role="alert">{feedback}</p>}
                   </div>
                   <footer className="output-card-dialog-footer">
                     {pending ? <Button type="button" variant="brand" disabled={busy || disabled} onClick={() => void run(pending.input.action)}>{busy ? '提交中…' : '重试原提交'}</Button> : <>
-                      <Button type="button" variant="outline" disabled={!canStart || !selectedInstructionIds.length} onClick={() => void run('branch')}>
+                      <Button type="button" variant="outline" disabled={!canContinue || !selectedInstructionIds.length} onClick={() => void run('branch')}>
                         <GitBranch size={16} aria-hidden="true"/>创建新 Output
                       </Button>
-                      <Button type="button" variant="brand" disabled={!canStart || !selectedInstructionIds.length} onClick={() => void run('iterate')}>
-                        <RotateCcw size={16} aria-hidden="true"/>继续迭代
+                      <Button type="button" variant="brand" disabled={!canContinue || !selectedInstructionIds.length} onClick={() => void run('iterate')}>
+                        <RotateCcw size={16} aria-hidden="true"/>{preparingInput?'保存并生成中…':'生成新版本'}
                       </Button>
                     </>}
                   </footer>
                 </Dialog.Content>
               </Dialog.Portal>
             </Dialog.Root>
-          </> : <Button type="button" size="sm" variant="brand" title={executionBlocked} disabled={!canStart} onClick={() => void run('generate')}>
-            <Play size={14} aria-hidden="true"/>{['failed', 'cancelled'].includes(output.executionState ?? '') ? '重新生成' : '生成'}
+          </> : <Button type="button" size="sm" variant="brand" title={executionBlocked} disabled={!canGenerate} onClick={() => void run('generate')}>
+            <Play size={14} aria-hidden="true"/>{preparingInput?'正在保存…':feedback||output.executionState==='failed'?'重试':output.executionState==='cancelled'?'重新生成':'生成'}
           </Button>}
     </>}>
-    {(current || promotionResult) && <div className="canvas-managed-output-result">
+    <div className="canvas-managed-output-result" aria-busy={working}>
       {current && <ul className="output-card-items canvas-managed-output-preview" data-output-type={current.generationType}>
         <OutputPreview key={promotionIdentity(current)} path={`${canvasOutputResultPath(projectId, current)}/content`} index={0}
           item={{ ...current, dataType: current.generationType === 'image' ? 'material.image@1' : 'text@1' }} label={`${name} · v${current.version}`}/>
       </ul>}
+      {!current&&<div className="canvas-managed-output-empty" role="group" aria-label="结果预览（尚未生成）">{stateContent}</div>}
+      {current&&stateContent&&<div className="canvas-managed-output-state-overlay">{stateContent}</div>}
       {(!disabled || promotion) && promotionResult && <div className="canvas-managed-output-promotion" key={promotionKey}>
         {promotionResult.generationType === 'text' ? <CanvasTextPromotion projectId={projectId} actorId={actorId}
           runId={promotionResult.executionId} outputId={promotionResult.outputId} workflowName={name} finishedAt={promotionFinishedAt}
@@ -356,11 +431,22 @@ export function CanvasManagedOutput({
             userId={actorId} outputId={promotionResult.outputId} image disabled={!!disabled} onDialogOpenChange={onPromotionOpen} iconOnly
             onSaved={(version, target) => promotionKey && setSaved(previous => ({ ...previous, [promotionKey]: { version, target } }))}/>}
       </div>}
+    </div>
+    {currentRun&&<details className="canvas-output-run-detail" onToggle={event=>onDetailsToggle?.(event.currentTarget.open)}>
+      <summary>执行详情</summary>
+      <ol>{currentRun.nodes.map(node=>{
+        const label=currentRun.definition?.nodes.find(item=>item.id===node.nodeId)?.name??(node.nodeId===output.nodeId?name:'Input')
+        const state=displayedWorkflowNodeStatus(currentRun,node)
+        return <li key={node.id}><span>{label}</span><span>{runStatusLabels[state]??state}</span>
+          {node.error&&<p>{executionErrors[node.error]??'此步骤未能完成。'}</p>}</li>
+      })}</ol>
+    </details>}
+    {output.sourcesUpdated && <div className="canvas-managed-output-updated">
+      <p role="status">上游 Input 已更新。当前结果已保留，基于 {sourceRevisionLabel(currentSource, inputRevision)}。</p>
+      <div className="canvas-managed-output-updated-actions">
+        <Button type="button" size="xs" variant="brand" disabled={!canGenerate} onClick={() => void run('generate')}>用最新 Input 重新生成</Button>
+        {currentSource&&<Button type="button" size="xs" variant="ghost" onClick={() => { setHistoryOpen(true); setExpandedHistoryVersion(current?.version??null) }}>查看版本差异</Button>}
+      </div>
     </div>}
-    {!current && !status && !executionBlocked && !failure && !feedback && <p className="canvas-managed-output-empty">暂无结果</p>}
-    {output.sourcesUpdated && <p className="canvas-managed-output-updated" role="status">上游输入已更新。当前结果已保留。</p>}
-    {executionBlocked && <p className="canvas-managed-output-feedback" role="status">{executionBlocked}</p>}
-    {failure && <p className="canvas-managed-output-feedback">{failure}</p>}
-    {feedback && !historyOpen && !continueOpen && <p className="canvas-managed-output-feedback" role="alert">{feedback}</p>}
   </WorkflowOutputNode>
 }

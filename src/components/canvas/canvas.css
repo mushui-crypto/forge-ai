@@ -560,7 +560,9 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 .canvas-resource-footer .ui-button{padding-inline:4px;font-size:11px}
 
 .canvas-selection-outline,.canvas-multi-selection{position:absolute;z-index:4;outline:1px solid var(--cyan);outline-offset:-1px;pointer-events:none}
-.canvas-selection-outline.is-selected[data-workflow-input]{outline:none}
+.canvas-selection-outline[data-workflow-input]{outline-color:var(--color-workflow-input);border-radius:12px}
+.canvas-selection-outline[data-workflow-output]{outline-color:var(--color-workflow-output);border-radius:10px}
+.canvas-selection-outline.is-selected:is([data-workflow-input],[data-workflow-output]){outline:none}
 .canvas-resize::before {
   content:"";
   position:absolute;
@@ -736,16 +738,16 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
   border:1px solid var(--color-border);border-radius:10px;background:var(--color-surface);
   color:var(--color-text-primary);font-size:var(--font-size-xs);
 }
-.canvas-workflow-input-card[data-selected=true]{border-color:var(--color-accent-cyan)}
+.canvas-workflow-input-card[data-selected=true]{border-color:var(--color-workflow-input)}
 .canvas-workflow-input-card>header{display:flex;align-items:center;gap:var(--space-2);min-width:0}
 .canvas-workflow-input-card>header span:last-child{color:var(--color-text-secondary)}
 .canvas-workflow-input-card .workflow-node-icon{
   display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:6px;
-  background:#ffffff12;color:var(--color-accent-cyan);
+  background:color-mix(in srgb,var(--color-workflow-input) 14%,var(--color-surface));color:var(--color-workflow-input);
 }
 .canvas-workflow-input-port{
   position:absolute;top:50%;right:-4.5px;width:9px;height:9px;transform:translateY(-50%);
-  border:1px solid var(--color-surface);border-radius:50%;background:var(--color-text-secondary);pointer-events:none;
+  border:1px solid var(--color-surface);border-radius:50%;background:var(--color-workflow-input);pointer-events:none;
 }
 .canvas-workflow-card-media,.canvas-workflow-card-text{
   min-height:0;min-width:0;overflow:hidden;border-radius:var(--radius-md);background:var(--control-fill);
@@ -846,7 +848,7 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 .canvas-resource-delete-confirm:hover:not(:disabled){background:#bf3446}
 
 .canvas-object.canvas-saved-asset{border-color:#ab86f5}
-.canvas-selection-outline.is-asset{outline-color:#ba96ff}
+.canvas-selection-outline.is-asset:not([data-workflow-input],[data-workflow-output]){outline-color:#ba96ff}
 .canvas-layer-label.is-asset{color:#c1a2fb}
 .canvas-image-prompt-anchor{position:absolute;left:calc(100% + 8px);width:min(310px,calc(100vw - 28px))}
 .canvas-image-prompt-anchor.is-left{left:auto;right:calc(100% + 8px)}
@@ -925,7 +927,7 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 .canvas-stage-scroll:not(.is-hand-mode):not(.is-panning):not(.is-drawing-mode) .canvas-object,
 .canvas-layer-label > button { cursor:default }
 .canvas-layer-label.is-hovered:not(.is-asset) { color:var(--cyan) }
-.canvas-selection-outline.is-hovered.is-asset:not(.is-selected) { outline-color:#ba96ff }
+.canvas-selection-outline.is-hovered.is-asset:not(.is-selected,[data-workflow-input],[data-workflow-output]) { outline-color:#ba96ff }
 
 .canvas-layer-label > button:focus-visible { outline:1px solid currentColor;outline-offset:-1px }
 .canvas-layer-item.is-asset,.canvas-layer-item.is-asset svg { color:#c1a2fb }

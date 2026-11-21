@@ -42,7 +42,7 @@ export interface ExecutionPort {
   bindings(signal:AbortSignal):Promise<WorkflowBindingProjection[]>
   capabilities(signal:AbortSignal):Promise<{canExecute:boolean;mode:string;runRetry:boolean;nodeRetry:boolean}>
   history(definitionId:string,cursor:string|null,signal:AbortSignal):Promise<{items:RunSummary[];nextCursor:string|null}>
-  detail(id:string,signal:AbortSignal):Promise<RunDetail>
+  detail(id:string,signal?:AbortSignal):Promise<RunDetail>
   nodes(id:string,signal:AbortSignal):Promise<RunNode[]>
   check(command:RunCommand):Promise<ExecutionCheck>
   start(command:RunCommand,key:string):Promise<{executionId:string}>
@@ -120,5 +120,16 @@ export class CanvasExecutionController {
     finally{this.patch({busy:false})}
   }
   async cancel(){const d=this.state.detail;if(!d?.canCancel||this.state.busy)return;this.patch({busy:true,error:''});const epoch=this.epoch
-    let failure='';try{await this.port.cancel(d.execution.id,d.revision,`cancel:${d.execution.id}`)}catch(error){failure=message(error)}finally{this.patch({busy:false});if(this.alive&&epoch===this.epoch){await this.refresh();if(failure)this.patch({error:failure})}}}
+    let failure='';const key=`cancel:${d.execution.id}`
+    try{
+      try{await this.port.cancel(d.execution.id,d.revision,key)}catch(error){
+        const conflict=!!error&&typeof error==='object'&&'code' in error&&String(error.code)==='REVISION_CONFLICT'
+        if(!conflict)throw error
+        const latest=await this.port.detail(d.execution.id)
+        const active=['pending','running','awaiting_review'].includes(latest.execution.status)
+        if(!latest.canCancel||latest.cancelRequested||!active)throw error
+        if(this.alive&&epoch===this.epoch)this.patch({detail:latest})
+        await this.port.cancel(latest.execution.id,latest.revision,`${key}:latest`)
+      }
+    }catch(error){failure=message(error)}finally{this.patch({busy:false});if(this.alive&&epoch===this.epoch){await this.refresh();if(failure)this.patch({error:failure})}}}
 }

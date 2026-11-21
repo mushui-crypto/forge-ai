@@ -7,13 +7,16 @@ import { CanvasGenerationStatus } from './CanvasGenerationStatus'
 import { CanvasGenerationOverlay } from './CanvasGenerationOverlay'
 import { CanvasWorkflowInputCard } from './CanvasWorkflowInputCard'
 import { CanvasManagedOutput } from './CanvasManagedOutput'
+import { CanvasOutputSettings } from './CanvasOutputSettings'
+import {workflowOutputReadiness,type WorkflowInputIssue} from '@/server-mode/workflow-output-readiness'
+import {workflowDraftKey} from '@/server-mode/workflow-execution-drafts'
 import type { CanvasOutput, CanvasOutputMutation, CanvasOutputType } from '@/services/workflow/canvas-output'
-import type { CanvasInputChange } from '@/server-mode/useProjectWorkflowNodes'
+import type { useProjectWorkflowNodes } from '@/server-mode/useProjectWorkflowNodes'
 import type { PromotedAsset } from '@/server-mode/promotion-intent'
 import { WorkflowOutputNode, workflowOutputKind } from '@/server-mode/WorkflowOutputNode'
 import { inputSourceMode, workflowInputValues } from '@/server-mode/workflow-input-draft'
 import { workflowOutputStatus } from '@/presentation/workflow-outputs'
-import { workflowNodeTitle } from '@/presentation/workflow-node-titles'
+import { workflowNodeRole, workflowNodeTitle } from '@/presentation/workflow-node-titles'
 import type { WorkflowDefinitionV2 } from '@/infrastructure/repository/domain'
 import { useWorkflowImagePreviews } from './useWorkflowImagePreviews'
 import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
@@ -24,7 +27,6 @@ import { arrangeSelection, normalizeRotation, selectionBounds, snapAxis, snapSpa
 import { CanvasResourceLibrary } from './CanvasResourceLibrary'
 import { resolveCanvasResource, useCanvasResources, type CanvasResource } from '@/app/service-access/canvas-resources'
 import { AgentComposer } from './AgentComposer'
-import { LocalExecutionGate } from './CanvasExecutionPanel'
 import {WorkflowConnections} from './WorkflowConnections'
 import { useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type ReactNode, type MouseEvent, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { AlignLeft, AlignCenter, AlignRight, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceBetween, AlignStartHorizontal, AlignStartVertical, AlignVerticalSpaceBetween, FlipHorizontal2, FlipVertical2, RotateCwSquare, RotateCw } from 'lucide-react'
@@ -34,7 +36,7 @@ import { InlineName } from '@/components/ui/inline-name'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { Select } from '@/components/ui/select'
 import { DotMatrix, type DotMatrixHandle } from './DotMatrix'
-import {useCanvasController} from '@/app/providers/useCanvasController'
+import type {useCanvasController} from '@/app/providers/useCanvasController'
 import {canvasTextDefaultSize,canvasTextPurposes,canvasTextFonts,canvasTextWeights,normalizeCanvasTextSize,normalizeCanvasTextMetric,type CanvasObjectView,type ImageFillMode,type ImageCrop} from '@/presentation/canvas-mapper'
 import {cropFromPlacement,cropImageEdge,imagePlacement,resizeImageFrame} from './image-geometry'
 import layersSelectedIcon from './icons/layers-selected.svg'
@@ -53,14 +55,33 @@ const resizeEdges:ResizeDirection[]=[
 const resizeCursors=['ew-resize','nwse-resize','ns-resize','nesw-resize'] as const
 type CanvasObject = CanvasObjectView
 type CanvasViewport={zoom:number;x:number;y:number}
+type CanvasPanel='info'|'properties'|'generate'|'compare'|'agent'|'workflow'
+type CanvasView='canvas'|'compare'
+type CanvasWorkspaceState={viewport:CanvasViewport;selected:string[];panel:CanvasPanel;view:CanvasView;inspectorOpen:boolean;layersOpen:boolean}
+const canvasWorkspaceStateKey=(projectId:string,canvasId:string)=>`forge.canvas.workspace.v1:${JSON.stringify([projectId,canvasId])}`
+const canvasPanels:readonly CanvasPanel[]=['info','properties','generate','compare','agent','workflow']
+const canvasViews:readonly CanvasView[]=['canvas','compare']
+function readCanvasWorkspaceState(key:string):CanvasWorkspaceState|null{
+ try{
+  const raw=JSON.parse(localStorage.getItem(key)??'null') as Partial<CanvasWorkspaceState>|null
+  const viewport=raw?.viewport
+  if(!viewport||!Number.isFinite(viewport.zoom)||!Number.isFinite(viewport.x)||!Number.isFinite(viewport.y))return null
+  const panel=canvasPanels.includes(raw.panel as CanvasPanel)?raw.panel as CanvasPanel:'info'
+  const view=canvasViews.includes(raw.view as CanvasView)?raw.view as CanvasView:'canvas'
+  return {viewport:{zoom:Math.min(25600,Math.max(1,viewport.zoom)),x:viewport.x,y:viewport.y},
+   selected:Array.isArray(raw.selected)?raw.selected.filter((id):id is string=>typeof id==='string').slice(0,50):[],panel,view,
+   inspectorOpen:raw.inspectorOpen!==false,layersOpen:raw.layersOpen!==false}
+ }catch{return null}
+}
+function writeCanvasWorkspaceState(key:string,state:CanvasWorkspaceState){
+ try{localStorage.setItem(key,JSON.stringify(state))}catch{/* a full canvas remains usable when storage is unavailable */}
+}
 type CanvasDeletion={deleted:CanvasObject[];before:CanvasObject[];after:CanvasObject[]}
 type CanvasHistory=CanvasObject[]|CanvasDeletion|{connection:true}
-type ProjectWorkflowNodes={
- actorId:string;outputs:CanvasOutput[]
- inputTypes:readonly CanvasOutputType[];outputTypes:readonly CanvasOutputType[]
- changeInput:(id:string,revision:number,nodeId:string,change:CanvasInputChange)=>Promise<void>
- register:(id:string,revision:number,nodeId:string,type:CanvasOutputType)=>Promise<void>
- prepare:()=>Promise<number>;refresh:(mutation?:CanvasOutputMutation)=>Promise<void>
+type ProjectWorkflowNodes=Pick<ReturnType<typeof useProjectWorkflowNodes>,
+ 'addConnectedOutput'|'outputs'|'saving'|'inputTypes'|'outputTypes'|'changeInput'|'changeOutput'|'register'|'inputErrors'|'textDrafts'|'inputTaskStates'|'setTextDraft'|'trackInputTask'|'catalog'> & {
+ actorId:string
+ prepare:(target?:CanvasOutput)=>Promise<number>;refresh:(mutation?:CanvasOutputMutation)=>Promise<void>
  onBranch:(id:string)=>void;onOpenAsset:(asset:PromotedAsset)=>void
 }
 
@@ -441,11 +462,6 @@ function CanvasRulers({camera,zoom}:{camera:{x:number;y:number};zoom:number}){
  return <div ref={ref} className="canvas-rulers" aria-label="画布标尺"><div className="canvas-ruler-corner"/><div className="canvas-ruler-top">{xs.map(value=><span key={value} style={{left:camera.x+(value+50)*scale-18}}>{value}</span>)}</div><div className="canvas-ruler-left">{ys.map(value=><span key={value} style={{top:camera.y+(value+68)*scale-16}}>{value}</span>)}</div></div>
 }
 
-export function CanvasWorkspace(props:Props){
- const canvas=useCanvasController(props.project.id)
- return <CanvasWorkspaceView {...props} canvas={canvas}/>
-}
-
 export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  canvas:ReturnType<typeof useCanvasController>&{isSavePending?:()=>boolean}
  server?:{workflowNodes?:ProjectWorkflowNodes;workflowLocationRef?:Ref<(ids:string[])=>void>;onSelectCanvasNode?:(objectId:string)=>void;onDropWorkflow?:(id:string,position:{x:number;y:number})=>void;directDraft?:boolean;draftStatus?:ReactNode;draftFeedback?:ReactNode;onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onTextToImage?:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
@@ -494,18 +510,20 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const zoomRef=useRef(zoom);zoomRef.current=zoom
  const [camera,setCamera]=useState(()=>({x:window.innerWidth>1000?215:35,y:30}))
  const cameraRef=useRef(camera);cameraRef.current=camera
+ const workspaceStateKey=canvas.readyProjectId===project.id&&canvas.document?.id?canvasWorkspaceStateKey(project.id,canvas.document.id):null
+ const [hydratedWorkspaceStateKey,setHydratedWorkspaceStateKey]=useState<string|null>(null)
  const pointerRef=useRef<{x:number;y:number}|null>(null)
  const pendingViewportRef=useRef<CanvasViewport|null>(null)
  const viewportFrameRef=useRef<number|null>(null)
  const viewportSlideRef=useRef<number|null>(null)
  const revealedGenerationRuns=useRef<{projectId:string;canvasId:string;pending:Set<string>;saved:Set<string>;hasSnapshot:boolean}|null>(null)
- const [panel,setPanel]=useState<'info'|'properties'|'generate'|'compare'|'agent'|'workflow'>(()=>server?.openDirector?'agent':'info')
+ const [panel,setPanel]=useState<CanvasPanel>(()=>server?.openDirector?'agent':'info')
  const [flowList,setFlowList]=useState<HTMLDivElement|null>(null)
  const [workflowUpgradePanel,setWorkflowUpgradePanel]=useState<HTMLDivElement|null>(null)
  const [bindingDefinitionId,setBindingDefinitionId]=useState('')
  const [bindingNodeId,setBindingNodeId]=useState('')
  const [bindingBusy,setBindingBusy]=useState(false)
- const [view,setView]=useState<'canvas'|'compare'>('canvas')
+ const [view,setView]=useState<CanvasView>('canvas')
  const rulersVisible=view==='canvas'&&rulersOn
  const [leftPanelWidth,setLeftPanelWidth]=useState(280)
  const [rightPanelWidth,setRightPanelWidth]=useState(280)
@@ -608,6 +626,27 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   setZoom(zoom)
   setCameraPosition(x,y)
  }
+ useEffect(()=>{
+  if(!workspaceStateKey){setHydratedWorkspaceStateKey(null);return}
+  if(canvas.status!=='ready'||hydratedWorkspaceStateKey===workspaceStateKey)return
+  const saved=readCanvasWorkspaceState(workspaceStateKey)
+  if(saved){
+   writeViewport(saved.viewport)
+   const validSelection=saved.selected.filter(id=>canvas.objects.some(object=>object.id===id))
+   setSelected(validSelection)
+   setPanel(server?.openDirector?'agent':saved.panel)
+   setView(saved.view)
+   setInspectorOpen(server?.openDirector?true:saved.inspectorOpen)
+   setLayersOpen(saved.layersOpen)
+  }
+  setHydratedWorkspaceStateKey(workspaceStateKey)
+ },[canvas.objects,canvas.status,hydratedWorkspaceStateKey,server?.openDirector,workspaceStateKey])
+ useEffect(()=>{
+  if(!workspaceStateKey||hydratedWorkspaceStateKey!==workspaceStateKey)return
+  const timer=window.setTimeout(()=>writeCanvasWorkspaceState(workspaceStateKey,
+   {viewport:{zoom,x:camera.x,y:camera.y},selected,panel,view,inspectorOpen,layersOpen}),180)
+  return()=>window.clearTimeout(timer)
+ },[camera.x,camera.y,hydratedWorkspaceStateKey,inspectorOpen,layersOpen,panel,selected,view,workspaceStateKey,zoom])
  const cancelViewportSlide=()=>{
   if(viewportSlideRef.current!==null)cancelAnimationFrame(viewportSlideRef.current)
   viewportSlideRef.current=null
@@ -630,7 +669,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  useEffect(()=>{hoverDotsRef.current?.setView(zoom/100,camera.x,camera.y)},[zoom,camera.x,camera.y,view])
  useEffect(()=>{const board=boardRef.current;if(board){board.scrollLeft=0;board.scrollTop=0}},[view])
  const objectsRef=useRef(objects)
- const drag=useRef<{mode:'move'|'resize'|'pan';startX:number;startY:number;before:CanvasObject[];ids:string[];panX:number;panY:number;changed:boolean;clickObjectId?:string;resizeDirection?:ResizeDirection;imageAspect?:number}|null>(null)
+ const drag=useRef<{mode:'move'|'resize'|'pan';startX:number;startY:number;before:CanvasObject[];resizeBefore?:CanvasObject[];ids:string[];panX:number;panY:number;changed:boolean;clickObjectId?:string;resizeDirection?:ResizeDirection;imageAspect?:number}|null>(null)
  const marquee=useRef<{pointerId:number;x:number;y:number;previous:string[];additive:boolean}|null>(null)
  const [marqueeRect,setMarqueeRect]=useState<{left:number;top:number;width:number;height:number}|null>(null)
  const penPoints=useRef<{x:number;y:number}[]>([])
@@ -642,7 +681,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const [pinnedDefinitions,setPinnedDefinitions]=useState<WorkflowDefinitionV2[]>([])
  const projectWorkflowNodes=server?.workflowNodes
  const managedOutputs=projectWorkflowNodes?.outputs
- const {workflowCards,workflowOutputNames,formalOutputObjectIds,formalInputObjectIds}=useMemo(()=>{
+ const [expandedOutputDetails,setExpandedOutputDetails]=useState<Record<string,boolean>>({})
+ const {workflowCards,workflowOutputNames,formalOutputObjectIds,formalInputObjectIds,workflowInputIssues}=useMemo(()=>{
   const key=(id:string,revision:number)=>JSON.stringify([id,revision])
   const definitions=new Map<string,WorkflowDefinitionV2>()
   for(const definition of [...canvas.workflowDefinitions,...pinnedDefinitions]){
@@ -652,10 +692,13 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   type Commands={id:string;revision:number;nodeId:string}
   const cards=new Map<string,{name?:string}&(
    {role:'input';mode:'text'|'image';values:ReturnType<typeof workflowInputValues>;edit?:Commands;connectionIssue?:string}|
-   {role:'managed-output';output:CanvasOutput;instructions:{id:string;label:string}[];executionBlocked?:string}|
+   {role:'managed-output';output:CanvasOutput;node:WorkflowDefinitionV2['nodes'][number];hasImage:boolean;inputRevision:number;instructions:{id:string;label:string;text?:string;issue?:string;objectId?:string}[];generationIssue?:WorkflowInputIssue;executionBlocked?:string}|
    {role:'enroll-output';edit:Commands;kind:CanvasOutputType}|
    {role:'output';source?:{nodeId:string;portId:string};kind?:ReturnType<typeof workflowOutputKind>})>()
   const outputNames=new Map<string,string[]>()
+  const workflowInputIssues=new Map<string,string>()
+  const inputSources=canvas.objects.map(object=>({id:object.id,text:object.container?undefined:object.text,references:object.references,
+   imageAvailable:!object.container&&!!object.material?.id&&['image/png','image/jpeg'].includes(object.material.mediaType??'')&&!['missing','invalid'].includes(object.materialStatus??'')}))
   const formalInputObjectIds=new Set<string>()
   const formalOutputObjectIds=new Set<string>((managedOutputs??[]).map(item=>item.objectId))
   const outputsByObject=new Map((managedOutputs??[]).map(item=>[item.objectId,item]))
@@ -678,28 +721,35 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    }
    const output=outputsByObject.get(binding.objectId)
    if(output){
+    const readiness=workflowOutputReadiness({definition,nodeId:node.id,drafts:projectWorkflowNodes?.textDrafts,outputs:managedOutputs,
+     sources:inputSources,tasks:projectWorkflowNodes?.inputTaskStates})
+    const locateIssue=(issue:WorkflowInputIssue)=>({...issue,objectId:issue.objectId??canvas.workflowBindings.find(item=>
+     item.workflowDefinitionId===definition.id&&item.nodeId===issue.nodeId)?.objectId??undefined})
+    for(const issue of readiness.issues)if(issue.nodeId)workflowInputIssues.set(workflowDraftKey(definition.id,issue.nodeId),issue.message)
     const instructions=definition.edges.flatMap(edge=>{
      if(edge.relationType!=='data'||edge.to.nodeId!==node.id||edge.to.portId!=='prompt'||mismatch(edge))return []
      const source=definition.nodes.find(item=>item.id===edge.from.nodeId)
      if(!source||inputSourceMode(source)!=='text')return []
      const sourceBinding=canvas.workflowBindings.find(item=>item.workflowDefinitionId===definition.id&&item.nodeId===source.id)
      const label=workflowNodeTitle('input',sourceBinding?.objectId?objectName.get(sourceBinding.objectId):undefined,source.name)
-     const text=workflowInputValues(source).text?.trim().replace(/\s+/g,' ')
-     return [{id:edge.id,label:text?`${label} · ${text.slice(0,32)}`:label}]
+     const text=(projectWorkflowNodes?.textDrafts[workflowDraftKey(definition.id,source.id)]?.text??workflowInputValues(source).text)?.trim()
+     const issue=readiness.issues.find(issue=>issue.nodeId===source.id)
+     return [{id:edge.id,label,text,issue:issue?.message,objectId:sourceBinding?.objectId??undefined}]
     })
-    cards.set(binding.objectId,{role:'managed-output',name:node.name,output,instructions,
-     executionBlocked:definition.edges.some(mismatch)?'连线类型不兼容':undefined})
+    cards.set(binding.objectId,{role:'managed-output',name:node.name,output,node,hasImage:definition.edges.some(edge=>edge.relationType==='data'&&edge.to.nodeId===node.id&&edge.to.portId==='image'),inputRevision:definition.revision,instructions,generationIssue:readiness.issues[0]&&locateIssue(readiness.issues[0]),
+     executionBlocked:output.definitionRevision!==definition.revision?'正在同步 Workflow 输入…':
+      definition.edges.some(mismatch)?'连线类型不兼容':undefined})
     continue
    }
    const mode=inputSourceMode(node)
    if(mode){
     const edit=formal&&!externallyBound.has(JSON.stringify([definition.id,node.id]))?command:undefined
-    if(edit&&(node.name==='Input'||managedOutputs?.some(item=>item.definitionId===definition.id)))formalInputObjectIds.add(binding.objectId)
+    if(edit&&(workflowNodeRole(node)==='input'||managedOutputs?.some(item=>item.definitionId===definition.id)))formalInputObjectIds.add(binding.objectId)
     cards.set(binding.objectId,{role:'input',name:node.name,mode,values:workflowInputValues(node),edit,
      connectionIssue:definition.edges.some(edge=>edge.from.nodeId===node.id&&mismatch(edge))?'连线类型不兼容':undefined})
     continue
    }
-   if(formal&&node.name==='Output'&&!node.registryVersion.endsWith('-canvas-output-v1')&&
+   if(formal&&workflowNodeRole(node)==='output'&&!node.registryVersion.endsWith('-canvas-output-v1')&&
     (node.type==='ai.text.generate@1'||node.type==='ai.image.generate@1')){
     cards.set(binding.objectId,{role:'enroll-output',name:node.name,edit:command,kind:node.type==='ai.text.generate@1'?'text':'image'})
     continue
@@ -712,8 +762,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      source:source&&port?{nodeId:source.id,portId:port.id}:undefined})
    }
   }
-  return {workflowCards:cards,workflowOutputNames:outputNames,formalOutputObjectIds,formalInputObjectIds}
- },[canvas.workflowBindings,canvas.workflowDefinitions,canvas.objects,pinnedDefinitions,project.id,managedOutputs])
+  return {workflowCards:cards,workflowOutputNames:outputNames,formalOutputObjectIds,formalInputObjectIds,workflowInputIssues}
+ },[canvas.workflowBindings,canvas.workflowDefinitions,canvas.objects,pinnedDefinitions,project.id,managedOutputs,projectWorkflowNodes?.textDrafts,projectWorkflowNodes?.inputTaskStates])
  const workflowCardFor=(object:CanvasObject)=>object.domainKind==='text'&&!object.container&&!object.shape&&!object.gameHtml&&
   !object.image&&!object.material&&!readCanvasOutputDraft(object.domainContent)?workflowCards.get(object.id):undefined
  const layerTitle=(object:CanvasObject)=>{
@@ -793,7 +843,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   const image=workflowResultFor(object)
   const card=editingTextId!==object.id?workflowCardFor(object):undefined
   if(card?.role==='managed-output'){
-   const height=card.output.currentOutputId?(card.output.generationType==='image'?284:248):184
+   const height=(card.output.currentOutputId?(card.output.generationType==='image'?312:280):224)+(expandedOutputDetails[object.id]?96:0)
    return {...object,width:Math.max(256,object.width),height:Math.max(height,object.height)}
   }
   if(card?.role==='input'&&card.edit){
@@ -1018,7 +1068,9 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   if(mode!=='pan')boardRef.current?.focus({preventScroll:true})
   const image=mode==='resize'&&id?e.currentTarget.closest('.canvas-object')?.querySelector<HTMLImageElement>('.canvas-image-fill img'):null
   const imageAspect=image?.naturalWidth&&image.naturalHeight?image.naturalWidth/image.naturalHeight:undefined
-  drag.current={mode,startX:e.clientX,startY:e.clientY,before:clone(objectsRef.current),ids,panX:cameraRef.current.x,panY:cameraRef.current.y,changed:false,clickObjectId:mode==='move'?id:undefined,resizeDirection,imageAspect}
+  const before=clone(objectsRef.current)
+  const resizeBefore=mode==='resize'?before.map(object=>ids.includes(object.id)&&workflowCardFor(object)?displayObject(object):object):undefined
+  drag.current={mode,startX:e.clientX,startY:e.clientY,before,resizeBefore,ids,panX:cameraRef.current.x,panY:cameraRef.current.y,changed:false,clickObjectId:mode==='move'?id:undefined,resizeDirection,imageAspect}
   setIsPanning(mode==='pan')
   ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
  }
@@ -1053,7 +1105,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  }const d=drag.current;if(!d)return;const dx=e.clientX-d.startX,dy=e.clientY-d.startY;if(!d.changed&&Math.abs(dx)+Math.abs(dy)<2)return;d.changed=true
   if(d.mode==='pan'){movePanTo(e.clientX,e.clientY);return}
   const scale=zoomRef.current/100
-  const moving=d.before.filter(object=>d.ids.includes(object.id))
+  const resizeBase=d.resizeBefore??d.before
+  const moving=resizeBase.filter(object=>d.ids.includes(object.id))
   // A generation card keeps its 100% display size below 100% canvas zoom.
   const resizingOutput=d.mode==='resize'&&moving.length===1&&readCanvasOutputDraft(moving[0].domainContent)
   const dragScale=resizingOutput?Math.max(1,scale):scale
@@ -1063,7 +1116,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   const direction=d.resizeDirection??resizeCorners[3]
   const rotation=d.mode==='resize'&&moving.length===1?(moving[0].rotation??0)*Math.PI/180:0
   const cos=Math.cos(rotation),sin=Math.sin(rotation)
-  const image=d.mode==='resize'&&moving.length===1&&isImageLayer(moving[0])&&!readCanvasOutputDraft(moving[0].domainContent)?moving[0]:undefined
+  const image=d.mode==='resize'&&moving.length===1&&isImageLayer(moving[0])&&!workflowCardFor(moving[0])&&!readCanvasOutputDraft(moving[0].domainContent)?moving[0]:undefined
   const corner=direction.x!==0&&direction.y!==0
   const proportional=!!image&&(!!image.imageRatioLocked||(corner&&e.shiftKey))
   const edgeCrop=!!image&&!corner&&!proportional
@@ -1137,14 +1190,15 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    return
   }
   setGuides(snapGuides)
-  const signedWidth=Math.round(bounds.width+localX*direction.x)
-  const signedHeight=Math.round(bounds.height+localY*direction.y)
+  const minimum=moving.length===1&&workflowCardFor(moving[0])?displayObject({...moving[0],width:0,height:0}):undefined
+  const signedWidth=Math.max(minimum?.width??-Infinity,Math.round(bounds.width+localX*direction.x))
+  const signedHeight=Math.max(minimum?.height??-Infinity,Math.round(bounds.height+localY*direction.y))
   const originX=bounds.x+(direction.x<0?bounds.width-signedWidth:0)
   const originY=bounds.y+(direction.y<0?bounds.height-signedHeight:0)
   const sx=bounds.width?signedWidth/bounds.width:0
   const sy=bounds.height?signedHeight/bounds.height:0
   if(d.mode==='resize')setResizeFlip({x:signedWidth<0?-1:1,y:signedHeight<0?-1:1})
-  const next=d.before.map(o=>{
+  const next=resizeBase.map(o=>{
    if(!d.ids.includes(o.id))return o
    if(d.mode==='move')return {...o,
     x:snapGuides.spacing?.some(guide=>guide.axis==='x')?o.x+x:Math.round(o.x+x),
@@ -1536,7 +1590,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  })
  setPast(p=>[...p.slice(-39),{deleted:before.filter(object=>removed.has(object.id)),before,after}])
  setFuture([]);objectsRef.current=after;setObjects(after);canvas.persist(after)
- setSelected([]);setReference(r=>r.filter(id=>!selected.includes(id)));setPanel('info');if(runningNodeRemoved){setNodeRuns(current=>current.filter(run=>!removed.has(run.targetId)));setMessage('已删除生成节点，正在运行的结果不会写回画布。')}}
+ setSelected([]);setReference(r=>r.filter(id=>!selected.includes(id)));setPanel('info');if(runningNodeRemoved){setNodeRuns(current=>current.filter(run=>!removed.has(run.targetId)));setMessage('已删除 Output，正在运行的结果不会写回画布。')}}
  const pasteLayers=(items:CanvasObject[],suffix='')=>{
   const ids=new Map(items.map(item=>[item.id,`draft:${crypto.randomUUID()}`]))
   const copies=items.map(item=>({...item,id:ids.get(item.id)!,parentId:item.parentId?(ids.get(item.parentId)??(objectsRef.current.some(o=>o.id===item.parentId)?item.parentId:null)):null,
@@ -1973,7 +2027,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     return
    }
    if(e.button===1){startDrag(e,'pan');return}
-   if(!canEdit||!drawingTool||e.button!==0||!e.isPrimary||(e.target as HTMLElement).closest('.canvas-selection-toolbar,.canvas-image-prompt,.canvas-layer-label,.connection-anchor,[data-canvas-generation],[data-workflow-input-controls],.canvas-managed-output :is(button,input,textarea,select)'))return
+   if(!canEdit||!drawingTool||e.button!==0||!e.isPrimary||(e.target as HTMLElement).closest('.canvas-selection-toolbar,.canvas-image-prompt,.canvas-layer-label,.connection-anchor,[data-canvas-generation],[data-workflow-input-controls],.canvas-managed-output :is(button,input,textarea,select,summary)'))return
    if(tool==='pen')startPen(e)
    else startShape(e)
   }} onPointerDown={startBlankGesture} onPointerMove={e=>{if(marquee.current){updateMarquee(e);clearCanvasHover()}else{moveDrag(e);updateCanvasHover(e)}}} onPointerLeave={clearCanvasHover} onPointerUp={e=>{
@@ -2028,11 +2082,11 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     {canvas.connectionPort&&<WorkflowConnections key={canvas.connectionPort.scope} port={canvas.connectionPort} objects={visibleObjects.map(displayObject)} allObjects={objects} onDefinitions={setPinnedDefinitions}
      formalOutputObjectIds={formalOutputObjectIds} formalInputObjectIds={formalInputObjectIds} showFormalAnchors={tool==='select'&&!liveCropEditor}
      workflowVisible={inspectorOpen&&panel==='workflow'} upgradePanel={inspectorOpen&&narrowCanvas?workflowUpgradePanel:null} flowList={flowList} onSelectFlow={selectFlow} lockedIds={lockedIds} selected={selected}
-     hoveredId={hoveredLayer?.id} zoom={zoom/100} showAnchors={tool==='select'&&workflowConnectMode&&!liveCropEditor} onCreateOutput={server?.onGenerateOutput?async(output,type,prompt)=>{
+     hoveredId={hoveredLayer?.id} zoom={zoom/100} showAnchors={tool==='select'&&workflowConnectMode&&!liveCropEditor} onCreateOutput={projectWorkflowNodes?async(...args)=>{const id=await projectWorkflowNodes.addConnectedOutput(...args);selectSingleObject(id);openPanel('properties')}:server?.onGenerateOutput?async(output,type,prompt)=>{
       const source=objectsRef.current.find(item=>item.id===output.sourceId)
-      if(!source||lockedIds.has(source.id)||canvas.saveState!=='Saved')throw new Error('请等待画布保存后再创建生成节点。')
+      if(!source||lockedIds.has(source.id)||canvas.saveState!=='Saved')throw new Error('请等待画布保存后再添加 Output。')
       const id=crypto.randomUUID()
-      const draft:CanvasObject={id,name:'生成节点',caption:'',group:'concept',domainKind:type==='text'?'text':'result',
+      const draft:CanvasObject={id,name:'Output',caption:'',group:'concept',domainKind:type==='text'?'text':'result',
         x:output.x,y:output.y,width:280,height:150,opacity:100,domainContent:{outputDraft:{type,prompt}}}
       commit([...objectsRef.current.map(item=>item.id===source.id?{...item,references:[...(item.references??[]),{objectId:id}]}:item),draft])
       setSelected([id])
@@ -2082,12 +2136,16 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      if(presentation?.role==='input'){
       const value=o.text==='文本输入'?presentation.values.text:o.text??presentation.values.text
       const edit=presentation.edit
-      const change=edit&&projectWorkflowNodes?(value:CanvasInputChange)=>projectWorkflowNodes.changeInput(edit.id,edit.revision,edit.nodeId,value):undefined
+      const change=edit&&projectWorkflowNodes?(value:Parameters<ProjectWorkflowNodes['changeInput']>[3])=>projectWorkflowNodes.changeInput(edit.id,edit.revision,edit.nodeId,value):undefined
       workflowCard=<CanvasWorkflowInputCard projectId={project.id} kind={presentation.mode==='text'?'Text':'Image'} name={title}
        selected={selected.includes(o.id)} asset={presentation.values.image} text={presentation.values.text}
        availableTypes={projectWorkflowNodes?.inputTypes}
-       disabled={!canEdit||lockedIds.has(o.id)||canvas.saveState!=='Saved'} showPort={!edit}
-       connectionIssue={presentation.connectionIssue}
+       disabled={!canEdit||lockedIds.has(o.id)||canvas.saveState!=='Saved'||projectWorkflowNodes?.saving} showPort={!edit}
+       connectionIssue={presentation.connectionIssue||(edit?workflowInputIssues.get(workflowDraftKey(edit.id,edit.nodeId)):undefined)}
+       saveError={edit&&projectWorkflowNodes?.inputErrors[workflowDraftKey(edit.id,edit.nodeId)]}
+       draftText={edit&&projectWorkflowNodes?.textDrafts[workflowDraftKey(edit.id,edit.nodeId)]?.text}
+       onTextDraftChange={edit&&projectWorkflowNodes?text=>projectWorkflowNodes.setTextDraft(edit.id,edit.nodeId,presentation.values.text??'',text):undefined}
+       onPendingChange={edit&&projectWorkflowNodes?(task,retainFailure)=>projectWorkflowNodes.trackInputTask(edit.id,edit.nodeId,task,retainFailure):undefined}
        onModeChange={change?(type,pendingText)=>change({type,pendingText}):undefined}
        onTextSave={change?text=>change({text}):undefined} onImageSave={change?image=>change({image}):undefined}>
        {value&&inkOpacity>0?<span style={{opacity:inkOpacity/100}}>{value}</span>:<span>等待文本</span>}
@@ -2096,9 +2154,18 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       workflowCard=<CanvasManagedOutput key={presentation.output.id} projectId={project.id} canvasId={canvas.document.id}
        actorId={projectWorkflowNodes.actorId} name={title} output={presentation.output} selected={selected.includes(o.id)}
        availableTypes={projectWorkflowNodes.outputTypes}
-       instructions={presentation.instructions} executionBlocked={presentation.executionBlocked}
+       instructions={presentation.instructions} inputRevision={presentation.inputRevision}
+       generationIssue={presentation.generationIssue} onLocateInput={id=>{selectFlow([id],'layer');openPanel('properties');requestAnimationFrame(()=>{
+        const object=boardRef.current?.querySelector<HTMLElement>(`[data-canvas-object-id="${CSS.escape(id)}"]`)
+        const input=object?.querySelector<HTMLElement>('textarea,input:not([type=file]):not([hidden])')??
+         object?.querySelector<HTMLElement>('.canvas-workflow-input-controls button:not(:disabled)')
+        ;(input??object)?.focus({preventScroll:true})
+       })}}
+       executionBlocked={projectWorkflowNodes.saving?'正在同步 Workflow 输入…':presentation.executionBlocked}
        disabled={!canEdit||lockedIds.has(o.id)||canvas.saveState!=='Saved'}
-       attestCanvas={projectWorkflowNodes.prepare} onChanged={projectWorkflowNodes.refresh}
+       attestCanvas={()=>projectWorkflowNodes.prepare(presentation.output)} onChanged={projectWorkflowNodes.refresh}
+       onDetailsToggle={open=>setExpandedOutputDetails(current=>({...current,[o.id]:open}))}
+       onOpenSettings={()=>{selectSingleObject(o.id);openPanel('properties')}}
        onBranch={projectWorkflowNodes.onBranch} onOpenAsset={projectWorkflowNodes.onOpenAsset}/>
      }else if(presentation?.role==='enroll-output'&&projectWorkflowNodes){
       const {edit,kind}=presentation
@@ -2213,12 +2280,12 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       if(beginTextEdit()||openImageCrop(event.currentTarget))event.stopPropagation()
      }} onPointerDown={e=>{
       const target=e.target as HTMLElement
-      if(ownsEditor&&(!e.currentTarget.contains(target)||target.closest('button,input,textarea,select,a,[role=combobox]')))return
+      if(ownsEditor&&(!e.currentTarget.contains(target)||target.closest('button,input,textarea,select,a,summary,[role=combobox]')))return
       if(tool==='select')startDrag(e,'move',pickLayer(o.id,e.altKey))
       else if(tool==='hand')startDrag(e,'pan')
      }} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={()=>{if(!cancelLayerDrag())endDrag()}}>
      {workflowCard??(workflowImage?<img className="canvas-workflow-image" src={workflowImage.src} alt={title+'的生成结果'} draggable={false}/>:outputDraft?<div className={`canvas-output-draft${imageGenerating?' is-image-generating':''}`} style={{'--canvas-output-layout-width':`${o.width}px`} as CSSProperties}>
-      <strong>生成节点 · {outputDraft.type==='image'?'图片':'文本'}</strong>
+      <strong>Output · {outputDraft.type==='image'?'图片':'文本'}</strong>
       {loading?<div className="canvas-generation-skeleton" aria-hidden="true">{!imageGenerating&&<><i/><i/></>}</div>:<>
        <small>{missingReference?'所选参考图已不可用，请重新选择':waiting?'等待来源结果':
         usable.length<minimumSources?`再连接 ${minimumSources-usable.length} 个可用来源`:`已连接 ${usable.length} 个可用来源`}</small>
@@ -2327,7 +2394,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     })}
     {[...selectedObjects.filter(object=>object.container!=='group'),...(hoveredLayer&&hoveredLayer.container!=='group'&&!selected.includes(hoveredLayer.id)?[hoveredLayer]:[])].map(displayObject).map(object=><div key={object.id}
      className={`canvas-selection-outline${isAssetMarked(object)?' is-asset':''}${hoveredLayer?.id===object.id?' is-hovered':''}${selected.includes(object.id)?' is-selected':''}`}
-     data-workflow-input={formalInputObjectIds.has(object.id)||undefined} aria-hidden="true" style={{
+     data-workflow-input={formalInputObjectIds.has(object.id)||undefined}
+     data-workflow-output={['managed-output','enroll-output','output'].includes(workflowCardFor(object)?.role??'')||undefined} aria-hidden="true" style={{
       left:camera.x+(object.x+50)*zoom/100,top:camera.y+(object.y+68)*zoom/100,
       width:object.width*zoom/100,height:object.height*zoom/100,
       transform:object.rotation?`rotate(${object.rotation}deg)`:undefined,
@@ -2646,7 +2714,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    {panel==='workflow'&&!server&&view==='canvas'&&canvas.connectionPort&&<div className="canvas-side-section" ref={setFlowList}/>}
    {panel==='workflow'&&selectedObject&&!multiSelection&&<div className="canvas-side-section canvas-workflow-binding"><h3>Workflow 节点</h3>{canvas.workflowBindingError&&<><p role="alert">{canvas.workflowBindingError}</p><Button className="ui-button canvas-wide" onClick={()=>void canvas.retryWorkflowBindings()}>重新读取节点</Button></>}{selectedBinding?<><p className="canvas-binding-status" title={selectedBinding.nodeId}>{selectedBinding.status==='valid'?'已绑定':selectedBinding.status==='node_removed'?'固定版本中节点缺失':'固定版本不可用'} · {selectedBinding.definitionName||'Workflow'} · v{selectedBinding.definitionRevision}</p>{selectedBinding.updateAvailable&&<p className="canvas-binding-status" role="status">新版本 v{selectedBinding.latestDefinitionRevision} 可用，当前绑定保持 v{selectedBinding.definitionRevision}</p>}<Button className="ui-button canvas-wide" disabled={bindingBusy||!canEdit||canvas.saveState!=='Saved'} onClick={()=>void changeWorkflowBinding()}>解除绑定</Button></>:<><label className="canvas-field">Definition<Select label="选择 Workflow Definition" value={bindingDefinitionId} onValueChange={value=>{setBindingDefinitionId(value);setBindingNodeId('')}} placeholder="选择 Definition" options={[...canvas.workflowDefinitions.map(definition=>({value:definition.id,label:`${definition.name} · v${definition.revision}`}))]}/></label>{bindingDefinitionId&&<label className="canvas-field">节点<Select label="选择 Workflow Node" value={bindingNodeId} onValueChange={setBindingNodeId} placeholder="选择节点" options={[...definitionNodes.map(node=>({value:node.id,label:`${node.id} · ${node.type}`}))]}/></label>}<Button className="ui-button primary canvas-wide" disabled={bindingBusy||!canEdit||!selectedDefinition||!definitionNodes.some(node=>node.id===bindingNodeId)||canvas.saveState!=='Saved'} onClick={()=>void changeWorkflowBinding()}>绑定节点</Button></>}</div>}
    <div className="canvas-side-section canvas-execution-section" hidden={panel!=='workflow'}>
-    {server?server.execution:<LocalExecutionGate/>}
+    {server?.execution}
    </div>
 
    {panel==='properties'&&multiSelection&&<div className="canvas-side-section">
@@ -2676,6 +2744,13 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      setSaveType('角色');setSaveCategory('graphics');setBatchAssets(assetCandidates)
     }}>添加进资产{multiSelection&&` · ${assetCandidates.length}`}</Button>
    </div>}
+   {panel==='properties'&&!multiSelection&&selectedObject&&selectedWorkflowCard?.role==='managed-output'&&projectWorkflowNodes&&<CanvasOutputSettings
+    key={selectedWorkflowCard.output.id} node={selectedWorkflowCard.node} manifests={projectWorkflowNodes.catalog?.manifests??[]}
+    models={projectWorkflowNodes.catalog?.models[selectedWorkflowCard.output.generationType==='image'?'image':
+      selectedWorkflowCard.hasImage?'vision':'text']??[]}
+    disabled={!canEdit||lockedIds.has(selectedObject.id)||canvas.saveState!=='Saved'||projectWorkflowNodes.saving||
+      ['queued','running','waiting_approval','outcome_unknown'].includes(selectedWorkflowCard.output.executionState??'')}
+    onChange={parameters=>projectWorkflowNodes.changeOutput(selectedWorkflowCard.output.definitionId,selectedWorkflowCard.inputRevision,selectedWorkflowCard.output.nodeId,parameters)}/>}
    {panel==='properties'&&!multiSelection&&<>{selectedObject?<><div className="canvas-side-section object-summary">{(selectedWorkflowImage||selectedObject.image)&&<img src={selectedWorkflowImage?.src??selectedObject.image} alt=""/>}<div><strong>{selected.length>1?`已选择 ${selected.length} 个对象`:layerTitle(selectedObject)}</strong><p>{selectedWorkflowLabel??(selectedWorkflowImage?'图像 · Workflow 结果':selectedObject.materialStatus==='missing'?'素材缺失':selectedObject.materialStatus==='invalid'?'素材校验失败':selectedObject.shape?'图形':isTextLayer(selectedObject)?'画布文本':selectedObject.gameHtml?'可玩游戏原型 · 画布对象':selectedObject.result?'图像 · 画布结果':'图像 · 参考素材')}</p></div></div><div className="canvas-side-section">
     <h3>位置</h3>
     <div className="canvas-position-caption">对齐</div>

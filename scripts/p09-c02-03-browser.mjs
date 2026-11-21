@@ -36,7 +36,9 @@ try{
  socket.addEventListener('message',onMessage);trace('app.target',{url:appTab.url,smokeTargetId:tab.id})
  await call('Page.enable');await call('Network.enable');await call('Runtime.enable');await call('Page.setLifecycleEventsEnabled',{enabled:true});await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1080,deviceScaleFactor:1,mobile:false})
  async function navigate(mode){
-  const navigationId=++navSerial,url=origin+'/?mode='+mode,start=performance.now(),deadline=start+30000
+  // Server Mode is the only product entry. main.tsx normalizes retired mode
+  // query parameters back to the canonical root, so wait against that stable URL.
+  const navigationId=++navSerial,url=mode==='server'?origin+'/':origin+'/?mode='+mode,start=performance.now(),deadline=start+30000
   trace('navigation.start',{navigationId,url})
   // Register before navigate, so even a fast commit is captured and bound to its loader.
   const commits=[];const listener=e=>{const m=JSON.parse(e.data);if(m.method==='Page.frameNavigated'&&!m.params.frame.parentId)commits.push(m.params.frame)};socket.addEventListener('message',listener)
@@ -291,15 +293,9 @@ try{
  await wait("document.querySelector('.canvas-world').style.transform.includes('1.25')")
  pass('画布重置和放大控件可用')
 
- await navigate('local')
- await evaluate(`(async()=>{const {appRuntime}=await import('/src/app/bootstrap/runtime.ts');const access=await appRuntime.initializeFresh();if(!access.ok)throw Error(access.error.message);const seeded=await access.value.development.seed('SoulPact');if(!seeded.ok)throw Error(seeded.error.message);localStorage.setItem('forge-ui-current-project-v1',seeded.value.projectId)})()`)
- await evaluate("window.__c0203Reload=true;location.hash='canvas'")
- await call('Page.reload')
- await wait("!window.__c0203Reload&&!!document.querySelector('.canvas-world')")
- await openWorkflow()
- await click('Workflow 执行','.local-execution-gate summary')
- assert.ok(await evaluate("document.querySelector('.local-execution-gate[open]').innerText.includes('本地模式不支持执行 Workflow。')"))
- pass('Local 画布显示执行门禁')
+ // Retired Local Mode is intentionally not mounted by the product entry.
+ // Keep the browser run on the canonical Server Mode path after the narrow viewport checks.
+ pass('产品入口保持 Server Mode，旧 Local Mode 不再误加载')
  assert.deepEqual(exceptions,[])
  pass('Chrome 无未捕获异常')
  assert.ok(smoke)

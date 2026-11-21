@@ -5,8 +5,17 @@ import {contractError,fail,ok,type AsyncResult} from '../../infrastructure/resul
 import type {MockAdapter,ServiceDependencies} from '../../services/shared.ts'
 import type {ProviderAdapter} from '../../ai/tokenbox-adapter.ts'
 
-/** One controller per application realm. Fresh initialization is explicit because a missing DB may have been evicted. */
-export function createRuntimeController(options: {factory?:IDBFactory; locks?:BrowserLocks|null; databaseName?:string; mockAdapter?:MockAdapter;providerAdapter?:ProviderAdapter;fault?:ServiceDependencies['fault']} = {}) {
+/**
+ * Compatibility runtime for the retired browser-only workspace.
+ *
+ * The product composition root mounts ServerModeWorkspace and never calls this
+ * controller. It remains available to IndexedDB regression fixtures and to
+ * readers that still need to open pre-Server Mode data without deleting it.
+ * Keep changes here additive until those fixtures have a server-backed port.
+ *
+ * @deprecated Use the Server Mode API boundary for product code.
+ */
+export function createLocalRuntimeController(options: {factory?:IDBFactory; locks?:BrowserLocks|null; databaseName?:string; mockAdapter?:MockAdapter;providerAdapter?:ProviderAdapter;fault?:ServiceDependencies['fault']} = {}) {
  const browserLocks=options.locks === undefined ? (typeof navigator !== 'undefined' ? navigator.locks : undefined) : options.locks
  const locks=createLockManager({locks:browserLocks}),db=new DatabaseManager(locks.guard,options.factory,options.databaseName)
  let pending:ReturnType<typeof start>|undefined
@@ -26,6 +35,9 @@ export function createRuntimeController(options: {factory?:IDBFactory; locks?:Br
  }
  return {connectExisting:()=>connect(false),initializeFresh:()=>connect(true)}
 }
-export type AppAccess=Extract<Awaited<ReturnType<ReturnType<typeof createRuntimeController>['connectExisting']>>,{ok:true}>['value']
-export const appRuntime=createRuntimeController()
+/** @deprecated Compatibility alias for existing Local/IndexedDB fixtures. */
+export const createRuntimeController=createLocalRuntimeController
+export type AppAccess=Extract<Awaited<ReturnType<ReturnType<typeof createLocalRuntimeController>['connectExisting']>>,{ok:true}>['value']
+/** @deprecated Product code should use Server Mode API clients. */
+export const appRuntime=createLocalRuntimeController()
 export type RuntimeResult=AsyncResult<AppAccess>

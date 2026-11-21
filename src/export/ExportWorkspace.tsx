@@ -1,48 +1,17 @@
 import {EmptyState} from '@/components/ui/empty-state'
-import {useEffect,useMemo,useRef,useState} from 'react'
-import {useServiceAccess} from '@/app/providers/ServiceProvider'
+import {useEffect,useRef,useState} from 'react'
 import type {Asset,AssetVersion,ExportRecord,ExportFormat} from '@/infrastructure/repository/domain'
-import type {Result} from '@/infrastructure/result/result'
 import {Button} from '@/components/ui/button'
 import {Panel,PanelHeader,PanelContent} from '@/components/ui/panel'
 import {Select} from '@/components/ui/select'
 import {StatusBadge} from '@/components/ui/status-badge'
 import './export.css'
-const value=<T,>(r:Result<T>):T=>{if(!r.ok)throw Error([r.error.code,r.error.message,r.error.recoveryId].filter(Boolean).join(' · '));return r.value}
 const labels={prepared:'待生成',generating:'生成中',ready:'文件就绪',failed:'生成失败'}
 export type ExportWorkspaceBackend = {
  load:()=>Promise<{assets:{asset:Asset;versions:AssetVersion[]}[];records:ExportRecord[];warning?:string}>
  create:(format:ExportFormat,sources:{assetId:string;assetVersionId:string}[],key:string)=>Promise<ExportRecord>
  generate:(id:string)=>Promise<void>
  download:(record:ExportRecord)=>Promise<{bytes:Blob;fileName:string}>
-}
-
-export default function LocalExportWorkspace(props:{projectId:string;projectName?:string}){
- const runtime=useServiceAccess(),{projectId}=props
- const backend=useMemo<ExportWorkspaceBackend>(()=>{
- const access=()=>runtime.connectExisting().then(value)
- return {
-  load:async()=>{
-   const a=await access()
-   let cursor:string|undefined;const recoveryErrors:string[]=[];do{const page=value(await a.recovery.pending({scope:{kind:'project',projectId},cursor}));for(const op of page.items){if(op.service!=='ExportService'||!['create','generate'].includes(op.operationName))continue;const r=await a.recovery.recover({scope:{kind:'project',projectId},operationId:op.id,actorId:'local-user',idempotencyKey:'export-recover:'+op.id});if(!r.ok)recoveryErrors.push(r.error.message)}cursor=page.nextCursor??undefined}while(cursor);const items=value(await a.asset.list(projectId)),details=await Promise.all(items.map(item=>a.asset.details({projectId,assetId:item.id})));const history:ExportRecord[]=[];cursor=undefined;do{const exportPage:{items:ExportRecord[];nextCursor:string|null}=value(await a.exports.list({projectId,cursor}));history.push(...exportPage.items);cursor=exportPage.nextCursor??undefined}while(cursor);
-   return {assets:details.map(value),records:history,warning:recoveryErrors.join('\n')}
-  },
-  create:async(format,sources,idempotencyKey)=>{
-   const result=value(await (await access()).exports.create({projectId,actorId:'local-user',idempotencyKey,format,sources}))
-   if(result.state!=='committed')throw Error('导出请求待恢复，请刷新。')
-   return result.value
-  },
-  generate:async id=>{
-   const result=value(await (await access()).exports.generate({projectId,actorId:'local-user',idempotencyKey:id+':generate',exportId:id,expectedRevision:1}))
-   if(result.state!=='committed')throw Error('文件生成待恢复。')
-  },
-  download:async record=>{
-   const file=value(await (await access()).exports.getFile({projectId,exportId:record.id}))
-   return {bytes:file.bytes,fileName:file.metadata.fileName}
-  },
- }
- },[runtime,projectId])
- return <ExportWorkspace {...props} backend={backend}/>
 }
 
 export function ExportWorkspace({backend,projectName,embedded=false}:{backend:ExportWorkspaceBackend;projectName?:string;embedded?:boolean}){

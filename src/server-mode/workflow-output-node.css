@@ -7,7 +7,7 @@
   list-style:none;
 }
 .workflow-output-node{
-  --node-accent:var(--color-accent-violet);
+  --node-accent:var(--color-workflow-output);
   position:relative;
   min-width:0;
   display:grid;
@@ -20,7 +20,7 @@
   border-radius:10px;
   background:var(--color-surface);
 }
-.workflow-output-node .workflow-node-icon{display:grid;place-items:center;width:28px;height:28px;border-radius:6px;color:var(--node-accent);background:#ffffff12}
+.workflow-output-node .workflow-node-icon{display:grid;place-items:center;width:28px;height:28px;border-radius:6px;color:var(--node-accent);background:color-mix(in srgb,var(--node-accent) 14%,var(--color-surface))}
 .workflow-output-node:is([data-selected=true],:focus-within){
   border-color:var(--node-accent);
   box-shadow:0 0 8px color-mix(in srgb,var(--node-accent) 20%,transparent);
@@ -33,7 +33,7 @@
   transform:translate(-50%,-50%);
   border:1px solid var(--color-surface);
   border-radius:50%;
-  background:var(--color-text-secondary);
+  background:var(--node-accent);
 }
 .workflow-output-heading{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2);min-height:28px}
 .workflow-output-heading .workflow-node-icon{flex:none}
@@ -49,9 +49,13 @@
 .workflow-output-fields label.workflow-output-link{
   display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:var(--space-2);margin:0;
 }
-.workflow-output-link>input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--color-accent-violet)}
+.workflow-output-link>input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--node-accent)}
 
 @media(forced-colors:active){
   .workflow-output-port{background:CanvasText}
   .workflow-output-node:is([data-selected=true],:focus-within){border-color:Highlight}
+}
+
+.workflow-output-node :is([data-slot=button], .select-trigger, input, textarea, summary):focus-visible {
+  outline-color: var(--node-accent);
 }

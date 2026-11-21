@@ -1348,6 +1348,15 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
     canvas.retryWorkflowBindings()
   }
   const nodes=useProjectWorkflowNodes({data,port:canvas.connectionPort,canEdit,authEpoch,prepare:prepareWorkflowEdit,refreshCanvas:workflowSaved})
+  // Canvas content and its pinned definitions are loaded separately. Do not expose
+  // old instructions between the mutation response and the binding refresh.
+  const workflowBindingsReady=data.objects.every(object=>{
+    if(!nodes.outputs.some(output=>output.objectId===object.id))return true
+    const binding=readWorkflowBinding(object)
+    return !binding||canvas.workflowBindings.some(item=>item.objectId===object.id&&item.status==='valid'&&
+      item.workflowDefinitionId===binding.workflowDefinitionId&&item.definitionRevision===binding.definitionRevision&&
+      item.nodeId===binding.nodeId)
+  })
   useEffect(()=>{
     if(!branchOutputId)return
     const output=nodes.outputs.find(item=>item.id===branchOutputId)
@@ -1452,9 +1461,11 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
   const [outputSelection,setOutputSelection]=useState<{ids:string[];revision:number;opener:HTMLElement|null}|null>(null)
   return <><CanvasWorkspaceView project={{...project,genre:'',style:''}} onNavigate={onNavigate} canvas={canvas}
     server={{...director,onGeneratedCanvasSaved:onSaved,canEdit,projection,error,workflowLocationRef,onSelectCanvasNode:selectWorkflowForNode,
-      workflowNodes:canEdit?{actorId,outputs:nodes.outputs,prepare:prepareWorkflowEdit,refresh:nodes.refresh,
+      workflowNodes:canEdit?{actorId,outputs:nodes.outputs,saving:nodes.saving||!workflowBindingsReady,
+        prepare:nodes.prepareExecution,refresh:nodes.refresh,
         inputTypes:nodes.inputTypes,outputTypes:nodes.outputTypes,
-        changeInput:nodes.changeInput,register:nodes.register,onBranch:setBranchOutputId,onOpenAsset}:undefined,
+        addConnectedOutput:nodes.addConnectedOutput,changeInput:nodes.changeInput,changeOutput:nodes.changeOutput,register:nodes.register,
+        textDrafts:nodes.textDrafts,inputErrors:nodes.inputErrors,inputTaskStates:nodes.inputTaskStates,setTextDraft:nodes.setTextDraft,trackInputTask:nodes.trackInputTask,catalog:nodes.catalog,onBranch:setBranchOutputId,onOpenAsset}:undefined,
       onDropWorkflow:canPlaceWorkflow?(id,position)=>void placeWorkflow(id,position):undefined,
       onAddToOutput:(ids,opener)=>setOutputSelection({ids,revision:data.document.revision,opener}),
       execution:

@@ -3,7 +3,7 @@ import {fixtureMultiReference,isMultiReferenceGenerator} from './multi-reference
 import {createHash,randomUUID} from 'node:crypto'
 import type {CanvasObject,WorkflowDefinitionV2,WorkflowPort} from '../../../../src/infrastructure/repository/domain.ts'
 import {withWorkflowBinding,readWorkflowBinding} from '../../../../src/infrastructure/repository/workflow-binding.ts'
-import {resolveWorkflowDependencies} from '../../../../src/infrastructure/repository/workflow-graph.ts'
+import {readWorkflowDefinition,resolveWorkflowDependencies} from '../../../../src/infrastructure/repository/workflow-graph.ts'
 import type {NodeRegistry} from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
 import {eligibleWorkflowImages} from './canvas-image-options.ts'
 import type {DbExecutor,PostgresRepositorySet} from '../../persistence/postgres.ts'
@@ -12,6 +12,27 @@ import type {ServerModeService} from '../server-mode/service.ts'
 import {canvasImageSource,canvasOutputType,isCanvasOutputGenerator,safeNodeValue} from './executor.ts'
 import {getCanvasOutputNodes,maxCanvasOutputs,readCanvasOutputStrategy} from './canvas-projection.ts'
 import {CanvasOutputRepository,requireProjectCanvasOutput} from './canvas-output-repository.ts'
+
+type CanvasPlacementBox = {position: {x: number; y: number}; size: {width: number; height: number}}
+
+const boxesOverlap = (a: {x: number; y: number; width: number; height: number}, b: CanvasPlacementBox, gap: number) =>
+  a.x < b.position.x + b.size.width + gap && a.x + a.width + gap > b.position.x &&
+  a.y < b.position.y + b.size.height + gap && a.y + a.height + gap > b.position.y
+
+/** Find a deterministic open slot around a requested canvas position. */
+export function findFreeCanvasPosition(occupied: readonly CanvasPlacementBox[], requested: {x: number; y: number},
+  size: {width: number; height: number}, gap = 32, verticalStep = size.height + gap) {
+  const stepX = size.width + gap
+  const stepY = Math.max(size.height + gap, verticalStep)
+  for (let ring = 0; ring < 128; ring += 1) {
+    const offsets = ring === 0 ? [[0, 0]] : [[0, ring], [ring, 0], [-ring, 0], [ring, ring], [-ring, ring], [ring, -ring], [-ring, -ring]]
+    for (const [column, row] of offsets) {
+      const candidate = {x: Math.round(requested.x + column * stepX), y: Math.round(requested.y + row * stepY)}
+      if (!occupied.some(box => boxesOverlap({...candidate, ...size}, box, gap))) return candidate
+    }
+  }
+  return {x: Math.round(requested.x), y: Math.round(requested.y + 128 * stepY)}
+}
 
 export async function saveCanvasWorkflow(service:ServerModeService,repos:PostgresRepositorySet,db:DbExecutor,registry:NodeRegistry,
   projectId:string,canvasId:string,actorId:string,key:string,body:Record<string,unknown>,position?:{x:number;y:number}){
@@ -121,7 +142,7 @@ export async function saveCanvasWorkflow(service:ServerModeService,repos:Postgre
   const placedObjects=new Map(canvas.objects.map(object=>[object.id,object]))
   const layoutOrder=definitionNodes.slice().sort((a,b)=>(remaining.get(b.id)??0)-(remaining.get(a.id)??0))
   const spacing=272,width=192,height=88,laneHeight=144
-  const occupied=canvas.objects
+  const occupied:CanvasPlacementBox[]=[...canvas.objects]
   const origin=position?.x??80
   const right=origin+spacing*Math.max(0,...columns.values())+width
   const baseline=definitionId?80:position?.y??occupied.reduce((y,object)=>
@@ -129,15 +150,12 @@ export async function saveCanvasWorkflow(service:ServerModeService,repos:Postgre
       ?Math.max(y,object.position.y+object.size.height+48):y,80)
   for(const node of layoutOrder){
     const column=columns.get(node.id)!
-    const x=origin+spacing*column
-    let lane=lanes.get(column)??0
-    if(!placedObjects.has(node.id)){
-      while(occupied.some(object=>x<object.position.x+object.size.width+24&&
-        x+width+24>object.position.x&&baseline+lane*laneHeight<object.position.y+object.size.height+24&&
-        baseline+lane*laneHeight+height+24>object.position.y))lane++
-    }
-    positions.set(node.id,{x,y:baseline+lane*laneHeight})
+    const lane=lanes.get(column)??0
+    const requested={x:origin+spacing*column,y:baseline+lane*laneHeight}
+    const candidate=placedObjects.has(node.id)?requested:findFreeCanvasPosition(occupied,requested,{width,height},24,laneHeight)
+    positions.set(node.id,candidate)
     lanes.set(column,lane+1)
+    if(!placedObjects.has(node.id))occupied.push({position:candidate,size:{width,height}})
   }
   const placed=definitionNodes.map(node=>{
     const previous=placedObjects.get(node.id)
@@ -256,6 +274,12 @@ export async function placeImageWorkflow(service:ServerModeService,db:DbExecutor
     bound.set(binding.nodeId,object)
   }
   if(previousRevision&&!bound.size)throw new IdentityError('VALIDATION','画布绑定已变化。请刷新后重试。',409)
+  const previousDefinition=previousRevision?await service.workflowDefinition(projectId,definition.id,previousRevision):undefined
+  const parsedPrevious=previousDefinition?readWorkflowDefinition(previousDefinition,registry):undefined
+  const previousNodes=new Map(parsedPrevious?.ok?parsedPrevious.value.definition.nodes.map(node=>[node.id,node]):[])
+  const defaultTitle=(node:WorkflowDefinitionV2['nodes'][number])=>node.type===canvasOutputType?'Output':
+    node.type==='ai.image.generate@1'?'生成图片':generationMedia(node.type)==='text'?'生成文本':
+      node.type==='asset.text@1'?'文本输入':registry.resolve(node.type,node.nodeSchemaVersion,node.registryVersion)?.title??node.type
   const position=placement?.position
   const width=224,height=96,spacing=304,lane=288
   const baseline=bound.size?Math.min(...[...bound.values()].map(object=>object.position.y)):
@@ -265,20 +289,25 @@ export async function placeImageWorkflow(service:ServerModeService,db:DbExecutor
   const layoutOrder=definition.nodes.slice().sort((a,b)=>downstream[b.id]!.length-downstream[a.id]!.length)
   const upsert=layoutOrder.map(node=>{
     let object=bound.get(node.id)
+    const title=node.name?.trim()||defaultTitle(node)
     if(!object){
-      const named=node.name&&(isCanvasOutputGenerator(node)||placement?.allowInputOnly&&(node.name==='Input'||node.name==='Output'))
-      const title=named?node.name!:node.type===canvasOutputType?node.name||'Output':node.type==='ai.image.generate@1'?'生成图片':
-        generationMedia(node.type)==='text'?'生成文本':node.type==='asset.text@1'?'文本输入':registry.resolve(node.type,node.nodeSchemaVersion,node.registryVersion)?.title??node.type
       const params=node.parameters
       const prompt=node.type==='asset.text@1'&&params&&typeof params==='object'&&'text' in params&&typeof params.text==='string'?params.text:''
       const x=origin+columns.get(node.id)!*spacing
-      let y=baseline
-      while(occupied.some(item=>x<item.position.x+item.size.width+32&&x+width+32>item.position.x&&
-        y<item.position.y+Math.max(item.size.height,lane-32)+32&&y+height+32>item.position.y))y+=lane
-      object={id:randomUUID(),projectId,documentId,kind:'text',position:{x,y},size:{width,height},
+      const position=findFreeCanvasPosition(occupied,{x,y:baseline},{width,height},32,lane)
+      object={id:randomUUID(),projectId,documentId,kind:'text',position,size:{width,height},
         content:{name:title,text:prompt||title,textMode:'canvas',textSizing:'auto-height'},
         references:[],source:{kind:'manual'},revision:1}
       occupied.push(object)
+    }
+    const previousNode=previousNodes.get(node.id)
+    const content=object.content
+    if(previousNode&&content&&typeof content==='object'&&!Array.isArray(content)&&
+      (node.name?.trim()!==previousNode.name?.trim()||content.name===defaultTitle(previousNode)||content.name===previousNode.name)){
+      // Repair legacy generic names, but preserve an independently renamed layer
+      // when the Workflow name was not edited. Never replace user text/results.
+      object={...object,content:{...content,name:title,
+        ...(generationMedia(node.type)&&content.text===content.name&&!content.workflowOutput?{text:title}:{})}}
     }
     if(previousRevision&&expectedCanvasRevision!==undefined&&node.type==='asset.text@1'&&object.content&&typeof object.content==='object'&&!Array.isArray(object.content)){
       const params=node.parameters

@@ -21,7 +21,46 @@ type FrozenSource =
 export type FrozenOutputInput = {portId:string; edgeId?:string; value:string|FrozenImage; source:FrozenSource}
 export type CanvasOutputExecutionV1 = {
   version:1; canvasId:string; instanceId:string; nodeId:string; resultPortId:string; generationType:'text'|'image'; selectionRevision:number
-  requestedByInstanceId?:string; action?:'generate'|'iterate'|'branch'; inputs:FrozenOutputInput[]
+  /** The frozen Workflow revision makes historical Input provenance readable without replaying the run. */
+  definitionRevision?:number
+  requestedByInstanceId?:string; action?:'generate'|'iterate'|'branch'; baseResult?:{executionId:string;outputId:string}
+  instructionEdgeIds?:string[]; inputs:FrozenOutputInput[]
+}
+
+export type CanvasOutputInputSummary = {
+  portId:string
+  sourceKind:'definition'|'asset'|'canvas'|'output'
+  sourceLabel:string
+  revision:number|null
+  detail?:string
+}
+
+export type CanvasOutputVersionSource = {
+  inputRevision:number|null
+  action:'generate'|'iterate'|'branch'|null
+  baseResult?:{executionId:string;outputId:string}
+  instructionCount:number
+  inputs:CanvasOutputInputSummary[]
+}
+
+const shortId=(value:string)=>value.length>12?`${value.slice(0,8)}…${value.slice(-3)}`:value
+const textPreview=(value:string)=>{
+  const compact=value.replace(/\s+/g,' ').trim()
+  return compact.length>96?`${compact.slice(0,93)}…`:compact
+}
+
+/** Converts frozen execution data into a safe, compact provenance summary for Output history. */
+export function canvasOutputVersionSource(snapshot:CanvasOutputExecutionV1|undefined, fallbackRevision:number|null):CanvasOutputVersionSource|null {
+  if(!snapshot)return null
+  const inputs=snapshot.inputs.map(input=>{
+    const source=input.source
+    if(source.kind==='definition')return {portId:input.portId,sourceKind:source.kind,sourceLabel:`Input 节点 ${shortId(source.nodeId)}`,revision:source.definitionRevision,detail:typeof input.value==='string'?textPreview(input.value):undefined}
+    if(source.kind==='asset')return {portId:input.portId,sourceKind:source.kind,sourceLabel:`资产 ${shortId(source.assetId)}`,revision:source.definitionRevision,detail:`资产版本 ${source.versionId}`}
+    if(source.kind==='canvas')return {portId:input.portId,sourceKind:source.kind,sourceLabel:`画布对象 ${shortId(source.objectId)}`,revision:source.objectRevision}
+    return {portId:input.portId,sourceKind:source.kind,sourceLabel:`Output 节点 ${shortId(source.nodeId)}`,revision:null,detail:`结果 ${shortId(source.executionId)} · ${shortId(source.outputId)}`}
+  })
+  return {inputRevision:snapshot.definitionRevision??fallbackRevision,action:snapshot.action??'generate',
+    ...(snapshot.baseResult&&{baseResult:snapshot.baseResult}),instructionCount:snapshot.instructionEdgeIds?.length??0,inputs}
 }
 
 type SlotRow = {

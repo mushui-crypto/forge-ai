@@ -153,7 +153,10 @@ export class WorkflowExecutionApi {
         await authoring.instances.reserve(source.id,input.execution.id)
         if(branch)await authoring.instances.reserve(target.id,input.execution.id)
         return {...input,canvasOutput:{version:1,action:command.action,canvasId,instanceId:target.id,nodeId:node.id,
-          generationType:target.generationType,resultPortId:target.resultPortId,selectionRevision:target.selectionRevision,inputs,
+          definitionRevision:definition.revision,generationType:target.generationType,resultPortId:target.resultPortId,
+          selectionRevision:target.selectionRevision,inputs,
+          ...(command.baseResult&&{baseResult:command.baseResult}),
+          ...(command.instructionEdgeIds?.length&&{instructionEdgeIds:[...command.instructionEdgeIds]}),
           ...(branch&&{requestedByInstanceId:source.id})}}
       })
     } catch(error) {

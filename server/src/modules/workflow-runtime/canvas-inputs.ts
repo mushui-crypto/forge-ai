@@ -23,8 +23,10 @@ export async function captureCanvasInputs(db:DbExecutor,projectId:string,canvasI
       const port=graph.nodes.find(node=>node.id===link.nodeId)?.inputs.find(port=>port.id===link.portId)
       if(!binding||binding.workflowDefinitionId!==graph.id||binding.nodeId!==link.nodeId||!port||source.id===target?.id)
         return invalid('画布输入连线已失效，请重新连接。')
-      if(result.some(input=>input.nodeId===link.nodeId&&input.portId===link.portId)||
-        graph.edges.some(edge=>edge.relationType==='data'&&edge.to.nodeId===link.nodeId&&edge.to.portId===link.portId&&selected.includes(edge.from.nodeId)))
+      const multipleText=port.multiple&&port.dataType==='text@1'&&
+        graph.nodes.some(node=>node.id===link.nodeId&&node.registryVersion?.endsWith('-canvas-output-v1'))
+      if(result.some(input=>input.nodeId===link.nodeId&&input.portId===link.portId&&(!multipleText||input.objectId===source.id))||
+        !multipleText&&graph.edges.some(edge=>edge.relationType==='data'&&edge.to.nodeId===link.nodeId&&edge.to.portId===link.portId&&selected.includes(edge.from.nodeId)))
         return invalid('该输入端口已有数据来源。')
       const content=source.content as {text?:unknown;material?:{id?:string};container?:string}|null
       let value:CanvasInput['value']
