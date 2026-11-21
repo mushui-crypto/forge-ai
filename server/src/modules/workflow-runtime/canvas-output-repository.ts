@@ -1,6 +1,7 @@
 import type {Json} from '../../../../src/infrastructure/repository/contract.ts'
 import type {DbExecutor} from '../../persistence/postgres.ts'
 import {CanvasExecutionGuardError} from './canvas-binding.ts'
+import {canvasOutputVersionSource, type CanvasOutputExecutionV1, type CanvasOutputVersionSource} from './canvas-output-inputs.ts'
 
 export type CanvasOutputType = 'text' | 'image'
 export type CanvasOutputInstance = {
@@ -36,6 +37,7 @@ export type CanvasOutputResult = {
   mediaType:'image/png'|'image/jpeg'|null
   simulation:boolean
   createdAt:string
+  source?:CanvasOutputVersionSource|null
 }
 
 type OutputIdentity = Pick<CanvasOutputInstance,'id'|'objectId'|'definitionId'|'nodeId'>
@@ -172,11 +174,14 @@ export class CanvasOutputRepository {
       (!Number.isInteger(beforeVersion)||beforeVersion<1||beforeVersion>2147483647))
       fail(400,'INVALID_REQUEST','Use a valid Output history page.')
     await this.require(id)
-    const {rows}=await this.db.query<CanvasOutputResult>(`
-      SELECT ${resultFields} ${resultSource}
+    const {rows}=await this.db.query<CanvasOutputResult & {snapshotOutput:CanvasOutputExecutionV1|null;definitionRevision:number|null}>(`
+      SELECT ${resultFields}, snap.payload->'canvasOutput' AS "snapshotOutput",
+        NULLIF(snap.payload->>'definitionRevision','')::integer AS "definitionRevision" ${resultSource}
+      LEFT JOIN workflow_execution_snapshots snap ON snap.project_id=h.project_id AND snap.execution_id=h.execution_id
       WHERE h.project_id=$1 AND h.canvas_id=$2 AND h.instance_id=$3 AND ($4::integer IS NULL OR h.version<$4)
       ORDER BY h.version DESC LIMIT $5`,[this.projectId,this.canvasId,id,beforeVersion??null,limit+1])
-    const items=rows.slice(0,limit)
+    const items=rows.slice(0,limit).map(({snapshotOutput,definitionRevision,...item})=>({...item,
+      source:canvasOutputVersionSource(snapshotOutput??undefined,definitionRevision)}))
     return {items,nextBeforeVersion:rows.length>limit?items.at(-1)!.version:null}
   }
 

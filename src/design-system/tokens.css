@@ -26,6 +26,8 @@
   --color-accent-orange: var(--forge-orange);
   --color-accent-cyan: var(--forge-cyan);
   --color-accent-violet: var(--forge-violet);
+  --color-workflow-input: var(--forge-cyan);
+  --color-workflow-output: var(--forge-orange);
   --color-success: #55c98a;
   --color-warning: #f0bd58;
   --color-danger: #ee6b72;

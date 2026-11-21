@@ -8,7 +8,7 @@ import type { NodeRegistry } from '../../../../src/infrastructure/repository/wor
 import { ServerModeService } from '../server-mode/service.ts'
 import { CanvasExecutionGuardError, checkCanvasExecution } from './canvas-binding.ts'
 import { CanvasOutputRepository, type CanvasOutputInstance, type CanvasOutputType } from './canvas-output-repository.ts'
-import { frozenOutputSourcesUpdated, type CanvasOutputExecutionV1 } from './canvas-output-inputs.ts'
+import { canvasOutputVersionSource, frozenOutputSourcesUpdated, type CanvasOutputExecutionV1 } from './canvas-output-inputs.ts'
 import { placeImageWorkflow } from './canvas-authoring.ts'
 import { canvasOutputType, isCanvasOutputGenerator } from './executor.ts'
 import { generationMedia, workflowGenerationLimit } from './generation-policy.ts'
@@ -80,7 +80,7 @@ export class CanvasOutputAuthoring {
       ? await this.db.query<{state: string}>('SELECT state FROM server_workflow_jobs WHERE project_id=$1 AND execution_id=$2',
         [this.projectId, instance.lastExecutionId])
       : undefined
-    if (!instance.currentExecutionId) return {...instance, executionState: execution?.rows[0]?.state ?? null, sourcesUpdated: false}
+    if (!instance.currentExecutionId) return {...instance, executionState: execution?.rows[0]?.state ?? null, sourcesUpdated: false, source: null}
     const {definition} = await this.bound(instance)
     const {rows: [snapshot]} = await this.db.query<{output: CanvasOutputExecutionV1}>(
       "SELECT payload->'canvasOutput' AS output FROM workflow_execution_snapshots WHERE project_id=$1 AND execution_id=$2",
@@ -91,7 +91,8 @@ export class CanvasOutputAuthoring {
         ? {instanceId:upstream.id,nodeId,executionId:upstream.currentExecutionId,outputId:upstream.currentOutputId}
         : null
     })
-    return {...instance, executionState:execution?.rows[0]?.state ?? null, sourcesUpdated}
+    return {...instance, executionState:execution?.rows[0]?.state ?? null,
+      sourcesUpdated, source:canvasOutputVersionSource(snapshot?.output, definition.revision)}
   }
 
   async validateRunBinding(definition: WorkflowDefinitionV2, revision: number) {
@@ -151,7 +152,16 @@ export class CanvasOutputAuthoring {
     if (definition.nodes.filter(item => generationMedia(item.type)).length >= workflowGenerationLimit()) {
       outputError(422, 'INVALID_WORKFLOW_GRAPH', '此 Workflow 已达生成节点数量上限。')
     }
-    const branchNode = {...node, id: randomUUID(), name: input.name ?? `${(node.name ?? 'Output').slice(0, 152)} · 分支`}
+    const existingNames = new Set(definition.nodes.map(item => item.name?.trim()).filter(Boolean))
+    const sourceName = (node.name?.trim() || 'Output').replace(/\s+\d+$/, '')
+    const branchBase = `${sourceName.slice(0, 146)} · 分支`
+    let branchName = input.name?.trim() || `${branchBase} 01`
+    if (!input.name?.trim()) {
+      for (let index = 2; existingNames.has(branchName); index += 1) {
+        branchName = `${branchBase} ${String(index).padStart(2, '0')}`
+      }
+    }
+    const branchNode = {...node, id: randomUUID(), name: branchName}
     const baseEdge: Edge = {id: randomUUID(), relationType: 'data',
       from: {nodeId: node.id, portId: source.resultPortId},
       to: {nodeId: branchNode.id, portId: source.generationType === 'image' ? 'reference' : 'prompt'}}

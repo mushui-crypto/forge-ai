@@ -2,7 +2,7 @@
 
 ## 工作区入口（2026-11-21）
 
-应用入口统一加载 Server Mode，`/admin` 继续加载站点管理；旧 `mode=local`、`phase03` 和 `forge-reset` 查询参数不再打开浏览器 Demo 工作空间。已移除专属的 `App.tsx` 与 `LocalWorkspace.tsx` 组合入口及登录页返回旧首页的链接。云端使用的画布、领域契约、API 客户端和共享组件继续保留；服务端身份、授权、存储与执行逻辑不变。早期 Local/Server 双入口的说明属于历史状态。
+应用入口统一加载 Server Mode，`/admin` 继续加载站点管理；旧 `mode=local`、`phase03` 和 `forge-reset` 查询参数不再打开浏览器 Demo 工作空间。产品侧的 Local Workspace 已删除，云端使用的画布、领域契约、API 客户端和共享组件继续保留；服务端身份、授权、存储与执行逻辑不变。IndexedDB/Mock runtime 仅作为回归测试和旧数据读取适配器保留，不能被产品入口挂载，也不与 Server Mode 双写。
 
 Game Runtime 与 Sandbox 的当前能力审计、Web 2D 试点和实施门槛见 [首轮技术方案（待确认）](game-runtime-sandbox.md)。
 
@@ -12,7 +12,7 @@ Game Runtime 与 Sandbox 的当前能力审计、Web 2D 试点和实施门槛见
 
 - **Server Mode:** C1 Session / CSRF 身份、C2 Membership / Role、C3 授权策略与资源归属检查、C4 已开放业务 API、E S3 兼容对象存储及 D 服务端 Agent Runtime 均已在工作区实现。用户认证与成员角色经 PostgreSQL 验证；素材对象使用私有 RustFS/S3 兼容端点；Agent 只执行版本化 Server Tool Registry 中受限操作。
 - **领域接入范围:** Project、Canvas、Asset、Workflow、Task/Agent、Review 和 Export 已按当前已开放 API 接入 Server Repository；未开放的 API、未实现的对象/Agent 后台处理和正式生产存储配置不得视作已交付。
-- **Local/Server 隔离:** 两种模式共享 Domain Contract，但数据和授权事实分离。Local 保留 IndexedDB、Local Service Graph 和 Mock Runtime；Server 经会话、Membership 和项目作用域访问 PostgreSQL/RustFS。不自动迁移、复制、双写、合并或跨模式回读。
+- **产品运行边界:** 产品只有 Server Mode；经会话、Membership 和项目作用域访问 PostgreSQL/RustFS。旧 IndexedDB、Local Service Graph 和 Mock Runtime 只保留在兼容与回归边界，不挂载到产品入口，不自动迁移、复制、双写或跨模式回读。共享的领域契约和画布视图继续复用，避免再维护第二套产品工作区。
 - **数据库:** 新增迁移采用追加方式。当前隔离测试库已应用 001–016，所有迁移文件 SHA-256 与 PostgreSQL `schema_migrations` 记录一致；最终集成检查未连接生产数据库，未重置数据库。
 - **保留的运行边界:** D Worker 是 API 进程内的单进程轮询器；生产多实例编排、指标与容量管理需要后续部署决策。E 的对象清理采用持久化恢复记录和显式处理，不包含后台 Worker。真实生产对象存储供应商和凭据未配置。
 - **设计契约:** ADR-001 采用逐领域窄 Port、Local/Server Adapter 与明确 Composition Root；ADR-002 以版本化 Server Tool Registry 增量扩展工具，不修改冻结的 P08 工具合同。详情见 [Storage Abstraction](phase-08.5/STORAGE-ABSTRACTION.md)、[ADR-001](phase-08.5/ADR-001-FINAL.md) 与 [ADR-002](phase-08.5/ADR-002-SERVER-AGENT-TOOL-EXTENSIONS.md)。
@@ -26,7 +26,7 @@ Game Runtime 与 Sandbox 的当前能力审计、Web 2D 试点和实施门槛见
 ## 当前实现
 
 - React 19、TypeScript 5.7、Vite 6、Tailwind CSS 4，npm 锁文件；`npm run build` 执行 `tsc -b` 与 Vite 构建。`components.json` 配置 shadcn New York，已有 Button 和 Radix Select；样式主要在全局 CSS 与画布 CSS。
-- `src/App.tsx` 包含 hash 导航、项目和资产 mock、状态与页面：Dashboard、Projects、Project Context、Creative Workspace、Canvas、Asset Library、资产详情、Workflow Studio、Asset Review、Export Center。新建项目和资产、审核与导出记录等是本地演示。
+- （历史快照）旧 `src/App.tsx` 曾包含 hash 导航、项目和资产 mock、状态与页面；该本地 Demo 入口已移除，当前入口见 `src/main.tsx` 与 `src/server-mode/`。
 - `CanvasWorkspace.tsx` 以 DOM 元素渲染对象、CSS transform 控制视口，`DotMatrix.tsx` 用 HTML Canvas 绘制网格。React state/ref 保存对象、选择、相机和有限撤销历史；支持移动、缩放、复制、删除、排序、文本、添加资产、模拟生成、Agent 排列预览及保存到资产。装饰连线并非可编辑的连接数据。视觉上是可平移缩放的工作区，不能据此认定已验证无限规模性能。
 - `forge-demo-data-v1` 保存项目、资产和导出记录；`forge-current-project` 保存当前项目；`forge-canvas-v1-{projectId}` 保存对象数组；`forge-workflow-{projectId}` 只保存输出数量；读取旧 `forge-home-drafts`。画布视口、撤销栈和 workflow 执行计数在内存中。JSON 读取只做部分形状检查，写入未处理配额/禁用错误；没有备份、版本迁移、跨设备同步或并发控制。
 - mock 数据、业务计算、模拟执行与 JSX 集中在 `App.tsx`、`CanvasWorkspace.tsx`。资产类型是本地 `Asset`/`Version`，没有独立规格与文件版本模型；Workflow 是静态展示和会话计数，不是执行引擎。导出只生成记录，不生成真实文件。没有模型 API、后端或环境变量读取；字体通过 Google Fonts 加载，离线可用性依赖回退字体。

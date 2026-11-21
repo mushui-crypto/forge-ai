@@ -31,3 +31,9 @@ export function imageResolutionManifest(node: Node, manifests: readonly NodeMani
   return compatible.find(item => item.registryVersion === node.registryVersion) ??
     compatible.find(item => item.registryVersion === sizedVersion)
 }
+
+export function managedOutputManifest(manifests:readonly NodeManifest[],type:'text'|'image'){
+  const typeId=type==='text'?'ai.text.generate@1':'ai.image.generate@1'
+  const candidates=manifests.filter(item=>item.typeId===typeId&&item.executable&&item.availability==='available'&&isManagedOutputVersion(item.registryVersion))
+  return candidates.find(item=>item.nodeSchemaVersion===2)??candidates[0]
+}

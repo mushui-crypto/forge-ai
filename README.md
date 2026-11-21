@@ -4,15 +4,13 @@ FORGE AI 是面向游戏创作者的 AI 原生生产工作台。应用统一进�
 
 根地址 `/`、旧的 `?mode=server` 与 `?mode=local` 链接均进入 Server Mode；`/admin` 保留站点管理入口，无需配置环境变量选择工作区。以下早期演示说明作为历史记录保留，当前服务端能力以架构文档和代码为准。
 
-## 已实现的演示
+## 当前产品工作区
 
-- Dashboard、项目管理和 Project Context：浏览项目、编辑上下文。
-- Creative Workspace 和无限画布：模拟 Game Director 任务、预置游戏试玩、对象编辑、平移缩放、撤销及画布对象任务；画布结果为本地副本。
-- Asset Library、资产详情和 Asset Review：演示资产版本、检查与审核。
-- Workflow Studio 和 Export Center：共享模拟任务状态；高级工作流新运行关联统一 TaskRun，旧记录只读保留。导出只生成演示记录。
-- 创作者社区 V1.3：浏览、发布、模拟购买与复用、资源和版本管理。[原型说明与截图](docs/prototypes/community-v1.3/README.md)。社区状态仅在当前页面会话中保留，副本是演示记录。
+- Server Mode 统一承载项目、Canvas、Asset、Workflow、Agent、Review 和 Export，使用服务端身份、项目权限与持久化 API。
+- Workflow 画布支持输入、输出、连线、保存、执行状态和产物预览；模型调用只经服务端 Agent Runtime。
+- `/admin` 保留站点管理入口；旧 `?mode=local`、`phase03` 和 `forge-reset` 参数不会恢复本地产品工作区。
 
-AI 生成复用演示素材；工作流执行为模拟，资产导出只记录操作，均不调用真实服务或生成实际交付文件。
+IndexedDB/Mock runtime 仅作为回归测试和旧数据读取适配器保留，不是产品工作区，不与 Server Mode 双写，也不承担云端数据同步。
 
 ## 技术栈
 
@@ -44,7 +42,8 @@ npm run preview
 ## 目录
 
 ```text
-src/App.tsx                  页面、演示数据和主要状态
+src/main.tsx                 Server Mode 与站点管理入口
+src/server-mode/             云端项目、画布、工作流与 Agent 工作区
 src/components/ui/           通用 UI 组件
 src/components/canvas/       画布交互与样式
 src/lib/                     共享工具
@@ -54,9 +53,9 @@ docs/                        架构审查与开发路线
 .github/workflows/           CI 配置
 ```
 
-## 当前状态
+## 数据边界
 
-Demo 数据存于浏览器 localStorage，清理站点数据会删除本地修改，不适合存放真实生产数据。路由使用 URL hash。详见 [架构审查](docs/architecture/README.md)、[Agent-native 原型审查](docs/architecture/agent-native-audit.md)、[P05 执行架构](docs/architecture/p05-task-run-workflow.md)与[开发路线](docs/roadmap/README.md)。
+产品数据由 Server Mode 的 API、PostgreSQL 与对象存储管理；浏览器 localStorage 只保存少量界面草稿和视图偏好。清理站点数据不会删除云端项目，但会清理未提交的本地草稿。IndexedDB 旧运行时仅供测试和兼容读取，不会被产品入口挂载。详见 [架构审查](docs/architecture/README.md)、[Agent-native 原型审查](docs/architecture/agent-native-audit.md)、[P05 执行架构](docs/architecture/p05-task-run-workflow.md)与[开发路线](docs/roadmap/README.md)。
 
 本地演示图片及品牌 SVG 不纳入仓库。克隆后需自行提供 `public/assets/` 中对应素材，否则部分图片和品牌标识无法显示；本机已有素材不受影响。不要提交密钥、凭据或真实用户数据。大型设计导出与参考截图默认不纳入 Git；未来大型生成素材使用对象存储。外部字体通过 Google Fonts 加载，离线时使用回退字体。
 ## TokenBox 本地配置

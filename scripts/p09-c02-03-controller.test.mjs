@@ -63,6 +63,16 @@ test('catalog selection reads the chosen workflow even when it has no canvas bin
 test('C02-03 cancellation request stays running until authoritative Worker result',async t=>{
  const f=fixture(t);await f.controller.open();f.controller.selectRun('run');await f.controller.refresh();await f.controller.cancel();assert.equal(f.controller.state.detail.execution.status,'pending');assert.equal(f.controller.state.busy,false)
 })
+test('C02-03 cancellation retries once with the latest execution revision',async t=>{
+ let reads=0,cancels=[]
+ const f=fixture(t,{
+  detail:async id=>{reads++;return{execution:{id,workflowId:'d',definitionRevision:1,status:'running'},revision:reads===1?1:2,canCancel:true,cancelRequested:false,nodes:[]}},
+  cancel:async(id,revision,key)=>{cancels.push({id,revision,key});if(cancels.length===1)throw Object.assign(Error('stale revision'),{code:'REVISION_CONFLICT',status:409});return{cancelRequested:true}},
+ })
+ await f.controller.open();f.controller.selectRun('run');await f.controller.refresh();await f.controller.cancel()
+ assert.deepEqual(cancels,[{id:'run',revision:1,key:'cancel:run'},{id:'run',revision:2,key:'cancel:run:latest'}])
+ assert.equal(f.controller.state.error,'');assert.equal(f.controller.state.busy,false)
+})
 test('C02-03 read permissions clear sensitive state and forbid startup/cancel',async t=>{
  const f=fixture(t,{capabilities:async()=>({canExecute:false,mode:'runtime'})});await f.controller.open();await f.controller.check(command);await f.controller.start(command);assert.equal(f.counts.starts.length,0)
  f.port.detail=async()=>{throw Object.assign(Error('forbidden'),{status:403})};f.controller.selectRun('run');await f.controller.refresh();assert.equal(f.controller.state.detail,null);assert.equal(f.controller.state.canExecute,false)

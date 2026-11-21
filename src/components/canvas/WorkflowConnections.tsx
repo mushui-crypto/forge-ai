@@ -13,6 +13,8 @@ import { applyConnectionChange, browserConnectionJournal, createConnectionCoordi
 import { connectionAnchor, connectionAnchors, connectionSides, directionalConnectionCurve, type ConnectionSide } from './workflow-connection-geometry'
 import './workflow-connections.css'
 
+
+
 type Projection = { registry?:NodeRegistry; upgrades?: {id:string;revision:number}[]; definitions: WorkflowDefinitionV2[]; bindings: Map<string, WorkflowBinding> }
 type Draft = { definition: WorkflowDefinitionV2; before: ConnectionEdge | null; edge: ConnectionEdge }
 const sides=connectionSides
@@ -20,15 +22,19 @@ type Side=ConnectionSide
 const anchorPoint=connectionAnchor
 const closestAnchor=(object:CanvasObjectView,point:{x:number;y:number})=>
  sides.map(side=>anchorPoint(object,side)).reduce((a,b)=>Math.hypot(a.x-point.x,a.y-point.y)<=Math.hypot(b.x-point.x,b.y-point.y)?a:b)
-function ConnectionStroke({path,start,end,zoom,marker,invalid=false}:{path:string;start:{x:number;y:number};end:{x:number;y:number};zoom:number;marker:string;invalid?:boolean}){
+type WorkflowRole='input'|'output'
+const roleColor=(role:WorkflowRole)=>`var(--color-workflow-${role})`
+function ConnectionStroke({path,start,end,zoom,marker,sourceRole,targetRole,invalid=false}:{path:string;start:{x:number;y:number};end:{x:number;y:number};zoom:number;marker:string;sourceRole?:WorkflowRole;targetRole?:WorkflowRole;invalid?:boolean}){
  const id=useId()
  if(invalid)return <path className="connection-line connection-line-invalid" d={path}/>
  return <>
   <defs><linearGradient id={id} gradientUnits="userSpaceOnUse" x1={start.x*zoom} y1={start.y*zoom} x2={end.x*zoom} y2={end.y*zoom}>
-   <stop offset="0%" stopColor="var(--canvas-accent-orange)"/>
-   <stop offset="35%" stopColor="var(--canvas-accent-peach)"/>
-   <stop offset="65.385%" stopColor="var(--canvas-accent-ice)"/>
-   <stop offset="100%" stopColor="var(--canvas-accent-cyan)"/>
+   <stop offset="0%" stopColor={sourceRole?roleColor(sourceRole):'var(--canvas-accent-orange)'}/>
+   {!sourceRole&&!targetRole&&<>
+    <stop offset="35%" stopColor="var(--canvas-accent-peach)"/>
+    <stop offset="65.385%" stopColor="var(--canvas-accent-ice)"/>
+   </>}
+   <stop offset="100%" stopColor={targetRole?roleColor(targetRole):'var(--canvas-accent-cyan)'}/>
   </linearGradient></defs>
   <path className="connection-line" stroke={`url(#${id})`} d={path} markerEnd={marker}/>
   <ConnectionLight path={path} stroke={`url(#${id})`}/>
@@ -129,6 +135,7 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
   const [outputBusy,setOutputBusy]=useState(false)
   const submittingOutput=useRef(false)
   const suppressEdgeClick=useRef<string|null>(null)
+  const disconnectGesture=useRef<{id:string;pointerId:number;x:number;y:number;remove:()=>void;reconnect:(targetId:string)=>void}|null>(null)
   const [disconnect,setDisconnect]=useState<{id:string;pointerId:number;x:number;y:number;end:{x:number;y:number}}|null>(null)
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[pending,setPending]=useState(false)
   const [past,setPast]=useState<ConnectionChange[]>([]),[future,setFuture]=useState<ConnectionChange[]>([])
@@ -208,6 +215,11 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
     return projection.definitions.find(definition=>definition.id===binding?.workflowDefinitionId)
       ?.nodes.some(node=>node.id===binding?.nodeId&&node.type==='output.canvas@1')??false
   }
+  function workflowRole(objectId:string):WorkflowRole|undefined{
+    if(formalOutputObjectIds?.has(objectId)||isOutputSink(objectId))return 'output'
+    if(formalInputObjectIds?.has(objectId))return 'input'
+  }
+  const arrowMarker=(type:ConnectionEdge['relationType'],role:WorkflowRole|undefined)=>`url(#${markerId}-${type}-${role??'default'})`
   function targetReason(sourceId:string,targetId:string){
     const a=projection.bindings.get(sourceId),b=projection.bindings.get(targetId)
     if(sourceId===targetId)return 'self'
@@ -237,8 +249,9 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
     return (node?.inputs??[]).filter(port=>{
       const matches=port.dataType==='text@1'?Boolean(source.text?.trim()):port.dataType==='material.image@1'&&
         ['image/png','image/jpeg'].includes(source.material?.mediaType??'')
-      return matches&&!definition?.edges.some(edge=>edge.relationType==='data'&&edge.to.nodeId===node?.id&&edge.to.portId===port.id)&&
-        !objects.some(object=>object.references?.some(ref=>ref.objectId===targetId&&ref.workflowInput?.portId===port.id))
+      const multipleText=port.multiple&&port.dataType==='text@1'&&node?.registryVersion.endsWith('-canvas-output-v1')
+      return matches&&(multipleText||(!definition?.edges.some(edge=>edge.relationType==='data'&&edge.to.nodeId===node?.id&&edge.to.portId===port.id)&&
+        !objects.some(object=>object.references?.some(ref=>ref.objectId===targetId&&ref.workflowInput?.portId===port.id))))
     })
   }
   function begin(source:string,target:string){
@@ -304,6 +317,8 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
   const undo=()=>{const change=past.at(-1);if(change)void save({...change,before:change.after,after:change.before},'undo')}
   const redo=()=>{const change=future.at(-1);if(change)void save({...change,before:change.after,after:change.before},'redo')}
   function closeKeyboardPicker(){
+    pointerGesture.current=null
+    disconnectGesture.current=null
     setDrag(null)
     keyboardAnchor.current?.focus({preventScroll:true})
     keyboardAnchor.current=null
@@ -344,6 +359,7 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
           suppressEdgeClick.current=null
           event.stopPropagation()
           event.currentTarget.setPointerCapture(event.pointerId)
+          disconnectGesture.current={id,pointerId:event.pointerId,x:event.clientX,y:event.clientY,remove,reconnect}
           setDisconnect({id,pointerId:event.pointerId,x:event.clientX,y:event.clientY,end:start})
         }}
         onPointerMove={event=>{
@@ -351,20 +367,8 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
           if(Math.hypot(event.clientX-moving.x,event.clientY-moving.y)>=8)suppressEdgeClick.current=id
           if(suppressEdgeClick.current===id)setDisconnect({...moving,end:point(event.clientX,event.clientY)})
         }}
-        onPointerUp={event=>{
-          if(moving?.pointerId!==event.pointerId)return
-          event.stopPropagation()
-          setDisconnect(null)
-          if(!available||Math.hypot(event.clientX-moving.x,event.clientY-moving.y)<8)return
-          suppressEdgeClick.current=id
-          const target=document.elementFromPoint(event.clientX,event.clientY)
-          if(!target||!board.current?.contains(target))return
-          const layer=target.closest<HTMLElement>('[data-connection-anchor-id],[data-canvas-object-id],[data-canvas-label-id]')
-          const targetId=layer?.dataset.connectionAnchorId??layer?.dataset.canvasObjectId??layer?.dataset.canvasLabelId
-          if(targetId)reconnect(targetId)
-          else if(target.matches('.canvas-world,.canvas-world-space,.canvas-stage-scroll'))remove()
-        }}
-        onPointerCancel={()=>setDisconnect(null)} onLostPointerCapture={()=>setDisconnect(null)}
+        onPointerCancel={()=>{disconnectGesture.current=null;setDisconnect(null)}}
+        onLostPointerCapture={()=>{disconnectGesture.current=null;setDisconnect(null)}}
         onClick={event=>{if(event.detail&&suppressEdgeClick.current===id)event.stopPropagation();suppressEdgeClick.current=null}}>
         {showDragHint&&<title>拖到图层换绑，拖到空白处断开</title>}
       </path>
@@ -401,6 +405,40 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
     return {surface,p:point(clientX,clientY),target,
       side:sides.find(side=>side===data?.connectionAnchorSide)}
   }
+  useEffect(()=>{
+    const release=(event:PointerEvent)=>{
+      const reconnecting=disconnectGesture.current
+      if(reconnecting?.pointerId===event.pointerId){
+        disconnectGesture.current=null;setDisconnect(null)
+        if(!available||Math.hypot(event.clientX-reconnecting.x,event.clientY-reconnecting.y)<8)return
+        suppressEdgeClick.current=reconnecting.id
+        const {surface,target}=locatePointer(event.clientX,event.clientY)
+        if(!surface||!board.current?.contains(surface))return
+        if(target)reconnecting.reconnect(target.id)
+        else if(surface.matches('.canvas-world,.canvas-world-space,.canvas-stage-scroll'))reconnecting.remove()
+        return
+      }
+      const gesture=pointerGesture.current
+      if(gesture?.id!==event.pointerId)return
+      pointerGesture.current=null;setDrag(null)
+      if(!available||Math.hypot(event.clientX-gesture.origin.x,event.clientY-gesture.origin.y)<8)return
+      const {surface,p,target}=locatePointer(event.clientX,event.clientY)
+      if(target)begin(gesture.source,target.id)
+      else if(onCreateOutput&&surface&&board.current?.contains(surface)&&surface.matches('.canvas-world,.canvas-world-space,.canvas-stage-scroll')){
+        setOutputType('text');setOutputPrompt('');setOutputError('')
+        setOutput({sourceId:gesture.source,x:Math.round(p.x-50),y:Math.round(p.y-68),clientX:event.clientX,clientY:event.clientY})
+      }
+    }
+    const cancel=()=>{
+      if(pointerGesture.current){pointerGesture.current=null;setDrag(null)}
+      if(disconnectGesture.current){disconnectGesture.current=null;setDisconnect(null)}
+    }
+    // A release over a child control still completes the gesture if native capture is interrupted.
+    window.addEventListener('pointerup',release,true)
+    window.addEventListener('pointercancel',cancel,true)
+    window.addEventListener('blur',cancel)
+    return()=>{window.removeEventListener('pointerup',release,true);window.removeEventListener('pointercancel',cancel,true);window.removeEventListener('blur',cancel)}
+  })
   const changeType=(relationType:ConnectionEdge['relationType'])=>{if(draft)setDraft({...draft,edge:{...draft.edge,relationType,from:{...draft.edge.from,portId:null},to:{...draft.edge.to,portId:null}}})}
   let validation=''
   if(draft)try{applyConnectionChange(draft.definition,{definitionId:draft.definition.id,before:draft.before,after:draft.edge},projection.registry,port.canvasInputDraft)}catch(cause){validation=cause instanceof Error?cause.message:'连接无效'}
@@ -452,13 +490,22 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
     return [{definition,edge,pair,lane,label,invalid,key:`${definition.id}:${edge.id}`}]
   }))
   const visibleDefinitionPairs=new Set(visibleEdges.map(({pair})=>JSON.stringify([pair.source.id,pair.target.id])))
+  const referenceConnections=onReferenceChange?objects.flatMap(source=>[...new Set(source.references?.flatMap(reference=>reference.objectId?[reference.objectId]:[]))].flatMap(id=>{
+    const target=objects.find(object=>object.id===id)
+    if(!target||id===source.id||!showEdge(source.id,id))return []
+    const input=source.references?.find(ref=>ref.objectId===id&&ref.workflowInput)?.workflowInput
+    if(!input&&visibleDefinitionPairs.has(JSON.stringify([source.id,id])))return []
+    return [{key:`reference:${source.id}:${id}`,sourceId:source.id,targetId:id}]
+  })):[]
   const selectedEdgeKey=draft?`${draft.definition.id}:${draft.edge.id}`:null
-  const activeEdge=visibleEdges.find(item=>item.key===hoveredEdge)??visibleEdges.find(item=>item.key===focusedEdge)??
-    visibleEdges.find(item=>item.key===selectedEdgeKey)
+  const activeKey=hoveredEdge??focusedEdge??selectedEdgeKey
+  const activeEdge=visibleEdges.find(item=>item.key===activeKey)
+  const activeReference=referenceConnections.find(item=>item.key===activeKey)
+  const activeConnection=activeEdge?{key:activeEdge.key,sourceId:activeEdge.pair.source.id,targetId:activeEdge.pair.target.id}:activeReference
   const edgeLabel=!drag&&!disconnect&&activeEdge?.label?activeEdge:undefined
   return <>
-    <svg ref={svg} className="workflow-connections" aria-label="Workflow 连接" width="1" height="1">
-      <defs>{(['reference','dependency','data'] as const).map(type=><marker key={type} id={`${markerId}-${type}`} markerWidth="9" markerHeight="9" viewBox="0 0 9 9" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8" className={`connection-arrow ${type}`}/></marker>)}</defs>
+    <svg ref={svg} className={`workflow-connections${activeConnection?' has-active-connection':''}`} aria-label="Workflow 连接" width="1" height="1">
+      <defs>{(['reference','dependency','data'] as const).flatMap(type=>(['default','input','output'] as const).map(role=><marker key={`${type}-${role}`} id={`${markerId}-${type}-${role}`} markerWidth="9" markerHeight="9" viewBox="0 0 9 9" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8" className={`connection-arrow ${type}`} data-workflow-role={role}/></marker>))}</defs>
       {/* Draw in screen pixels while keeping the SVG origin attached to the canvas. */}
       <g transform={`scale(${inverseZoom})`}>
       {visibleEdges.map(({definition:d,edge,pair:p,lane,label,invalid,key})=>{
@@ -466,9 +513,12 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
         const isSelected=key===selectedEdgeKey
         const source=p.source
         const canDisconnect=available&&source&&!source.locked&&!lockedIds?.has(source.id)
-        return <g key={key} className={`workflow-edge ${edge.relationType}${isSelected?' selected':''}${disconnect?.id===key?' disconnecting':''}`}
+        const isActive=activeConnection?.key===key
+        const isDimmed=Boolean(activeConnection)&&!isActive
+        return <g key={key} className={`workflow-edge ${edge.relationType}${isSelected?' selected':''}${isActive?' active':''}${isDimmed?' dimmed':''}${disconnect?.id===key?' disconnecting':''}`}
           data-edge-id={edge.id} data-relation={edge.relationType} data-invalid={invalid||undefined}
           data-source-object={p.source.id} data-target-object={p.target.id}
+          data-source-role={workflowRole(p.source.id)} data-target-role={workflowRole(p.target.id)}
           data-source-side={p.a.side} data-target-side={p.b.side}
           data-from-port={edge.from.portId??undefined} data-to-port={edge.to.portId??undefined} tabIndex={0} role="button"
           aria-label={`${names[edge.relationType]} ${p.source.name} → ${p.target.name}${label?' · '+label:''}${invalid?' · 端口类型不兼容':''}`}
@@ -477,7 +527,8 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
           onPointerDown={e=>e.stopPropagation()}
           onClick={e=>{e.stopPropagation();setDraft({definition:d,before:edge,edge});setError('')}}
           onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();setDraft({definition:d,before:edge,edge})}}}>
-          <ConnectionStroke path={path} start={p.a} end={p.b} zoom={zoom} marker={`url(#${markerId}-${edge.relationType})`} invalid={invalid}/>
+          <ConnectionStroke path={path} start={p.a} end={p.b} zoom={zoom} marker={arrowMarker(edge.relationType,workflowRole(p.target.id))} sourceRole={workflowRole(p.source.id)} targetRole={workflowRole(p.target.id)} invalid={invalid}/>
+          {isActive&&<><circle className="connection-endpoint source" data-workflow-role={workflowRole(p.source.id)} cx={p.a.x*zoom} cy={p.a.y*zoom} r={5*zoom}/><circle className="connection-endpoint target" data-workflow-role={workflowRole(p.target.id)} cx={p.b.x*zoom} cy={p.b.y*zoom} r={5*zoom}/></>}
           {canDisconnect?edgeDragTarget(path,key,p.a,()=>void save({definitionId:d.id,before:edge,after:null}),targetId=>reconnectEdge(d,edge,source.id,targetId),!label,p.directional):<path className="connection-hit" d={path}/>}
         </g>
       })}
@@ -492,14 +543,19 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
         const input=source.references?.find(ref=>ref.objectId===id&&ref.workflowInput)?.workflowInput
         if(!input&&visibleDefinitionPairs.has(JSON.stringify([source.id,id])))return null
         const key=`reference:${source.id}:${id}`
-        return <g key={key} className={`workflow-edge ${input?'data':'reference'}${disconnect?.id===key?' disconnecting':''}`} tabIndex={0} role="button"
-         aria-label={`${input?'Workflow 输入':'画布引用'} ${source.name} → ${target.name}${input?' · '+input.portId:''}`} onPointerDown={event=>event.stopPropagation()}
+        const isActive=activeConnection?.key===key
+        const isDimmed=Boolean(activeConnection)&&!isActive
+        return <g key={key} className={`workflow-edge ${input?'data':'reference'}${isActive?' active':''}${isDimmed?' dimmed':''}${disconnect?.id===key?' disconnecting':''}`} tabIndex={0} role="button"
+         data-source-role={workflowRole(source.id)} data-target-role={workflowRole(target.id)}
+         aria-label={`${input?'Workflow 输入':'画布引用'} ${source.name} → ${target.name}${input?' · '+input.portId:''}`} onPointerEnter={()=>setHoveredEdge(key)} onPointerLeave={()=>setHoveredEdge(current=>current===key?null:current)}
+         onFocus={()=>setFocusedEdge(key)} onBlur={()=>setFocusedEdge(current=>current===key?null:current)} onPointerDown={event=>event.stopPropagation()}
          onClick={event=>{event.stopPropagation();event.currentTarget.focus()}} onKeyDown={event=>{
           if(available&&!source.locked&&(event.key==='Delete'||event.key==='Backspace')){
            event.preventDefault();event.stopPropagation();onReferenceChange(source.id,id,true)
           }
          }}>
-          <ConnectionStroke path={path} start={start} end={end} zoom={zoom} marker={`url(#${markerId}-${input?'data':'reference'})`}/>
+          <ConnectionStroke path={path} start={start} end={end} zoom={zoom} marker={arrowMarker(input?'data':'reference',workflowRole(target.id))} sourceRole={workflowRole(source.id)} targetRole={workflowRole(target.id)}/>
+          {isActive&&<><circle className="connection-endpoint source" data-workflow-role={workflowRole(source.id)} cx={start.x*zoom} cy={start.y*zoom} r={5*zoom}/><circle className="connection-endpoint target" data-workflow-role={workflowRole(target.id)} cx={end.x*zoom} cy={end.y*zoom} r={5*zoom}/></>}
           {available&&!source.locked&&!lockedIds?.has(source.id)?edgeDragTarget(path,key,start,()=>onReferenceChange(source.id,id,true),targetId=>{
             if(targetId===id||targetId===source.id)return
             if(input){
@@ -525,10 +581,10 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
        if(drag.target===drag.source)return null
        if(isFormal(source.id)||(target&&isFormal(target.id))){
         const end=target&&!drag.reason?connectionAnchors(source,target,drag.side,drag.targetSide).b:drag
-        return <path className="connection-draft" d={directionalConnectionCurve(start,end,0,zoom)}/>
+        return <path className="connection-draft" data-workflow-role={workflowRole(source.id)} data-invalid={!!drag.reason||undefined} d={directionalConnectionCurve(start,end,0,zoom)}/>
        }
        const end=target&&!drag.reason?(isOutputSink(target.id)?anchorPoint(target,'left'):closestAnchor(target,drag)):drag
-       return <path className="connection-draft" d={connectionCurve(start,end,0,drag.side,zoom)}/>})()}
+       return <path className="connection-draft" data-workflow-role={workflowRole(source.id)} data-invalid={!!drag.reason||undefined} d={connectionCurve(start,end,0,drag.side,zoom)}/>})()}
       </g>
     </svg>
     {edgeLabel&&<span className="workflow-edge-label" aria-hidden="true" style={{
@@ -542,10 +598,14 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
       const input=sink?anchorPoint(object,'left'):null
       const valid=drag?.target===object.id&&!drag.reason
       const formal=isFormal(object.id)
+      const edgeSource=activeConnection?.sourceId===object.id
+      const edgeTarget=activeConnection?.targetId===object.id
+      const edgeRelated=edgeSource||edgeTarget
       const outputHandles=!drag?.pointer||drag.source===object.id
-      return <div key={object.id} className={`connection-object-overlay${formal?' formal-node':''}${valid?' valid-target':''}${drag?.target===object.id&&drag.source!==object.id&&drag.reason?' invalid-target':''}`} style={{left:object.x+50,top:object.y+68,width:object.width,height:object.height}}>
+      return <div key={object.id} className={`connection-object-overlay${formal?' formal-node':''}${valid?' valid-target':''}${drag?.target===object.id&&drag.source!==object.id&&drag.reason?' invalid-target':''}${edgeRelated?' edge-related':''}${edgeSource?' edge-source':''}${edgeTarget?' edge-target':''}`}
+        data-workflow-role={workflowRole(object.id)} style={{left:object.x+50,top:object.y+68,width:object.width,height:object.height}}>
         {input&&
-          <span className="canvas-workflow-output-port" aria-hidden="true"
+          <span className={`canvas-workflow-output-port${edgeTarget?' edge-related':''}`} aria-hidden="true"
             style={{left:input.x-object.x-50,top:input.y-object.y-68,'--connection-inverse-zoom':inverseZoom} as CSSProperties}/>}
         {formalOutputObjectIds?.has(object.id)&&showFormalAnchors&&drag?.pointer&&drag.source!==object.id&&sides.map(side=>{
           const p=anchorPoint(object,side)
@@ -578,17 +638,6 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
             const targetId=target?.id??null
             const reason=drag?.target===targetId?drag.reason:targetId?targetReason(gesture.source,targetId):''
             setDrag({source:gesture.source,side:gesture.side,x:p.x,y:p.y,target:targetId,targetSide,reason,pointer:{x:event.clientX,y:event.clientY}})
-           }} onPointerUp={event=>{
-            const gesture=pointerGesture.current
-            if(gesture?.id!==event.pointerId)return
-            pointerGesture.current=null;setDrag(null)
-            if(!available||Math.hypot(event.clientX-gesture.origin.x,event.clientY-gesture.origin.y)<8)return
-            const {surface,p,target}=locatePointer(event.clientX,event.clientY)
-            if(target)begin(gesture.source,target.id)
-            else if(!formal&&onCreateOutput&&surface&&board.current?.contains(surface)&&surface.matches('.canvas-world,.canvas-world-space,.canvas-stage-scroll')){
-              setOutputType('text');setOutputPrompt('');setOutputError('')
-              setOutput({sourceId:gesture.source,x:Math.round(p.x-50),y:Math.round(p.y-68),clientX:event.clientX,clientY:event.clientY})
-            }
            }} onLostPointerCapture={event=>{
             if(pointerGesture.current?.id===event.pointerId){pointerGesture.current=null;setDrag(null)}
            }}><span/></button>
@@ -603,7 +652,7 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
           style={{left:`clamp(12px, ${output.clientX}px, 100vw - min(320px, 100vw - 24px) - 12px)`,
             top:`clamp(12px, ${output.clientY}px, 100dvh - min(300px, 100dvh - 24px) - 12px)`}}
           onCloseAutoFocus={event=>{event.preventDefault();board.current?.focus({preventScroll:true})}}>
-          <Dialog.Title>创建生成节点</Dialog.Title>
+          <Dialog.Title>添加 Output</Dialog.Title>
           <form onSubmit={async event=>{
             event.preventDefault()
             if(!onCreateOutput||!available||submittingOutput.current)return
@@ -611,7 +660,7 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
             try{
               await onCreateOutput({sourceId:output.sourceId,x:output.x,y:output.y},outputType,outputPrompt.trim())
               setOutput(null)
-            }catch(cause){setOutputError(cause instanceof Error?cause.message:'创建生成节点失败，请重试。')}
+            }catch(cause){setOutputError(cause instanceof Error?cause.message:'添加 Output失败，请重试。')}
             finally{submittingOutput.current=false;setOutputBusy(false)}
           }}>
             <fieldset className="canvas-output-types" disabled={outputBusy}>
@@ -627,7 +676,7 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
             {outputError&&<p role="alert">{outputError}</p>}
             <div className="canvas-output-actions">
               <Dialog.Close asChild><Button type="button" variant="outline" size="sm" disabled={outputBusy}>取消</Button></Dialog.Close>
-              <Button className="ui-button primary" size="sm" disabled={outputBusy||!available}>{outputBusy?'创建中…':'创建生成节点'}</Button>
+              <Button className="ui-button primary" size="sm" disabled={outputBusy||!available}>{outputBusy?'创建中…':'添加 Output'}</Button>
             </div>
           </form>
         </Dialog.Content>
@@ -650,10 +699,10 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
       <div className="canvas-connection-drag-hint" aria-hidden="true" style={{
         left:Math.max(8,Math.min(drag.pointer.x+14,window.innerWidth-202)),
         top:Math.max(8,Math.min(drag.pointer.y+16,window.innerHeight-46)),
-      }}>{drag.reason|| (drag.target?'松开连接':onCreateOutput&&!isFormal(drag.source)?'连到节点 / 空白处新建':'拖到节点')}</div>,document.body)}
+      }}>{drag.reason|| (drag.target?'松开连接':onCreateOutput?'连到节点 / 空白处新建':'拖到节点')}</div>,document.body)}
       {stage&&drag&&!drag.pointer&&createPortal(<section className="canvas-connection-picker" ref={keyboardPicker} onPointerDown={event=>event.stopPropagation()} aria-label="选择连接目标"><div className="connection-panel-heading"><strong>连接到</strong><Button className="ui-button" aria-label="取消连接" onClick={closeKeyboardPicker}><X size={14}/></Button></div>
         {keyboardTargets.length?<Select label="连接目标" placeholder="选择图层" value="" options={keyboardTargets} onValueChange={id=>{begin(drag.source,id);closeKeyboardPicker()}}/>:<p role="status">当前画布没有可连接的目标。</p>}
-        {onCreateOutput&&!isFormal(drag.source)&&<Button variant="outline" size="sm" disabled={!available} onClick={()=>{
+        {onCreateOutput&&<Button variant="outline" size="sm" disabled={!available} onClick={()=>{
         const source=objects.find(object=>object.id===drag.source),matrix=svg.current?.getScreenCTM()
         if(!source||!matrix)return
         const x=source.x+50+source.width+72,y=source.y+68
@@ -661,7 +710,7 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
         setOutputType('text');setOutputPrompt('');setOutputError('')
         setOutput({sourceId:source.id,x:x-50,y:y-68,clientX:client.x,clientY:client.y})
         setDrag(null)
-      }}>创建生成节点</Button>}</section>,stage)}
+      }}>添加 Output</Button>}</section>,stage)}
     {upgradePanel&&upgradeNotices&&upgradeNotices.length>0&&createPortal(
       <div className="workflow-connection-panel workflow-upgrade-panel" onPointerDown={event=>event.stopPropagation()} onKeyDown={event=>event.stopPropagation()}>{upgradeNotices}</div>,upgradePanel)}
     {stage&&createPortal(<div ref={panel} className="workflow-connection-panel" onPointerDown={event=>event.stopPropagation()} onKeyDown={event=>event.stopPropagation()}>

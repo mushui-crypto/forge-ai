@@ -143,6 +143,22 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
       configSchema:{id:`${registryVersion}/image/config`,digest:createHash('sha256').update(JSON.stringify(properties)).digest('hex'),properties}}
   }):[]
   manifests.unshift(...sizedImages,...current)
+  // Existing definitions may still reference the immutable B01 Text Input
+  // manifest. Keep that identity resolvable while binding it to the same real
+  // executor as the current D2 Text Input, so enabling D2 does not strand
+  // previously saved Workflows.
+  const legacyTextInput = workflowNodeRegistry.manifests.find(item => item.typeId === 'asset.text@1')
+  if (!legacyTextInput) throw new Error('Missing built-in Text Input manifest.')
+  const legacyAliases: NodeManifest[] = [{
+    ...legacyTextInput,
+    availability: 'available',
+    executable: true,
+    executorId: legacyTextInput.typeId,
+    adapterVersion: version,
+    capability: 'reference',
+  }]
+  const executableManifests = [...manifests, ...legacyAliases]
+
   // Use a distinct frozen signature so an older Worker cannot dispatch a managed
   // Output Run without understanding its captured cross-Run inputs.
   const managedGenerators = [...sizedImages, ...current].filter((item) =>
@@ -154,7 +170,11 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
     registryVersion: item.registryVersion + canvasOutputExecutorSuffix,
     adapterVersion: item.adapterVersion + canvasOutputExecutorSuffix,
   })))
-  const registry=createNodeRegistry([...workflowNodeRegistry.manifests,...manifests])
+  const registry=createNodeRegistry([
+    ...workflowNodeRegistry.manifests.filter(item => item.typeId !== 'asset.text@1'),
+    ...manifests,
+    ...legacyAliases,
+  ])
   if(!registry.ok)throw new Error('Invalid D2 registry.')
   const makeExecutor=(manifest:NodeManifest):NodeExecutor=>({
     type:manifest.typeId,nodeSchemaVersion:manifest.nodeSchemaVersion,registryVersion:manifest.registryVersion,
@@ -242,7 +262,7 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
     if(typeof result.text!=='string'||!result.text.trim()||Buffer.byteLength(result.text)>1024*1024||!safeNodeValue(result.text))throw new NodeExecutionError('output_validation')
     return result
   }
-  return {registry:registry.value,executors:new NodeExecutorRegistry(registry.value,manifests.map(makeExecutor),historical.map(makeExecutor))}
+  return {registry:registry.value,executors:new NodeExecutorRegistry(registry.value,executableManifests.map(makeExecutor),historical.map(makeExecutor))}
 }
 
 function recordResult(context:NodeExecutionContext,result:{

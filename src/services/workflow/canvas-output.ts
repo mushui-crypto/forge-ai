@@ -2,6 +2,20 @@ import { apiClient, ApiClientError } from '@/api/client'
 import type { RunDetail } from './canvas-execution'
 
 export type CanvasOutputType = 'text' | 'image'
+export type CanvasOutputSourceSummary = {
+  portId: string
+  sourceKind: 'definition'|'asset'|'canvas'|'output'
+  sourceLabel: string
+  revision: number|null
+  detail?: string
+}
+export type CanvasOutputVersionSource = {
+  inputRevision: number|null
+  action: 'generate'|'iterate'|'branch'|null
+  baseResult?: { executionId: string; outputId: string }
+  instructionCount: number
+  inputs: CanvasOutputSourceSummary[]
+}
 type CanvasOutputState = 'queued' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'cancelled' | 'outcome_unknown'
 
 export type CanvasOutput = {
@@ -21,6 +35,7 @@ export type CanvasOutput = {
   retiredAt: string | null
   executionState: CanvasOutputState | null
   sourcesUpdated: boolean
+  source?: CanvasOutputVersionSource|null
 }
 
 export type CanvasOutputResultRef = { executionId: string; outputId: string }
@@ -30,6 +45,7 @@ export type CanvasOutputResult = CanvasOutputResultRef & {
   dataType: 'text@1' | 'material.image@1'
   mediaType: 'image/png' | 'image/jpeg' | null
   simulation: boolean
+  source?: CanvasOutputVersionSource|null
 }
 
 type HistoryPage = { items: CanvasOutputResult[]; nextBeforeVersion: number | null }
@@ -103,7 +119,7 @@ export async function cancelCanvasOutputExecution(projectId: string, executionId
 }
 
 export function canvasOutputProblem(cause: unknown, fallback: string) {
-  if (!(cause instanceof ApiClientError)) return fallback
+  if (!(cause instanceof ApiClientError)) return cause instanceof Error && /\p{Script=Han}/u.test(cause.message) ? cause.message : fallback
   const messages: Record<string, string> = {
     CANVAS_REVISION_CONFLICT: '画布已更新，请读取最新版本后重试。',
     OUTPUT_SELECTION_CONFLICT: '当前采用结果已更新，请核对后重试。',

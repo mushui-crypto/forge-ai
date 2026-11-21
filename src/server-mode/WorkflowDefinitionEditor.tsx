@@ -10,14 +10,15 @@ import type {WorkflowDefinitionV2,WorkflowImageInput,WorkflowOutputDeclaration} 
 import {WORKFLOW_OUTPUT_NAME_MAX_LENGTH} from '@/infrastructure/repository/workflow-graph'
 import type {NodeManifest} from '@/infrastructure/repository/workflow-node-registry'
 import type {CanvasOutput} from '@/services/workflow/canvas-output'
-import {workflowNodeRole,workflowNodeTitle} from '@/presentation/workflow-node-titles'
+import {nextWorkflowNodeName,workflowNodeRole,workflowNodeTitle} from '@/presentation/workflow-node-titles'
 import {layoutWorkflowGraph,NodeIcon,nodeNumber} from './workflow-editor-graph'
-import {imageResolutionManifest,isManagedOutputVersion} from './workflow-editor-manifests'
+import {imageResolutionManifest,isManagedOutputVersion,managedOutputManifest} from './workflow-editor-manifests'
 import {WorkflowInputFields} from './WorkflowInputFields'
 import {WorkflowPortOutputSettings} from './WorkflowPortOutputSettings'
 import {incompatibleInputConnections,inputSourceMode,switchInputOutput,switchInputSource,workflowInputMode,
   workflowInputValues,type WorkflowDraftNode,type WorkflowInputMode} from './workflow-input-draft'
 import {useWorkflowRead,workflowReadError} from './workflow-read'
+import {workflowConnectionIssue,workflowCreatesCycle} from './workflow-editor-connections'
 
 const manifestKey=(type:string,schema:number,registry:string)=>`${type} · ${schema} · ${registry}`
 type Node=WorkflowDraftNode
@@ -33,21 +34,10 @@ const sameEndpoint=(a:Endpoint,b:Endpoint)=>a.nodeId===b.nodeId&&a.portId===b.po
 const noWorkflowOutputs:readonly WorkflowOutputDeclaration[]=[]
 type Point={x:number;y:number}
 type GraphDrag={pointer:number;start:Point}&({kind:'node';id:string}|{kind:'port';source:Endpoint})
-function createsCycle(edges:WorkflowDefinitionV2['edges'],from:string,to:string){
-  const pending=[to],visited=new Set<string>()
-  while(pending.length){
-    const id=pending.pop()!
-    if(id===from)return true
-    if(visited.has(id))continue
-    visited.add(id)
-    for(const edge of edges)if(edge.relationType!=='reference'&&edge.from.nodeId===id)pending.push(edge.to.nodeId)
-  }
-  return false
-}
 const nodeKey=(node:Node)=>manifestKey(node.type,node.nodeSchemaVersion,node.registryVersion)
 const keyFor=(item:NodeManifest)=>manifestKey(item.typeId,item.nodeSchemaVersion,item.registryVersion)
 const nodeLabels:Record<string,string>={'asset.text@1':'文本输入','asset.image@1':'图片输入',
-  'ai.text.generate@1':'生成文本','ai.image.generate@1':'生成图片','ai.image.describe@1':'生成文本','output.canvas@1':'画布输出'}
+  'ai.text.generate@1':'Output · 文本','ai.image.generate@1':'Output · 图片','ai.image.describe@1':'Output · 文本','output.canvas@1':'画布输出'}
 const portLabels:Record<string,string>={'text@1':'文本','material.image@1':'图片','json@1':'JSON','boolean@1':'布尔值'}
 const isInputManifest=(item:NodeManifest)=>item.category==='asset'&&item.inputs.length===0
 const isGenerationManifest=(item:NodeManifest)=>item.category==='ai'
@@ -135,6 +125,7 @@ function DraftGraph({nodes,edges,workflowOutputs,selected,highlighted,onHighligh
   const [cursor,setCursor]=useState<Point|null>(null)
   const [target,setTarget]=useState('')
   const [edgeSelected,setEdgeSelected]=useState('')
+  const [connectionFeedback,setConnectionFeedback]=useState('')
   const {width,height,positions,sizes,portPoint,routes}=layoutWorkflowGraph(nodes,edges,levels,swaps,true)
   function zoomAt(next:number,client?:Point){
     const viewport=board.current,graph=surface.current
@@ -167,13 +158,14 @@ function DraftGraph({nodes,edges,workflowOutputs,selected,highlighted,onHighligh
     return ()=>viewport.removeEventListener('wheel',wheel)
   })
   function allowed(from:Endpoint,to:Endpoint){
-    const source=nodes.find(node=>node.id===from.nodeId)
-    const output=source?.outputs.find(port=>port.id===from.portId)
-    const input=nodes.find(node=>node.id===to.nodeId)?.inputs.find(port=>port.id===to.portId)
-    return Boolean(!source?.previewInputMode&&output&&input&&from.nodeId!==to.nodeId&&output.dataType===input.dataType&&output.dataType!=='any@1'&&
-      !edges.some(edge=>edge.relationType==='data'&&edge.to.nodeId===to.nodeId&&edge.to.portId===to.portId&&
-        (!input.multiple||edge.from.nodeId===from.nodeId&&edge.from.portId===from.portId))&&
-      !createsCycle(edges,from.nodeId,to.nodeId))
+    return !workflowConnectionIssue(nodes,edges,from,to)
+  }
+  function connect(from:Endpoint,to:Endpoint){
+    const issue=workflowConnectionIssue(nodes,edges,from,to)
+    setConnectionFeedback(issue)
+    if(issue){setSource(from);return}
+    onConnect(from,to)
+    clearDrag()
   }
   function hit(event:PointerEvent){
     const item=document.elementFromPoint(event.clientX,event.clientY)
@@ -204,8 +196,9 @@ function DraftGraph({nodes,edges,workflowOutputs,selected,highlighted,onHighligh
       {edgeSelected&&edges.some(edge=>edge.id===edgeSelected)&&<Button variant="outline" size="icon-sm" aria-label="删除选中连线"
         onClick={()=>{onDisconnect(edgeSelected);setEdgeSelected('')}}><Trash2/></Button>}
     </div>
+    {connectionFeedback&&<p className="workflow-input-issue" role="status">{connectionFeedback}</p>}
     <div ref={board} className="workflow-create-board" aria-label="流程图节点" onKeyDown={event=>{
-      if(event.key==='Escape')clearDrag()
+      if(event.key==='Escape'){clearDrag();setConnectionFeedback('')}
       if((event.ctrlKey||event.metaKey)&&!event.altKey&&event.key.toLowerCase()==='z'){
         event.preventDefault()
         if(event.shiftKey){if(canRedo)onRedo()}
@@ -228,8 +221,8 @@ function DraftGraph({nodes,edges,workflowOutputs,selected,highlighted,onHighligh
       if(current.kind==='node'){
         if(moved&&node&&node!==current.id)onSwap(current.id,node)
         onSelect(current.id)
-      }else if(node&&port&&allowed(current.source,{nodeId:node,portId:port})){
-        onConnect(current.source,{nodeId:node,portId:port})
+      }else if(node&&port){
+        connect(current.source,{nodeId:node,portId:port})
       }else if(!moved)setSource(current.source)
     }} onPointerCancel={clearDrag} onLostPointerCapture={()=>{if(drag.current)clearDrag()}}>
     {!nodes.length&&<div className="workflow-graph-empty">{addNodeMenu('添加第一个节点',0)}</div>}
@@ -279,29 +272,31 @@ function DraftGraph({nodes,edges,workflowOutputs,selected,highlighted,onHighligh
               const previewName=node.previewInputMode==='video'?'Video':node.previewInputMode==='file'?'File':undefined
               const name=input?port.name:previewName??port.name
               const declaration=!input&&!node.previewInputMode?workflowOutputs.find(output=>sameEndpoint(output,endpoint)):undefined
-              const mark=declaration?` · Workflow Output${declaration.name.trim()?` · ${declaration.name.trim()}`:''}`:''
+              const mark=declaration?` · 流程结果${declaration.name.trim()?` · ${declaration.name.trim()}`:''}`:''
+              const issue=input&&source?workflowConnectionIssue(nodes,edges,source,endpoint):''
               return <button key={direction+port.id} type="button" className="workflow-graph-port" data-direction={direction}
                 data-input-port={input?port.id:undefined} data-compatible={input&&source?allowed(source,endpoint):undefined}
                 data-workflow-output={declaration?true:undefined}
                 style={{left:location.x-point.x+size.width/2,top:location.y-point.y}}
                 aria-disabled={!input&&node.previewInputMode?true:undefined}
-                title={`${input?'输入':'输出'} · ${name}${!input&&previewName?'（暂不可连接）':''}${mark}`}
+                title={`${input?'输入':'输出'} · ${name}${!input&&previewName?'（暂不可连接）':''}${mark}${issue?` · ${issue}`:''}`}
                 onMouseEnter={()=>onHighlight(node.id,edges.flatMap(edge=>{
                   const local=input?edge.to:edge.from
                   return edge.relationType==='data'&&local.nodeId===node.id&&local.portId===port.id?
                     [(input?edge.from:edge.to).nodeId]:[]
                 }))}
                 onMouseLeave={()=>onHighlight('',[])}
-                aria-label={`${title(node)} ${input?'输入':'输出'} ${name}${mark}`}
+                aria-label={`${title(node)} ${input?'输入':'输出'} ${name}${mark}${issue?` · ${issue}`:''}`}
                 onClick={event=>{
                   if(!input&&node.previewInputMode)return
-                  if(!input&&event.detail===0)setSource(endpoint)
-                  if(input&&source&&allowed(source,endpoint)){onConnect(source,endpoint);clearDrag()}
+                  if(!input&&event.detail===0){setSource(endpoint);setConnectionFeedback('')}
+                  if(input&&source)connect(source,endpoint)
                 }} onPointerDown={event=>{
                   if(input||node.previewInputMode||event.button!==0)return
                   event.currentTarget.setPointerCapture(event.pointerId)
                   drag.current={kind:'port',source:endpoint,pointer:event.pointerId,start:{x:event.clientX,y:event.clientY}}
                   setSource(endpoint)
+                  setConnectionFeedback('')
                 }}/>
             }))}
             <div className="workflow-graph-node-actions">
@@ -310,7 +305,7 @@ function DraftGraph({nodes,edges,workflowOutputs,selected,highlighted,onHighligh
             </div>
             {selected===node.id&&<>
               <div className="workflow-graph-add-right">{addNodeMenu('在右侧添加节点',point.level,node.id)}</div>
-              <div className="workflow-graph-add-below">{addNodeMenu('在下方添加生成节点',point.level+1,node.id,{generationOnly:true})}</div>
+              <div className="workflow-graph-add-below">{addNodeMenu('在下方添加 Output',point.level+1,node.id,{generationOnly:true})}</div>
             </>}
           </div>
         })}
@@ -375,11 +370,14 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
     item.inputs.some(port=>port.id==='reference'&&!port.required))
   const ordinaryText=registry.filter(item=>item.typeId==='ai.text.generate@1'&&!isManagedOutputVersion(item.registryVersion)&&item.executable)
   const unifiedText=ordinaryText.find(item=>item.inputs.some(port=>port.id==='image'))??ordinaryText[0]
+  const managedOutputEditor=!boundCanvasId&&!definition?.nodes.some(node=>node.type==='output.canvas@1')
   const available=registry.filter(item=>canAddManifest(item)&&
     (!unifiedText||item.typeId!=='ai.text.generate@1'||item===unifiedText)&&
     (!unifiedImage||item.typeId!=='ai.image.generate@1'||item===unifiedImage)&&
     (item.availability==='available'||isInputManifest(item)&&['asset.text@1','asset.image@1'].includes(item.typeId)&&
       !registry.some(candidate=>candidate.typeId===item.typeId&&candidate.availability==='available')))
+    .map(item=>managedOutputEditor&&['ai.text.generate@1','ai.image.generate@1'].includes(item.typeId)?
+      managedOutputManifest(registry,item.typeId==='ai.text.generate@1'?'text':'image')??item:item)
   const inputOptions=available.filter(isInputManifest)
   const initialInput=inputOptions.find(item=>inputManifestMode(item)==='text')
   const imageInput=inputOptions.find(item=>inputManifestMode(item)==='image')
@@ -397,7 +395,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
   const incompatibleEdges=incompatibleInputConnections(nodes,edges)
   const inputIssue=nodes.some(node=>node.previewInputMode)?'Video 和 File 暂不可用于保存，请切换为 Text 或 Image。':
     incompatibleEdges.size?`${incompatibleEdges.size} 条连线类型不匹配。请切回原输入类型或调整连线。`:''
-  const outputIssue=workflowOutputs.some(output=>!output.name.trim())?'请输入 Output 名称。':''
+  const outputIssue=workflowOutputs.some(output=>!output.name.trim())?'请输入流程结果名称。':''
   useLayoutEffect(()=>{
     if(!visualEditor)return
     const previous=currentGraph.current
@@ -459,8 +457,10 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
   function addNode(item:NodeManifest,level=0,after?:string){
     const parameters=defaultsFor(item)
     const id=crypto.randomUUID()
+    const role=workflowNodeRole({type:item.typeId,inputs:item.inputs,registryVersion:item.registryVersion})
     insertNode({
-      id,type:item.typeId,nodeSchemaVersion:item.nodeSchemaVersion,
+      id,name:role?nextWorkflowNodeName(nodes,role):undefined,
+      type:item.typeId,nodeSchemaVersion:item.nodeSchemaVersion,
       registryVersion:item.registryVersion,inputs:item.inputs,outputs:item.outputs,parameters,
     },level,after)
     const anchor=nodes.find(node=>node.id===after)
@@ -587,7 +587,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
   }
 
   function connectGraph(from:Endpoint,to:Endpoint){
-    if(busy||createsCycle(edges,from.nodeId,to.nodeId))return
+    if(busy||workflowCreatesCycle(edges,from.nodeId,to.nodeId))return
     setEdges(current=>[...current,{id:crypto.randomUUID(),relationType:'data',from,to}])
     setError('')
   }
@@ -655,7 +655,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
     }):addOptions
     const groups=[
       {label:'输入',items:generationOnly?[]:menuOptions.filter(isInputManifest)},
-      {label:'生成',items:menuOptions.filter(isGenerationManifest)},
+      {label:'Output',items:menuOptions.filter(isGenerationManifest)},
       {label:'其他',items:generationOnly?[]:menuOptions.filter(item=>!isInputManifest(item)&&!isGenerationManifest(item))},
     ].filter(group=>group.items.length)
     return groups.length?<DropdownMenu.Root><DropdownMenu.Trigger asChild>
@@ -762,7 +762,8 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
         return <section className={visualEditor?'workflow-node-inspector':'d02-node'} key={node.id} data-connected-highlight={highlighted.includes(node.id)} aria-label={`节点 ${index+1}`}>
           <div className="d02-heading"><strong>{visualEditor?<><span className="workflow-node-number">{nodeNumber(index)}</span><NodeIcon type={inputMode?'input':node.type}/>{displayNodeTitle(node)}</>:<>{index+1}. {nodeTitle(node)}</>}{config?.executable||config&&isInputManifest(config)?'':' · 不可执行'}</strong>
             <div className="workflow-node-header-actions">{visualEditor&&!isLegacyOutput(node)&&<Button variant="outline" size="icon-sm" aria-label="复制节点" onClick={()=>{
-              insertNode({...node,id:crypto.randomUUID()},levels.get(node.id)??0,node.id)
+              const role=workflowNodeRole(node)
+              insertNode({...node,id:crypto.randomUUID(),...(role?{name:nextWorkflowNodeName(nodes,role)}:{})},levels.get(node.id)??0,node.id)
             }}><Copy size={16}/></Button>}
             {canAdd&&<Button type="button" size="sm" variant="outline" aria-expanded={variantSource===node.id} onClick={()=>{
               setVariantSource(variantSource===node.id?'':node.id)
@@ -805,9 +806,9 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
                     onMouseLeave={()=>highlight('',[])}>
                   <span className="workflow-node-number">{index+1}</span><strong>{input?port.name:previewType??port.name}</strong>
                   <small>{!input&&previewType?'暂不可连接':portLabels[port.dataType]??port.dataType}{port.required?' · 必填':''}</small>
-                  {!input&&!previewType&&(marked?<small className="workflow-port-output-action" data-marked="true">已设为 Output</small>:
+                  {!input&&!previewType&&(marked?<small className="workflow-port-output-action" data-marked="true">已作为流程结果</small>:
                     <Button type="button" size="sm" variant="outline" className="workflow-port-output-action" disabled={busy}
-                      aria-label={`将 ${port.name} 设为 Output`} onClick={()=>markWorkflowOutput(node,port)}>设为 Output</Button>)}
+                      aria-label={`将 ${port.name} 作为流程结果`} onClick={()=>markWorkflowOutput(node,port)}>作为流程结果</Button>)}
                   {connected.map(({edgeId,peer})=>{
                     const peerIndex=nodeIndexes.get(peer.nodeId)!
                     const peerNode=nodes[peerIndex]!

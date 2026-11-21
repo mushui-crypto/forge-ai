@@ -1,5 +1,7 @@
 .canvas-managed-output .workflow-output-heading {
+  flex: none;
   flex-wrap: nowrap;
+  min-height: 32px;
 }
 
 .canvas-managed-output-type {
@@ -25,6 +27,7 @@
 .canvas-managed-output-type .select-trigger {
   min-width: 4.5rem;
   max-width: 8rem;
+  height: 32px;
   min-height: 32px;
 }
 
@@ -45,11 +48,13 @@
   min-width: 0;
 }
 
-.canvas-managed-output-preview .output-card-item {
+.canvas-managed-output-preview .output-card-item,
+.canvas-managed-output-empty {
   min-width: 0;
   padding: 0;
   background: var(--control-fill);
   border: 0;
+  border-radius: 6px;
 }
 
 .canvas-managed-output-preview .output-card-preview {
@@ -79,7 +84,7 @@
   position: absolute;
   inset-block-start: var(--space-1);
   inset-inline-end: var(--space-1);
-  color: var(--color-accent-cyan);
+  color: var(--color-workflow-output);
 }
 
 .canvas-managed-output-promotion button {
@@ -102,11 +107,12 @@
 }
 
 .canvas-managed-output-empty {
-  color: var(--color-text-secondary);
+  height: var(--canvas-workflow-text-height);
+  flex: none;
 }
 
 .canvas-managed-output-updated {
-  color: var(--color-accent-cyan);
+  color: var(--color-workflow-output);
 }
 
 .canvas-managed-output-feedback {
@@ -132,7 +138,7 @@
 }
 
 .canvas-output-history-entry[data-adopted] > span {
-  color: var(--color-accent-cyan);
+  color: var(--color-workflow-output);
 }
 
 .canvas-output-instructions {
@@ -162,7 +168,7 @@
   height: 1rem;
   margin: 0;
   flex: none;
-  accent-color: var(--color-accent-cyan);
+  accent-color: var(--color-workflow-output);
 }
 
 @media (max-width: 480px) {
@@ -172,4 +178,184 @@
   .canvas-output-continue-dialog .output-card-dialog-footer {
     flex-wrap: wrap;
   }
+}
+
+.canvas-output-base-preview {
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+
+.canvas-output-instruction-text {
+  display: block;
+  max-height: 9rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  color: var(--color-text-primary);
+}
+
+.canvas-output-run-detail {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.canvas-output-run-detail summary {
+  padding-block: var(--space-1);
+  cursor: pointer;
+}
+
+.canvas-output-run-detail summary:focus-visible {
+  outline: 1px solid var(--color-workflow-output);
+  outline-offset: 2px;
+}
+
+.canvas-output-run-detail ol {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-1) 0;
+  padding-inline-start: var(--space-4);
+}
+
+.canvas-output-run-detail li > span + span {
+  margin-inline-start: var(--space-2);
+}
+
+.canvas-output-settings .canvas-field {
+  margin-block: var(--space-2);
+}
+
+.canvas-output-settings [role=alert] {
+  color: var(--color-danger);
+}
+
+.canvas-output-run-detail[open] {
+  max-height: 7rem;
+  overflow: auto;
+}
+
+.canvas-managed-output .canvas-output-run-detail {
+  flex: none;
+}
+
+.canvas-output-continue-dialog .canvas-output-instructions label {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+}
+
+.canvas-output-continue-dialog .canvas-output-instructions input[type="checkbox"] {
+  min-height: 1rem;
+  padding: 0;
+}
+
+.canvas-managed-output-empty {
+  display: flex;
+  align-items: center;
+  padding: var(--space-2);
+  overflow: auto;
+}
+
+.canvas-managed-output-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--color-text-secondary);
+}
+
+.canvas-managed-output-state > p {
+  flex: 1 1 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.canvas-managed-output-state:has(> .canvas-managed-output-spinner) > p {
+  flex-basis: 0;
+}
+
+.canvas-managed-output-state[data-error] {
+  color: var(--color-danger);
+}
+
+.canvas-managed-output-state-overlay {
+  position: absolute;
+  inset: auto var(--space-1) var(--space-1);
+  max-height: calc(100% - 2 * var(--space-1));
+  overflow: auto;
+  padding: var(--space-1) var(--space-2);
+  border-radius: 4px;
+  background: var(--color-surface);
+}
+
+.canvas-managed-output-spinner {
+  flex: none;
+  animation: canvas-output-spin 1s linear infinite;
+}
+
+@keyframes canvas-output-spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-managed-output-spinner { animation: none; }
+}
+
+.canvas-managed-output-updated {
+  display: grid;
+  gap: var(--space-1);
+  align-items: start;
+  padding-block: var(--space-1);
+}
+
+.canvas-managed-output-updated p { margin: 0; }
+.canvas-managed-output-updated-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.canvas-output-history-version {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.canvas-output-version-source {
+  display: grid;
+  gap: var(--space-1);
+  margin: calc(-1 * var(--space-1)) var(--space-2) var(--space-2);
+  padding: var(--space-2);
+  border-inline-start: 2px solid var(--color-workflow-output);
+  background: color-mix(in srgb, var(--color-workflow-output) 7%, transparent);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.canvas-output-version-source-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--color-text-primary);
+}
+.canvas-output-version-source-heading span { color: var(--color-workflow-output); }
+.canvas-output-version-change { margin: 0; line-height: 1.45; }
+.canvas-output-version-source ul {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.canvas-output-version-source li {
+  display: grid;
+  grid-template-columns: minmax(4rem, auto) minmax(0, 1fr);
+  gap: var(--space-1) var(--space-2);
+  padding-block-start: var(--space-1);
+  border-block-start: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
+}
+.canvas-output-version-source li > span:first-child { color: var(--color-text-secondary); }
+.canvas-output-version-source li small {
+  grid-column: 2;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
 }

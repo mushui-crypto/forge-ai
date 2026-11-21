@@ -377,7 +377,3 @@ export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revis
     </div>
   </section>
 }
-
-export function LocalExecutionGate() {
-  return <details className="canvas-execution local-execution-gate"><summary>Workflow 执行</summary><div className="canvas-execution-body"><p>本地模式不支持执行 Workflow。</p></div></details>
-}

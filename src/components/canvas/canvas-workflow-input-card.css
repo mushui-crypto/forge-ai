@@ -1,3 +1,7 @@
+.canvas-workflow-input-card {
+  --node-accent: var(--color-workflow-input);
+}
+
 .canvas-object[data-workflow-layer] > .canvas-workflow-input-card[data-input-editable],
 .canvas-workflow-input-card[data-input-editable] {
   grid-template-rows: auto minmax(0, 1fr);
@@ -7,20 +11,18 @@
 .canvas-workflow-input-card[data-input-editable] {
   font-family: var(--font-display);
   border-radius: 12px;
-  border-width: 2px;
+  border-width: 1px;
   background: var(--color-surface);
 }
 
 .canvas-workflow-input-card[data-input-editable]:is([data-selected=true], :focus-within) {
-  border-color: transparent;
-  background:
-    linear-gradient(var(--color-surface), var(--color-surface)) padding-box,
-    linear-gradient(135deg, var(--color-accent-violet), var(--color-accent-cyan) 45%, var(--color-accent-orange)) border-box;
+  border-color: var(--node-accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--node-accent) 20%, transparent);
 }
 
 .canvas-workflow-input-card[data-input-editable] .workflow-node-icon {
-  color: var(--color-text-primary);
-  background: color-mix(in srgb, var(--color-accent-violet) 43%, var(--color-surface));
+  color: var(--node-accent);
+  background: color-mix(in srgb, var(--node-accent) 14%, var(--color-surface));
 }
 
 .canvas-workflow-input-mode {
@@ -55,13 +57,13 @@
 
 .canvas-workflow-input-mode [role=radio][aria-checked=true] {
   color: var(--color-text-primary);
-  border-color: var(--color-accent-violet);
-  background: color-mix(in srgb, var(--color-accent-violet) 25%, var(--color-surface));
+  border-color: var(--node-accent);
+  background: color-mix(in srgb, var(--node-accent) 14%, var(--color-surface));
 }
 
 .canvas-workflow-input-mode [role=radio]:focus-visible,
 .canvas-workflow-input-drop button:focus-visible {
-  outline: 1px solid var(--color-accent-cyan);
+  outline: 1px solid var(--color-workflow-input);
   outline-offset: 1px;
 }
 
@@ -115,13 +117,13 @@
 }
 
 .canvas-workflow-input-drop:is([data-dragover=true], :focus-within) {
-  border-color: var(--color-accent-cyan);
+  border-color: var(--color-workflow-input);
 }
 
 .canvas-workflow-input-drop button {
   min-height: 22px;
   padding: 0 2px;
-  color: var(--color-accent-violet);
+  color: var(--node-accent);
   cursor: pointer;
 }
 
@@ -232,9 +234,18 @@
   text-align: left;
   text-overflow: ellipsis;
 }
-.canvas-workflow-input-assets li > button[aria-pressed=true] { color: var(--color-accent-cyan); }
+.canvas-workflow-input-assets li > button[aria-pressed=true] { color: var(--color-workflow-input); }
+
+.canvas-workflow-input-card[data-input-editable] :is(.workspace-field, [data-slot=button], [role=radio]):focus-visible,
+.canvas-workflow-input-assets button:focus-visible {
+  outline-color: var(--color-workflow-input);
+}
 
 @media (forced-colors: active) {
   .canvas-workflow-input-card[data-input-editable]:is([data-selected=true], :focus-within),
   .canvas-workflow-input-mode [role=radio][aria-checked=true] { border-color: Highlight; }
+}
+
+.canvas-workflow-input-card[data-input-issue] {
+  border-color: var(--color-warning);
 }
