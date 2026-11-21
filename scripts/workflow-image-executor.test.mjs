@@ -156,7 +156,16 @@ test('Workflow image executor uses the scoped model budget and emits media for s
   await assert.rejects(executor.execute({...context,projectId:'other'}),{classification:'authorization'})
   await assert.rejects(executor.execute({...context,parameters:{model:'unknown'}}),{classification:'input_validation'})
   assert.deepEqual(calls,[])
-  const result=await executor.execute(context)
+  const originalTimeout=AbortSignal.timeout
+  const deadlines=[]
+  AbortSignal.timeout=milliseconds=>{
+    deadlines.push(milliseconds)
+    return originalTimeout(milliseconds)
+  }
+  let result
+  try { result=await executor.execute(context) } finally { AbortSignal.timeout=originalTimeout }
+  assert.deepEqual(deadlines,[600000],'Workflow image deadline matches the default provider deadline')
+
   assert.deepEqual(calls,[['reserve',2,'tokenbox','image'],['provider','project','operation','forge'],['record','provider-request']])
   assert.deepEqual(result,{outputs:{image:null},media:[{portId:'image',itemIndex:0,mediaType:'image/png',bytes}]})
   await executor.execute({...context,inputs:{prompt:[' 主体 ','风格']}})
@@ -262,13 +271,16 @@ test('versioned image resolution reaches the provider and legacy definitions sti
     registryVersion:manifest.registryVersion,executorId:manifest.executorId,executorVersion:manifest.adapterVersion,manifest})
   const latest=runtime.registry.resolve('ai.image.generate@1',2,'forge-workflow-d2-tokenbox-image-multiple-v3')
   const legacy=runtime.registry.resolve('ai.image.generate@1',2,'forge-workflow-d2-tokenbox-image-multiple-v2')
+  const managed=runtime.registry.resolve('ai.image.generate@1',2,'forge-workflow-d2-tokenbox-image-multiple-v3-canvas-output-v1')
   assert.ok(latest.configSchema.properties.size)
   assert.equal(legacy.configSchema.properties.size,undefined)
+  assert.equal(managed.adapterVersion,'forge-workflow-d2-tokenbox-image-multiple-v3-canvas-output-v1')
   const context={projectId:'project',operationId:'op',parameters:{model},inputs:{prompt:['火'.repeat(200),'精细图标']},
     signal:new AbortController().signal,reserveModelDispatch:async()=>{},recordModelResult:()=>{}}
   await resolve(legacy).execute(context)
   await resolve(latest).execute({...context,parameters:{model,size:'4096x4096'}})
+  await resolve(managed).execute({...context,parameters:{model,size:'4096x4096'}})
   await assert.rejects(resolve(latest).execute({...context,parameters:{model,size:'8192x8192'}}),{classification:'input_validation'})
-  assert.deepEqual(calls.map(call=>call.size),[undefined,'4096x4096'])
+  assert.deepEqual(calls.map(call=>call.size),[undefined,'4096x4096','4096x4096'])
   assert.ok(Buffer.byteLength(calls[1].prompt)>512)
 })

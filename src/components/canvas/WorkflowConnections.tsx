@@ -1,9 +1,8 @@
-import { Dialog } from 'radix-ui'
 import { closesCanvasReferenceCycle, type CanvasGeneration, type CanvasOutputRequest } from '../../infrastructure/repository/canvas-generation'
 import type { NodeRegistry } from '../../infrastructure/repository/workflow-node-registry'
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import { useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { X, Undo2, Redo2, Trash2 } from 'lucide-react'
+import { ImagePlus, Type, X, Undo2, Redo2, Trash2 } from 'lucide-react'
 import { Button } from '../ui/button'
 import { Select } from '../ui/select'
 import type { CanvasObjectView } from '../../presentation/canvas-mapper'
@@ -49,7 +48,8 @@ function ConnectionLight({path,stroke}:{path:string;stroke:string}) {
  </g>
 }
 type WorkflowInput=NonNullable<NonNullable<CanvasObjectView['references']>[number]['workflowInput']>
-type Props = { workflowVisible?:boolean; onDefinitions?: (definitions:WorkflowDefinitionV2[])=>void; draftOnly?:boolean; draftJournal?:ConnectionJournal; flowList?:HTMLElement|null; upgradePanel?:HTMLElement|null; allObjects?:CanvasObjectView[]; onSelectFlow?: (ids:string[])=>void; onConnectWorkflowInput?:(source:string,target:string,input:WorkflowInput,replaceTarget?:string)=>void; onCreateOutput?:(output:CanvasOutputRequest,type:CanvasGeneration['type'],prompt:string)=>Promise<void>; formalOutputObjectIds?:ReadonlySet<string>; formalInputObjectIds?:ReadonlySet<string>; showFormalAnchors?:boolean; lockedIds?:ReadonlySet<string>; hoveredId?:string; zoom?:number; showAnchors?:boolean; onReferenceChange?:(source:string,target:string,remove?:boolean,replacement?:string)=>void; port: ConnectionPort; objects: CanvasObjectView[]; selected: string[]; revision: number; enabled: boolean; board: RefObject<HTMLDivElement | null>; onSaved: () => Promise<void>; onHistory?: (direction:'new'|'undo'|'redo'|'reset')=>void; onRequestHistory?: (direction:'undo'|'redo')=>void }
+export type OpenCanvasOutputPicker = (request:CanvasOutputRequest&{clientX:number;clientY:number})=>void
+type Props = { outputPickerRef?: RefObject<OpenCanvasOutputPicker|null>; workflowVisible?:boolean; onDefinitions?: (definitions:WorkflowDefinitionV2[])=>void; draftOnly?:boolean; draftJournal?:ConnectionJournal; flowList?:HTMLElement|null; upgradePanel?:HTMLElement|null; allObjects?:CanvasObjectView[]; onSelectFlow?: (ids:string[])=>void; onConnectWorkflowInput?:(source:string,target:string,input:WorkflowInput,replaceTarget?:string)=>void; onCreateOutput?:(output:CanvasOutputRequest,type:CanvasGeneration['type'],prompt:string)=>Promise<void>; formalOutputObjectIds?:ReadonlySet<string>; formalInputObjectIds?:ReadonlySet<string>; showFormalAnchors?:boolean; lockedIds?:ReadonlySet<string>; hoveredId?:string; zoom?:number; showAnchors?:boolean; onReferenceChange?:(source:string,target:string,remove?:boolean,replacement?:string)=>void; port: ConnectionPort; objects: CanvasObjectView[]; selected: string[]; revision: number; enabled: boolean; board: RefObject<HTMLDivElement | null>; onSaved: () => Promise<void>; onHistory?: (direction:'new'|'undo'|'redo'|'reset')=>void; onRequestHistory?: (direction:'undo'|'redo')=>void }
 const names = { reference: 'Reference · 引用', dependency: 'Dependency · 执行顺序', data: 'Data · 数据流' }
 const portLabels=new Map([
   ['image','图片'],['reference','参考图'],['text','文本'],['prompt','提示词'],
@@ -114,7 +114,7 @@ function groupFlows(edges:FlowEdge[],labels:Map<string,string>){
   }
   return flows
 }
-export function WorkflowConnections({port,objects,selected,revision,enabled,board,onSaved,onHistory,onRequestHistory,lockedIds,hoveredId,zoom=1,showAnchors=true,formalOutputObjectIds,formalInputObjectIds,showFormalAnchors=showAnchors,onReferenceChange,onCreateOutput,onConnectWorkflowInput,workflowVisible,onDefinitions,draftOnly=false,draftJournal,flowList,upgradePanel,allObjects=objects,onSelectFlow}:Props) {
+export function WorkflowConnections({outputPickerRef,port,objects,selected,revision,enabled,board,onSaved,onHistory,onRequestHistory,lockedIds,hoveredId,zoom=1,showAnchors=true,formalOutputObjectIds,formalInputObjectIds,showFormalAnchors=showAnchors,onReferenceChange,onCreateOutput,onConnectWorkflowInput,workflowVisible,onDefinitions,draftOnly=false,draftJournal,flowList,upgradePanel,allObjects=objects,onSelectFlow}:Props) {
   const markerId = useId()
   const previewEdgeId = useId()
   const inverseZoom = 1 / zoom
@@ -129,11 +129,10 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
   const keyboardPicker=useRef<HTMLElement>(null)
   const choosingTarget=Boolean(drag&&!drag.pointer)
   const [output,setOutput]=useState<(CanvasOutputRequest&{clientX:number;clientY:number})|null>(null)
-  const [outputType,setOutputType]=useState<CanvasGeneration['type']>('text')
-  const [outputPrompt,setOutputPrompt]=useState('')
   const [outputError,setOutputError]=useState('')
   const [outputBusy,setOutputBusy]=useState(false)
   const submittingOutput=useRef(false)
+  const outputPicker=useRef<HTMLElement>(null)
   const suppressEdgeClick=useRef<string|null>(null)
   const disconnectGesture=useRef<{id:string;pointerId:number;x:number;y:number;remove:()=>void;reconnect:(targetId:string)=>void}|null>(null)
   const [disconnect,setDisconnect]=useState<{id:string;pointerId:number;x:number;y:number;end:{x:number;y:number}}|null>(null)
@@ -161,6 +160,17 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
   },[port,journal,onDefinitions])
   useEffect(()=>{void reload()},[reload,revision])
   useEffect(()=>{if(draft)panel.current?.querySelector<HTMLButtonElement>('button')?.focus()},[draft?.edge.id])
+  useEffect(()=>{
+    if(!output)return
+    outputPicker.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
+    const close=(event:PointerEvent)=>{
+      const target=event.target
+      if(target instanceof Element&&target.closest('.canvas-output-picker'))return
+      setOutput(null);setOutputError('')
+    }
+    document.addEventListener('pointerdown',close,true)
+    return()=>document.removeEventListener('pointerdown',close,true)
+  },[output])
   useEffect(()=>{
     if(!choosingTarget)return
     const picker=keyboardPicker.current
@@ -328,7 +338,7 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
     const handle=(event:KeyboardEvent)=>{
       const target=event.target as HTMLElement
       if(target.closest('input,textarea,select,[contenteditable="true"]'))return
-      if(event.key==='Escape'){setInputPicker(null);setDataPicker(null);closeKeyboardPicker();setDisconnect(null);setDraft(null);setError('');return}
+      if(event.key==='Escape'){setInputPicker(null);setDataPicker(null);closeKeyboardPicker();setDisconnect(null);setDraft(null);setOutput(null);setOutputError('');setError('');return}
       if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='z'&&(draft||target.closest('.workflow-connections,.workflow-connection-panel'))){event.preventDefault();event.stopPropagation();if(available){if(onRequestHistory)onRequestHistory(event.shiftKey?'redo':'undo');else if(event.shiftKey)redo();else undo()}}
       if((event.key==='Delete'||event.key==='Backspace')&&draft?.before&&available&&
         target.closest('.workflow-edge.selected,[aria-label="连接属性"]')){
@@ -424,10 +434,8 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
       if(!available||Math.hypot(event.clientX-gesture.origin.x,event.clientY-gesture.origin.y)<8)return
       const {surface,p,target}=locatePointer(event.clientX,event.clientY)
       if(target)begin(gesture.source,target.id)
-      else if(onCreateOutput&&surface&&board.current?.contains(surface)&&surface.matches('.canvas-world,.canvas-world-space,.canvas-stage-scroll')){
-        setOutputType('text');setOutputPrompt('');setOutputError('')
-        setOutput({sourceId:gesture.source,x:Math.round(p.x-50),y:Math.round(p.y-68),clientX:event.clientX,clientY:event.clientY})
-      }
+      else if(onCreateOutput&&surface&&board.current?.contains(surface)&&surface.matches('.canvas-world,.canvas-world-space,.canvas-stage-scroll'))
+        openOutputPicker({sourceId:gesture.source,x:Math.round(p.x-50),y:Math.round(p.y-68),clientX:event.clientX,clientY:event.clientY})
     }
     const cancel=()=>{
       if(pointerGesture.current){pointerGesture.current=null;setDrag(null)}
@@ -440,6 +448,20 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
     return()=>{window.removeEventListener('pointerup',release,true);window.removeEventListener('pointercancel',cancel,true);window.removeEventListener('blur',cancel)}
   })
   const changeType=(relationType:ConnectionEdge['relationType'])=>{if(draft)setDraft({...draft,edge:{...draft.edge,relationType,from:{...draft.edge.from,portId:null},to:{...draft.edge.to,portId:null}}})}
+  const openOutputPicker:OpenCanvasOutputPicker=useCallback(request=>{
+    setOutputBusy(false);setOutputError('');setOutput(request)
+  },[])
+  useImperativeHandle(outputPickerRef,()=>openOutputPicker,[openOutputPicker])
+  async function createOutput(type:CanvasGeneration['type']){
+    if(!output||!onCreateOutput||!available||submittingOutput.current)return
+    submittingOutput.current=true;setOutputBusy(true);setOutputError('')
+    try{
+      await onCreateOutput({sourceId:output.sourceId,x:output.x,y:output.y},type,'')
+      setOutput(null)
+      board.current?.focus({preventScroll:true})
+    }catch(cause){setOutputError(cause instanceof Error?cause.message:'添加 Output 失败，请重试。')}
+    finally{submittingOutput.current=false;setOutputBusy(false)}
+  }
   let validation=''
   if(draft)try{applyConnectionChange(draft.definition,{definitionId:draft.definition.id,before:draft.before,after:draft.edge},projection.registry,port.canvasInputDraft)}catch(cause){validation=cause instanceof Error?cause.message:'连接无效'}
   const showEdge=(sourceId:string,targetId:string)=>workflowVisible===undefined||
@@ -505,7 +527,7 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
   const edgeLabel=!drag&&!disconnect&&activeEdge?.label?activeEdge:undefined
   return <>
     <svg ref={svg} className={`workflow-connections${activeConnection?' has-active-connection':''}`} aria-label="Workflow 连接" width="1" height="1">
-      <defs>{(['reference','dependency','data'] as const).flatMap(type=>(['default','input','output'] as const).map(role=><marker key={`${type}-${role}`} id={`${markerId}-${type}-${role}`} markerWidth="9" markerHeight="9" viewBox="0 0 9 9" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8" className={`connection-arrow ${type}`} data-workflow-role={role}/></marker>))}</defs>
+      <defs>{(['reference','dependency','data'] as const).flatMap(type=>(['default','input','output'] as const).map(role=><marker key={`${type}-${role}`} id={`${markerId}-${type}-${role}`} markerWidth="8" markerHeight="8" viewBox="0 0 8 8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" className={`connection-arrow ${type}`} data-workflow-role={role}/></marker>))}</defs>
       {/* Draw in screen pixels while keeping the SVG origin attached to the canvas. */}
       <g transform={`scale(${inverseZoom})`}>
       {visibleEdges.map(({definition:d,edge,pair:p,lane,label,invalid,key})=>{
@@ -645,43 +667,33 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
 
       </div>
     })}
-    {output&&<Dialog.Root open onOpenChange={open=>{if(!open&&!submittingOutput.current)setOutput(null)}}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="canvas-output-overlay"/>
-        <Dialog.Content className="canvas-output-form" aria-describedby={undefined}
-          style={{left:`clamp(12px, ${output.clientX}px, 100vw - min(320px, 100vw - 24px) - 12px)`,
-            top:`clamp(12px, ${output.clientY}px, 100dvh - min(300px, 100dvh - 24px) - 12px)`}}
-          onCloseAutoFocus={event=>{event.preventDefault();board.current?.focus({preventScroll:true})}}>
-          <Dialog.Title>添加 Output</Dialog.Title>
-          <form onSubmit={async event=>{
-            event.preventDefault()
-            if(!onCreateOutput||!available||submittingOutput.current)return
-            submittingOutput.current=true;setOutputBusy(true);setOutputError('')
-            try{
-              await onCreateOutput({sourceId:output.sourceId,x:output.x,y:output.y},outputType,outputPrompt.trim())
-              setOutput(null)
-            }catch(cause){setOutputError(cause instanceof Error?cause.message:'添加 Output失败，请重试。')}
-            finally{submittingOutput.current=false;setOutputBusy(false)}
-          }}>
-            <fieldset className="canvas-output-types" disabled={outputBusy}>
-              <legend>生成类型</legend>
-              {(['text','image'] as const).map(type=><label key={type}>
-                <input type="radio" name="output-type" checked={outputType===type} onChange={()=>setOutputType(type)}/>
-                {type==='text'?'文本':'图片'}
-              </label>)}
-            </fieldset>
-            <label className="canvas-field">生成要求（可选）
-              <textarea rows={3} maxLength={4000} autoFocus disabled={outputBusy} value={outputPrompt} onChange={event=>setOutputPrompt(event.target.value)}/>
-            </label>
-            {outputError&&<p role="alert">{outputError}</p>}
-            <div className="canvas-output-actions">
-              <Dialog.Close asChild><Button type="button" variant="outline" size="sm" disabled={outputBusy}>取消</Button></Dialog.Close>
-              <Button className="ui-button primary" size="sm" disabled={outputBusy||!available}>{outputBusy?'创建中…':'添加 Output'}</Button>
-            </div>
-          </form>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>}
+    {output&&createPortal(
+      <section
+        ref={outputPicker}
+        className="canvas-output-picker"
+        role="menu"
+        aria-label="选择 Output 类型"
+        style={{
+          left:`clamp(12px, ${output.clientX+12}px, calc(100vw - min(260px, 100vw - 24px) - 12px))`,
+          top:`clamp(12px, ${output.clientY+12}px, calc(100dvh - min(172px, 100dvh - 24px) - 12px))`,
+        }}
+        onPointerDown={event=>event.stopPropagation()}
+        onKeyDown={event=>event.stopPropagation()}>
+        <div className="canvas-output-picker-heading">
+          <strong>选择 Output</strong>
+          <Button variant="ghost" size="icon-sm" className="canvas-output-picker-close" type="button" aria-label="取消添加 Output" disabled={outputBusy} onClick={()=>{setOutput(null);setOutputError('')}}><X size={14}/></Button>
+        </div>
+        <div className="canvas-output-picker-options">
+          <Button className="canvas-output-picker-option" type="button" role="menuitem" disabled={outputBusy||!available} onClick={()=>void createOutput('text')}>
+            <Type size={16}/><span>文本 Output</span>
+          </Button>
+          <Button className="canvas-output-picker-option" type="button" role="menuitem" disabled={outputBusy||!available} onClick={()=>void createOutput('image')}>
+            <ImagePlus size={16}/><span>图片 Output</span>
+          </Button>
+        </div>
+        {outputError&&<p className="canvas-output-picker-error" role="alert">{outputError}</p>}
+        {outputBusy&&<p className="canvas-output-picker-status" role="status">正在创建…</p>}
+      </section>,document.body)}
     {flowList&&createPortal(<>
       <h3>流程</h3>
       {flows.length?<ul className="canvas-flow-list">{flows.map(flow=>{
@@ -707,8 +719,7 @@ export function WorkflowConnections({port,objects,selected,revision,enabled,boar
         if(!source||!matrix)return
         const x=source.x+50+source.width+72,y=source.y+68
         const client=new DOMPoint(x,y).matrixTransform(matrix)
-        setOutputType('text');setOutputPrompt('');setOutputError('')
-        setOutput({sourceId:source.id,x:x-50,y:y-68,clientX:client.x,clientY:client.y})
+        openOutputPicker({sourceId:source.id,x:x-50,y:y-68,clientX:client.x,clientY:client.y})
         setDrag(null)
       }}>添加 Output</Button>}</section>,stage)}
     {upgradePanel&&upgradeNotices&&upgradeNotices.length>0&&createPortal(

@@ -27,7 +27,13 @@
 .canvas-layer-item:focus-visible{outline:2px solid var(--cyan);outline-offset:-2px}
 .canvas-layer-item svg{flex:none;color:#aab1b7}
 .canvas-layer-type-icon{display:grid;flex:none;place-items:center;min-height:var(--space-6)}
+.canvas-layer-type-icon.is-workflow-input,
+.canvas-layer-type-icon.is-workflow-input svg{color:var(--color-workflow-input)}
+.canvas-layer-type-icon.is-workflow-output,
+.canvas-layer-type-icon.is-workflow-output svg{color:var(--color-workflow-output)}
 .canvas-layer-item.active svg{color:inherit}
+.canvas-layer-item.active .canvas-layer-type-icon.is-workflow-input svg{color:var(--color-workflow-input)}
+.canvas-layer-item.active .canvas-layer-type-icon.is-workflow-output svg{color:var(--color-workflow-output)}
 .canvas-tools{top:auto;bottom:14px;left:50%;transform:translateX(-50%);flex-direction:row;gap:3px;background:#1d2226}
 .canvas-composer{bottom:66px;width:min(590px,calc(100% - 260px));padding:12px 14px;background:#1d2226;box-shadow:none}
 .canvas-zoom{bottom:16px;left:218px}.canvas-count{bottom:27px;right:18px}
@@ -560,8 +566,10 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 .canvas-resource-footer .ui-button{padding-inline:4px;font-size:11px}
 
 .canvas-selection-outline,.canvas-multi-selection{position:absolute;z-index:4;outline:1px solid var(--cyan);outline-offset:-1px;pointer-events:none}
-.canvas-selection-outline[data-workflow-input]{outline-color:var(--color-workflow-input);border-radius:12px}
-.canvas-selection-outline[data-workflow-output]{outline-color:var(--color-workflow-output);border-radius:10px}
+.canvas-selection-outline[data-workflow-input]{outline-color:var(--color-workflow-input);border-radius:var(--radius-lg)}
+.canvas-selection-outline[data-workflow-output]{outline-color:var(--color-workflow-output);border-radius:var(--radius-lg)}
+.canvas-selection-outline.is-hovered:not(.is-selected)[data-workflow-input]{box-shadow:0 0 8px color-mix(in srgb,var(--color-workflow-input) 20%,transparent)}
+.canvas-selection-outline.is-hovered:not(.is-selected)[data-workflow-output]{box-shadow:0 0 8px color-mix(in srgb,var(--color-workflow-output) 20%,transparent)}
 .canvas-selection-outline.is-selected:is([data-workflow-input],[data-workflow-output]){outline:none}
 .canvas-resize::before {
   content:"";
@@ -735,7 +743,7 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 }
 .canvas-workflow-input-card{
   position:relative;display:grid;gap:var(--space-2);padding:var(--space-2);
-  border:1px solid var(--color-border);border-radius:10px;background:var(--color-surface);
+  border:1px solid var(--color-border);border-radius:var(--radius-lg);background:var(--color-surface);
   color:var(--color-text-primary);font-size:var(--font-size-xs);
 }
 .canvas-workflow-input-card[data-selected=true]{border-color:var(--color-workflow-input)}
@@ -916,13 +924,6 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 .canvas-layer-label > button {
  display:block;width:100%;padding:0;border:0;background:none;color:inherit;text-align:start;
  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:inherit;text-shadow:inherit;
-}
-.canvas-layer-label:has(.canvas-workflow-output-label){display:flex;align-items:center;gap:var(--space-2)}
-.canvas-layer-label:has(.canvas-workflow-output-label)>button{width:auto;max-width:160px}
-.canvas-workflow-output-label{
-  max-width:148px;overflow:hidden;text-overflow:ellipsis;padding-inline:var(--space-1);
-  border:1px solid var(--color-border);border-radius:var(--radius-sm);
-  background:var(--color-surface);color:var(--color-accent-violet);text-shadow:none;
 }
 .canvas-stage-scroll:not(.is-hand-mode):not(.is-panning):not(.is-drawing-mode) .canvas-object,
 .canvas-layer-label > button { cursor:default }

@@ -1,4 +1,6 @@
-import { getTokenBoxConfig, usageFromResponse } from '../../../tokenbox-gateway.mjs'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { channel } from 'node:diagnostics_channel'
+import { getTokenBoxConfig, imageRequestTimeout, usageFromResponse } from '../../../tokenbox-gateway.mjs'
 
 export type StructuredResult={result:Record<string,unknown>;requestId:string|null;usage:{modelId:string;inputTokens:number|null;outputTokens:number|null;totalTokens:number|null}}
 export class ModelProviderError extends Error {
@@ -44,6 +46,7 @@ export class TokenBoxAdapter {
     inFlight++
     const context = {event:'model.invocation', source:input.source ?? source, projectId:input.projectId,
       taskId:input.taskId, invocationId:input.invocationId, model, provider:'tokenbox'}
+    const startedAt=Date.now()
     try {
       await input.beforeDispatch?.()
       if (!dispatchLimit(this.env)) throw new ModelProviderError('disabled')
@@ -57,7 +60,7 @@ export class TokenBoxAdapter {
           ? error
           : new ModelProviderError(error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'unavailable')
         console.info(JSON.stringify({...context, status:isModelOutcomeUnknown(providerError) ? 'outcome_unknown' : 'failed',
-          errorCode:providerError.kind, requestId:providerError.requestId, usage:providerError.usage}))
+          errorCode:providerError.kind, elapsedMs:Date.now()-startedAt, requestId:providerError.requestId, usage:providerError.usage}))
         throw new ModelProviderError(providerError.kind, providerError.retryable, {modelId:providerError.modelId ?? model, requestId:providerError.requestId, usage:providerError.usage})
       }
     } finally {
@@ -200,11 +203,52 @@ export class TokenBoxAdapter {
       }
       body=form
     }else{headers['content-type']='application/json';body=JSON.stringify(fields)}
+    const startedAt=Date.now()
+    const scope=new AsyncLocalStorage<boolean>()
+    const requests=new WeakSet<object>()
+    let phase='request_started'
+    const report=(stage:string,details:Record<string,unknown>={})=>{
+      phase=stage
+      console.info(JSON.stringify({event:'model.image.transport',taskId:input.taskId,stage,
+        elapsedMs:Date.now()-startedAt,...details}))
+    }
+    const created=channel('undici:request:create')
+    const sent=channel('undici:request:bodySent')
+    const onCreate=(message:unknown)=>{
+      const {request}=message as {request:object}
+      if(scope.getStore())requests.add(request)
+    }
+    const onSent=(message:unknown)=>{
+      const {request}=message as {request:object}
+      if(requests.has(request))report('request_body_sent')
+    }
+    created.subscribe(onCreate)
+    sent.subscribe(onSent)
+    report('request_started',{endpoint:references.length?'edits':'generations',
+      referenceCount:references.length,referenceBytes:references.reduce((sum,item)=>sum+item.bytes.byteLength,0),
+      timeoutMs:imageRequestTimeout(this.env)})
     let response:Response
-    try{response=await this.fetchImpl(`${config.baseUrl}/v1/images/${references.length?'edits':'generations'}`,{method:'POST',redirect:'error',headers,body,signal:input.signal?AbortSignal.any([input.signal,AbortSignal.timeout(180000)]):AbortSignal.timeout(180000)})}
-    catch(error){throw new ModelProviderError(error instanceof Error&&error.name==='TimeoutError'?'timeout':'unavailable',true)}
+    try{
+      response=await scope.run(true,()=>this.fetchImpl(
+        `${config.baseUrl}/v1/images/${references.length?'edits':'generations'}`,
+        {method:'POST',redirect:'error',headers,body,
+          signal:input.signal?AbortSignal.any([input.signal,AbortSignal.timeout(imageRequestTimeout(this.env))]):AbortSignal.timeout(imageRequestTimeout(this.env))}))
+      report('response_headers_received',{status:response.status,
+        requestId:response.headers.get('x-request-id')||response.headers.get('request-id')})
+    }catch(error){
+      const kind=error instanceof Error&&error.name==='TimeoutError'?'timeout':'unavailable'
+      const cause=error instanceof Error?error.cause:undefined
+      report('request_failed',{failedAt:phase,errorCode:kind,
+        networkCode:cause&&typeof cause==='object'&&'code' in cause?String(cause.code):undefined})
+      throw new ModelProviderError(kind,true)
+    }finally{
+      created.unsubscribe(onCreate)
+      sent.unsubscribe(onSent)
+      scope.disable()
+    }
     await this.requireSuccessfulResponse(response, true)
     const data=await this.readJson<{data?:{b64_json?:unknown;revised_prompt?:unknown}[];usage?:unknown}>(response)
+    report('response_body_received')
     try{const base64=data.data?.[0]?.b64_json;if(typeof base64!=='string'||base64.length>24*1024*1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(base64))throw new Error('invalid image payload');return{bytes:Buffer.from(base64,'base64'),revisedPrompt:typeof data.data?.[0]?.revised_prompt==='string'?data.data[0].revised_prompt:null,requestId:response.headers.get('x-request-id')||response.headers.get('request-id'),usage:usageFromResponse(data.usage),modelId:config.image.modelId}}
     catch{throw new ModelProviderError('invalid_response',false,{requestId:response.headers.get('x-request-id')||response.headers.get('request-id'),usage:usageFromResponse(data.usage)})}
   }

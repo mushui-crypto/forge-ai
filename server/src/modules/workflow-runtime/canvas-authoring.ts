@@ -243,7 +243,7 @@ export async function initializeBoundCanvasOutput(instances:CanvasOutputReposito
 
 export async function placeImageWorkflow(service:ServerModeService,db:DbExecutor,registry:NodeRegistry,
   projectId:string,definition:WorkflowDefinitionV2,canvasId?:string,previousRevision?:number,expectedCanvasRevision?:unknown,
-  placement?:{position?:{x:number;y:number};reuseLegacyDefinition?:boolean;allowInputOnly?:boolean}){
+  placement?:{position?:{x:number;y:number};reuseLegacyDefinition?:boolean;allowInputOnly?:boolean;cloneInputReferences?:{from:string;to:string}}){
   const outputs=getCanvasOutputNodes(definition)
   const managed=definition.nodes.filter(isCanvasOutputGenerator)
   const localLegacyPlacement=placement?.reuseLegacyDefinition&&canvasId!==undefined&&
@@ -286,7 +286,10 @@ export async function placeImageWorkflow(service:ServerModeService,db:DbExecutor
     position?.y??canvas.objects.reduce((y,object)=>Math.max(y,object.position.y+object.size.height+64),80)
   const origin=bound.size?Math.min(...[...bound].map(([id,object])=>object.position.x-(columns.get(id)??0)*spacing)):position?.x??80
   const occupied=canvas.objects.slice()
-  const layoutOrder=definition.nodes.slice().sort((a,b)=>downstream[b.id]!.length-downstream[a.id]!.length)
+  // Updating a graph must not restore nodes the user removed from this canvas.
+  // Place only newly authored nodes and refresh bindings for surviving objects.
+  const layoutOrder=definition.nodes.filter(node=>bound.has(node.id)||!previousNodes.has(node.id))
+    .sort((a,b)=>downstream[b.id]!.length-downstream[a.id]!.length)
   const upsert=layoutOrder.map(node=>{
     let object=bound.get(node.id)
     const title=node.name?.trim()||defaultTitle(node)
@@ -318,12 +321,32 @@ export async function placeImageWorkflow(service:ServerModeService,db:DbExecutor
     return withWorkflowBinding(object,{bindingVersion:1,workflowDefinitionId:definition.id,definitionRevision:definition.revision,nodeId:node.id})
   })
   const removed=[...bound].filter(([id])=>!definition.nodes.some(node=>node.id===id)).map(([,object])=>withWorkflowBinding(object,null))
+  const clone=placement?.cloneInputReferences
+  const clonedTarget=clone&&upsert.find(object=>readWorkflowBinding(object)?.nodeId===clone.to)
+  if(clone&&clonedTarget){
+    const upsertById=new Map(upsert.map(object=>[object.id,object]))
+    for(const object of canvas.objects){
+      const copies=object.references.flatMap(reference=>{
+        const input=reference.workflowInput
+        if(input?.definitionId!==definition.id||input.nodeId!==clone.from)return []
+        return [{...reference,objectId:clonedTarget.id,workflowInput:{...input,nodeId:clone.to}}]
+      })
+      if(!copies.length)continue
+      const current=upsertById.get(object.id)??object
+      upsertById.set(object.id,{...current,references:[...current.references,...copies]})
+    }
+    upsert.splice(0,upsert.length,...upsertById.values())
+  }
+  const canvasObjectIds=new Set(canvas.document.objectIds)
   await service.applyCanvas(projectId,documentId,canvas.document.revision,{upsert:[...upsert,...removed],deleteIds:[],
-    objectIds:[...canvas.document.objectIds,...upsert.filter(object=>!bound.has(readWorkflowBinding(object)!.nodeId)).map(object=>object.id)]})
+    objectIds:[...canvas.document.objectIds,...upsert.filter(object=>!canvasObjectIds.has(object.id)).map(object=>object.id)]})
   if(managed.length){
     const instances=new CanvasOutputRepository(db,projectId,documentId)
     const objectIds=new Map(upsert.map(object=>[readWorkflowBinding(object)!.nodeId,object.id]))
-    for(const node of managed)await initializeBoundCanvasOutput(instances,definition,node,objectIds.get(node.id)!)
+    for(const node of managed){
+      const objectId=objectIds.get(node.id)
+      if(objectId)await initializeBoundCanvasOutput(instances,definition,node,objectId)
+    }
   }
   return documentId
 }

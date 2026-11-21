@@ -14,6 +14,7 @@ type FrozenOutputSource = CanvasOutputSelection & {
   kind:'output'; nodeRunId:string; attempt:number; portId:string; itemIndex:number; valueDigest:string; simulation:boolean
 }
 type FrozenSource =
+  | {kind:'instruction'}
   | {kind:'definition'; nodeId:string; portId:string; definitionRevision:number}
   | {kind:'asset'; nodeId:string; portId:string; assetId:string; versionId:string; definitionRevision:number}
   | {kind:'canvas'; objectId:string; objectRevision:number}
@@ -24,12 +25,12 @@ export type CanvasOutputExecutionV1 = {
   /** The frozen Workflow revision makes historical Input provenance readable without replaying the run. */
   definitionRevision?:number
   requestedByInstanceId?:string; action?:'generate'|'iterate'|'branch'; baseResult?:{executionId:string;outputId:string}
-  instructionEdgeIds?:string[]; inputs:FrozenOutputInput[]
+  keepSelection?:boolean; instructionEdgeIds?:string[]; inputs:FrozenOutputInput[]
 }
 
 export type CanvasOutputInputSummary = {
   portId:string
-  sourceKind:'definition'|'asset'|'canvas'|'output'
+  sourceKind:'instruction'|'definition'|'asset'|'canvas'|'output'
   sourceLabel:string
   revision:number|null
   detail?:string
@@ -54,13 +55,14 @@ export function canvasOutputVersionSource(snapshot:CanvasOutputExecutionV1|undef
   if(!snapshot)return null
   const inputs=snapshot.inputs.map(input=>{
     const source=input.source
+    if(source.kind==='instruction')return {portId:input.portId,sourceKind:source.kind,sourceLabel:'迭代提示词',revision:null,detail:typeof input.value==='string'?textPreview(input.value):undefined}
     if(source.kind==='definition')return {portId:input.portId,sourceKind:source.kind,sourceLabel:`Input 节点 ${shortId(source.nodeId)}`,revision:source.definitionRevision,detail:typeof input.value==='string'?textPreview(input.value):undefined}
     if(source.kind==='asset')return {portId:input.portId,sourceKind:source.kind,sourceLabel:`资产 ${shortId(source.assetId)}`,revision:source.definitionRevision,detail:`资产版本 ${source.versionId}`}
     if(source.kind==='canvas')return {portId:input.portId,sourceKind:source.kind,sourceLabel:`画布对象 ${shortId(source.objectId)}`,revision:source.objectRevision}
     return {portId:input.portId,sourceKind:source.kind,sourceLabel:`Output 节点 ${shortId(source.nodeId)}`,revision:null,detail:`结果 ${shortId(source.executionId)} · ${shortId(source.outputId)}`}
   })
   return {inputRevision:snapshot.definitionRevision??fallbackRevision,action:snapshot.action??'generate',
-    ...(snapshot.baseResult&&{baseResult:snapshot.baseResult}),instructionCount:snapshot.instructionEdgeIds?.length??0,inputs}
+    ...(snapshot.baseResult&&{baseResult:snapshot.baseResult}),instructionCount:(snapshot.instructionEdgeIds?.length??0)+snapshot.inputs.filter(input=>input.source.kind==='instruction').length,inputs}
 }
 
 type SlotRow = {
@@ -129,7 +131,7 @@ export function frozenOutputValues(ports:readonly WorkflowPort[],frozen:readonly
 
 type FreezeCommand = {
   projectId:string; canvasId:string; graph:WorkflowDefinitionV2; targetNodeId:string; selectedByNode:SelectedByNode
-  mode?:{base:CanvasOutputSelection; instructionEdgeIds:readonly string[]; baseEdgeId?:string}
+  mode?:{base:CanvasOutputSelection; instructionEdgeIds:readonly string[]; baseEdgeId?:string; instruction?:string}
 }
 
 /** Resolve logical data edges in definition order or the explicit continuation order inside the submission lock. */
@@ -139,7 +141,7 @@ export async function freezeCanvasOutputInputs(db:DbExecutor,command:FreezeComma
   if(graph.projectId!==projectId||!target)return badInput('找不到 Output 的生成节点。')
   const incoming=graph.edges.filter(edge=>edge.relationType==='data'&&edge.to.nodeId===targetNodeId)
   const wanted=mode?.instructionEdgeIds
-  if(wanted&&(!wanted.length||new Set(wanted).size!==wanted.length||wanted.includes(mode?.baseEdgeId??'')))return badInput('请选择有效的修改来源。')
+  if(wanted&&(!wanted.length&&!mode?.instruction||new Set(wanted).size!==wanted.length||wanted.includes(mode?.baseEdgeId??'')))return badInput('请选择有效的修改来源。')
   const edges=wanted?wanted.map(id=>incoming.find(edge=>edge.id===id)??badInput('修改来源连线已失效。')):incoming
   if(edges.length>100)return badInput('单次运行最多支持 100 条输入连线。')
   const canvasNodes=graph.nodes.filter(node=>edges.some(edge=>edge.from.nodeId===node.id)&&
@@ -170,6 +172,7 @@ export async function freezeCanvasOutputInputs(db:DbExecutor,command:FreezeComma
     if(mode.baseEdgeId&&(!edge||edge.from.nodeId!==mode.base.nodeId||edge.to.portId!==port.id||!edge.from.portId))
       return badInput('分支的基准结果连线已失效。')
     inputs.push(await fromOutput(mode.base,port,edge?.id,edge?.from.portId??undefined))
+    if(mode.instruction)inputs.push({portId:'prompt',value:mode.instruction,source:{kind:'instruction'}})
   }
   for(const edge of edges){
     const node=graph.nodes.find(item=>item.id===edge.from.nodeId)
@@ -205,7 +208,7 @@ export async function freezeCanvasOutputInputs(db:DbExecutor,command:FreezeComma
     inputs.push({...frozen,edgeId:edge.id})
   }
   for(const input of canvasInputs.filter(item=>item.nodeId===target.id))inputs.push(await fromCanvas(input,input.portId))
-  if(!inputs.length||inputs.length>100||mode&&!inputs.some(input=>input.edgeId!==mode.baseEdgeId&&
+  if(!inputs.length||inputs.length>100||mode&&!mode.instruction&&!inputs.some(input=>input.edgeId!==mode.baseEdgeId&&
     input.edgeId!==undefined&&input.portId==='prompt'&&typeof input.value==='string'))
     return badInput('至少需要一个可用输入，继续生成时需选择文本修改指令。')
   try{frozenOutputValues(target.inputs,inputs)}catch(error){
@@ -253,7 +256,7 @@ export async function frozenOutputSourcesUpdated(db:DbExecutor,frozen:CanvasOutp
   let canvasInputs:CanvasInput[]|undefined
   for(const {edgeId,portId,source,value} of frozen.inputs){
     // An in-place iteration's own baseline is a historical result, not a live edge.
-    if(!edgeId&&source.kind==='output')continue
+    if(source.kind==='instruction'||!edgeId&&source.kind==='output')continue
     const port=target.inputs.find(item=>item.id===portId)
     const edge=edgeId?byEdge.get(edgeId):undefined
     if(!port||edgeId&&(!edge||edge.to.portId!==portId))return true

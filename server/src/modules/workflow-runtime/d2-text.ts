@@ -13,6 +13,7 @@ export interface WorkflowTextProvider {
 export type WorkflowImagePolicy = {
   model:string
   dispatchLimit:number
+  timeoutMs?:number
   referenceImages?:boolean
   resolutionSelection?:boolean
   orderedReferences?:boolean
@@ -157,8 +158,6 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
     adapterVersion: version,
     capability: 'reference',
   }]
-  const executableManifests = [...manifests, ...legacyAliases]
-
   // Use a distinct frozen signature so an older Worker cannot dispatch a managed
   // Output Run without understanding its captured cross-Run inputs.
   const managedGenerators = [...sizedImages, ...current].filter((item) =>
@@ -170,6 +169,10 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
     registryVersion: item.registryVersion + canvasOutputExecutorSuffix,
     adapterVersion: item.adapterVersion + canvasOutputExecutorSuffix,
   })))
+  // Managed Canvas Outputs are real executors. Keep their frozen signatures in
+  // the executable list as well as the registry so a persisted Output Run can
+  // resolve and dispatch through the same D2 path as the original generator.
+  const executableManifests = [...manifests, ...legacyAliases]
   const registry=createNodeRegistry([
     ...workflowNodeRegistry.manifests.filter(item => item.typeId !== 'asset.text@1'),
     ...manifests,
@@ -229,7 +232,7 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
         if(!context.reserveModelDispatch||!context.recordModelResult)throw new NodeExecutionError('executor_unavailable')
         await context.reserveModelDispatch(image.dispatchLimit,'tokenbox','image')
         if(context.signal.aborted)throw new NodeExecutionError('cancelled')
-        const signal=AbortSignal.any([context.signal,AbortSignal.timeout(180000)])
+        const signal=AbortSignal.any([context.signal,AbortSignal.timeout(image.timeoutMs??600000)])
         const result=await image.generate({projectId:context.projectId,taskId:context.operationId,prompt,signal,...(size?{size}:{}),...(reference?{reference}:references.length?{references}:{})})
         if(signal.aborted)throw new NodeExecutionError('outcome_unknown')
         recordResult(context,{...result,model:result.modelId},image.model)

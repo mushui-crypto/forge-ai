@@ -257,12 +257,12 @@ export function useProjectWorkflowNodes({data,port,canEdit,authEpoch,prepare,ref
         const latest=await port.canvas()
         const object=latest.objects.find(object=>{const ref=readWorkflowBinding(object);return ref?.workflowDefinitionId===saved.id&&ref.nodeId===node.id})
         if(!object)throw Error('Output 已创建，请重新读取画布。')
-        const upsert=[{id:object.id,...canvasObjectInput({...canvasObjectView(object),x:request.x,y:request.y})}]
+        const upsert=[{id:object.id,projectId,documentId:canvasId,...canvasObjectInput({...canvasObjectView(object),x:request.x,y:request.y})}]
         if(!sourceNode){
           const latestSource=latest.objects.find(object=>object.id===source.id)
           if(!latestSource)throw Error('来源已移除，Output 已保留。请重新连接。')
           const sourceView=canvasObjectView(latestSource)
-          upsert.push({id:source.id,...canvasObjectInput({...sourceView,references:[...(sourceView.references??[]),
+          upsert.push({id:source.id,projectId,documentId:canvasId,...canvasObjectInput({...sourceView,references:[...(sourceView.references??[]),
             {objectId:object.id,workflowInput:{definitionId:saved.id,nodeId:node.id,portId:input.id}}]})})
         }
         await apiClient.patch(`${project}/canvases/${encodeURIComponent(canvasId)}`,{expectedRevision:latest.document.revision,upsert,deleteIds:[]})

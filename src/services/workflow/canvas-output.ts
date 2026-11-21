@@ -1,10 +1,19 @@
 import { apiClient, ApiClientError } from '@/api/client'
 import type { RunDetail } from './canvas-execution'
 
+export const canvasOutputExecutionErrors: Record<string, string> = {
+  input_validation: '输入不符合此生成类型的要求。请检查连接和输入内容。',
+  prompt_too_long: '输入文本过长。请缩短文本后重试。',
+  provider_rejected: '当前模型拒绝了这组输入。请调整内容后重试。',
+  model_calls_disabled: '当前项目无法调用模型。',
+  executor_unavailable: '当前服务未启用此生成类型。',
+  output_validation: '生成结果未通过校验。请重试。',
+}
+
 export type CanvasOutputType = 'text' | 'image'
 export type CanvasOutputSourceSummary = {
   portId: string
-  sourceKind: 'definition'|'asset'|'canvas'|'output'
+  sourceKind: 'instruction' | 'definition'|'asset'|'canvas'|'output'
   sourceLabel: string
   revision: number|null
   detail?: string
@@ -34,6 +43,7 @@ export type CanvasOutput = {
   lastExecutionId: string | null
   retiredAt: string | null
   executionState: CanvasOutputState | null
+  retryIteration?: {baseResult:CanvasOutputResultRef;instruction:string;selectionRevision:number}
   sourcesUpdated: boolean
   source?: CanvasOutputVersionSource|null
 }
@@ -54,11 +64,11 @@ type ConfigureReceipt = CanvasOutputMutation & { output: Omit<CanvasOutput, 'exe
 type ConfigureInput = { generationType: CanvasOutputType; expectedCanvasRevision: number }
 type CreateInput = ConfigureInput & { definitionId: string; definitionRevision: number; nodeId: string }
 type SelectInput = CanvasOutputResultRef & { expectedSelectionRevision: number }
-type ContinuationInput = { baseResult: CanvasOutputResultRef; instructionEdgeIds: string[]; expectedSelectionRevision: number }
+type ContinuationInput = { baseResult: CanvasOutputResultRef; expectedSelectionRevision: number }
 export type CanvasOutputExecution = { expectedCanvasRevision: number } & (
-  | { action: 'generate' }
-  | ({ action: 'iterate' } & ContinuationInput)
-  | ({ action: 'branch'; name?: string } & ContinuationInput)
+  | { action: 'generate' | 'regenerate' }
+  | ({ action: 'iterate' } & ContinuationInput & ({ instruction: string; instructionEdgeIds?: string[] } | { instruction?: never; instructionEdgeIds: string[] }))
+  | ({ action: 'branch'; name?: string; instructionEdgeIds: string[] } & ContinuationInput)
 )
 export type CanvasOutputExecutionReceipt = CanvasOutputMutation & { executionId: string; outputInstanceId: string; replayed: boolean }
 
@@ -114,7 +124,8 @@ export function readCanvasOutputExecution(projectId: string, executionId: string
 
 export async function cancelCanvasOutputExecution(projectId: string, executionId: string) {
   const run = await readCanvasOutputExecution(projectId, executionId)
-  if (!run.canCancel || run.cancelRequested) return
+  const canCloseUnknownCancellation = run.recoveryState === 'outcome_unknown' && run.cancelRequested
+  if (!canCloseUnknownCancellation && (!run.canCancel || run.cancelRequested)) return
   await apiClient.post(`${executionPath(projectId, executionId)}/cancel`, { expectedRevision: run.revision })
 }
 
@@ -127,7 +138,7 @@ export function canvasOutputProblem(cause: unknown, fallback: string) {
     OUTPUT_BUSY: '已有生成正在处理或等待确认。',
     OUTPUT_BINDING_CONFLICT: '画布绑定已更新，请重新打开画布后重试。',
     INVALID_WORKFLOW_BINDING: 'Output 与当前画布绑定不一致，请重新打开画布后重试。',
-    WORKFLOW_MEDIA_UNAVAILABLE: '当前服务未配置图片执行能力。',
+    WORKFLOW_MEDIA_UNAVAILABLE: '图片服务已启用，但当前运行环境缺少 Linux 媒体 Worker，暂不能输出图片。',
     WORKFLOW_IMAGE_QUOTA_EXCEEDED: '项目的图片额度不足。',
     UNSUPPORTED_NODE_CAPABILITY: '当前项目未启用所选结果类型的生成能力。',
     INVALID_WORKFLOW_GRAPH: '现有连线与端口类型或连接数量不匹配。请检查连线。',

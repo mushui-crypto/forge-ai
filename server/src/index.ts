@@ -13,7 +13,7 @@ import { startWorkerLoop } from './modules/worker/poll-loop.ts'
 import { WorkflowScheduler } from './modules/workflow-runtime/scheduler.ts'
 import { ServerAgentRunner } from './modules/agent-runtime/runner.ts'
 import { TokenBoxAdapter } from './modules/agent-runtime/tokenbox-adapter.ts'
-import { getTokenBoxConfig } from '../tokenbox-gateway.mjs'
+import { getTokenBoxConfig, imageRequestTimeout } from '../tokenbox-gateway.mjs'
 import { createD2TextRuntime, type WorkflowTextProvider, type WorkflowImagePolicy } from './modules/workflow-runtime/d2-text.ts'
 import type { Pool } from 'pg'
 
@@ -86,7 +86,7 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
     projectId,model:textModel,dispatchLimit,
     maxPromptBytes:textMaxPromptBytes,maxOutputTokens:256,timeoutMs:testText?.timeoutMs??90000,
   },testText?'stub':'tokenbox',testImage??(imageModel?{model:imageModel.modelId,dispatchLimit:imageLimit,referenceImages:true,
-    resolutionSelection:supportsImageSizeSelection(imageModel.modelId),
+    resolutionSelection:supportsImageSizeSelection(imageModel.modelId),timeoutMs:imageRequestTimeout(),
     orderedReferences:process.env.FORGE_WORKFLOW_IMAGE_MULTI_REFERENCE_ENABLED==='true',
     generate:input=>adapter.image({...input,source:'workflow.image',invocationId:input.taskId})}:undefined)):undefined
   const ownsPool = !injectedPool

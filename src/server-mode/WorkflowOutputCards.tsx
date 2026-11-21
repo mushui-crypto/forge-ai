@@ -37,9 +37,9 @@ function useContent(path: ApiPath, enabled: boolean, attempt: number) {
   return state?.path === path && state.attempt === attempt ? state : undefined
 }
 
-export function OutputPreview({ path, item, index, onRemove, actions, label = `结果 ${index + 1}`, triggerLabel, thumbnail, text }: {
+export function OutputPreview({ path, item, index, onRemove, actions, label = `结果 ${index + 1}`, triggerLabel, thumbnail, text, inlineContent, onSelect, selected }: {
   path: ApiPath; item: OutputCandidate; index: number; onRemove?: () => void; actions?: ReactNode
-  label?: string; triggerLabel?: string; thumbnail?: ReactNode; text?: string
+  label?: string; triggerLabel?: string; thumbnail?: ReactNode; text?: string; inlineContent?: boolean; onSelect?: () => void; selected?: boolean
 }) {
   const element = useRef<HTMLLIElement>(null)
   const [visible, setVisible] = useState(false)
@@ -61,8 +61,11 @@ export function OutputPreview({ path, item, index, onRemove, actions, label = `�
     observer.observe(element.current)
     return () => observer.disconnect()
   }, [])
-  const summary = useContent(`${path}?preview=true`, visible && thumbnail === undefined, summaryAttempt)
-  const full = useContent(path, open && text === undefined, attempt)
+  const sharedContent = inlineContent === true && thumbnail === undefined
+  const summary = useContent(inlineContent ? path : `${path}?preview=true`, (visible || sharedContent && open) && thumbnail === undefined, summaryAttempt)
+  const detail = useContent(path, open && text === undefined && !sharedContent, attempt)
+  const full = sharedContent ? summary : detail
+  const retryFull = () => sharedContent ? setSummaryAttempt(value => value + 1) : setAttempt(value => value + 1)
   function renderContent(value: Content, thumbnail: boolean) {
     if (value.content && value.mediaType && ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(value.mediaType)) {
       return <img src={`data:${value.mediaType};base64,${value.content}`} alt={thumbnail ? '' : label} />
@@ -74,10 +77,11 @@ export function OutputPreview({ path, item, index, onRemove, actions, label = `�
   return <li className="output-card-item" ref={element}>
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Trigger asChild>
-        <button type="button" className="output-card-preview" aria-label={triggerLabel ?? `预览${label}`}>
+        <button type="button" className="output-card-preview" aria-label={triggerLabel ?? `预览${label}`} aria-pressed={onSelect?selected:undefined}
+          onClick={onSelect?event=>{event.preventDefault();onSelect()}:undefined}>
           {thumbnail ?? (summary?.value ? renderContent(summary.value, true) : <>
             {(item.mediaType?.startsWith('image/') || item.dataType === 'material.image@1') && <FileImage aria-hidden="true" size={18} />}
-            {(summary?.failed || !triggerLabel) && <span>{summary?.failed ? '摘要读取失败' : '正在加载预览…'}</span>}
+            {(summary?.failed || !triggerLabel) && <span>{summary?.failed ? '预览读取失败' : '正在加载预览…'}</span>}
           </>)}
           {triggerLabel && <span>{triggerLabel}</span>}
         </button>
@@ -91,13 +95,13 @@ export function OutputPreview({ path, item, index, onRemove, actions, label = `�
           </header>
           <div className="output-card-dialog-body" role="region" aria-label="原结果" tabIndex={0}>
             {text !== undefined ? renderContent({ value: text }, false) : full?.value ? renderContent(full.value, false) : full?.failed
-              ? <div><p role="alert">读取原结果失败。</p><Button className="ui-button" onClick={() => setAttempt(value => value + 1)}>重试</Button></div>
+              ? <div><p role="alert">读取原结果失败。</p><Button className="ui-button" onClick={retryFull}>重试</Button></div>
               : <p role="status">正在读取原结果…</p>}
           </div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
-    {summary?.failed && <Button className="ui-button" onClick={() => setSummaryAttempt(value => value + 1)}>重试摘要</Button>}
+    {summary?.failed && <Button className="ui-button" onClick={() => setSummaryAttempt(value => value + 1)}>重试预览</Button>}
     {actions}
     {onRemove && <Button className="ui-button" aria-label={`从 Output 移除${label}`} onClick={onRemove}>移除</Button>}
   </li>

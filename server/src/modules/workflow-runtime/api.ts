@@ -39,12 +39,13 @@ type InputBinding={nodeId:string;portId:string;assetId:string;versionId:string}
 type CreateRequest={definitionId:string;definitionRevision:number;scope:Scope;inputs:InputBinding[];modelOverrides:unknown[]}
 export type CanvasOutputCommand = {
   version: 1
-  action: 'generate' | 'iterate' | 'branch'
+  action: 'generate' | 'regenerate' | 'iterate' | 'branch'
   expectedCanvasRevision: number
   baseResult?: {executionId: string; outputId: string}
   expectedSelectionRevision?: number
   instructionEdgeIds?: string[]
   name?: string
+  instruction?: string
 }
 type ResolvedInput=InputBinding&{assetSnapshot:ExecutionContextSnapshot['assets'][number]}
 type Cursor={projectId:string;createdAt:string;id:string;filter:string;nodeId?:string;attempt?:number}
@@ -104,10 +105,11 @@ export class WorkflowExecutionApi {
         await this.authorization.authorizeProject(client,actorId,projectId,'canvas.write',true)
         await requireProjectCanvasOutput(client,projectId,canvasId)
         const authoring=this.canvasOutputs(client,projectId,canvasId)
-        await authoring.lockCanvas(command.expectedCanvasRevision,command.action==='branch')
+        await authoring.lockCanvas(command.expectedCanvasRevision,command.action==='branch'||command.action==='regenerate')
         const source=await authoring.instances.get(instanceId,true)
         if(!source)outputError(404,'NOT_FOUND','Output 不可用。')
-        await authoring.instances.checkIdle(source)
+        const allowUnknown=command.action==='regenerate'||command.action==='iterate'&&!!command.instruction
+        await authoring.instances.checkIdle(source,allowUnknown)
         const bound=await authoring.bound(source)
         await authoring.validateRunBinding(bound.definition,command.expectedCanvasRevision)
         const manifest=this.registry.resolve(bound.node.type,bound.node.nodeSchemaVersion,bound.node.registryVersion)
@@ -119,17 +121,17 @@ export class WorkflowExecutionApi {
         }
         if(source.generationType==='image')await this.requireImageMedia()
 
-        const continuation=command.action==='generate'?undefined:command
-        if(continuation && (!source.currentOutputId || !source.currentExecutionId ||
-          continuation.baseResult?.outputId!==source.currentOutputId || continuation.baseResult?.executionId!==source.currentExecutionId ||
+        const continuation=command.action==='iterate'||command.action==='branch'?command:undefined
+        if(continuation && (!continuation.baseResult ||
+          !command.instruction && (continuation.baseResult.outputId!==source.currentOutputId || continuation.baseResult.executionId!==source.currentExecutionId) ||
           continuation.expectedSelectionRevision!==source.selectionRevision)){
           outputError(409,'OUTPUT_SELECTION_CONFLICT','当前结果已更新，请重新选择后再生成。')
         }
-        const base=continuation&&source.currentExecutionId&&source.currentOutputId
-          ? {instanceId:source.id,nodeId:source.nodeId,executionId:source.currentExecutionId,outputId:source.currentOutputId}
+        const base=continuation?.baseResult
+          ? {instanceId:source.id,nodeId:source.nodeId,...continuation.baseResult}
           : undefined
-        const branch=command.action==='branch'?await authoring.branch(source,bound.definition,bound.node,{
-          ...command,instructionEdgeIds:command.instructionEdgeIds??[],
+        const branch=command.action==='branch'||command.action==='regenerate'?await authoring.branch(source,bound.definition,bound.node,{
+          ...command,instructionEdgeIds:command.instructionEdgeIds??[],replayInputs:command.action==='regenerate',
         }):undefined
         const definition=branch?.definition??bound.definition
         const target=branch?.target??source
@@ -142,7 +144,7 @@ export class WorkflowExecutionApi {
             return {instanceId:instance.id,nodeId:instance.nodeId,executionId:instance.currentExecutionId,outputId:instance.currentOutputId}
           },
           ...(base&&{mode:{base,instructionEdgeIds:branch?.instructionEdgeIds??command.instructionEdgeIds??[],
-            ...(branch&&{baseEdgeId:branch.baseEdgeId})}}),
+            instruction:command.instruction,...(branch?.baseEdgeId&&{baseEdgeId:branch.baseEdgeId})}}),
         })
         if(source.generationType==='text'&&inputs.some(input=>typeof input.value!=='string'))await this.requireImageMedia(false)
         const prompt=joinWorkflowPrompts(frozenOutputValues(node.inputs,inputs).prompt)
@@ -150,14 +152,15 @@ export class WorkflowExecutionApi {
           outputError(422,'PROMPT_TOO_LONG','Output 使用的提示词太长。请缩短修改指令或更换基准结果。')
         }
         const input=await this.buildExecution(projectId,actorId,session,key,definition,[node.id],[],{kind:'single',nodeIds:[node.id]},client)
-        await authoring.instances.reserve(source.id,input.execution.id)
+        if(command.action!=='regenerate')await authoring.instances.reserve(source.id,input.execution.id,allowUnknown)
         if(branch)await authoring.instances.reserve(target.id,input.execution.id)
-        return {...input,canvasOutput:{version:1,action:command.action,canvasId,instanceId:target.id,nodeId:node.id,
+        return {...input,canvasOutput:{version:1,action:command.action==='regenerate'?'generate':command.action,
+          ...(command.instruction&&{keepSelection:true}),canvasId,instanceId:target.id,nodeId:node.id,
           definitionRevision:definition.revision,generationType:target.generationType,resultPortId:target.resultPortId,
           selectionRevision:target.selectionRevision,inputs,
           ...(command.baseResult&&{baseResult:command.baseResult}),
           ...(command.instructionEdgeIds?.length&&{instructionEdgeIds:[...command.instructionEdgeIds]}),
-          ...(branch&&{requestedByInstanceId:source.id})}}
+          ...(command.action==='branch'&&{requestedByInstanceId:source.id})}}
       })
     } catch(error) {
       if(error instanceof PersistenceError&&error.cause instanceof CanvasExecutionGuardError)mapPersistence(error.cause)
@@ -173,7 +176,7 @@ export class WorkflowExecutionApi {
     const output=created.executionSnapshot.canvasOutput
     if(!output)fail(409,'IDEMPOTENCY_CONFLICT','The existing execution is not an Output command.')
     return {status:created.replayed?200:202,data:{executionId:created.execution.id,outputInstanceId:output.instanceId,
-      canvasRevision:command.expectedCanvasRevision+(command.action==='branch'?1:0),
+      canvasRevision:command.expectedCanvasRevision+(command.action==='branch'||command.action==='regenerate'?1:0),
       definitionRevision:created.execution.workflowRevision,replayed:created.replayed}}
   }
 
@@ -372,8 +375,69 @@ export class WorkflowExecutionApi {
     return{...runtime,items,nextCursor}}
 
   async events(projectId:string,executionId:string,actorId:string,query:URLSearchParams){await this.authorize(projectId,actorId,'workflow.read');if(!await this.exists(projectId,executionId))fail(404,'NOT_FOUND','Workflow execution not found in this project.');const limit=limitValue(query.get('limit')),filter=`events:${executionId}`,cursor=decodeCursor(query.get('cursor')??undefined,projectId,filter),rows=await this.pool.query<{id:string;event_type:string;occurred_at:Date|string}>('SELECT e.id,e.event_type,e.occurred_at FROM server_workflow_job_events e JOIN server_workflow_jobs j ON j.project_id=e.project_id AND j.id=e.job_id WHERE e.project_id=$1 AND j.execution_id=$2 AND ($3::timestamptz IS NULL OR (e.occurred_at,e.id)<($3::timestamptz,$4::text)) ORDER BY e.occurred_at DESC,e.id DESC LIMIT $5',[projectId,executionId,cursor?.createdAt??null,cursor?.id??null,limit+1]),items=rows.rows.slice(0,limit).map(row=>({id:row.id,type:row.event_type,occurredAt:new Date(row.occurred_at).toISOString()})),last=rows.rows[Math.min(limit,rows.rows.length)-1];const nextCursor=rows.rows.length>limit&&last?encodeCursor({projectId,createdAt:new Date(last.occurred_at).toISOString(),id:last.id,filter}):null;return{items,nextCursor}}
-  async cancel(projectId:string,executionId:string,actorId:string,session:AuthenticatedSession,expectedRevision:unknown,requestId:string){if(!Number.isSafeInteger(expectedRevision)||Number(expectedRevision)<1)fail(400,'INVALID_REQUEST','expectedRevision must be a positive integer.');return withTransaction(this.pool,async({client})=>{await this.lockActiveUserSession(client,session);const role=await this.authorize(projectId,actorId,'workflow.execute',client);const locked=await client.query<{job:WorkflowJob;execution:WorkflowExecution;revision:number}>('SELECT to_jsonb(j) job,e.payload execution,e.revision FROM server_workflow_jobs j JOIN workflow_executions e ON e.project_id=j.project_id AND e.id=j.execution_id WHERE j.project_id=$1 AND j.execution_id=$2 FOR UPDATE OF j,e',[projectId,executionId]);if(!locked.rowCount)fail(404,'NOT_FOUND','Workflow execution not found in this project.');const {job,execution,revision}=locked.rows[0]!;if(role!=='owner'&&job.actor_id!==actorId)fail(404,'NOT_FOUND','Workflow execution not found in this project.');if(job.state==='outcome_unknown')fail(409,'OUTCOME_UNKNOWN','Execution outcome requires operator review and cannot be cancelled automatically.');if(job.state==='cancelled')return{executionId,status:'cancelled',cancelRequested:false,revision:Number(revision)};if(['completed','failed'].includes(job.state))fail(409,'EXECUTION_STATE_CONFLICT','A terminal Workflow execution cannot be cancelled.');if(Number(revision)!==expectedRevision)fail(409,'REVISION_CONFLICT','Workflow execution revision changed.');if(job.state==='running'){if(!job.cancel_requested_at){await client.query('UPDATE server_workflow_jobs SET cancel_requested_at=now(),cancel_requested_by=$3,updated_at=now() WHERE project_id=$1 AND execution_id=$2',[projectId,executionId,actorId]);await this.event(client,projectId,job.id,'cancel_requested',actorId,{})}await new SecurityAuditService(client).record({actorId,projectId,action:'post.workflow-execution-cancel',resourceType:'workflow-execution',resourceId:executionId,result:'success',requestId});return{executionId,status:execution.status,cancelRequested:true,revision}}
-      if(!['queued','waiting_approval'].includes(job.state))fail(409,'EXECUTION_STATE_CONFLICT','Workflow execution cannot be cancelled in its current state.');const next:WorkflowExecution={...execution,status:'cancelled',completedAt:new Date().toISOString(),nodeRuns:execution.nodeRuns.map(node=>node.status==='pending'||node.status==='running'||node.status==='awaiting_review'?{...node,status:'cancelled'}:node)};await createPostgresRepositories(this.pool,{client}).workflows.saveExecution(projectId,next,revision);const run=(await client.query<{payload:TaskRun}>('SELECT payload FROM task_runs WHERE project_id=$1 AND id=$2 FOR UPDATE',[projectId,execution.taskRunId])).rows[0]?.payload;if(run){const nextRun:TaskRun={...run,status:'cancelled',completedAt:next.completedAt};await createPostgresRepositories(this.pool,{client}).tasks.saveRun(projectId,nextRun as unknown as Record<string,unknown>)}await client.query("UPDATE server_workflow_jobs SET state='cancelled',lease_owner=NULL,lease_expires_at=NULL,cancel_requested_at=now(),cancel_requested_by=$3,updated_at=now() WHERE project_id=$1 AND execution_id=$2",[projectId,executionId,actorId]);await this.event(client,projectId,job.id,'cancelled',actorId,{});await new SecurityAuditService(client).record({actorId,projectId,action:'post.workflow-execution-cancel',resourceType:'workflow-execution',resourceId:executionId,result:'success',requestId});return{executionId,status:'cancelled',cancelRequested:false,revision:Number(revision)+1}})}
+  async cancel(projectId:string,executionId:string,actorId:string,session:AuthenticatedSession,expectedRevision:unknown,requestId:string){
+    if(!Number.isSafeInteger(expectedRevision)||Number(expectedRevision)<1)fail(400,'INVALID_REQUEST','expectedRevision must be a positive integer.')
+    return withTransaction(this.pool,async({client})=>{
+      await this.lockActiveUserSession(client,session)
+      const role=await this.authorize(projectId,actorId,'workflow.execute',client)
+      const locked=await client.query<{job:WorkflowJob;execution:WorkflowExecution;revision:number}>(
+        'SELECT to_jsonb(j) job,e.payload execution,e.revision FROM server_workflow_jobs j JOIN workflow_executions e ON e.project_id=j.project_id AND e.id=j.execution_id WHERE j.project_id=$1 AND j.execution_id=$2 FOR UPDATE OF j,e',
+        [projectId,executionId])
+      if(!locked.rowCount)fail(404,'NOT_FOUND','Workflow execution not found in this project.')
+      const {job,execution,revision}=locked.rows[0]!
+      if(role!=='owner'&&job.actor_id!==actorId)fail(404,'NOT_FOUND','Workflow execution not found in this project.')
+
+      // A provider call can become outcome_unknown after the user has already
+      // requested cancellation. Once its worker lease is gone and no output
+      // was staged or published, explicitly closing that cancellation is safe:
+      // it releases the Output without replaying the unknown provider call.
+      if(job.state==='outcome_unknown'){
+        if(!job.cancel_requested_at)fail(409,'OUTCOME_UNKNOWN','Execution outcome requires operator review and cannot be cancelled automatically.')
+        const leaseExpires=job.lease_expires_at?new Date(job.lease_expires_at).getTime():0
+        if(job.lease_owner&&leaseExpires>Date.now())fail(409,'OUTCOME_UNKNOWN','Execution is still being recovered; try again after the worker stops.')
+        const running=await client.query("SELECT 1 FROM workflow_node_attempts WHERE project_id=$1 AND execution_id=$2 AND state='running' LIMIT 1",[projectId,executionId])
+        if(running.rowCount)fail(409,'OUTCOME_UNKNOWN','Execution is still being recovered; try again after the worker stops.')
+        const staged=await client.query("SELECT 1 FROM workflow_output_operations WHERE project_id=$1 AND execution_id=$2 AND (state IN ('frozen','staged','recovery_blocked') OR manifest_state='frozen' OR staging_payload IS NOT NULL) LIMIT 1",[projectId,executionId])
+        if(staged.rowCount)fail(409,'OUTCOME_UNKNOWN','A result is waiting for recovery and cannot be discarded automatically.')
+        const committed=await client.query('SELECT 1 FROM workflow_output_slots WHERE project_id=$1 AND execution_id=$2 LIMIT 1',[projectId,executionId])
+        if(committed.rowCount)fail(409,'OUTCOME_UNKNOWN','A result was committed and requires operator review.')
+        const next:WorkflowExecution={...execution,status:'cancelled',completedAt:new Date().toISOString(),nodeRuns:execution.nodeRuns.map(node=>
+          node.status==='pending'||node.status==='running'||node.status==='awaiting_review'?{...node,status:'cancelled',error:node.error??'cancelled'}:node)}
+        await createPostgresRepositories(this.pool,{client}).workflows.saveExecution(projectId,next,revision)
+        const run=(await client.query<{payload:TaskRun}>('SELECT payload FROM task_runs WHERE project_id=$1 AND id=$2 FOR UPDATE',[projectId,execution.taskRunId])).rows[0]?.payload
+        if(run){const nextRun:TaskRun={...run,status:'cancelled',completedAt:next.completedAt};await createPostgresRepositories(this.pool,{client}).tasks.saveRun(projectId,nextRun as unknown as Record<string,unknown>)}
+        // Keep outcome_unknown attempt evidence immutable; the execution envelope is
+        // terminalized while the unresolved attempt remains audit-visible.
+        await client.query("UPDATE workflow_output_operations SET state='retained',updated_at=now() WHERE project_id=$1 AND execution_id=$2 AND state<>'published'",[projectId,executionId])
+        await client.query("UPDATE server_workflow_jobs SET state='cancelled',recovery_state='ready',lease_owner=NULL,lease_expires_at=NULL,updated_at=now() WHERE project_id=$1 AND execution_id=$2",[projectId,executionId])
+        await this.event(client,projectId,job.id,'cancelled',actorId,{reason:'user_cancelled_after_unknown'})
+        await new SecurityAuditService(client).record({actorId,projectId,action:'post.workflow-execution-cancel',resourceType:'workflow-execution',resourceId:executionId,result:'success',requestId})
+        return{executionId,status:'cancelled',cancelRequested:false,revision:Number(revision)+1}
+      }
+
+      if(job.state==='cancelled')return{executionId,status:'cancelled',cancelRequested:false,revision:Number(revision)}
+      if(['completed','failed'].includes(job.state))fail(409,'EXECUTION_STATE_CONFLICT','A terminal Workflow execution cannot be cancelled.')
+      if(Number(revision)!==expectedRevision)fail(409,'REVISION_CONFLICT','Workflow execution revision changed.')
+      if(job.state==='running'){
+        if(!job.cancel_requested_at){
+          await client.query('UPDATE server_workflow_jobs SET cancel_requested_at=now(),cancel_requested_by=$3,updated_at=now() WHERE project_id=$1 AND execution_id=$2',[projectId,executionId,actorId])
+          await this.event(client,projectId,job.id,'cancel_requested',actorId,{})
+        }
+        await new SecurityAuditService(client).record({actorId,projectId,action:'post.workflow-execution-cancel',resourceType:'workflow-execution',resourceId:executionId,result:'success',requestId})
+        return{executionId,status:execution.status,cancelRequested:true,revision}
+      }
+      if(!['queued','waiting_approval'].includes(job.state))fail(409,'EXECUTION_STATE_CONFLICT','Workflow execution cannot be cancelled in its current state.')
+      const next:WorkflowExecution={...execution,status:'cancelled',completedAt:new Date().toISOString(),nodeRuns:execution.nodeRuns.map(node=>
+        node.status==='pending'||node.status==='running'||node.status==='awaiting_review'?{...node,status:'cancelled'}:node)}
+      await createPostgresRepositories(this.pool,{client}).workflows.saveExecution(projectId,next,revision)
+      const run=(await client.query<{payload:TaskRun}>('SELECT payload FROM task_runs WHERE project_id=$1 AND id=$2 FOR UPDATE',[projectId,execution.taskRunId])).rows[0]?.payload
+      if(run){const nextRun:TaskRun={...run,status:'cancelled',completedAt:next.completedAt};await createPostgresRepositories(this.pool,{client}).tasks.saveRun(projectId,nextRun as unknown as Record<string,unknown>)}
+      await client.query("UPDATE server_workflow_jobs SET state='cancelled',lease_owner=NULL,lease_expires_at=NULL,cancel_requested_at=now(),cancel_requested_by=$3,updated_at=now() WHERE project_id=$1 AND execution_id=$2",[projectId,executionId,actorId])
+      await this.event(client,projectId,job.id,'cancelled',actorId,{})
+      await new SecurityAuditService(client).record({actorId,projectId,action:'post.workflow-execution-cancel',resourceType:'workflow-execution',resourceId:executionId,result:'success',requestId})
+      return{executionId,status:'cancelled',cancelRequested:false,revision:Number(revision)+1}
+    })
+  }
   async retry(projectId:string,executionId:string,actorId:string,expectedRevision:unknown){if(!Number.isSafeInteger(expectedRevision)||Number(expectedRevision)<1)fail(400,'INVALID_REQUEST','expectedRevision must be a positive integer.');const role=await this.authorize(projectId,actorId,'workflow.execute'),row=await this.pool.query<{revision:number;payload:WorkflowExecution}>('SELECT revision,payload FROM workflow_executions WHERE project_id=$1 AND id=$2',[projectId,executionId]),job=(await this.pool.query<{state:string;actor_id:string}>('SELECT state,actor_id FROM server_workflow_jobs WHERE project_id=$1 AND execution_id=$2',[projectId,executionId])).rows[0];if(!row.rowCount||!job)fail(404,'NOT_FOUND','Workflow execution not found in this project.');if(role!=='owner'&&job.actor_id!==actorId)fail(404,'NOT_FOUND','Workflow execution not found in this project.');if(job.state==='outcome_unknown')fail(409,'OUTCOME_UNKNOWN','Execution outcome requires operator review; retry is blocked.');if(row.rows[0]!.revision!==expectedRevision)fail(409,'REVISION_CONFLICT','Workflow execution revision changed.');if(!['completed','failed','cancelled'].includes(job.state))fail(409,'EXECUTION_STATE_CONFLICT','Only terminal Workflow executions can be retried.');throw new WorkflowExecutionApiError(503,'CAPABILITY_UNAVAILABLE','Safe Workflow retry is unavailable until the scheduler and retry lineage are implemented.')}
   private async lockActiveUserSession(client:PoolClient,session:AuthenticatedSession):Promise<void>{const active=await client.query('SELECT s.id FROM identity_sessions s JOIN identity_users u ON u.id=s.user_id AND u.status=\'active\' WHERE s.id=$1 AND s.user_id=$2 AND s.token_hash=$3 AND s.revoked_at IS NULL AND s.idle_expires_at>now() AND s.expires_at>now() FOR SHARE OF s,u',[session.id,session.userId,session.tokenHash]);if(!active.rowCount)fail(401,'UNAUTHENTICATED','Session expired, revoked, or disabled.')}
   private async exists(projectId:string,executionId:string):Promise<boolean>{return Boolean((await this.pool.query('SELECT 1 FROM workflow_executions WHERE project_id=$1 AND id=$2',[projectId,executionId])).rowCount)}

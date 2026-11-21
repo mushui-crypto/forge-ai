@@ -8,3 +8,5 @@ export function usageFromResponse(usage: unknown): {inputTokens:number|null;outp
 
 export function createTokenBoxHandler(options?: { env?: NodeJS.ProcessEnv; usageLog?: unknown[] }):
   (request: IncomingMessage, response: ServerResponse, pathname: string) => Promise<void>
+
+export function imageRequestTimeout(env?: NodeJS.ProcessEnv): number

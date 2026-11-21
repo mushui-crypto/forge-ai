@@ -111,6 +111,8 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
     if(value===undefined)delete process.env[key]
     else process.env[key]=value
   }})
+  let holdIteration=true
+  let releaseIteration
   const calls=[],corsOrigins=new Set()
   const adapter=new TokenBoxAdapter({},async()=>assert.fail('An external Provider was requested'))
   server=createForgeServer({environment:'test',corsOrigins,maxBodyBytes:262144,apiOnly:false,
@@ -118,7 +120,9 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
   pool,{projectId:null,dispatchLimit:30,provider:{async generateText(input){
     const text='Phase C result '+(calls.length+1)+' · Café'
     calls.push({prompt:input.prompt,text})
+    if(holdIteration&&input.prompt.includes(instruction)){holdIteration=false;await new Promise(resolve=>{releaseIteration=resolve})}
     if(input.prompt.includes('Reject fixture request'))throw new ModelProviderError('rejected')
+    if(input.prompt.includes('Uncertain fixture request'))throw new ModelProviderError('unavailable')
     return {text,requestId:'phase-c-fixture-'+calls.length,usage:{inputTokens:2,outputTokens:4,totalTokens:6}}
   }},image:{model:'phase-c-browser-image',dispatchLimit:30,referenceImages:true,resolutionSelection:true,async generate(input){
     assert.ok(generatedImage,'Image generation requires the isolated media fixture')
@@ -130,8 +134,8 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
   corsOrigins.add(origin)
 
   let cookie,csrfToken
-  async function request(path,body){
-    const response=await fetch(origin+path,{method:body===undefined?'GET':'POST',
+  async function request(path,body,method=body===undefined?'GET':'POST'){
+    const response=await fetch(origin+path,{method,
       headers:{origin,'content-type':'application/json','idempotency-key':randomUUID(),...(cookie&&{cookie,'x-csrf-token':csrfToken})},
       body:body===undefined?undefined:JSON.stringify(body)})
     const envelope=await response.json()
@@ -232,8 +236,9 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
     }
     const field=node(id)+' [aria-label="'+label+'"]'
     await clickSelector(field)
-    await click(value,'[role="option"]')
-    await wait('(()=>{const e='+query(field)+';return !e?.disabled&&e?.textContent.trim()==='+JSON.stringify(value)+'})()',label+' rendered as '+value)
+    const labelText=value==='Text'?'文本':'图片'
+    await click(labelText,'[role="option"]')
+    await wait('(()=>{const e='+query(field)+';return !e?.disabled&&e?.textContent.trim()==='+JSON.stringify(labelText)+'})()',label+' rendered as '+value)
     assert.equal(await evaluate(query(title)+'?.textContent.trim()'),'Output')
   }
   async function upload(id,file,expectedWidth){
@@ -248,8 +253,7 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
     const field=node(id)+' textarea[aria-label="输入文本"]'
     await wait('(()=>{const field='+query(field)+';if(!field||field.readOnly)return false;field.focus();field.select();return document.activeElement===field})()','Text Input focus')
     await call('Input.insertText',{text})
-    await chrome.activate('保存文本',node(id)+' form button[type="submit"]')
-    await wait('(()=>{const e='+query(field)+';return e?.value==='+JSON.stringify(text)+'&&!e.readOnly&&e.form.querySelector("button").disabled})()','Text saved: '+text)
+    await wait(query(field)+'?.value==='+JSON.stringify(text),'Text draft: '+text)
   }
   async function place(id,x,y){
     const object=(await readCanvas()).objects.find(item=>item.id===id), bounds=await rect(node(id))
@@ -281,17 +285,54 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
     await wait('Boolean('+query(preview(item.objectId))+')','current result preview')
     return row
   }
-  async function continueFrom(id,action){
-    await button(id,'继续创作')
+  async function iterate(id, text, version){
+    await button(id,'迭代版本')
     const dialog='.canvas-output-continue-dialog'
-    await wait('Boolean('+query(dialog)+')','continuation dialog')
-    const choice='[...document.querySelectorAll('+JSON.stringify(dialog+' label')+')].find(label=>label.textContent.includes('+
-      JSON.stringify(instruction)+'))?.querySelector("input")'
-    await wait('Boolean('+choice+')','continuation instruction')
-    await evaluate('(()=>{const input='+choice+';if(input&&!input.checked)input.click()})()')
-    await wait(choice+'?.checked','continuation instruction selected')
-    await chrome.activate(action)
-    await wait('!'+query(dialog),'continuation accepted')
+    await wait('Boolean('+query(dialog+' textarea')+')','iteration dialog')
+    await evaluate(query(dialog+' textarea')+'.focus()')
+    await call('Input.insertText',{text})
+    await chrome.activate('生成迭代版本',dialog+' button[aria-label="生成迭代版本"]')
+    await waitServer(async()=>Boolean(releaseIteration),'iteration is running')
+    const submissions=calls.length
+    await chrome.activate('关闭',dialog+' header button')
+    await wait('!'+query(dialog),'iteration closed during generation')
+    await button(id,'迭代版本')
+    await wait(query(dialog+' textarea')+'?.value==='+JSON.stringify(text),'iteration prompt restored')
+    assert.ok(await evaluate(query(dialog)+'?.textContent.includes("停止生成")'))
+    assert.equal(calls.length,submissions)
+    await call('Page.reload',{ignoreCache:true})
+    await openCanvas()
+    await button(id,'迭代版本')
+    await wait(query(dialog+' textarea')+'?.value==='+JSON.stringify(text),'iteration restored after reload')
+    assert.equal(calls.length,submissions)
+    releaseIteration()
+    releaseIteration=undefined
+    await wait('document.querySelectorAll("'+dialog+' .canvas-iteration-pane .output-card-preview").length===2','both comparison versions visible')
+    await wait('document.querySelectorAll("'+dialog+' .canvas-iteration-thumbnails .output-card-item").length>=2','version history thumbnails loaded')
+    assert.equal(await evaluate(query(dialog+' .canvas-iteration-send button')+'.offsetHeight'),52)
+    assert.equal(await evaluate(query(dialog)+'?.scrollWidth<='+query(dialog)+'.clientWidth'),true)
+    assert.ok(await evaluate(query(dialog+' .canvas-iteration-version-status[data-adopted]')+'?.textContent.includes("当前采用")'))
+    await click('左侧版本',dialog+' .canvas-iteration-side button')
+    await clickSelector(dialog+' .canvas-iteration-thumbnails li:last-child button.output-card-preview')
+    await wait(query(dialog+' .canvas-iteration-pane:first-child .canvas-iteration-pane-label strong')+'?.textContent==="v'+version+'"','left comparison switched independently')
+    await click('右侧版本',dialog+' .canvas-iteration-side button')
+    await clickSelector(dialog+' .canvas-iteration-thumbnails li:first-child button.output-card-preview')
+    await wait(query(dialog+' .canvas-iteration-pane:last-child .canvas-iteration-version-status')+'?.textContent.includes("当前采用")','adopted right comparison')
+    assert.equal(await evaluate('Boolean('+query(dialog+' .canvas-iteration-adopt button')+')'),false)
+    await clickSelector(dialog+' .canvas-iteration-thumbnails li:last-child button.output-card-preview')
+    await wait(query(dialog+' .canvas-iteration-pane:last-child .canvas-iteration-pane-label strong')+'?.textContent==="v'+version+'"','right comparison restored')
+    const actualBase=await evaluate(query(dialog+' .canvas-output-prompt')+'.textContent')
+    assert.ok(actualBase.includes('基于 v1'))
+    await click('左侧版本',dialog+' .canvas-iteration-side button')
+    await clickSelector(dialog+' .canvas-iteration-thumbnails li:first-child button.output-card-preview')
+    await click('右侧版本',dialog+' .canvas-iteration-side button')
+    await chrome.capture('iteration-version-comparison',evidence,dialog)
+    await chrome.activate('采用此版本 · v'+version)
+    await wait('!'+query(dialog),'iteration adopted')
+  }
+  async function runInPlace(item){
+    const {document}=await readCanvas()
+    return request(outputPath+'/'+item.id+'/executions',{version:1,action:'generate',expectedCanvasRevision:document.revision})
   }
   async function openOutputEditor(id){
     await chrome.activate('编辑 Workflow','.canvas-workflow-library-actions button[data-canvas-workflow-graph]')
@@ -409,8 +450,11 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
     await wait('Boolean('+query(invalid)+')','existing connection retained and marked incompatible')
     assert.equal(await evaluate(query(invalid)+'.dataset.edgeId'),horizontal[0])
     const generate=node(B.objectId)+' button'
+    assert.equal(await evaluate('Boolean('+query(node(B.objectId)+' .canvas-managed-output-reveal')+')'),false)
     assert.ok(await evaluate('Array.from(document.querySelectorAll('+JSON.stringify(generate)+')).find(e=>e.textContent.trim()==="生成").disabled'))
     const image=node(A.id)+' img[alt="输入图片"]'
+    const drop=await rect(node(A.id)+' .canvas-workflow-input-drop')
+    assert.ok(Math.abs(drop.h-drop.w)<1,'image upload is square')
     await upload(A.id,imageFile,16)
     await upload(A.id,replacementFile,18)
     await button(A.id,'资产库')
@@ -430,7 +474,7 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
     assert.equal((await output(B.id)).typeLocked,false)
     assert.equal((await history(B.id)).length,0)
     await edit(A.id,original)
-    await button(B.objectId,'重新生成')
+    await button(B.objectId,'重试')
     const b1=await result(B,1), base1=calls.at(-1).text
     const saveAsset=node(B.objectId)+' button[aria-label="保存为资产"]'
     const outputRect=await rect(node(B.objectId))
@@ -448,7 +492,7 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
     await wait('!'+query(saveDialog)+'&&document.activeElement==='+query(saveAsset),'closing restores focus to the save action')
     const actions=node(B.objectId)+' .workflow-output-actions > button'
     const actionCenters=await evaluate('[...document.querySelectorAll('+JSON.stringify(actions)+')].map(button=>{const rect=button.getBoundingClientRect();return rect.y+rect.height/2})')
-    assert.equal(actionCenters.length,3)
+    assert.equal(actionCenters.length,2)
     assert.ok(Math.max(...actionCenters)-Math.min(...actionCenters)<1,'result actions share one row')
     assert.equal(calls.at(-1).prompt,original)
     assert.equal((await output(B.id)).typeLocked,true)
@@ -470,35 +514,38 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
     assert.deepEqual(mixed.slice(1),['text','prompt','bottom','top'])
     assert.equal((await graph(B.definitionId)).edges.filter(e=>e.to.nodeId===B.nodeId).length,2)
     await chrome.capture('phase-c-mixed-ports',evidence,'.canvas-world')
-    await continueFrom(B.objectId,'继续迭代')
+    await iterate(B.objectId,instruction,2)
     const b2=await result(B,2), base2=calls.at(-1).text
     assert.deepEqual((await history(B.id)).map(item=>item.version),[2,1])
     assert.notEqual(b2.outputId,b1.outputId)
     assert.ok(calls.at(-1).prompt.includes(base1)&&calls.at(-1).prompt.includes(instruction))
-    await continueFrom(B.objectId,'创建新 Output')
+    await clickSelector('[data-canvas-label-id="'+B.objectId+'"] button')
+    await chrome.activate('创建分支','.canvas-selection-toolbar button[aria-label="创建分支"]')
+    await click('文本 Output','.canvas-output-picker [role=menuitem]')
     const D=await waitServer(async()=>(await readOutputs()).find(item=>item.id!==B.id),'independent branch D')
+    await button(D.objectId,'生成')
     const d1=await result(D,1)
-    assert.ok(calls.at(-1).prompt.includes(base2)&&calls.at(-1).prompt.includes(instruction))
+    assert.ok(calls.at(-1).prompt.includes(base2))
     assert.equal((await output(B.id)).currentOutputId,b2.outputId)
     const branch=(await graph(B.definitionId)).edges.find(e=>e.from.nodeId===B.nodeId&&e.to.nodeId===D.nodeId)
     assert.deepEqual([branch.relationType,branch.from.portId,branch.to.portId],['data','text','prompt'])
     await chrome.capture('phase-c-mixed-and-branch',evidence,'.canvas-world')
 
-    await button(B.objectId,'历史')
+    await clickSelector(node(B.objectId)+' button[aria-label="查看结果历史"]')
     const dialog='.canvas-output-history-dialog'
     await wait('document.querySelectorAll("'+dialog+' li").length===2','two immutable history items')
     assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("'+dialog+' .canvas-output-history-entry > span")).map(e=>e.textContent)'),['v2','v1'])
     const dispatchCount=calls.length
-    await chrome.activate('采用此版本',dialog+' li:last-child .canvas-output-history-entry button')
+    await chrome.activate('采用此版本',dialog+' li:last-child .canvas-output-history-entry button[aria-pressed]')
     await waitServer(async()=>(await output(B.id)).currentOutputId===b1.outputId,'persisted B v1 selection')
     await chrome.activate('关闭',dialog+' header button')
     await wait('Boolean('+query(node(D.objectId)+' .canvas-managed-output-updated')+')','downstream hint')
     assert.equal((await output(D.id)).currentOutputId,d1.outputId)
     assert.equal(calls.length,dispatchCount)
-    await button(D.objectId,'重新执行')
+    await runInPlace(D)
     await result(D,2)
     assert.equal(calls.length,dispatchCount+1)
-    assert.ok(calls.at(-1).prompt.includes(base1)&&calls.at(-1).prompt.includes(instruction))
+    assert.ok(calls.at(-1).prompt.includes(base1))
 
     await call('Page.reload',{ignoreCache:true})
     await openCanvas()
@@ -526,19 +573,29 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
       }
 
       // Establish current results that consumed the complete graph before editing a direct Input.
-      await button(B.objectId,'重新执行')
+      await runInPlace(B)
       const b3=await result(B,3), textB3=calls.at(-1).text
-      await button(D.objectId,'重新执行')
+      await runInPlace(D)
       const d3=await result(D,3), textD3=calls.at(-1).text
       assert.equal((await output(B.id)).sourcesUpdated,false)
       assert.equal((await output(D.id)).sourcesUpdated,false)
       const editedNodeId=(await readCanvas()).objects.find(item=>item.id===A.id).content.workflowBinding.nodeId
+      async function persistInput(text){
+        const current=await graph(B.definitionId)
+        const {document}=await readCanvas()
+        await request(canvasPath+'/workflows/'+B.definitionId,{
+          schemaVersion:2,name:current.name,expectedRevision:current.revision,expectedCanvasRevision:document.revision,
+          nodes:current.nodes.map(item=>item.id===editedNodeId?{...item,parameters:{text}}:item),edges:current.edges,
+        },'PATCH')
+        await call('Page.reload',{ignoreCache:true})
+        await openCanvas()
+      }
       const incoming=(await graph(B.definitionId)).edges.filter(item=>item.relationType==='data'&&item.to.nodeId===D.nodeId)
       assert.ok(!incoming.some(item=>item.from.nodeId===editedNodeId))
       const draftCalls=calls.length, draftSubmissions=submissions()
 
-      await edit(A.id,changed)
-      await wait(query(hint(B.objectId))+'?.textContent.includes("上游输入已更新。当前结果已保留。")','edited Text Input marks B')
+      await persistInput(changed)
+      await wait(query(hint(B.objectId))+'?.textContent.includes("上游 Input 已更新")','edited Text Input marks B')
       const staleB=await output(B.id), sameD=await output(D.id)
       assert.equal(staleB.sourcesUpdated,true)
       assert.equal(staleB.currentOutputId,b3.outputId)
@@ -562,21 +619,22 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
       assert.equal(calls.length,draftCalls)
       assert.equal(submissions(),draftSubmissions)
 
-      await edit(A.id,original)
+      await persistInput(original)
       await wait('!'+query(hint(B.objectId)),'restoring original Text Input clears B status')
       assert.equal((await output(B.id)).sourcesUpdated,false)
-      await edit(A.id,changed)
+      await persistInput(changed)
       await wait('Boolean('+query(hint(B.objectId))+')','changed Text Input marks B again')
       assert.equal(calls.length,draftCalls)
       assert.equal(submissions(),draftSubmissions)
-      await button(B.objectId,'重新执行')
-      const b4=await result(B,4)
+      await button(B.objectId,'重新生成')
+      const rerun=await waitServer(async()=>(await readOutputs()).find(item=>item.id!==B.id&&item.id!==D.id),'new Output created')
+      const b4=await result(rerun,1)
       assert.notEqual(b4.outputId,b3.outputId)
       assert.equal(calls.length,draftCalls+1)
       assert.equal(submissions(),draftSubmissions+1)
       assert.ok(calls.at(-1).prompt.includes(changed))
-      await wait('!'+query(hint(B.objectId))+'&&Boolean('+query(hint(D.objectId))+')','fresh B and stale D after explicit run')
-      assert.equal((await output(B.id)).sourcesUpdated,false)
+      assert.equal((await output(rerun.id)).sourcesUpdated,false)
+      assert.equal((await output(B.id)).currentOutputId,b3.outputId)
       assert.equal((await output(D.id)).currentOutputId,d3.outputId)
       assert.deepEqual((await history(B.id)).find(item=>item.version===3),b3)
     })
@@ -592,6 +650,43 @@ test(requireMedia?'Image Output can be saved on hover and opened at the persiste
       await wait('Boolean('+query(preview(B.objectId))+')&&Boolean('+query(preview(D.objectId))+')','selected result previews on narrow canvas')
       await wait('Boolean('+query(edge(B.objectId,D.objectId)+'[data-edge-id="'+branch.id+'"]')+')','same branch on narrow canvas')
       assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'),true)
+    })
+    await t.test('iteration failure and unresolved result preserve read-only comparison',async()=>{
+      await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1050,deviceScaleFactor:1,mobile:false})
+      await call('Page.reload',{ignoreCache:true})
+      await openCanvas()
+      await button(B.objectId,'迭代版本')
+      const dialog='.canvas-output-continue-dialog'
+      const prompt=dialog+' textarea'
+      const prior=(await output(B.id)).currentOutputId
+      await type(prompt,'Reject fixture request')
+      await chrome.activate('生成迭代版本',dialog+' button[type=submit]')
+      await waitServer(async()=>(await output(B.id)).executionState==='failed','iteration failed')
+      await wait(query(dialog+' [role=alert]')+'?.textContent.length>0','iteration failure shown')
+      await evaluate(query(prompt)+'.focus();'+query(prompt)+'.select()')
+      await call('Input.insertText',{text:'Uncertain fixture request'})
+      await chrome.activate('生成迭代版本',dialog+' button[type=submit]')
+      await waitServer(async()=>(await output(B.id)).executionState==='outcome_unknown','unresolved iteration')
+      await wait(query(dialog+' button[type=submit]')+'?.disabled','unresolved iteration submission disabled')
+      const count=calls.length
+      await chrome.activate('关闭',dialog+' header button')
+      await button(B.objectId,'迭代版本')
+      await click('左侧版本',dialog+' .canvas-iteration-side button')
+      await clickSelector(dialog+' .canvas-iteration-thumbnails li:first-child button')
+      await wait('Boolean('+query(dialog+' .canvas-iteration-pane:first-child .output-card-preview')+')','history remains available')
+      await chrome.activate('预览版本',dialog+' .canvas-iteration-pane:first-child .output-card-preview')
+      await wait('document.querySelectorAll("[role=dialog]").length===2','preview remains available')
+      await chrome.activate('关闭','[role=dialog]:last-of-type .output-card-dialog-header button')
+      await wait('document.querySelectorAll("[role=dialog]").length===1','preview closed')
+      assert.equal((await output(B.id)).currentOutputId,prior)
+      assert.equal(calls.length,count)
+      await chrome.capture('iteration-unresolved-comparison',evidence,dialog)
+      await chrome.activate('关闭',dialog+' header button')
+      await call('Page.reload',{ignoreCache:true})
+      await openCanvas()
+      await button(B.objectId,'迭代版本')
+      await wait(query(dialog+' button[type=submit]')+'?.disabled','unresolved status restored')
+      assert.equal((await output(B.id)).currentOutputId,prior)
     })
     assert.deepEqual(chrome.errors,[])
   } catch (error) {

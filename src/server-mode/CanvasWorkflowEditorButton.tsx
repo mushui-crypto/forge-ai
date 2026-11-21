@@ -54,8 +54,14 @@ export function CanvasWorkflowEditorButton({projectId,canvasId,ready,selection,i
         {revision!==null&&<WorkflowDefinitionEditor root={root} definition={definition} inDialog
           canvasTarget={bindToCanvas?{id:canvasId,revision}:undefined} onCancel={close}
           onSaved={value=>{
+            setBusy(true)
             close()
-            void onSaved(value.id).catch(()=>setError('Workflow 已保存，画布刷新失败。请刷新后执行。'))
+            void onSaved(value.id)
+              .catch(()=>setError('Workflow 已保存，画布刷新失败。请刷新后执行。'))
+              .finally(()=>{
+                setBusy(false)
+                requestAnimationFrame(()=>opener.current?.focus({preventScroll:true}))
+              })
           }} renderCreation={({cancel,graph,inspector})=><>
             <header><Dialog.Title>{definition?'编辑 Workflow':'新建 Workflow'}</Dialog.Title>{cancel}</header>
             <div className="workflow-manager-dialog-body workflow-management">
