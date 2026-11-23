@@ -93,7 +93,7 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
   const pool: Pool | undefined = injectedPool || (config.databaseUrl ? createPostgresPool(config.databaseUrl) : undefined)
   const api = createForgeApi(config,pool,undefined,d2?{registry:d2.registry,projectId,model:textModel,imageModel:testImage?.model??imageModel?.modelId,maxPromptBytes:textMaxPromptBytes,dispatchLimits:{text:dispatchLimit,image:testImage?.dispatchLimit??(imageModel?imageLimit:null)},simulation:Boolean(testText),multiImageFixture:testText?.multiImageFixture}:undefined,adapter,Boolean(testAdapter))
   const runtimeEnabled = ownsPool && Boolean(pool) && workerEnabled
-  const runner = runtimeEnabled && pool ? new ServerAgentRunner(pool, new IdentityService(pool, config),{provider:adapter}) : undefined
+  const runner = runtimeEnabled && pool ? new ServerAgentRunner(pool, new IdentityService(pool, config),{provider:adapter,environment:config.environment}) : undefined
   const workflowRunner = (runtimeEnabled||Boolean(d2&&testText)) && pool ? new WorkflowScheduler(pool,{executors:d2?.executors,concurrency:Number(process.env.FORGE_WORKFLOW_CONCURRENCY??4)}) : undefined
   let workerTimer: ReturnType<typeof setTimeout> | undefined
   const pump = () => {
