@@ -60,3 +60,18 @@ node --experimental-strip-types --test --test-concurrency=1 \
 **Ready to Merge。** 候选相对 main 新增失败为 0；等待用户确认后再进行后续合并。本轮未自动合并或部署。
 
 复核日志位于 `/tmp/forge-g02-r4/`：`targeted.log`、`main-full.log`、`candidate-full.log`，以及候选/main 各自的 `typecheck.log`、`lint.log`、`build.log`。
+
+## G02-B 阶段关闭记录
+
+更新日期：2026-11-23。
+
+- Implementation Complete
+- Independent Review Passed
+- Merged to Main
+- Production Deployment Pending
+
+G02-B 候选以 Fast-forward 合入 main：`f0f57660693f31655cf37cdb107e0d61dbc08f18` → `a02903814cf523a03b6b5a516c9bd4c2b50881a2`。推送后核验 `origin/main` 与该合并提交一致。阶段关闭记录随后作为独立文档提交推送；最终 main SHA 以仓库 Git 记录为准。
+
+合并后在 main 上重跑指定回归：D03-A/B/C/D 与 G02-B Revision/权限合同测试 **5/5 通过，0 失败，0 跳过**。`npm run typecheck`、`npm run lint`、`npm run build` 均通过；Production Build 有既存 ServerMode JS chunk 大于 500 kB 的警告。
+
+全仓回归中的 E03 Proposal 子进程主机断言失败和 G01-B3 Global Trace 顺序审计失败均为 main 与候选共现的既有失败；9 项环境门控/decoder 跳过仍按 R4 记录保留，没有标记为通过。R4 与合并后回归均未调用付费模型、未执行生产数据库迁移；G02-B 尚未部署。
