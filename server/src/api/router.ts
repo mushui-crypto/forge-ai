@@ -332,6 +332,8 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
 }
 
 function logRequest(request: IncomingMessage, response: ServerResponse, requestId: string, startedAt: number): void {
-  const route = new URL(request.url || '/', 'http://localhost').pathname
+  const pathname = new URL(request.url || '/', 'http://localhost').pathname
+  const route = /^\/api\/v1\/projects\/[^/]+\/agent-traces(?:\/|$)/.test(pathname)
+    ? '/api/v1/projects/:projectId/agent-traces' : pathname
   console.info(JSON.stringify({ event: 'http.request', requestId, method: request.method || 'UNKNOWN', route, status: response.statusCode, durationMs: Math.round(performance.now() - startedAt) }))
 }

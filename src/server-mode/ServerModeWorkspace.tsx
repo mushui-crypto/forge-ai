@@ -1,3 +1,4 @@
+import { AgentTraceViewer, TraceEntry } from './AgentTraceViewer'
 import { supportsImageSizeSelection, type WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import {EmptyState} from '@/components/ui/empty-state'
 import { imagePromotionFailure } from './image-promotion-feedback'
@@ -76,8 +77,8 @@ type ServerMaterial={projectId:string;materialId:string;uri:string;originalFileN
 type UploadSession={id:string;original_file_name:string;declared_media_type:string;declared_size_bytes:string;status:string;expires_at:string}
 type UploadPhase='sending'|'finishing'|'cancelling'
 type ActiveUpload={phase:UploadPhase;request?:XMLHttpRequest}
-type Tab = 'agent'|'projects'|'community'|'home'|'library'|'overview'|'canvas'|'assets'|'workflows'|'output'|'reviews'|'exports'|'members'
-const workspaceViews: readonly Tab[]=['home','projects','library','community','overview','canvas','assets','workflows','output','exports','members','reviews','agent']
+type Tab = 'trace'|'agent'|'projects'|'community'|'home'|'library'|'overview'|'canvas'|'assets'|'workflows'|'output'|'reviews'|'exports'|'members'
+const workspaceViews: readonly Tab[]=['home','projects','library','community','overview','canvas','assets','workflows','output','exports','members','reviews','agent','trace']
 type WorkspaceLocation={tab:Tab;projectId:string;canvasId?:string;workflowId?:string;draftId?:string}
 function readWorkspaceLocation():WorkspaceLocation|null{
   const params=new URLSearchParams(location.search)
@@ -87,7 +88,8 @@ function readWorkspaceLocation():WorkspaceLocation|null{
 }
 function writeWorkspaceLocation(route:WorkspaceLocation,replace=false){
   const url=new URL(location.href)
-  for(const key of ['view','project','canvas','workflow','draft','assetProject','asset','assetVersion'])url.searchParams.delete(key)
+  if(url.hash.startsWith('#material-'))url.hash=''
+  for(const key of ['view','project','canvas','workflow','draft','assetProject','asset','assetVersion','traceRun','traceTask'])url.searchParams.delete(key)
   url.searchParams.set('view',route.tab)
   if(route.projectId)url.searchParams.set('project',route.projectId)
   if(route.canvasId)url.searchParams.set('canvas',route.canvasId)
@@ -523,7 +525,7 @@ export default function ServerModeWorkspace() {
     }
   },[path,tab])
   const loadTab=useCallback(async()=>{
-    if(!path||tab==='home'||tab==='members'||tab==='output'||tab==='library'||tab==='projects'||tab==='community')return
+    if(!path||tab==='trace'||tab==='home'||tab==='members'||tab==='output'||tab==='library'||tab==='projects'||tab==='community')return
     const epoch=++requestEpoch.current
     const acceptData=(value:unknown)=>{if(epoch===requestEpoch.current)setData(value)}
     setData(null);setTaskDetails({});setWorkflowNames({});setCanvas(null)
@@ -534,7 +536,7 @@ export default function ServerModeWorkspace() {
       finally{if(epoch===requestEpoch.current)setBusy(false)}
       return
     }
-    const routes:Record<Exclude<Tab,'home'|'library'|'overview'|'members'|'projects'|'community'|'output'>,string>={agent:'/tasks',canvas:'/canvases',assets:'/assets',workflows:'/workflows/definitions',reviews:'/reviews',exports:'/exports'}
+    const routes:Record<Exclude<Tab,'trace'|'home'|'library'|'overview'|'members'|'projects'|'community'|'output'>,string>={agent:'/tasks',canvas:'/canvases',assets:'/assets',workflows:'/workflows/definitions',reviews:'/reviews',exports:'/exports'}
     try {const loaded=await apiClient.get(`${path}${routes[tab]}` as `/api/v1/${string}`,undefined,tab==='workflows'?integrationTimeout:undefined);if(tab==='workflows'){const executions=await apiClient.get<{executions:Record<string,unknown>[]}>(`${path}/workflows/executions` as `/api/v1/${string}`,undefined,integrationTimeout);acceptData({...loaded as Record<string,unknown>,executions:executions.executions})}else acceptData(loaded);if(tab==='assets'&&!draftAssetScope&&epoch===requestEpoch.current){try{const files=await apiClient.get<{materials:ServerMaterial[]}>(`${path}/storage/materials` as `/api/v1/${string}`);if(epoch!==requestEpoch.current)return;setMaterials(files.materials);if(['owner','editor'].includes(project?.role??'')){const pending=await apiClient.get<{uploads:UploadSession[]}>(`${path}/storage/uploads` as `/api/v1/${string}`);if(epoch===requestEpoch.current)setUploads(pending.uploads)}else setUploads([])}catch(reason){if(epoch!==requestEpoch.current)return;setMaterials([]);setUploads([]);setError(reason instanceof Error?reason.message:'服务端对象存储尚未配置。')}}}
     catch(reason){if(epoch===requestEpoch.current){setData(null);setError(reason instanceof Error?reason.message:'请求失败。')}}
     finally{if(epoch===requestEpoch.current)setBusy(false)}
@@ -979,6 +981,13 @@ export default function ServerModeWorkspace() {
   const infoIsLinked=!!materialLinkInfo&&linkedMaterialIds.has(materialLinkInfo.materialId)
   const infoHasDraft=!!(materialLinkInfo&&activeVersion&&activeDraft&&
     infoIsLinked!==!!savedFiles?.some(file=>file.materialId===materialLinkInfo.materialId))
+  useEffect(()=>{
+    if(tab!=='assets'||!location.hash.startsWith('#material-'))return
+    const material=document.getElementById(location.hash.slice(1))
+    if(!material)return
+    material.focus({preventScroll:true})
+    material.scrollIntoView({block:'center'})
+  },[tab,materials])
   const visiblePreview=preview&&visibleMaterials.some(material=>material.materialId===preview.material.materialId)?preview:null
 
   const switchWithLinkConfirmation = (
@@ -1246,9 +1255,13 @@ export default function ServerModeWorkspace() {
           }} onClick={()=>{if(tab!==item.id||sidebarExport)showTab(item.id)}}>{item.label}</button>)}</div>
         <div id="project-tab-panel" role={hasActiveProjectTab?'tabpanel':undefined} aria-labelledby={hasActiveProjectTab?`project-tab-${tab}`:undefined}
           tabIndex={hasActiveProjectTab?0:undefined}>
-        {tab==='members'?<Suspense fallback={<p role="status">正在载入成员…</p>}><MembershipWorkspace key={projectId} embedded initialProjectId={projectId}/></Suspense>:project&&(tab==='agent'?<section className="server-director-view" aria-labelledby="server-task-records-title">
+        {tab==='members'?<Suspense fallback={<p role="status">正在载入成员…</p>}><MembershipWorkspace key={projectId} embedded initialProjectId={projectId}/></Suspense>:project&&(tab==='trace'?<AgentTraceViewer key={JSON.stringify([user.id,project.id,project.role,authEpoch])}
+          projectId={project.id} onBack={()=>showTab('overview')}/>:tab==='agent'?<section className="server-director-view" aria-labelledby="server-task-records-title">
           <div className="server-section-head"><h2 id="server-task-records-title">任务记录</h2>
-            <Button variant="outline" className="ui-button" onClick={()=>showTab('overview')}>返回项目管理</Button>
+            <div className="server-actions">
+              <TraceEntry key={JSON.stringify([user.id,project.id,project.role,authEpoch])} projectId={project.id}/>
+              <Button variant="outline" className="ui-button" onClick={()=>showTab('overview')}>返回项目管理</Button>
+            </div>
           </div>
           {renderAgentTasks()}
         </section>:tab==='overview'?<div className="server-project-management">
@@ -1259,6 +1272,7 @@ export default function ServerModeWorkspace() {
           }}>
             <ProjectGameOverview key={project.id} projectId={project.id} name={project.name}
               description={context?.description} visualStyle={context?.visualStyle}
+              actions={<TraceEntry key={JSON.stringify([user.id,project.id,project.role,authEpoch])} projectId={project.id}/>}
               dashboard={<ProjectDashboard key={`${project.id}:${authEpoch}`} projectId={project.id}
                 updatedAt={overview?.project?.updatedAt??project.updatedAt} context={context}
                 onEdit={canManageProject&&context&&!busy?()=>setEditingProject(true):undefined}
@@ -1410,7 +1424,7 @@ export default function ServerModeWorkspace() {
               ['verified','referenced'].includes(material.storageState)
             const isLinked=linkedMaterialIds.has(material.materialId)
             const canLink=canEditLinks&&activeVersion&&savedFiles&&(isLinked||['verified','referenced'].includes(material.storageState))
-            return <article className="server-material-row" data-previewing={preview?.material.materialId===material.materialId} key={material.materialId}>
+            return <article className="server-material-row" id={`material-${material.materialId}`} tabIndex={-1} data-previewing={preview?.material.materialId===material.materialId} key={material.materialId}>
               {canPreviewImage?<MaterialThumbnail key={`${material.projectId}:${material.materialId}`} projectId={material.projectId} materialId={material.materialId}/>:
                 <span className="server-material-thumbnail" aria-hidden="true"><File size={24}/></span>}
               {materialView==='grid'&&isLinked&&<span className="server-material-linked-tag">已关联</span>}

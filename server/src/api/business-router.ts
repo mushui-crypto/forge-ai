@@ -1,3 +1,4 @@
+import { listTraces, readTrace, traceFilters } from '../modules/agent-runtime/trace-read.ts'
 import { parseCanvasRatio } from '../../../src/infrastructure/repository/canvas-generation.ts'
 import { isWorkflowImageSize } from '../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import { isDeepStrictEqual } from 'node:util'
@@ -75,7 +76,7 @@ const DEV_COOKIE='forge_session', PROD_COOKIE='__Host-forge_session', CSRF_COOKI
 function cookie(request:IncomingMessage,name:string):string|undefined { return request.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith(`${name}=`))?.slice(name.length+1) }
 function sessionCookie(environment:ServerConfig['environment']):string{return environment==='production'?PROD_COOKIE:DEV_COOKIE}
 function decodeCookie(value:string|undefined):string|undefined { if(!value)return undefined;try{return decodeURIComponent(value)}catch{return undefined} }
-export function isBusinessPath(path:string):boolean { return /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|agent-models|conversations|tasks|runs|workflows|reviews|exports|storage|production-plans|game-engines)(?:\/.*)?|$)/.test(path) }
+export function isBusinessPath(path:string):boolean { return /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|agent-models|agent-traces|conversations|tasks|runs|workflows|reviews|exports|storage|production-plans|game-engines)(?:\/.*)?|$)/.test(path) }
 function pgError(error:unknown):BusinessApiError {
   if(error instanceof ProductionPlanError)return new BusinessApiError(error.status,error.code,error.message)
   if(error instanceof BusinessApiError)return error
@@ -210,6 +211,29 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       }
       let result:unknown, status=200
       const route=parts.slice(4)
+      if(route[0]==='agent-traces'){
+        if(method!=='GET'||process.env.FORGE_AGENT_TRACE_ENABLED!=='true')
+          throw new BusinessApiError(404,'NOT_FOUND','执行追踪不可用。')
+        try { await read('agent.trace.read') }
+        catch (error) {
+          if(error instanceof IdentityError&&error.status===404)throw new BusinessApiError(404,'NOT_FOUND','执行追踪不可用。')
+          throw error
+        }
+        const db=readTransaction!
+        await db.query("SET LOCAL statement_timeout = '3s'")
+        if(route.length===2&&route[1]==='access'){
+          result={enabled:true}
+        }else if(route.length===1){
+          const filters=traceFilters(new URL(request.url||path,'http://localhost').searchParams)
+          if(!filters)throw new BusinessApiError(422,'VALIDATION','筛选条件或分页游标无效。')
+          result=await listTraces(db,projectId,filters)
+        }else if(route.length===3&&(route[1]==='runs'||route[1]==='tasks')){
+          result=await readTrace(db,projectId,route[1],route[2]!,Boolean(storage))
+        }
+        if(!result)throw new BusinessApiError(404,'NOT_FOUND','执行追踪不可用。')
+        await finishRead(true)
+        return {status:200,data:result}
+      }
       const scopedWorkflow=route[0]==='canvases'&&route[2]==='workflows'&&
         (method==='POST'&&route.length===3||method==='PATCH'&&route.length===4)
       const workflowCanvasId=scopedWorkflow?route[1]:undefined
