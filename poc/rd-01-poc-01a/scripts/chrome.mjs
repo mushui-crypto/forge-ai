@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict'
+import {spawn} from 'node:child_process'
+import {existsSync} from 'node:fs'
+import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises'
+import {once} from 'node:events'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+
+// Adapted from FORGE's workflow fixture Chrome driver.
+async function until(check, label) {
+  const deadline = Date.now() + 12000
+  while (Date.now() < deadline) {
+    const value = await check()
+    if (value) return value
+    await new Promise(resolve => setTimeout(resolve, 75))
+  }
+  throw Error('Timed out: ' + label)
+}
+
+export async function openChrome(){
+  const chrome=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome'].find(file=>file&&existsSync(file))
+  assert.ok(chrome,'Chrome executable required')
+  const profile=await mkdtemp(join(tmpdir(),'forge-fixture-chrome-'))
+  const platformArgs=process.platform==='darwin'?['--use-mock-keychain']:[]
+  const child=spawn(chrome,['--headless=new','--no-first-run','--no-default-browser-check','--disable-background-networking',...platformArgs,
+    '--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{stdio:['ignore','ignore','pipe']})
+  let socket
+  async function close(){
+    socket?.close()
+    if(child.exitCode===null&&child.signalCode===null){
+      const closed=once(child,'exit')
+      child.kill()
+      await closed
+    }
+    await rm(profile,{recursive:true,force:true})
+  }
+  try{
+    let port
+    child.stderr.on('data',chunk=>{port??=String(chunk).match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/)?.[1]})
+    await until(()=>port,'Chrome port')
+    const response=await fetch(`http://127.0.0.1:${port}/json/new?about:blank`,{method:'PUT'})
+    assert.ok(response.ok,`Chrome fixture tab creation failed: ${response.status}`)
+    const target=await response.json()
+    assert.equal(target.type,'page')
+    assert.ok(target.webSocketDebuggerUrl)
+    socket=new WebSocket(target.webSocketDebuggerUrl)
+    await once(socket,'open')
+    const pending=new Map(),listeners=new Map(),requests=[],errors=[]
+    let sequence=0
+    socket.addEventListener('message',event=>{
+      const message=JSON.parse(event.data),reply=pending.get(message.id)
+      if(reply){
+        pending.delete(message.id)
+        if(message.error)reply.reject(Error(message.error.message))
+        else reply.resolve(message.result)
+      }
+      if(message.method==='Runtime.exceptionThrown')errors.push(message.params.exceptionDetails.text)
+      const r=message.params?.request
+      if(message.method==='Network.requestWillBeSent'&&r.method==='POST')
+        requests.push({path:new URL(r.url).pathname,key:r.headers['Idempotency-Key']??r.headers['idempotency-key']})
+      listeners.get(message.method)?.forEach(listener=>listener(message.params))
+    })
+    function onEvent(method,listener){
+      const handlers=listeners.get(method)??new Set()
+      listeners.set(method,handlers)
+      handlers.add(listener)
+      return ()=>handlers.delete(listener)
+    }
+    function call(method,params={}){
+      const id=++sequence
+      return new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>{pending.delete(id);reject(Error(`CDP timeout: ${method}`))},10000)
+        pending.set(id,{resolve:value=>{clearTimeout(timer);resolve(value)},reject:error=>{clearTimeout(timer);reject(error)}})
+        socket.send(JSON.stringify({id,method,params}))
+      })
+    }
+    const evaluate=async expression=>{
+      const result=await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true})
+      if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description??result.exceptionDetails.text)
+      return result.result.value
+    }
+    const wait=(expression,label)=>until(()=>evaluate(expression),label)
+    async function navigate(url){
+      const target=JSON.stringify(new URL(url).href)
+      await evaluate('window.fixtureNavigationPending=true; setTimeout(()=>location.assign('+target+'),0); true')
+      await wait('!window.fixtureNavigationPending&&location.href==='+target+'&&document.readyState!=="loading"','fixture document ready: '+url)
+    }
+    const point=async expression=>await wait(`(() => {
+      const element=${expression};
+      if(!element||element.disabled||!element.getClientRects().length)return null
+      element.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})
+      const r=element.getBoundingClientRect()
+      const x=r.x+r.width/2,y=r.y+r.height/2
+      return element.contains(document.elementFromPoint(x,y))?{x,y}:null
+    })()`,'visible enabled control: '+expression)
+    async function press(expression){
+      const coordinates=await point(expression)
+      await call('Input.dispatchMouseEvent',{type:'mousePressed',...coordinates,button:'left',clickCount:1})
+      await call('Input.dispatchMouseEvent',{type:'mouseReleased',...coordinates,button:'left',clickCount:1})
+    }
+    const click=(text,selector='button',partial=false)=>press(
+      `[...document.querySelectorAll(${JSON.stringify(selector)})].find(e=>e.getClientRects().length&&
+        ${partial?'e.textContent.trim().includes('+JSON.stringify(text)+')':'e.textContent.trim()==='+JSON.stringify(text)})`)
+    const clickSelector=selector=>press(`document.querySelector(${JSON.stringify(selector)})`)
+    async function activate(label,selector){
+      const lookup=selector?`document.querySelector(${JSON.stringify(selector)})`:
+        `[...document.querySelectorAll('button')].find(element=>element.textContent.trim()===${JSON.stringify(label)}&&!element.disabled&&element.getClientRects().length)`
+      const focused=await wait(`(() => {
+        const button=${lookup}
+        if(!button||button.disabled||!button.getClientRects().length)return false
+        button.focus()
+        return document.activeElement===button
+      })()`, 'focus enabled control: '+label)
+      assert.ok(focused)
+      const enter={key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13}
+      await call('Input.dispatchKeyEvent',{type:'keyDown',...enter,text:'\r'})
+      await call('Input.dispatchKeyEvent',{type:'keyUp',...enter})
+    }
+    const type=async(selector,text)=>{
+      await clickSelector(selector)
+      await call('Input.insertText',{text})
+    }
+    const capture=async(name,folder,selector='.execution-text-output')=>{
+      if(!folder)return
+      await mkdir(folder,{recursive:true})
+      await evaluate(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({block:'center'})`)
+      const {data}=await call('Page.captureScreenshot',{format:'png'})
+      await writeFile(join(folder,name+'.png'),Buffer.from(data,'base64'))
+    }
+    for(const domain of ['Page','Runtime','Network'])await call(domain+'.enable')
+    return {call,onEvent,evaluate,wait,navigate,click,clickSelector,activate,type,capture,requests,errors,close}
+  }catch(error){
+    await close()
+    throw error
+  }
+}

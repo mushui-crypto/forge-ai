@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>魂契 · 角色装配验证</title>
+<link rel="stylesheet" href="/src/style.css">
+<main>
+  <header><span>FORGE AI / R&D-01</span><h1>魂契 · 角色装配验证</h1></header>
+  <div class="workspace">
+    <section class="preview" aria-label="角色预览">
+      <div class="bar"><strong>角色预览</strong><output id="status" aria-live="polite">载入中</output></div>
+      <div id="stage"></div>
+      <div class="bar"><label for="zoom">缩放</label><input id="zoom" type="range" min="60" max="140" value="100"><output id="scale" for="zoom">100%</output></div>
+    </section>
+    <aside>
+      <h2>播放</h2>
+      <div class="actions"><button data-clip="Idle" aria-pressed="true">Idle</button><button data-clip="Walk" aria-pressed="false">Walk</button><button id="pause">暂停</button></div>
+      <h2>装配</h2>
+      <label class="field">服装<select id="outfit"><option value="vest">巡行背心</option><option value="armor">锻炉护甲</option></select></label>
+      <label class="field">武器<select id="weapon"><option value="blade">短刃</option><option value="staff">信标杖</option></select></label>
+      <h2>调试</h2>
+      <label><input id="bones" type="checkbox"> 关节与骨骼</label>
+      <label><input id="bounds" type="checkbox"> 部件边界</label>
+      <details><summary>装配结构</summary><pre id="structure"></pre></details>
+      <p id="error" role="alert" hidden></p>
+    </aside>
+  </div>
+</main>
+<script type="module" src="/src/main.js"></script>
+</html>
