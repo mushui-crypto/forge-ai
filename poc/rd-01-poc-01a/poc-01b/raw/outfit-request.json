@@ -1,0 +1,43 @@
+{
+  "provider": "TokenBox",
+  "model": "gpt-image-2.6",
+  "kind": "outfit",
+  "invocationId": "3cc5f9e4-3b54-4b2a-8916-1637dde13a19",
+  "startedAt": "2026-11-23T08:39:15.640Z",
+  "endpoint": "/v1/images/edits",
+  "input": {
+    "n": 1,
+    "size": "1024x1024",
+    "response_format": "b64_json",
+    "prompt": "Create exactly one isolated game sprite for the highlighted torso clothing layer in the attached actual slot reference. Restyle the existing vest as a short sleeveless chibi mage tunic, subdued deep plum fabric with a small brass fastener and belt, crisp dark outline and a playable-sprite level of detail. Follow the right-facing orthographic side-view reference. Match its outer silhouette, neckline, width, length, height, position and collar notches. Preserve the reference's transparent empty space. The fixed slot is 56 by 72 pixels with top-center neck anchor at (28,2). On this 1024 square guide, its region is x=176–847 and y=80–943, with neck anchor (512,104). No pieces outside the shown torso envelope. Clothing layer only: no character, head, skin, sleeves, arms, gloves, legs, cape, skirt, shadow, lettering, particles, ground or extra objects. Output a PNG with real transparent alpha in all empty space and shoulder cutouts, no drawn checkerboard.",
+    "reference": {
+      "file": "reference/outfit.png",
+      "sha256": "61de59c0f528f2537e1077e1b62a209950457c598c229e1721d6207c7ed5fcf7"
+    }
+  },
+  "pricing": {
+    "publicModelPrice": 0.14,
+    "currency": null,
+    "unit": null,
+    "estimated": null,
+    "charged": null
+  },
+  "status": "response_saved",
+  "requestId": "c847bcd2-8e84-43c8-9c01-d5f1e9a887e7",
+  "usage": {
+    "inputTokens": 1267,
+    "outputTokens": 8192,
+    "totalTokens": 9459
+  },
+  "output": {
+    "file": "raw/outfit-original.png",
+    "sha256": "dd812e85200c14c730de900741415262ddc16904e88fdfcd0fb260c694d101d9",
+    "bytes": 544980,
+    "format": "png",
+    "width": 1024,
+    "height": 1024,
+    "hasAlpha": true
+  },
+  "dispatches": 1,
+  "finishedAt": "2026-11-23T08:40:04.054Z"
+}

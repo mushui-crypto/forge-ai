@@ -1,0 +1,43 @@
+{
+  "provider": "TokenBox",
+  "model": "gpt-image-2.6",
+  "kind": "hair",
+  "invocationId": "1c7919f8-cee3-4b5e-b7d4-101eeab2c686",
+  "startedAt": "2026-11-23T08:41:23.760Z",
+  "endpoint": "/v1/images/edits",
+  "input": {
+    "n": 1,
+    "size": "1024x1024",
+    "response_format": "b64_json",
+    "prompt": "Generate exactly one independent 2D chibi mage front-hair sprite for a right-facing side view. The attached PNG isolates the actual hair silhouette from the existing head template. Preserve the silhouette, all margins, right-facing direction, upper skull arc and fringe clearance exactly. Restyle only the hair as slate-blue with one or two simple restrained highlights, flat readable game art with a clean dark outline. Do not extend the fringe into the exposed face to the lower right, the eye, or ear. No face, skin, complete head, eyes, ear, accessories, shadow, text, background or separate strands. The fit region is x=72–951, y=92–931 of a 1024 square; the source head pivot is (452,912). Keep the attached shape's exact placement. Empty space, including the face opening, must be real transparent PNG alpha, no checkerboard.",
+    "reference": {
+      "file": "reference/hair.png",
+      "sha256": "30b04a8550bc7dbc5c90c3ef5bae8475c780ea54f2c9f56e3b4f36c3433c3dab"
+    }
+  },
+  "pricing": {
+    "publicModelPrice": 0.14,
+    "currency": null,
+    "unit": null,
+    "estimated": null,
+    "charged": null
+  },
+  "status": "response_saved",
+  "requestId": "3efd888a-50cc-420c-ad35-80316c21dbbe",
+  "usage": {
+    "inputTokens": 1234,
+    "outputTokens": 8192,
+    "totalTokens": 9426
+  },
+  "output": {
+    "file": "raw/hair-original.png",
+    "sha256": "986f89572ca10bb3c01a3f3a422141944fc6e6e85595b246ae81ecac3d6ceefe",
+    "bytes": 311795,
+    "format": "png",
+    "width": 1024,
+    "height": 1024,
+    "hasAlpha": true
+  },
+  "dispatches": 1,
+  "finishedAt": "2026-11-23T08:42:12.726Z"
+}

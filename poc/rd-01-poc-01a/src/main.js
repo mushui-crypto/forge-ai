@@ -1,6 +1,9 @@
 import { Application, Container, Graphics, Sprite, Texture } from 'pixi.js'
-import { assemble, defaults, joints, pose } from './rig.js'
-import { parts } from './parts.js'
+import { assemble, defaults, joints, pose, slots } from './rig.js'
+import { parts as placeholders } from './parts.js'
+import { aiParts } from './ai-parts.js'
+
+const parts = {...placeholders, ...aiParts}
 
 const byId = id => document.getElementById(id)
 const error = byId('error')
@@ -18,6 +21,7 @@ async function start() {
       const saved = JSON.parse(raw)
       assemble(saved)
       config = {...defaults, outfit: saved.outfit, weapon: saved.weapon}
+      if (saved.frontHair !== undefined) config.frontHair = saved.frontHair
     }
   } catch {
     report('无法读取装配配置，已使用默认部件。')
@@ -26,7 +30,7 @@ async function start() {
   const textures = {}
   await Promise.all(Object.entries(parts).map(async ([id, part]) => {
     const image = new Image()
-    image.src = 'data:image/svg+xml,' + encodeURIComponent(part.svg)
+    image.src = part.url ?? 'data:image/svg+xml,' + encodeURIComponent(part.svg)
     await image.decode()
     textures[id] = Texture.from(image)
   }))
@@ -41,17 +45,20 @@ async function start() {
   const ground = new Graphics().ellipse(258, 326, 53, 8).fill({color: 0x000000, alpha: .32})
   app.stage.addChildAt(ground, 0)
   const overlay = new Graphics()
-  const sprites = assemble(config).map(slot => {
+  const sprites = new Map()
+  for (const {id} of slots) {
     const sprite = new Sprite()
     rig.addChild(sprite)
-    return sprite
-  })
+    sprites.set(id, sprite)
+  }
   rig.addChild(overlay)
   let assembly
   function apply() {
     assembly = assemble(config)
-    assembly.forEach(({part}, index) => {
-      const sprite = sprites[index]
+    for (const sprite of sprites.values()) sprite.visible = false
+    assembly.forEach(({id, part}) => {
+      const sprite = sprites.get(id)
+      sprite.visible = true
       sprite.texture = textures[part]
       sprite.pivot.set(...parts[part].anchor)
     })
@@ -77,15 +84,16 @@ async function start() {
     }
   }
   byId('pause').onclick = () => { paused = !paused; showState() }
-  for (const id of ['outfit', 'weapon']) {
+  for (const id of ['outfit', 'weapon', 'frontHair']) {
     const select = byId(id)
-    select.value = config[id]
+    select.value = config[id] ?? ''
     select.onchange = () => {
       const next = {...config, [id]: select.value}
+      if (id === 'frontHair' && !select.value) delete next.frontHair
       try {
         assemble(next)
       } catch (cause) {
-        select.value = config[id]
+        select.value = config[id] ?? ''
         report(cause.message)
         return
       }
@@ -107,9 +115,9 @@ async function start() {
     rig.y = 326 - 162 * zoom
     const frame = pose(clip, elapsed)
     overlay.clear()
-    assembly.forEach(({joint, part}, index) => {
+    assembly.forEach(({id, joint, part}) => {
       const {x, y, angle} = frame[joint]
-      const sprite = sprites[index]
+      const sprite = sprites.get(id)
       sprite.position.set(x, y)
       sprite.rotation = angle
       if (!byId('bounds').checked) return

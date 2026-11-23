@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "templateId": "soulpact-side-v1",
+  "partId": "aiTunic",
+  "slotId": "outfit",
+  "facing": "right",
+  "mime": "image/png",
+  "size": [
+    56,
+    72
+  ],
+  "anchor": [
+    28,
+    2
+  ],
+  "layer": 4,
+  "occlusion": "over-torso-under-near-arm",
+  "sha256": "82ed31f4e9e451e5c8ba1f320c04585a95c90b9aa9778480ccdfdca10e95d887",
+  "sourceSha256": "dd812e85200c14c730de900741415262ddc16904e88fdfcd0fb260c694d101d9",
+  "transform": {
+    "crop": {
+      "left": 176,
+      "top": 80,
+      "width": 672,
+      "height": 864
+    },
+    "uniformScale": 0.08333333333333333
+  },
+  "result": {
+    "sha256": "82ed31f4e9e451e5c8ba1f320c04585a95c90b9aa9778480ccdfdca10e95d887",
+    "format": "png",
+    "width": 56,
+    "height": 72,
+    "hasAlpha": true,
+    "alpha": {
+      "transparent": 895,
+      "partial": 2957,
+      "opaque": 180
+    },
+    "threshold": 32,
+    "bounds": {
+      "left": 2,
+      "top": 1,
+      "right": 53,
+      "bottom": 69,
+      "width": 52,
+      "height": 69
+    },
+    "components": {
+      "count": 1,
+      "largest": [
+        2860
+      ]
+    }
+  }
+}

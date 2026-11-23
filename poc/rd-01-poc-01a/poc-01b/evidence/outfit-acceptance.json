@@ -1,0 +1,8 @@
+{
+  "part": "outfit",
+  "basicValidation": "passed",
+  "assembly": "passed",
+  "classification": "accepted_after_automatic_normalization",
+  "manualReview": "Single sleeveless overlay with no split required, fixed torso anchor and layer. Checked neckline under the head, near arm covering the torso, and sampled Walk hem/thigh overlap. The symmetric front closure limits strict side-view art fidelity. No pixel edits or anchor relocation.",
+  "evidence": ["outfit-idle.png", "outfit-walk.png", "outfit-walk-joints.png"]
+}

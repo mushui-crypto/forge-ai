@@ -14,20 +14,23 @@ export const joints = {
   grip: ['elbow', 0, 28],
 }
 
-export const slots = [
+const baseSlots = [
   ['farLeg', 'farLeg', 'thigh'], ['farBoot', 'farKnee', 'boot'],
   ['farArm', 'farArm', 'arm'], ['body', 'torso', 'body'],
-  ['outfit', 'torso', 'vest', 'armor'], ['head', 'head', 'head'],
+  ['outfit', 'torso', 'vest', 'armor', 'aiTunic'], ['head', 'head', 'head'],
   ['nearLeg', 'nearLeg', 'thigh'], ['nearBoot', 'nearKnee', 'boot'],
   ['nearArm', 'nearArm', 'arm'], ['forearm', 'elbow', 'forearm'],
-  ['weapon', 'grip', 'blade', 'staff'], ['hand', 'grip', 'hand'],
+  ['weapon', 'grip', 'blade', 'staff', 'aiWand'], ['hand', 'grip', 'hand'],
 ].map(([id, joint, ...parts], layer) => ({id, joint, parts, layer}))
+
+const frontHairSlot = {id:'frontHair', joint:'head', parts:['aiFringe'], layer:5.5, optional:true}
+export const slots = [...baseSlots,frontHairSlot].sort((a,b) => a.layer - b.layer)
 
 export const defaults = { schemaVersion: 1, templateId: template.id, outfit: 'vest', weapon: 'blade' }
 export function assemble(config) {
   if (config?.schemaVersion !== 1 || config.templateId !== template.id) throw Error('装配版本不兼容')
-  return slots.map(slot => {
-    const part = slot.parts.length > 1 ? config[slot.id] : slot.parts[0]
+  return slots.filter(slot => !slot.optional || config[slot.id] !== undefined).map(slot => {
+    const part = slot.optional || slot.parts.length > 1 ? config[slot.id] : slot.parts[0]
     if (!slot.parts.includes(part)) throw Error('插槽不兼容：' + slot.id)
     return {...slot, part}
   })

@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "templateId": "soulpact-side-v1",
+  "partId": "aiWand",
+  "slotId": "weapon",
+  "facing": "right",
+  "mime": "image/png",
+  "size": [
+    96,
+    24
+  ],
+  "anchor": [
+    16,
+    12
+  ],
+  "layer": 10,
+  "occlusion": "under-gripping-hand",
+  "sha256": "f50d9f48a6fc0752bb10fe1e661f57e2ecae8ecf029f152ca3d0ffcf97f1b41b",
+  "sourceSha256": "f5e4270cbf26f70990f70bb9b32e8c8eeeb2c8eb5bc553063f97c8ffc8a3d574",
+  "transform": {
+    "crop": {
+      "left": 124,
+      "top": 413,
+      "width": 792,
+      "height": 198
+    },
+    "uniformScale": 0.12121212121212122,
+    "referenceGrip": {
+      "x": 256,
+      "y": 512
+    },
+    "gripAlpha": 253,
+    "normalizedGripAlpha": 253
+  },
+  "result": {
+    "sha256": "f50d9f48a6fc0752bb10fe1e661f57e2ecae8ecf029f152ca3d0ffcf97f1b41b",
+    "format": "png",
+    "width": 96,
+    "height": 24,
+    "hasAlpha": true,
+    "alpha": {
+      "transparent": 1057,
+      "partial": 1093,
+      "opaque": 154
+    },
+    "threshold": 32,
+    "bounds": {
+      "left": 0,
+      "top": 2,
+      "right": 93,
+      "bottom": 21,
+      "width": 94,
+      "height": 20
+    },
+    "components": {
+      "count": 1,
+      "largest": [
+        909
+      ]
+    }
+  }
+}

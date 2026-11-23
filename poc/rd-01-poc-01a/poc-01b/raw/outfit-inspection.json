@@ -1,0 +1,27 @@
+{
+  "sha256": "dd812e85200c14c730de900741415262ddc16904e88fdfcd0fb260c694d101d9",
+  "format": "png",
+  "width": 1024,
+  "height": 1024,
+  "hasAlpha": true,
+  "alpha": {
+    "transparent": 644476,
+    "partial": 402650,
+    "opaque": 1450
+  },
+  "threshold": 32,
+  "bounds": {
+    "left": 201,
+    "top": 91,
+    "right": 822,
+    "bottom": 914,
+    "width": 622,
+    "height": 824
+  },
+  "components": {
+    "count": 1,
+    "largest": [
+      399215
+    ]
+  }
+}

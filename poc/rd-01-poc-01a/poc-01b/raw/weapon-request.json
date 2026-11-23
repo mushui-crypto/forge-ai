@@ -1,0 +1,43 @@
+{
+  "provider": "TokenBox",
+  "model": "gpt-image-2.6",
+  "kind": "weapon",
+  "invocationId": "1952346b-044e-46f3-9284-91ef11730188",
+  "startedAt": "2026-11-23T08:36:09.358Z",
+  "endpoint": "/v1/images/edits",
+  "input": {
+    "n": 1,
+    "size": "1024x1024",
+    "response_format": "b64_json",
+    "prompt": "Create exactly one game equipment sprite, an original one-handed short mage wand for a right-facing side-view chibi game. The attached image is the actual equipped placeholder for this slot. Restyle only its silhouette interior and edges as a compact dark wood and brass wand with a violet crystal, with clean dark outline and simple readable shapes for a 240 px tall character. Flat orthographic side view, horizontal, butt on the left and crystal tip on the right. Match the reference's position, straight axis, bounding proportions and extent on the 1024 square canvas. Keep the left grip smooth, narrow and solid through pixel (256,512), and keep the reference's empty space intact. The target fitting region is x=128–895, y=416–607. Keep the crystal compact and do not enlarge the tip or add protrusions outside this box. Output a PNG with a truly transparent alpha background across all empty space, not a drawn checkerboard. Only the wand: no character, hand, text, environment, shadows, glow, particles, guides or extra objects.",
+    "reference": {
+      "file": "reference/weapon.png",
+      "sha256": "3e91f8d81819d29b828d25810661c6559495a5c2ad7ba27fd70a2bbf15de90b8"
+    }
+  },
+  "pricing": {
+    "publicModelPrice": 0.14,
+    "currency": null,
+    "unit": null,
+    "estimated": null,
+    "charged": null
+  },
+  "status": "response_saved",
+  "requestId": "ae79609b-ec31-4290-84bb-644d821a4f4b",
+  "usage": {
+    "inputTokens": 1285,
+    "outputTokens": 8192,
+    "totalTokens": 9477
+  },
+  "output": {
+    "file": "raw/weapon-original.png",
+    "sha256": "f5e4270cbf26f70990f70bb9b32e8c8eeeb2c8eb5bc553063f97c8ffc8a3d574",
+    "bytes": 116050,
+    "format": "png",
+    "width": 1024,
+    "height": 1024,
+    "hasAlpha": true
+  },
+  "dispatches": 1,
+  "finishedAt": "2026-11-23T08:37:00.519Z"
+}

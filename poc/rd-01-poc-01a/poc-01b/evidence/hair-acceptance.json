@@ -1,0 +1,8 @@
+{
+  "part": "hair",
+  "basicValidation": "passed",
+  "assembly": "passed",
+  "classification": "accepted_after_automatic_normalization",
+  "manualReview": "The original is a single hair-only alpha mask. Fixed resampling alone overlapped the base ear. Clipping against the base hair silhouette and explicit eye/ear protection eliminates the overlap. Chrome captures show preserved facial details and an aligned optional hair layer alongside the other two generated parts.",
+  "evidence": ["hair-idle.png", "hair-walk.png", "hair-walk-anchor.png"]
+}

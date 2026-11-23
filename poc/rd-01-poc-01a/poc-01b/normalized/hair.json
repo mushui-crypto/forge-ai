@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "templateId": "soulpact-side-v1",
+  "partId": "aiFringe",
+  "slotId": "frontHair",
+  "facing": "right",
+  "mime": "image/png",
+  "size": [
+    88,
+    84
+  ],
+  "anchor": [
+    38,
+    82
+  ],
+  "layer": 5.5,
+  "occlusion": "over-head-keep-face-clear",
+  "sha256": "fe2b02c22a2c99bf41cc933efa4ac12fcc9f69c37a4b8c4beb6a9d74fedc30fe",
+  "sourceSha256": "986f89572ca10bb3c01a3f3a422141944fc6e6e85595b246ae81ecac3d6ceefe",
+  "transform": {
+    "crop": {
+      "left": 72,
+      "top": 92,
+      "width": 880,
+      "height": 840
+    },
+    "uniformScale": 0.1,
+    "mask": {
+      "kind": "baseline-hair-silhouette-minus-eye-and-ear",
+      "fittedVisible": 3076,
+      "maskedVisible": 2513,
+      "fittedFaceOverlap": 57,
+      "maskedFaceOverlap": 0,
+      "retained": 0.8169700910273082
+    }
+  },
+  "result": {
+    "sha256": "fe2b02c22a2c99bf41cc933efa4ac12fcc9f69c37a4b8c4beb6a9d74fedc30fe",
+    "format": "png",
+    "width": 88,
+    "height": 84,
+    "hasAlpha": true,
+    "alpha": {
+      "transparent": 4826,
+      "partial": 2524,
+      "opaque": 42
+    },
+    "threshold": 32,
+    "bounds": {
+      "left": 4,
+      "top": 1,
+      "right": 83,
+      "bottom": 57,
+      "width": 80,
+      "height": 57
+    },
+    "components": {
+      "count": 1,
+      "largest": [
+        2513
+      ]
+    }
+  }
+}

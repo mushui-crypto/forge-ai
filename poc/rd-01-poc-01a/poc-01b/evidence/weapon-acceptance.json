@@ -1,0 +1,8 @@
+{
+  "part": "weapon",
+  "basicValidation": "passed",
+  "assembly": "passed",
+  "classification": "accepted_after_automatic_normalization",
+  "manualReview": "Right-facing crystal, correct scale and left grip. Checked Idle and Walk Chrome captures and grip debug overlay. No pixel editing or manual anchor relocation.",
+  "evidence": ["weapon-idle.png", "weapon-walk.png", "weapon-walk-grip.png"]
+}
