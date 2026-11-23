@@ -11,3 +11,5 @@ export type ReviewStep = {
 }
 export type PlanReview = { parentRevision: number; actorId: string; validatedAt: string | null }
 export type ReviewPlanDetail = { goal: string; steps: ReviewStep[]; runtimeMode: string; planRevision: number; review?: PlanReview }
+
+export type ReviewValidation = { current: true } | { current: false; message: string }

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { apiClient } from '@/api/client'
 import { Button } from '@/components/ui/button'
-import { reviewTools, type ReviewPlanDetail, type ReviewStep } from '@/agent/plan-review-contract'
+import { reviewTools, type ReviewPlanDetail, type ReviewStep, type ReviewValidation } from '@/agent/plan-review-contract'
 import './task-plan-review.css'
 
 type DraftStep = ReviewStep & { parameters: string }
@@ -11,8 +11,8 @@ const describeTool: Record<string, string> = {
   'production_workflow.list':'Workflow 版本',
 }
 
-export function TaskPlanReview({path, detail, revision, pending, editable, runStatus, invocations, onRefresh}:{
-  path: `/api/v1/${string}`; detail: ReviewPlanDetail; revision:number; pending:boolean; editable:boolean; runStatus?:string; invocations:Record<string,unknown>[]; onRefresh:()=>Promise<void>
+export function TaskPlanReview({path, detail, revision, pending, editable, isCreator, validation, runStatus, invocations, onRefresh}:{
+  path: `/api/v1/${string}`; detail: ReviewPlanDetail; revision:number; pending:boolean; editable:boolean; isCreator:boolean; validation?:ReviewValidation; runStatus?:string; invocations:Record<string,unknown>[]; onRefresh:()=>Promise<void>
 }) {
   const [draft,setDraft]=useState<{goal:string;steps:DraftStep[];base:number}>()
   const [action,setAction]=useState('')
@@ -49,17 +49,18 @@ export function TaskPlanReview({path, detail, revision, pending, editable, runSt
   }
   const stale=draft!==undefined&&draft.base!==revision
   const waiting=pendingRevision!==undefined&&revision<pendingRevision
-  const invalid=invalidRevision===revision
+  const invalid=invalidRevision===revision||validation?.current===false
+  const ready=validation?.current===true&&!invalid
   const runLabel=({pending:'已确认 · 排队中',running:'执行中',succeeded:'执行完成',failed:'执行失败',paused:'已暂停',cancelled:'已取消'} as Record<string,string>)[runStatus??'']
   const summary=draft?'编辑中':runLabel??(invalid?'验证失败':waiting||pending&&detail.review&&!detail.review.validatedAt?'已保存待验证':
-    pending&&detail.review?'验证通过待确认':pending?'待确认':'已确认')
+    pending&&detail.review?(ready?'验证通过待确认':'当前未复验'):pending?'待确认':'已确认')
   return <section className="task-plan-review" aria-label="任务理解与计划">
     <div className="task-plan-actions"><h3>任务理解与计划</h3><span role="status">版本 {detail.planRevision} · {summary}{detail.runtimeMode==='mock'?' · 模拟规划':''}</span></div>
     <p>修订支持明确版本的制作上下文读取。约束由工具、版本引用和步骤依赖限定，产物为结构化读取结果。</p>
-    {draft?<label>任务目标<textarea maxLength={1000} value={draft.goal} disabled={!editable||!!action} onChange={event=>setDraft({...draft,goal:event.target.value})}/></label>:<p>目标 · {detail.goal}</p>}
+    {draft?<label>任务目标<textarea maxLength={1000} value={draft.goal} disabled={!editable||!isCreator||!!action} onChange={event=>setDraft({...draft,goal:event.target.value})}/></label>:<p>目标 · {detail.goal}</p>}
     <ol>
       {(draft?.steps??detail.steps).map((step,index)=><li key={step.id}>
-        {draft?<fieldset disabled={!editable||!!action}>
+        {draft?<fieldset disabled={!editable||!isCreator||!!action}>
           <legend>步骤 {index+1}</legend>
           <label>名称<input maxLength={120} value={step.title} onChange={event=>updateStep(index,{title:event.target.value})}/></label>
           <label>描述<textarea maxLength={500} value={step.description??''} onChange={event=>updateStep(index,{description:event.target.value})}/></label>
@@ -97,14 +98,15 @@ export function TaskPlanReview({path, detail, revision, pending, editable, runSt
     </details>}
     {draft&&<p>步骤数量和顺序沿用当前计划。目标、描述和产物说明供审阅，执行约束由版本化工具参数与依赖决定。</p>}
     {stale&&<p role="alert">计划版本已变化。取消编辑后可读取最新版本。</p>}
+    {pending&&validation?.current===false&&<p role="alert">{validation.message}</p>}
     {failure&&<p role="alert" className="server-error">{failure}</p>}
     <div className="task-plan-actions">
-      {draft?<><Button className="ui-button" disabled={!editable||!!action||stale} onClick={()=>void submit('revise','保存修订')}>保存修订</Button>
+      {draft?<><Button className="ui-button" disabled={!editable||!isCreator||!!action||stale} onClick={()=>void submit('revise','保存修订')}>保存修订</Button>
         <Button variant="outline" className="ui-button" disabled={!!action} onClick={()=>{setDraft(undefined);setFailure('')}}>取消修改</Button></>:
         editable&&!waiting&&<>
-          <Button variant="outline" className="ui-button" disabled={!!action} onClick={begin}>编辑计划</Button>
-          {detail.review&&<Button variant="outline" className="ui-button" disabled={!!action} onClick={()=>void submit('validate','验证计划')}>验证计划</Button>}
-          <Button className="ui-button" disabled={!!action||invalid||Boolean(detail.review&&!detail.review.validatedAt)} onClick={()=>void submit('confirm','确认执行')}>确认并执行版本 {revision}</Button>
+          {isCreator&&<Button variant="outline" className="ui-button" disabled={!!action} onClick={begin}>编辑计划</Button>}
+          {isCreator&&detail.review&&<Button variant="outline" className="ui-button" disabled={!!action} onClick={()=>void submit('validate','验证计划')}>验证计划</Button>}
+          {(!detail.review||isCreator)&&<Button className="ui-button" disabled={!!action||Boolean(detail.review&&!ready)} onClick={()=>void submit('confirm','确认执行')}>确认并执行版本 {revision}</Button>}
         </>}
       {action&&<span role="status">{action}中…</span>}
     </div>

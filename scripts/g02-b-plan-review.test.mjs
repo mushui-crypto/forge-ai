@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
-import { createPostgresPool, migratePostgres } from '../server/src/persistence/postgres.ts'
+import { createPostgresPool, migratePostgres, createPostgresRepositories, withTransaction } from '../server/src/persistence/postgres.ts'
 import { createForgeServer } from '../server/src/index.ts'
+import { ServerModeService } from '../server/src/modules/server-mode/service.ts'
 import { IdentityService } from '../server/src/modules/identity/service.ts'
 import { ServerAgentRunner } from '../server/src/modules/agent-runtime/runner.ts'
 import { reviewSteps,seedBrief,seedWorkflow } from './g02-b-plan-review-fixture.mjs'
@@ -38,13 +39,18 @@ test('G02-B revision CAS, validation, authority and fixed parameters through HTT
   const actor=await register(),foreign=await register(),{request,project,user}=actor
   const brief=await seedBrief(pool,project.id,user.id),otherBrief=await seedBrief(pool,foreign.project.id,foreign.user.id)
   const root=`/api/v1/projects/${project.id}/tasks`
-  const created=await request(root,{intent:'Read the original production brief'})
+  await pool.query("INSERT INTO project_memberships(id,project_id,user_id,role,status) VALUES($1,$2,$3,'editor','active')",[randomUUID(),project.id,foreign.user.id])
+  const created=await request(root,{intent:'Read the original production brief',createdByUserId:foreign.user.id})
   assert.equal(created.status,201)
+  assert.equal(created.data.task.createdByUserId,user.id)
   const task=created.data.task.id,path=`${root}/${task}`
   assert.equal((await request(path+'/plan',{runtimeMode:'tokenbox'})).status,201)
   assert.equal(planningCalls,1)
   const original=(await request(path)).data
   const workflow=await seedWorkflow(pool,project.id)
+  assert.equal(original.task.createdByUserId,user.id)
+  await assert.rejects(pool.query("UPDATE tasks SET payload=jsonb_set(payload,'{createdByUserId}',to_jsonb($2::text)) WHERE id=$1",[task,foreign.user.id]),error=>error.code==='23514')
+  await assert.rejects(pool.query("UPDATE tasks SET payload=payload-'createdByUserId' WHERE id=$1",[task]),error=>error.code==='23514')
   const baseRevision=original.plan.revision, steps=reviewSteps(brief)
   steps.push({...steps[0],tool:'production_plan.get',input:{planId:brief,revision:1},dependsOn:[1]})
   steps.push({...steps[0],tool:'production_workflow.list',input:{mode:'revision',definitionId:workflow,revision:1},dependsOn:[2]})
@@ -60,9 +66,16 @@ test('G02-B revision CAS, validation, authority and fixed parameters through HTT
     assert.equal(failed.status,422,JSON.stringify(failed))
     assert.match(failed.error.message,/步骤 [12]/)
   }
+  const editKey=randomUUID()
+  assert.equal((await foreign.request(path+'/revise',{...edit,createdByUserId:user.id,actorId:user.id},editKey)).status,403)
+  assert.equal((await foreign.request(path)).status,200)
   const edits=await Promise.all([request(path+'/revise',edit),request(path+'/revise',edit)])
   assert.deepEqual(edits.map(result=>result.status).sort(),[200,409])
   const revision=baseRevision+1
+  assert.equal((await foreign.request(path+'/validate',{expectedRevision:revision})).status,403)
+  for(const expectedRevision of [baseRevision,revision]){
+    assert.equal((await foreign.request(path+'/confirm',{expectedRevision,createdByUserId:user.id,actorId:user.id})).status,403)
+  }
   assert.equal((await request(path+'/confirm',{expectedRevision:baseRevision})).status,409)
   assert.equal((await request(path+'/confirm',{expectedRevision:revision})).error.code,'PLAN_REVIEW_REQUIRED')
   const reloaded=(await request(path)).data
@@ -77,7 +90,21 @@ test('G02-B revision CAS, validation, authority and fixed parameters through HTT
   assert.equal((await request(path+'/validate',{expectedRevision:revision})).status,404)
   await pool.query("UPDATE project_memberships SET role='owner' WHERE project_id=$1 AND user_id=$2",[project.id,user.id])
   assert.equal((await request(path+'/validate',{expectedRevision:revision})).status,200)
+  const validated=(await request(path)).data
+  assert.deepEqual(validated.reviewValidation,{current:true})
+  await pool.query("UPDATE project_memberships SET role='viewer' WHERE project_id=$1 AND user_id=$2",[project.id,user.id])
+  const revoked=await request(path)
+  assert.equal(revoked.status,200)
+  assert.equal(revoked.data.reviewValidation,undefined)
+  assert.equal(revoked.data.planDetail,null)
+  assert.equal((await request(path+'/confirm',{expectedRevision:revision})).status,404)
+  await pool.query("UPDATE project_memberships SET role='owner' WHERE project_id=$1 AND user_id=$2",[project.id,user.id])
+  assert.equal((await foreign.request(path+'/confirm',{expectedRevision:revision})).status,403)
   await pool.query('DELETE FROM production_brief_revisions WHERE project_id=$1 AND plan_id=$2 AND revision=1',[project.id,brief])
+  const invalidated=(await request(path)).data
+  assert.equal(invalidated.reviewValidation.current,false)
+  assert.match(invalidated.reviewValidation.message,/步骤 1/)
+  assert.equal(invalidated.planDetail.review.validatedAt,validated.planDetail.review.validatedAt)
   const confirmKey=randomUUID(),confirmation={expectedRevision:revision}
   assert.equal((await request(path+'/confirm',confirmation,confirmKey)).status,422)
   await pool.query('INSERT INTO production_brief_revisions(project_id,plan_id,revision,snapshot) VALUES ($1,$2,1,$3)',[
@@ -86,6 +113,7 @@ test('G02-B revision CAS, validation, authority and fixed parameters through HTT
   assert.deepEqual(confirmed.map(result=>result.status),[202,202])
   const runId=confirmed[0].data.run.id
   assert.equal(confirmed[1].data.run.id,runId)
+  assert.equal((await foreign.request(path+'/confirm',confirmation,confirmKey)).status,403)
   assert.equal((await request(path+'/confirm',confirmation)).status,409)
   assert.equal((await request(path+'/revise',{...edit,expectedRevision:revision+1})).status,409)
   const snapshot=(await pool.query('SELECT payload FROM agent_run_details WHERE project_id=$1 AND task_run_id=$2',[project.id,runId])).rows[0].payload.planDetail
@@ -109,4 +137,19 @@ test('G02-B revision CAS, validation, authority and fixed parameters through HTT
   assert.equal(calls[1].output.intentText,'Fixture brief revision 2')
   assert.equal(calls[2].output.title,'Fixture production plan')
   assert.equal(calls[3].output.item.id,workflow)
+  const untouched=await request(root,{intent:'Unrevised task'})
+  const historical=await withTransaction(pool,({client})=>new ServerModeService(createPostgresRepositories(pool,{client})).createAgentTask(project.id,{intent:'Historical fixture'}))
+  assert.equal(historical.task.createdByUserId,undefined)
+  for (const [entry,isHistorical] of [[untouched.data.task,false],[historical.task,true]]) {
+    const target=root+'/'+entry.id
+    const planned=await request(target+'/plan',{runtimeMode:'mock'})
+    assert.equal(planned.status,201)
+    const expectedRevision=planned.data.plan.revision
+    if(isHistorical){
+      assert.equal((await request(target+'/revise',{...edit,expectedRevision})).status,403)
+      assert.equal((await request(target+'/validate',{expectedRevision})).status,403)
+    }
+    assert.equal((await foreign.request(target+'/confirm',{expectedRevision})).status,202)
+  }
+
 })

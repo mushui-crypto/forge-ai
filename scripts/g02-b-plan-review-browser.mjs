@@ -47,6 +47,7 @@ try{
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node),'value').set.call(node,${JSON.stringify(value)});
     node.dispatchEvent(new Event(node.tagName==='SELECT'?'change':'input',{bubbles:true}));
   })()`)
+  await wait(()=>evaluate(`location.origin===${JSON.stringify(origin)}`),'Chrome 同源页面就绪')
   const registered=await evaluate(`fetch('/api/v1/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
     email:${JSON.stringify('review-browser-'+randomUUID()+'@forge.example')},password:'Forge-Review-Fixture-Password-42!',displayName:'Plan Review Browser'
   })}).then(r=>r.json()).then(x=>x.data.user)`)
@@ -57,6 +58,7 @@ try{
   await click('任务记录')
   await check("!!document.querySelector('textarea[name=intent]')",'正式任务区')
   await fill('textarea[name=intent]','读取制作资料')
+  await wait(()=>evaluate("[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='创建正式任务'&&!b.disabled)"),'创建按钮就绪')
   await click('创建正式任务')
   await check("document.body.innerText.includes('生成模拟计划')",'创建正式任务')
   await click('生成模拟计划')
@@ -74,6 +76,23 @@ try{
   assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='确认并执行版本 3').disabled"),true)
   await click('验证计划')
   await check("document.body.innerText.includes('验证通过待确认')",'验证指定 Revision')
+  const taskId=(await pool.query('SELECT id FROM tasks WHERE project_id=$1',[project.id])).rows[0].id
+  const validatedAt=async()=> (await pool.query("SELECT payload #>> '{review,validatedAt}' AS at FROM agent_plan_details WHERE project_id=$1 AND task_id=$2 AND plan_revision=3",[project.id,taskId])).rows[0].at
+  const historicalValidation=await validatedAt()
+  assert.ok(historicalValidation)
+  await pool.query('DELETE FROM production_brief_revisions WHERE project_id=$1 AND plan_id=$2 AND revision=1',[project.id,brief])
+  const validationPage=await evaluate('performance.timeOrigin')
+  await call('Page.reload')
+  await wait(async()=>await evaluate('performance.timeOrigin')!==validationPage,'验证状态刷新导航')
+  await wait(()=>evaluate("!!document.querySelector('.server-agent-tasks > details summary')"),'刷新后任务记录加载')
+  await evaluate("document.querySelector('.server-agent-tasks > details summary').click()")
+  await check("document.body.innerText.includes('验证失败')&&document.body.innerText.includes('引用版本不可用')",'删除引用后刷新显示验证失效')
+  assert.equal(await evaluate("document.body.innerText.includes('验证通过待确认')"),false)
+  assert.equal(await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent==='确认并执行版本 3').disabled"),true)
+  assert.equal(await validatedAt(),historicalValidation)
+  await pool.query('INSERT INTO production_brief_revisions(project_id,plan_id,revision,snapshot) VALUES($1,$2,1,$3)',[project.id,brief,
+    {brief:{intentText:'Fixture brief revision 1',fields:{},materialIds:[]}}])
+  await check("document.body.innerText.includes('验证通过待确认')",'恢复引用后实时复验通过')
   await click('确认并执行版本 3')
   await check("document.body.innerText.includes('版本 3 · 已确认 · 排队中')",'确认指定 Revision')
   const runner=new ServerAgentRunner(pool,new IdentityService(pool,config),{provider:{structuredStreaming:async()=>{throw Error('Unexpected paid call')}}})

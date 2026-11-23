@@ -1,5 +1,5 @@
 import { TaskPlanReview } from './TaskPlanReview'
-import type { ReviewPlanDetail } from '@/agent/plan-review-contract'
+import type { ReviewPlanDetail, ReviewValidation } from '@/agent/plan-review-contract'
 import { AgentTraceViewer, TraceEntry } from './AgentTraceViewer'
 import { supportsImageSizeSelection, type WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import {EmptyState} from '@/components/ui/empty-state'
@@ -316,7 +316,7 @@ export default function ServerModeWorkspace() {
   const [workflowOutputTarget,setWorkflowOutputTarget]=useState<WorkflowOutputRef[]|null>(null)
   const [user,setUser]=useState<User|null>(null),[projects,setProjects]=useState<Project[]>([]),[projectId,setProjectId]=useState(''),[tab,setTab]=useState<Tab>(()=>new URLSearchParams(location.search).has('invite')?'members':'home')
   const [data,setData]=useState<unknown>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[authMode,setAuthMode]=useState<'login'|'register'>('login')
-  const [taskSelection,setTaskSelection]=useState(''),[taskDetails,setTaskDetails]=useState<Record<string,{task:Record<string,unknown>;plan:Record<string,unknown>|null;runs:Record<string,unknown>[];invocations:Record<string,unknown>[];planDetail?:ReviewPlanDetail|null}>>({})
+  const [taskSelection,setTaskSelection]=useState(''),[taskDetails,setTaskDetails]=useState<Record<string,{task:Record<string,unknown>;plan:Record<string,unknown>|null;runs:Record<string,unknown>[];invocations:Record<string,unknown>[];planDetail?:ReviewPlanDetail|null;reviewValidation?:ReviewValidation}>>({})
   const [email,setEmail]=useState(''),[password,setPassword]=useState(''),[displayName,setDisplayName]=useState(''),[newName,setNewName]=useState('')
   const [newProjectOpen,setNewProjectOpen]=useState(false)
   const [agentModels,setAgentModels]=useState<{projectId:string;text:string|null;image:string|null}|null>(null)
@@ -691,7 +691,10 @@ export default function ServerModeWorkspace() {
   }
 
   const controlAgentRun=(taskId:string,runId:string,action:'pause'|'resume'|'cancel')=>void mutate(async()=>{await apiClient.post(`${path}/runs/${encodeURIComponent(runId)}/control` as `/api/v1/${string}`,{action});await loadAgentTask(taskId)})
-  const loadAgentTask=useCallback(async(taskId:string)=>{const epoch=requestEpoch.current;try{const [detail,invocations]=await Promise.all([apiClient.get<{task:Record<string,unknown>;plan:Record<string,unknown>|null;runs:Record<string,unknown>[];planDetail?:ReviewPlanDetail|null}>(`${path}/tasks/${encodeURIComponent(taskId)}` as `/api/v1/${string}`),apiClient.get<{invocations:Record<string,unknown>[]}>(`${path}/tasks/${encodeURIComponent(taskId)}/invocations` as `/api/v1/${string}`)]);if(epoch===requestEpoch.current)setTaskDetails(current=>({...current,[taskId]:{...detail,invocations:invocations.invocations}}))}catch(reason){if(epoch===requestEpoch.current)setError(reason instanceof Error?reason.message:'读取任务失败。')}},[path])
+  const loadAgentTask=useCallback(async(taskId:string)=>{const epoch=requestEpoch.current;try{const [detail,invocations]=await Promise.all([apiClient.get<{task:Record<string,unknown>;plan:Record<string,unknown>|null;runs:Record<string,unknown>[];planDetail?:ReviewPlanDetail|null;reviewValidation?:ReviewValidation}>(`${path}/tasks/${encodeURIComponent(taskId)}` as `/api/v1/${string}`),apiClient.get<{invocations:Record<string,unknown>[]}>(`${path}/tasks/${encodeURIComponent(taskId)}/invocations` as `/api/v1/${string}`)]);if(epoch===requestEpoch.current)setTaskDetails(current=>({...current,[taskId]:{...detail,invocations:invocations.invocations}}))}catch(reason){if(epoch===requestEpoch.current){
+    setTaskDetails(current=>current[taskId]?{...current,[taskId]:{...current[taskId],reviewValidation:undefined}}:current)
+    setError(reason instanceof Error?reason.message:'读取任务失败。')
+  }}},[path])
   useEffect(()=>{if(tab!=='agent'||!taskSelection)return;const timer=setInterval(()=>void loadAgentTask(taskSelection),1500);return()=>clearInterval(timer)},[tab,taskSelection,loadAgentTask])
   const saveWorkflow=(row:Record<string,unknown>)=>{if(row.kind!=='detail'||!['owner','editor'].includes(project?.role??''))return;const name=workflowNames[String(row.id)]?.trim();if(!name)return;void mutate(()=>apiClient.patch(`${path}/workflows/definitions/${encodeURIComponent(String(row.id))}` as `/api/v1/${string}`,{expectedRevision:row.revision,name}))}
 
@@ -1037,6 +1040,7 @@ export default function ServerModeWorkspace() {
       {!rows.length?<EmptyState title="暂无任务"/>:rows.map((row,index)=>{const id=String(row.id),detail=taskDetails[id],plan=detail?.plan,revision=Number(plan?.revision??0),status=String(plan?.status??'draft'),latestRunId=String((detail?.task.latestRunId as string|undefined)??''),latestRun=detail?.runs.find(run=>run.id===latestRunId),runState=String(latestRun?.status??''),elapsed=latestRun?formatRunElapsed(latestRun):null,unresolved=detail?.invocations.some(invocation=>['pending','outcome_unknown'].includes(String(invocation.status)))??false;return <details className="server-record" key={id} open={taskSelection===id} onToggle={event=>{if((event.currentTarget as HTMLDetailsElement).open){setTaskSelection(id);if(!taskDetails[id])void loadAgentTask(id)}}}><summary><strong>{String(row.intent??`任务 ${index+1}`)}</strong><span>{unresolved?'outcome_unknown':runState||status}</span></summary><div className="server-agent-task-detail"><p>{id}</p>{unresolved&&<p role="status">模型或工具调用结果待核对，系统不会自动重放。</p>}{detail?.planDetail&&detail.planDetail.steps?.every(step=>step.input&&Array.isArray(step.dependsOn))&&<TaskPlanReview
         path={`${path}/tasks/${encodeURIComponent(id)}` as `/api/v1/${string}`} detail={detail.planDetail} revision={revision} pending={status==='awaiting_confirmation'} runStatus={runState} invocations={detail.invocations.filter(item=>item.taskRunId===latestRunId)}
         editable={status==='awaiting_confirmation'&&!unresolved&&!detail.runs.length&&['owner','editor'].includes(project?.role??'')}
+        isCreator={detail.task.createdByUserId===user?.id} validation={detail.reviewValidation}
         onRefresh={()=>loadAgentTask(id)}/>}{detail?.plan?.status==='draft'&&!unresolved&&['owner','editor'].includes(project?.role??'')&&<Button className="ui-button" disabled={busy} onClick={()=>void mutate(async()=>{await apiClient.post(`${path}/tasks/${encodeURIComponent(id)}/plan` as `/api/v1/${string}`,{runtimeMode:'tokenbox'});await loadAgentTask(id)})}>生成计划</Button>}{detail?.plan?.status==='draft'&&!unresolved&&['owner','editor'].includes(project?.role??'')&&<Button className="ui-button" disabled={busy} onClick={()=>void mutate(async()=>{
           await apiClient.post(`${path}/tasks/${encodeURIComponent(id)}/plan` as `/api/v1/${string}`,{runtimeMode:'mock'})
           await loadAgentTask(id)

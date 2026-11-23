@@ -49,3 +49,18 @@ export async function validateReviewResources(client: PoolClient, service:Server
     }
   }
 }
+
+export function isTaskCreator(task:unknown,userId:string):boolean {
+  return record(task).createdByUserId===userId
+}
+
+export async function currentReviewValidation(client: PoolClient,service:ServerModeService,projectId:string,actorId:string,detail: {goal:string;steps:ReviewStep[]}) {
+  try {
+    const review=readReviewPlan(detail.goal,detail.steps)
+    await validateReviewResources(client,service,projectId,actorId,review.steps)
+    return {current:true} as const
+  } catch(error) {
+    if (error instanceof IdentityError && error.code==='VALIDATION') return {current:false,message:error.message} as const
+    throw error
+  }
+}

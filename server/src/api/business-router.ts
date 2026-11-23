@@ -1,3 +1,5 @@
+import { currentReviewValidation, isTaskCreator } from '../modules/agent-runtime/plan-review.ts'
+import type { ServerPlanDetail } from '../modules/agent-runtime/server-tool-contract.ts'
 import { listTraces, readTrace, traceFilters } from '../modules/agent-runtime/trace-read.ts'
 import { parseCanvasRatio } from '../../../src/infrastructure/repository/canvas-generation.ts'
 import { isWorkflowImageSize } from '../../../src/infrastructure/repository/workflow-image-sizes.ts'
@@ -1006,7 +1008,15 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         status=202
       }
       else if(tail[0]==='tasks'&&tail.length===1&&method==='GET'){await read('agent.read');result={tasks:relatedProjection(await svc.listTasks(projectId),readRole)}}
-      else if(tail[0]==='tasks'&&tail.length===2&&method==='GET'){await read('agent.read','tasks',tail[1]);result=relatedProjection(await svc.task(projectId,tail[1]!),readRole)}
+      else if(tail[0]==='tasks'&&tail.length===2&&method==='GET'){
+        const role=await read('agent.read','tasks',tail[1])
+        const detail=await svc.task(projectId,tail[1]!),plan=detail.plan as {status?:string;revision?:number}|null
+        const planDetail=detail.planDetail as ServerPlanDetail|null
+        const reviewValidation=(role==='owner'||role==='editor')&&isTaskCreator(detail.task,actor.userId)&&
+          plan?.status==='awaiting_confirmation'&&plan.revision===planDetail?.planRevision&&planDetail?.review?.validatedAt
+          ?await currentReviewValidation(readTransaction!,svc,projectId,actor.userId,planDetail):undefined
+        result=relatedProjection({...detail,reviewValidation},role)
+      }
       else if(tail[0]==='tasks'&&tail.length===3&&tail[2]==='invocations'&&method==='GET'){await read('agent.read','tasks',tail[1]);result={invocations:relatedProjection(await svc.invocations(projectId,tail[1]!),readRole)}}
       else if(tail[0]==='tasks'&&tail.length===1&&method==='POST'){if(!agentRuntime)throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true);result=await agentRuntime.createTask({projectId,actorId:actor.userId,session,intent:body.intent,assetVersionIds:body.assetVersionIds,idempotencyKey:key!,requestId});status=201}
       else if(tail[0]==='tasks'&&tail.length===3&&tail[2]==='plan'&&method==='POST'){if(!agentRuntime)throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true);result=await agentRuntime.plan({projectId,taskId:tail[1]!,actorId:actor.userId,session,runtimeMode:body.runtimeMode??'tokenbox',idempotencyKey:key!,requestId});status=201}

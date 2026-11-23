@@ -235,7 +235,7 @@ export class ServerModeService {
   async run(projectId: string, runId: string) { const row = await this.repos().tasks.getRun(projectId, runId); return payload(row) ?? notFound() }
   async invocations(projectId: string, taskId: string) { return (await this.repos().invocations.listByTask(projectId, taskId)).map(row => row.payload) }
 
-  async createAgentTask(projectId:string,input:{intent:string;assetVersionIds?:string[]}){
+  async createAgentTask(projectId:string,input:{intent:string;assetVersionIds?:string[];createdByUserId?:string}){
     if(typeof input.intent!=='string'||!input.intent.trim()||input.intent.length>12000||input.assetVersionIds!==undefined&&(!Array.isArray(input.assetVersionIds)||input.assetVersionIds.length>20))return invalid('Task intent or selected AssetVersions are invalid.')
     const current=await this.project(projectId),repos=this.repos(),assets=[] as {asset:Asset;specification:AssetSpecification;version:AssetVersion}[]
     for(const versionId of input.assetVersionIds??[]){
@@ -251,7 +251,7 @@ export class ServerModeService {
     const at=now(),taskId=id(),planId=id()
     const context={id:id(),projectId,project:current.project,context:current.context,gameSpecification,assets,capturedAt:at}
     const plan={id:planId,taskId,projectId,revision:1,steps:[],workflowSelection:null,status:'draft',confirmation:null,createdAt:at}
-    const task={id:taskId,projectId,initiator:'user',intent:input.intent.trim(),source:{kind:'manual'},creationContextSnapshot:context,planId,runIds:[],latestRunId:null,createdAt:at,updatedAt:at}
+    const task={id:taskId,projectId,initiator:'user',...(input.createdByUserId?{createdByUserId:input.createdByUserId}:{}),intent:input.intent.trim(),source:{kind:'manual'},creationContextSnapshot:context,planId,runIds:[],latestRunId:null,createdAt:at,updatedAt:at}
     await repos.tasks.save(projectId,task)
     await repos.agentPlans.save(projectId,plan)
     return{task,plan}

@@ -9,7 +9,7 @@ import { ServerModeService } from '../server-mode/service.ts'
 import { ModelProviderError, TokenBoxAdapter } from './tokenbox-adapter.ts'
 import { createMockPlan } from './plan.ts'
 import { serverPlanSchema, serverToolSchemaVersion, serverToolSchemas, validateServerAgentPlan, type ServerPlanDetail, type ServerPlanStep } from './server-tool-contract.ts'
-import { readReviewPlan, validateReviewResources } from './plan-review.ts'
+import { isTaskCreator, readReviewPlan, validateReviewResources } from './plan-review.ts'
 import { AgentJobQueue } from './job-queue.ts'
 
 export class AgentRuntimeError extends Error {
@@ -34,7 +34,7 @@ export class ServerAgentOrchestrator{
       const repositories=createPostgresRepositories(this.pool,{client}),service=new ServerModeService(repositories),body={intent:input.intent,assetVersionIds:input.assetVersionIds},payloadHash=digest(body)
       const previous=await repositories.journal.findReceipt(input.projectId,'ServerModeApi','task.create',input.idempotencyKey)
       if(previous){if(previous.payload_hash!==payloadHash)throw new AgentRuntimeError(409,'IDEMPOTENCY_CONFLICT','Idempotency key was reused with different task input.');return previous.result_snapshot}
-      const result=await service.createAgentTask(input.projectId,{intent:input.intent as string,assetVersionIds:input.assetVersionIds as string[]|undefined})
+      const result=await service.createAgentTask(input.projectId,{intent:input.intent as string,assetVersionIds:input.assetVersionIds as string[]|undefined,createdByUserId:input.session.userId})
       await repositories.journal.recordReceipt(input.projectId,{id:randomUUID(),service:'ServerModeApi',operationName:'task.create',actorId:input.actorId,idempotencyKey:input.idempotencyKey,payloadHash,resultSnapshot:result,committedAt:new Date().toISOString()})
       await new SecurityAuditService(client).record({actorId:input.actorId,projectId:input.projectId,action:'post.agent-task',resourceType:'task',resourceId:result.task.id,result:'success',requestId:input.requestId})
       return result
@@ -132,6 +132,9 @@ export class ServerAgentOrchestrator{
       await this.authorization.authorizeProject(client,actorId,projectId,'agent.execute',true)
       await client.query('SELECT id FROM tasks WHERE project_id=$1 AND id=$2 FOR UPDATE',[projectId,taskId])
       const repos=createPostgresRepositories(this.pool,{client}),service=new ServerModeService(repos)
+      const current=await service.task(projectId,taskId),plan=current.plan as Record<string,unknown>|null
+      if (!isTaskCreator(current.task,input.session.userId))
+        throw new AgentRuntimeError(403,'TASK_CREATOR_REQUIRED','只有有创建者记录的任务可由本人修订或验证。')
       const operationName=edit?'task.review.save':'task.review.validate'
       const payloadHash=digest({taskId,actorId,expectedRevision,edit})
       const prior=await repos.journal.findReceipt(projectId,'ServerAgentRuntime',operationName,idempotencyKey)
@@ -139,7 +142,6 @@ export class ServerAgentOrchestrator{
         if(prior.payload_hash!==payloadHash)throw new AgentRuntimeError(409,'IDEMPOTENCY_CONFLICT','请求已用于不同的计划修订。')
         return prior.result_snapshot
       }
-      const current=await service.task(projectId,taskId),plan=current.plan as Record<string,unknown>|null
       if (!plan || plan.status!=='awaiting_confirmation'||plan.revision!==expectedRevision||current.runs.length)
         throw new AgentRuntimeError(409,'PLAN_REVISION_CONFLICT','计划版本已变化或任务已有执行。请重新读取。')
       const revision=Number(expectedRevision)
@@ -176,10 +178,13 @@ export class ServerAgentOrchestrator{
       await this.identity.lockActiveSession(client,input.session)
       await this.authorization.authorizeProject(client,input.actorId,input.projectId,'agent.execute',true)
       await client.query('SELECT id FROM tasks WHERE project_id=$1 AND id=$2 FOR UPDATE',[input.projectId,input.taskId])
-      const repositories=createPostgresRepositories(this.pool,{client}),service=new ServerModeService(repositories),prior=await repositories.journal.findReceipt(input.projectId,'ServerAgentRuntime','task.confirm-and-start',input.idempotencyKey)
+      const repositories=createPostgresRepositories(this.pool,{client}),service=new ServerModeService(repositories)
+      const current=await service.task(input.projectId,input.taskId),plan=current.plan as Record<string,unknown>,planRevision=Number(input.expectedRevision)
+      if ((current.planDetail as ServerPlanDetail|null)?.review && !isTaskCreator(current.task,input.session.userId))
+        throw new AgentRuntimeError(403,'TASK_CREATOR_REQUIRED','只有任务创建者可以确认修订后的计划。')
+      const prior=await repositories.journal.findReceipt(input.projectId,'ServerAgentRuntime','task.confirm-and-start',input.idempotencyKey)
       const inputHash=digest({taskId:input.taskId,expectedRevision:input.expectedRevision})
       if(prior){if(prior.payload_hash!==inputHash)throw new AgentRuntimeError(409,'IDEMPOTENCY_CONFLICT','Idempotency key was reused with a different run request.');return prior.result_snapshot}
-      const current=await service.task(input.projectId,input.taskId),plan=current.plan as Record<string,unknown>,planRevision=Number(input.expectedRevision)
       if(!plan||plan.status!=='awaiting_confirmation'||Number(plan.revision)!==planRevision)throw new AgentRuntimeError(409,'PLAN_REVISION_CONFLICT','The current plan must be reviewed and confirmed before execution.')
       const detailRow=await repositories.agentPlanDetails.get(input.projectId,input.taskId,planRevision),detail=detailRow?.payload as ServerPlanDetail|undefined
       if(!detail||!Array.isArray(detail.steps)||!detail.steps.length)throw new AgentRuntimeError(409,'PLAN_DETAIL_MISSING','The validated Agent Plan detail is missing.')
