@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { apiClient, ApiClientError } from '@/api/client'
-import type { TraceDetail, TraceNode, TracePage, TraceRow, TraceUsage } from '@/agent/trace-contract'
+import type { GlobalTracePage, GlobalTraceRow, TraceDetail, TraceNode, TracePage, TraceRow, TraceUsage } from '@/agent/trace-contract'
 import './agent-trace.css'
 
 const phases = {input:'输入',plan:'规划',authorization:'授权 / 确认',decision:'模型决策',tool:'工具调用',step:'步骤状态',result:'结果',reply:'最终回复',job:'队列事件'}
@@ -49,6 +49,7 @@ function RowFacts({row}:{row:TraceRow}) {
     <div><dt>Job</dt><dd>{state(row.jobStatus)}</dd></div>
     <div><dt>Plan</dt><dd>{state(row.planStatus)}</dd></div>
     <div><dt>创建时间</dt><dd>{time(row.createdAt)}</dd></div>
+    {isGlobalRow(row)&&<div><dt>执行开始</dt><dd>{time(row.startedAt)}</dd></div>}
     <div><dt>执行耗时</dt><dd>{row.durationMs===null?'未记录':`${(row.durationMs/1000).toLocaleString('zh-CN')} 秒`}</dd></div>
     <div><dt>模型</dt><dd>{row.models.join('、')||(row.runtimeMode==='mock'?'Mock · 模拟':'未记录')}</dd></div>
     <div><dt>工具调用</dt><dd>{row.toolCalls}</dd></div>
@@ -110,20 +111,32 @@ function TraceTimeline({detail}:{detail:TraceDetail}) {
   </>
 }
 
-export function AgentTraceViewer({projectId,onBack}:{projectId:string;onBack:()=>void}) {
+const isGlobalRow = (row: TraceRow): row is GlobalTraceRow => 'projectId' in row
+const globalPath = '/api/v1/auth/site-admin/agent-traces'
+const globalView = '/admin?view=agent-trace'
+
+function globalTraceLocation(projectId: string, kind: 'runs'|'tasks', id: string) {
+  return globalView + '&' + new URLSearchParams({traceProject:projectId,[kind==='runs'?'traceRun':'traceTask']:id})
+}
+
+export function AgentTraceViewer({projectId,onBack}:{projectId?:string;onBack:()=>void}) {
+  const global=projectId===undefined
   const params=new URLSearchParams(location.search)
   const run=params.get('traceRun'), task=params.get('traceTask')
   const detailId=run??task
+  const detailProject=global?params.get('traceProject')??'':projectId
   const [filters,setFilters]=useState('')
   const [cursor,setCursor]=useState<string[]>([])
   const [retry,setRetry]=useState(0)
-  const [record,setRecord]=useState<{key:string;data?:TracePage|TraceDetail;error?:string}>()
+  const [record,setRecord]=useState<{key:string;data?:TracePage|GlobalTracePage|TraceDetail;error?:string}>()
   const [visible,setVisible]=useState(!document.hidden)
   const scope=useRef<HTMLHeadingElement>(null)
   useEffect(()=>{scope.current?.focus()},[detailId])
   const query=new URLSearchParams(filters)
   if(cursor.length)query.set('cursor',cursor.at(-1)!)
-  const path=`/api/v1/projects/${encodeURIComponent(projectId)}/agent-traces${detailId?`/${run?'runs':'tasks'}/${encodeURIComponent(detailId)}`:`?${query}`}` as const
+  const root=global?globalPath:`/api/v1/projects/${encodeURIComponent(projectId)}/agent-traces`
+  const detailScope=global?`/${encodeURIComponent(detailProject)}`:''
+  const path=(detailId?`${root}${detailScope}/${run?'runs':'tasks'}/${encodeURIComponent(detailId)}`:`${root}?${query}`) as `/api/v1/${string}`
   const key=`${path}:${retry}`
   useEffect(()=>{
     const update=()=>{setRecord(undefined);setVisible(!document.hidden)}
@@ -133,7 +146,7 @@ export function AgentTraceViewer({projectId,onBack}:{projectId:string;onBack:()=
   useEffect(()=>{
     if(!visible)return
     const controller=new AbortController()
-    const load=()=>void apiClient.get<TracePage|TraceDetail>(path,controller.signal).then(data=>{
+    const load=()=>void apiClient.get<TracePage|GlobalTracePage|TraceDetail>(path,controller.signal).then(data=>{
       if(!controller.signal.aborted)setRecord({key,data})
     }).catch(error=>{
       if(!controller.signal.aborted)setRecord({key,error:error instanceof ApiClientError&&[401,403,404].includes(error.status)?'执行追踪不可访问。':'读取执行追踪失败。'})
@@ -145,19 +158,20 @@ export function AgentTraceViewer({projectId,onBack}:{projectId:string;onBack:()=
     if(!visible||record?.key!==key||!record.data)return
     const controller=new AbortController()
     const timer=window.setInterval(()=>{
-      void apiClient.get(`/api/v1/projects/${encodeURIComponent(projectId)}/agent-traces/access`,controller.signal).catch(error=>{
+      const access=global?`${globalPath}/access`:`/api/v1/projects/${encodeURIComponent(projectId)}/agent-traces/access` as const
+      void apiClient.get(access,controller.signal).catch(error=>{
         if(!controller.signal.aborted&&error instanceof ApiClientError&&[401,403,404].includes(error.status))setRecord({key,error:'执行追踪不可访问。'})
       })
     },15000)
     return ()=>{clearInterval(timer);controller.abort()}
-  },[key,projectId,record,visible])
+  },[global,key,projectId,record,visible])
   const current=visible&&record?.key===key?record:undefined
   const page=current?.data&&'rows' in current.data?current.data:null
   const detail=current?.data&&'execution' in current.data?current.data:null
   return <section className="agent-trace" aria-labelledby="trace-title">
-    <div className="server-section-head"><h2 id="trace-title" ref={scope} tabIndex={-1}>执行追踪</h2>
-      {detailId?<Button variant="outline" className="ui-button" asChild><a href={traceLocation(projectId)}>返回执行列表</a></Button>
-        :<Button variant="outline" className="ui-button" onClick={onBack}>返回项目管理</Button>}
+    <div className="server-section-head"><h2 id="trace-title" ref={scope} tabIndex={-1}>{global?'全局执行记录':'执行追踪'}</h2>
+      {detailId?<Button variant="outline" className="ui-button" asChild><a href={global?globalView:traceLocation(projectId)}>返回执行列表</a></Button>
+        :<Button variant="outline" className="ui-button" onClick={onBack}>{global?'返回站点管理':'返回项目管理'}</Button>}
     </div>
     {!detailId&&<form className="trace-filters" onSubmit={event=>{
       event.preventDefault()
@@ -165,6 +179,7 @@ export function AgentTraceViewer({projectId,onBack}:{projectId:string;onBack:()=
       for(const [field,value] of data)if(typeof value==='string'&&value.trim())next.set(field,value.trim())
       setCursor([]);setFilters(next.toString());setRetry(value=>value+1)
     }}>
+      {global&&<label>项目 ID<input name="project" maxLength={96}/></label>}
       <label>Task / Run ID<input name="id" maxLength={96}/></label>
       <label>状态<select name="status"><option value="">全部</option>{Object.entries(states).map(([value,label])=><option value={value} key={value}>{label}</option>)}</select></label>
       <label>起始日期（UTC）<input name="from" type="date"/></label>
@@ -176,7 +191,10 @@ export function AgentTraceViewer({projectId,onBack}:{projectId:string;onBack:()=
     {page&&<>
       {page.rows.length===0&&<p className="server-empty" role="status">没有符合条件的执行记录。</p>}
       <ul className="trace-list">{page.rows.map(row=><li className="server-record" key={row.runId??row.taskId}>
-        <h3><a href={traceLocation(projectId,{kind:row.runId?'runs':'tasks',id:row.runId??row.taskId})}>{row.title} <span className="trace-link-id">{(row.runId??row.taskId).slice(0,8)}</span></a></h3>
+        <h3><a href={isGlobalRow(row)
+          ?globalTraceLocation(row.projectId,row.runId?'runs':'tasks',row.runId??row.taskId)
+          :traceLocation(projectId!,{kind:row.runId?'runs':'tasks',id:row.runId??row.taskId})}>{row.title} <span className="trace-link-id">{(row.runId??row.taskId).slice(0,8)}</span></a></h3>
+        {isGlobalRow(row)&&<div className="trace-list-ids"><span>用户 <code>{row.actorId??'未知'}</code></span><span>项目 <code>{row.projectId}</code></span></div>}
         <div className="trace-list-ids"><code>Task {row.taskId}</code>{row.runId&&<code>Run {row.runId}</code>}</div>
         <RowFacts row={row}/>
       </li>)}</ul>

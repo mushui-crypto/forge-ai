@@ -57,3 +57,6 @@ export type TraceDetail = {
   nodes: TraceNode[]
   truncated: boolean
 }
+
+export type GlobalTraceRow = TraceRow & { projectId: string; actorId: string | null; startedAt: string | null }
+export type GlobalTracePage = { rows: GlobalTraceRow[]; nextCursor: string | null }

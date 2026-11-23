@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { ArrowLeft, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
 import { apiClient, ApiClientError } from '@/api/client'
 import { Button } from '@/components/ui/button'
+import { AgentTraceViewer } from '@/server-mode/AgentTraceViewer'
 import './site-admin.css'
 
 type SiteOverview = {
@@ -10,11 +11,21 @@ type SiteOverview = {
   page: number
   limit: number
   registrationEnabled: boolean
+  agentTraceEnabled: boolean
 }
 
 const accountLabels: Record<string, string> = { active: '正常', suspended: '已暂停', disabled: '已停用' }
 
 export default function SiteAdminWorkspace() {
+  if (new URLSearchParams(location.search).get('view') === 'agent-trace') {
+    return <div className="app-shell site-admin"><main>
+      <AgentTraceViewer onBack={()=>location.assign('/admin')}/>
+    </main></div>
+  }
+  return <SiteOverviewView/>
+}
+
+function SiteOverviewView() {
   const [page, setPage] = useState(1)
   const [attempt, setAttempt] = useState(0)
   const [data, setData] = useState<SiteOverview>()
@@ -51,6 +62,7 @@ export default function SiteAdminWorkspace() {
           <div><dt>项目总数</dt><dd>{data.counts.projects}</dd></div>
           <div><dt>公开注册</dt><dd>{data.registrationEnabled ? '已开启' : '已关闭'}</dd></div>
         </dl>
+        {data.agentTraceEnabled&&<div><Button variant="outline" asChild><a href="/admin?view=agent-trace">全局执行记录</a></Button></div>}
         <section className="server-card site-admin-accounts">
           <h2>账号</h2>
           {data.users.length ? <div className="site-admin-scroll"><table>

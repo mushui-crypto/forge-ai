@@ -13,3 +13,7 @@
 .site-admin nav { display: flex; justify-content: flex-end; align-items: center; gap: var(--space-2); }
 .site-admin .server-card { display: grid; gap: var(--space-4); padding: var(--space-4); border: 1px solid var(--workspace-glass-border); }
 .site-admin h2 { margin: 0; font-size: var(--font-size-md); }
+.site-admin .agent-trace .server-section-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.site-admin .agent-trace .server-record { background: var(--control-fill); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-sm, 6px); }
+.site-admin .agent-trace .server-records { display: grid; gap: var(--space-2); }
+.site-admin .agent-trace .trace-node > summary { padding: var(--space-3); cursor: pointer; }

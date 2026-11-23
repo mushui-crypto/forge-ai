@@ -1,3 +1,4 @@
+import { isSiteAdmin, siteAgentTrace, siteTracePath } from './site-agent-trace.ts'
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
@@ -190,7 +191,11 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
         const needsOrigin = ['POST', 'DELETE', 'PATCH', 'PUT'].includes(method)
         if (needsOrigin && !trustedMutationOrigin(request, config.corsOrigins)) throw new IdentityError('CSRF', 'Request origin could not be verified.', 403)
 
-        if (method === 'POST' && pathname === `${AUTH_PREFIX}/register`) {
+        if (pathname === siteTracePath || pathname.startsWith(siteTracePath + '/')) {
+          const data = await siteAgentTrace(pool!, identity, token, requestUrl, method, requestId)
+          if (data === null) throw new IdentityError('NOT_FOUND', '执行记录不可用。', 404)
+          send(response, 200, apiSuccess(data, requestId), requestId)
+        } else if (method === 'POST' && pathname === `${AUTH_PREFIX}/register`) {
           if (!config.registrationEnabled) throw new IdentityError('REGISTRATION_DISABLED', 'Registration is currently unavailable.', 403)
           const issued = await identity.register(body.email, body.password, body.displayName, (client, user) =>
             memberships!.insertDefaultProject(client, { userId: user.id, email: user.email }))
@@ -215,8 +220,7 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
           response.setHeader('cache-control', 'no-store')
           const session = await identity.authenticate(token)
           if (!session) throw new IdentityError('UNAUTHENTICATED', '请先登录。', 401)
-          const adminIds = (process.env.FORGE_SITE_ADMIN_USER_IDS ?? '').split(',').map(id => id.trim())
-          if (!adminIds.includes(session.user.id)) {
+          if (!isSiteAdmin(session.user.id)) {
             send(response, 403, apiFailure('FORBIDDEN', '需要站点管理员权限。', requestId), requestId)
             logRequest(request, response, requestId, startedAt)
             return true
@@ -228,7 +232,7 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
             pool!.query('SELECT (SELECT count(*)::int FROM identity_users) AS users, (SELECT count(*)::int FROM projects) AS projects'),
             pool!.query('SELECT id, email, display_name, status, created_at FROM identity_users ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2', [limit, (page - 1) * limit]),
           ])
-          send(response, 200, apiSuccess({ counts: counts.rows[0], users: users.rows, page, limit, registrationEnabled: config.registrationEnabled }, requestId), requestId)
+          send(response, 200, apiSuccess({ counts: counts.rows[0], users: users.rows, page, limit, registrationEnabled: config.registrationEnabled, agentTraceEnabled: process.env.FORGE_AGENT_TRACE_ENABLED === 'true' }, requestId), requestId)
         } else if (method === 'GET' && pathname === `${AUTH_PREFIX}/sessions`) {
           const session = await identity.authenticate(token)
           const auth = resolveAuthContext(session)
@@ -334,6 +338,7 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
 function logRequest(request: IncomingMessage, response: ServerResponse, requestId: string, startedAt: number): void {
   const pathname = new URL(request.url || '/', 'http://localhost').pathname
   const route = /^\/api\/v1\/projects\/[^/]+\/agent-traces(?:\/|$)/.test(pathname)
-    ? '/api/v1/projects/:projectId/agent-traces' : pathname
+    ? '/api/v1/projects/:projectId/agent-traces'
+    : pathname.startsWith(siteTracePath + '/') ? siteTracePath : pathname
   console.info(JSON.stringify({ event: 'http.request', requestId, method: request.method || 'UNKNOWN', route, status: response.statusCode, durationMs: Math.round(performance.now() - startedAt) }))
 }

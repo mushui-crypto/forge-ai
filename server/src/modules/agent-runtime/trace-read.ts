@@ -7,7 +7,7 @@ type Json = Record<string, unknown>
 const object = (value: unknown): Json => value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {}
 const array = (value: unknown): unknown[] => Array.isArray(value) ? value : []
 const idPattern = /^[a-z0-9][a-z0-9_-]{0,95}$/i
-const safeId = (value: unknown) => typeof value === 'string' && idPattern.test(value) ? value : null
+export const safeTraceId = (value: unknown) => typeof value === 'string' && idPattern.test(value) ? value : null
 const date = (value: unknown) => {
   const ms = value instanceof Date ? value.getTime() : typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value) ? Date.parse(value) : NaN
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null
@@ -27,7 +27,7 @@ const planModes = ['reply','clarify','execute']
 const tool = (value: unknown) => typeof value === 'string' && Object.hasOwn(serverToolSchemas,value) ? value : undefined
 
 type Selection = {
-  task_id: string; run_id: string | null; created_at: Date; task_at: Date; cursor_at: string
+  project_id: string; actor_id: string | null; task_id: string; run_id: string | null; created_at: Date; task_at: Date; cursor_at: string
   started_at: string | null; completed_at: Date | null; run_status: string | null
   plan_status: string | null; conversation_id: string | null; director: boolean
   runtime_mode: string | null; job_status: string | null; job_id: string | null
@@ -51,11 +51,11 @@ function summary(row: Selection): TraceRow {
 
 const selection = `
   WITH candidates AS (
-    SELECT t.id AS task_id,r.id AS run_id,coalesce(r.created_at,t.created_at) AS created_at,t.created_at AS task_at,
+    SELECT t.project_id,t.id AS task_id,r.id AS run_id,coalesce(r.created_at,t.created_at) AS created_at,t.created_at AS task_at,
       r.status AS run_status,r.completed_at,r.payload->>'startedAt' AS started_at,
       coalesce(r.plan_snapshot->>'status',p.status) AS plan_status,
       coalesce(rd.payload->>'runtimeMode',p.runtime_mode) AS runtime_mode,
-      c.conversation_id,coalesce(r.plan_snapshot #>> '{executionAuthorization,kind}'='director_message',false)
+      c.conversation_id,j.actor_id AS job_actor_id,coalesce(r.plan_snapshot #>> '{executionAuthorization,kind}'='director_message',false)
         OR c.conversation_id IS NOT NULL AS director,j.id AS job_id,j.state AS job_status
     FROM tasks t LEFT JOIN task_runs r ON r.project_id=t.project_id AND r.task_id=t.id
     LEFT JOIN agent_run_details rd ON rd.project_id=r.project_id AND rd.task_id=t.id AND rd.task_run_id=r.id
@@ -66,36 +66,39 @@ const selection = `
     ) p ON r.id IS NULL
     LEFT JOIN agent_conversation_runs c ON c.project_id=r.project_id AND c.task_run_id=r.id
     LEFT JOIN LATERAL (
-      SELECT id,state FROM server_agent_jobs WHERE project_id=r.project_id AND task_id=t.id AND task_run_id=r.id
+      SELECT id,state,actor_id FROM server_agent_jobs WHERE project_id=r.project_id AND task_id=t.id AND task_run_id=r.id
       ORDER BY created_at DESC,id DESC LIMIT 1
     ) j ON true
-    WHERE t.project_id=$1
+    WHERE ($1::text IS NULL OR t.project_id=$1)
   ), page AS MATERIALIZED (
     SELECT *,coalesce(run_id,task_id) AS sort_id FROM candidates x
     WHERE ($2::text IS NULL OR task_id=$2 OR run_id=$2)
       AND ($3::text IS NULL OR $3 IN (run_status,job_status,plan_status) OR EXISTS (
-        SELECT 1 FROM agent_invocations i WHERE i.project_id=$1 AND i.task_id=x.task_id
+        SELECT 1 FROM agent_invocations i WHERE i.project_id=x.project_id AND i.task_id=x.task_id
           AND i.task_run_id IS NOT DISTINCT FROM x.run_id AND i.status=$3))
       AND ($4::timestamptz IS NULL OR created_at >= $4) AND ($5::timestamptz IS NULL OR created_at < $5)
       AND ($6::timestamptz IS NULL OR (created_at,coalesce(run_id,task_id),task_id)<($6,$7,$8))
       AND ($10::text IS NULL OR run_id=$10) AND ($11::text IS NULL OR task_id=$11)
     ORDER BY created_at DESC,sort_id DESC,task_id DESC LIMIT $9
   ), invocation_usage AS (
-    SELECT i.task_id,i.task_run_id,i.kind,i.model,
+    SELECT i.project_id,i.task_id,i.task_run_id,i.kind,i.model,
       CASE WHEN i.kind='model' AND jsonb_typeof(i.usage->'totalTokens')='number'
         AND i.usage->>'totalTokens' ~ '^[0-9]{1,9}$' THEN (i.usage->>'totalTokens')::bigint END AS tokens
-    FROM agent_invocations i JOIN page p ON p.task_id=i.task_id
+    FROM agent_invocations i JOIN page p ON p.project_id=i.project_id AND p.task_id=i.task_id
       AND p.run_id IS NOT DISTINCT FROM i.task_run_id
-    WHERE i.project_id=$1
   ), usage_totals AS (
-    SELECT task_id,task_run_id,count(*) FILTER (WHERE kind='tool')::int AS tool_calls,
+    SELECT project_id,task_id,task_run_id,count(*) FILTER (WHERE kind='tool')::int AS tool_calls,
       count(*) FILTER (WHERE kind='model')::int AS model_calls,count(tokens)::int AS recorded,sum(tokens) AS total,
       (array_agg(DISTINCT model ORDER BY model) FILTER (WHERE kind='model' AND length(model)<=64))[1:16] AS models
-    FROM invocation_usage GROUP BY task_id,task_run_id
+    FROM invocation_usage GROUP BY project_id,task_id,task_run_id
   )
-  SELECT p.*,to_char(p.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,coalesce(a.tool_calls,0) AS tool_calls,
+  SELECT p.*,CASE WHEN $12::boolean THEN coalesce(p.job_actor_id,(
+    SELECT e.actor_id FROM security_audit_events e WHERE e.project_id=p.project_id AND e.resource_id=p.task_id
+      AND e.action='post.agent-task' AND e.resource_type='task' AND e.result='success'
+    ORDER BY e.occurred_at,e.id LIMIT 1
+  )) ELSE NULL END AS actor_id,to_char(p.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,coalesce(a.tool_calls,0) AS tool_calls,
     coalesce(a.model_calls,0) AS model_calls,coalesce(a.recorded,0) AS recorded,a.total,a.models
-  FROM page p LEFT JOIN usage_totals a ON a.task_id=p.task_id AND a.task_run_id IS NOT DISTINCT FROM p.run_id
+  FROM page p LEFT JOIN usage_totals a ON a.project_id=p.project_id AND a.task_id=p.task_id AND a.task_run_id IS NOT DISTINCT FROM p.run_id
   ORDER BY p.created_at DESC,p.sort_id DESC,p.task_id DESC
 `
 
@@ -112,7 +115,7 @@ export function traceFilters(params: URLSearchParams) {
     const parsed = date(value.length === 10 ? value + 'T00:00:00Z' : value)
     return parsed !== null && parsed.startsWith(value.slice(0,10)) && (value.length === 10 || parsed.slice(0,19) === value.slice(0,19))
   }
-  if ((rawId !== null && !safeId(rawId)) || (status !== null && !entry(status,[...runStates,...jobStates,...planStates,...invocationStates]))
+  if ((rawId !== null && !safeTraceId(rawId)) || (status !== null && !entry(status,[...runStates,...jobStates,...planStates,...invocationStates]))
     || (from !== null && !validDate(from)) || (until !== null && !validDate(until))
     || (from && until && Date.parse(from)>=Date.parse(until))
     || (rawLimit !== null && !/^[1-9][0-9]?$/.test(rawLimit)) || !Number.isInteger(limit) || limit < 1 || limit > 50) return null
@@ -121,20 +124,31 @@ export function traceFilters(params: URLSearchParams) {
     if (!/^[a-z0-9_-]{1,400}$/i.test(cursor)) return null
     const parts = Buffer.from(cursor,'base64url').toString().split('|')
     if (parts.length !== 3 || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(parts[0]!)
-        || !validDate(parts[0]!) || !safeId(parts[1]) || !safeId(parts[2])) return null
+        || !validDate(parts[0]!) || !safeTraceId(parts[1]) || !safeTraceId(parts[2])) return null
     position = parts
   }
   return { rawId,status,from,until,position,limit }
 }
 
-export async function listTraces(db: Db, projectId: string, filters: NonNullable<ReturnType<typeof traceFilters>>): Promise<TracePage> {
+type TraceFilters = NonNullable<ReturnType<typeof traceFilters>>
+
+async function tracePage(db: Db, projectId: string | null, filters: TraceFilters, global: boolean) {
   const {rawId,status,from,until,position,limit} = filters
-  const {rows} = await db.query<Selection>(selection,[projectId,rawId,status,from,until,...position,limit+1,null,null])
+  const {rows} = await db.query<Selection>(selection,[projectId,rawId,status,from,until,...position,limit+1,null,null,global])
   const page = rows.slice(0,limit), last = page.at(-1)
-  return {
-    rows: page.map(summary),
-    nextCursor: rows.length > limit && last ? Buffer.from([last.cursor_at,last.run_id??last.task_id,last.task_id].join('|')).toString('base64url') : null,
-  }
+  const nextCursor = rows.length > limit && last
+    ? Buffer.from([last.cursor_at,last.run_id??last.task_id,last.task_id].join('|')).toString('base64url') : null
+  return {page,nextCursor}
+}
+
+export async function listTraces(db: Db, projectId: string, filters: TraceFilters): Promise<TracePage> {
+  const {page,nextCursor} = await tracePage(db,projectId,filters,false)
+  return {rows:page.map(summary),nextCursor}
+}
+
+export async function listGlobalTraces(db: Db, projectId: string | null, filters: TraceFilters) {
+  const {page,nextCursor} = await tracePage(db,projectId,filters,true)
+  return {rows:page.map(row=>({...summary(row),projectId:row.project_id,actorId:safeTraceId(row.actor_id),startedAt:date(row.started_at)})),nextCursor}
 }
 
 type Evidence = {
@@ -150,9 +164,9 @@ type Invocation = {
   document_id: unknown; object_id: unknown; image_tool: unknown; result_type: unknown; selected_step: unknown
 }
 
-export async function readTrace(db: Db, projectId: string, kind: 'runs' | 'tasks', traceId: string, materialAccess: boolean): Promise<TraceDetail | null> {
-  if (!safeId(traceId)) return null
-  const result = await db.query<Selection>(selection,[projectId,null,null,null,null,null,null,null,1,kind==='runs'?traceId:null,kind==='tasks'?traceId:null])
+export async function readTrace(db: Db, projectId: string, kind: 'runs' | 'tasks', traceId: string, materialAccess: boolean, includeResources = true): Promise<TraceDetail | null> {
+  if (!safeTraceId(traceId)) return null
+  const result = await db.query<Selection>(selection,[projectId,null,null,null,null,null,null,null,1,kind==='runs'?traceId:null,kind==='tasks'?traceId:null,false])
   const row = result.rows[0]
   if (!row || (kind==='tasks' && row.task_id!==traceId)) return null
   const scope = [projectId,row.task_id,row.run_id]
@@ -220,7 +234,7 @@ export async function readTrace(db: Db, projectId: string, kind: 'runs' | 'tasks
     const index = integer(call.step_index)
     if (index === undefined) return undefined
     const step = steps[index]
-    if (!step || step.sequence !== index+1 || !safeId(step.id)) return undefined
+    if (!step || step.sequence !== index+1 || !safeTraceId(step.id)) return undefined
     const expected = tool(planSteps[index]?.tool)
     return expected && expected === (call.kind==='tool'?call.name:call.image_tool) ? String(step.id) : undefined
   }
@@ -230,7 +244,7 @@ export async function readTrace(db: Db, projectId: string, kind: 'runs' | 'tasks
     const name = isTool ? tool(call.name) : entry(call.name,modelNames)
     const selectionIndex = integer(call.selected_step)
     const selectedId = name==='agent.next_step' && call.status==='succeeded' && selectionIndex!==undefined
-      && steps[selectionIndex]?.sequence===selectionIndex+1 ? safeId(steps[selectionIndex]?.id) : null
+      && steps[selectionIndex]?.sequence===selectionIndex+1 ? safeTraceId(steps[selectionIndex]?.id) : null
     const stepId = isTool || name==='image.generate' ? stepFor(call) : selectedId??undefined
     const relatedTool = name==='image.generate' && stepId ? calls.filter(other=>other.kind==='tool'&&stepFor(other)===stepId) : []
     const tokens = integer(call.total_tokens)
@@ -252,11 +266,12 @@ export async function readTrace(db: Db, projectId: string, kind: 'runs' | 'tasks
     if (!isTool) continue
     const resultKind = entry(call.result_kind,['canvas_object','asset_version','material_reference','canvas_image_candidates'])
     const candidates = array(call.candidates).slice(0,16).map(object)
-    const output: TraceNode = {id:`result-${call.id}`,phase:'result',at:date(call.completed_at),name:resultKind??(candidates.length?'canvas_image_candidates':undefined),resources:[],parentId:call.id}
+    const output: TraceNode = {id:`result-${call.id}`,phase:'result',at:date(call.completed_at),name:resultKind??(candidates.length?'canvas_image_candidates':undefined),...(includeResources?{resources:[]}:{}),parentId:call.id}
     output.resultType = entry(call.result_type,['object','array','string','number','boolean'])
     if (resultKind || candidates.length || call.status==='succeeded'&&output.resultType) nodes.push(output)
+    if (!includeResources) continue
     const reference = (kind:TraceResource['kind'],value:unknown,parent?:unknown,slot?:number) => {
-      const id=safeId(value), parentId=safeId(parent)
+      const id=safeTraceId(value), parentId=safeTraceId(parent)
       if (id && (kind==='material'||parentId)) references.push({node:output,kind,id,parent:parentId??undefined,slot})
       else output.resources!.push({kind,slot,href:null})
     }
@@ -265,7 +280,7 @@ export async function readTrace(db: Db, projectId: string, kind: 'runs' | 'tasks
     for (const candidate of candidates) reference('material',candidate.materialId,undefined,integer(candidate.slotIndex))
   }
   for (const [index, step] of steps.entries()) {
-    const id = safeId(step.id)
+    const id = safeTraceId(step.id)
     if (!id) continue
     nodes.push({id,phase:'step',at:null,status:entry(step.status,runStates),name:tool(planSteps[index]?.tool),
       errorCode:entry(step.error,errors)})
@@ -281,7 +296,7 @@ export async function readTrace(db: Db, projectId: string, kind: 'runs' | 'tasks
   if (references.length) await resolveReferences(db,projectId,references,materialAccess)
   for (const node of nodes) node.resources?.sort((a,b)=>(a.slot??Infinity)-(b.slot??Infinity))
   nodes.sort((a,b)=>(a.at??'\uffff').localeCompare(b.at??'\uffff'))
-  return {projectId,conversationId:row.conversation_id,execution:summary(row),nodes,truncated:invocations.length>200||events.length>200}
+  return {projectId,conversationId:includeResources?row.conversation_id:null,execution:summary(row),nodes,truncated:invocations.length>200||events.length>200}
 }
 
 async function resolveReferences(db: Db, projectId: string, references: {node:TraceNode;kind:TraceResource['kind'];id:string;parent?:string;slot?:number}[], materialAccess: boolean) {
