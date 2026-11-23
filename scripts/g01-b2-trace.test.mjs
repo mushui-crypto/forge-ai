@@ -49,6 +49,9 @@ test('Trace HTTP projects scoped evidence and rejects unauthorized access', {ski
     return JSON.parse(text).data
   }
   assert.deepEqual(await get('/access'),{enabled:true})
+  for(const suffix of ['?from=2026-02-30','?until=0000-01-01','?limit=0x10','?limit=1&limit=2','?unexpected=x','/access?limit=1']){
+    assert.equal((await request(path+suffix,owner.cookie)).status,422,suffix)
+  }
   const details={}
   for(const [kind,ids] of Object.entries(fixture))details[kind]=await get(ids.run?`/runs/${ids.run}`:`/tasks/${ids.task}`)
   assert.equal(details.direct.execution.toolCalls,0)

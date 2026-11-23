@@ -221,10 +221,12 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         }
         const db=readTransaction!
         await db.query("SET LOCAL statement_timeout = '3s'")
+        const params=new URL(request.url||path,'http://localhost').searchParams
+        if(route.length>1&&params.size)throw new BusinessApiError(422,'VALIDATION','该接口不接受查询参数。')
         if(route.length===2&&route[1]==='access'){
           result={enabled:true}
         }else if(route.length===1){
-          const filters=traceFilters(new URL(request.url||path,'http://localhost').searchParams)
+          const filters=traceFilters(params)
           if(!filters)throw new BusinessApiError(422,'VALIDATION','筛选条件或分页游标无效。')
           result=await listTraces(db,projectId,filters)
         }else if(route.length===3&&(route[1]==='runs'||route[1]==='tasks')){

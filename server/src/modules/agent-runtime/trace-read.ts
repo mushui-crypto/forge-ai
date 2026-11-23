@@ -100,20 +100,28 @@ const selection = `
 `
 
 export function traceFilters(params: URLSearchParams) {
+  const allowed = new Set(['status','id','from','until','cursor','limit'])
+  for (const key of params.keys()) {
+    if (!allowed.delete(key)) return null
+  }
   const status = params.get('status'), rawId = params.get('id')
   const from = params.get('from'), until = params.get('until'), cursor = params.get('cursor'), rawLimit = params.get('limit')
   const limit = rawLimit === null ? 25 : Number(rawLimit)
-  const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z)?$/.test(value) && Number.isFinite(Date.parse(value))
+  const validDate = (value: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z)?$/.test(value) || value.startsWith('0000')) return false
+    const parsed = date(value.length === 10 ? value + 'T00:00:00Z' : value)
+    return parsed !== null && parsed.startsWith(value.slice(0,10)) && (value.length === 10 || parsed.slice(0,19) === value.slice(0,19))
+  }
   if ((rawId !== null && !safeId(rawId)) || (status !== null && !entry(status,[...runStates,...jobStates,...planStates,...invocationStates]))
     || (from !== null && !validDate(from)) || (until !== null && !validDate(until))
     || (from && until && Date.parse(from)>=Date.parse(until))
-    || !Number.isInteger(limit) || limit < 1 || limit > 50) return null
+    || (rawLimit !== null && !/^[1-9][0-9]?$/.test(rawLimit)) || !Number.isInteger(limit) || limit < 1 || limit > 50) return null
   let position: (string | null)[] = [null,null,null]
   if (cursor !== null) {
     if (!/^[a-z0-9_-]{1,400}$/i.test(cursor)) return null
     const parts = Buffer.from(cursor,'base64url').toString().split('|')
     if (parts.length !== 3 || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(parts[0]!)
-        || !Number.isFinite(Date.parse(parts[0]!)) || !safeId(parts[1]) || !safeId(parts[2])) return null
+        || !validDate(parts[0]!) || !safeId(parts[1]) || !safeId(parts[2])) return null
     position = parts
   }
   return { rawId,status,from,until,position,limit }
