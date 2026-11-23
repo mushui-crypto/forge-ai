@@ -1010,6 +1010,11 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       else if(tail[0]==='tasks'&&tail.length===3&&tail[2]==='invocations'&&method==='GET'){await read('agent.read','tasks',tail[1]);result={invocations:relatedProjection(await svc.invocations(projectId,tail[1]!),readRole)}}
       else if(tail[0]==='tasks'&&tail.length===1&&method==='POST'){if(!agentRuntime)throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true);result=await agentRuntime.createTask({projectId,actorId:actor.userId,session,intent:body.intent,assetVersionIds:body.assetVersionIds,idempotencyKey:key!,requestId});status=201}
       else if(tail[0]==='tasks'&&tail.length===3&&tail[2]==='plan'&&method==='POST'){if(!agentRuntime)throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true);result=await agentRuntime.plan({projectId,taskId:tail[1]!,actorId:actor.userId,session,runtimeMode:body.runtimeMode??'tokenbox',idempotencyKey:key!,requestId});status=201}
+      else if(tail[0]==='tasks'&&tail.length===3&&['revise','validate'].includes(tail[2]!)&&method==='POST'){
+        if(!agentRuntime)throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true)
+        result=await agentRuntime.reviewPlan({projectId,taskId:tail[1]!,actorId:actor.userId,session,expectedRevision:body.expectedRevision,
+          idempotencyKey:key!,requestId,edit:tail[2]==='revise'?{goal:body.goal,steps:body.steps}:undefined})
+      }
       else if(tail[0]==='tasks'&&tail.length===3&&tail[2]==='confirm'&&method==='POST'){if(!agentRuntime)throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true);result=await agentRuntime.confirmAndQueue({projectId,taskId:tail[1]!,actorId:actor.userId,session,expectedRevision:body.expectedRevision,idempotencyKey:key!,requestId});status=202}
       else if(tail[0]==='runs'&&tail.length===2&&method==='GET'){await read('agent.read','task_runs',tail[1]);result=relatedProjection(await svc.run(projectId,tail[1]!),readRole)}
       else if(tail[0]==='runs'&&tail.length===3&&tail[2]==='control'&&method==='POST'){

@@ -89,6 +89,13 @@ export class ServerAgentRunner {
     if(steps.some((step,index)=>!step||typeof step.id!=='string'||typeof step.title!=='string'||typeof step.expectedOutput!=='string'||typeof step.completionCriteria!=='string'||!Array.isArray(step.dependsOn)||step.dependsOn.some(dependency=>!Number.isInteger(dependency)||dependency<0||dependency>=index)||!validateServerToolInput(step.tool,step.input)))throw new Error('PLAN_DETAIL_INVALID')
     if(mixedProductionContextPlan(steps))throw new Error('PRODUCTION_CONTEXT_PLAN_MIXED')
     const productionReadOnly=steps.every(step=>isProductionContextTool(step.tool))
+    const confirmation = (stored.run.planSnapshot as {confirmation?:{planRevision?:number}}|undefined)?.confirmation
+    if(detail.planDetail.review||confirmation?.planRevision!==undefined){
+      if(!productionReadOnly||director||!detail.planDetail.review?.validatedAt||
+        confirmation?.planRevision!==detail.planDetail.planRevision||
+        steps.some(step=>step.tool==='production_workflow.list'&&step.input.mode!=='revision'))
+        throw new Error('PLAN_REVIEW_CONTRACT_INVALID')
+    }
     const savedRows=await this.pool.query<{payload:AgentInvocation}>('SELECT payload FROM agent_invocations WHERE project_id=$1 AND task_id=$2 AND task_run_id=$3 ORDER BY started_at,id',[job.project_id,job.task_id,job.task_run_id]),prior=savedRows.rows.map(row=>row.payload),completed=new Set<number>(),outputs:Array<{stepIndex:number;tool:ServerToolName;result:unknown}>=[],matchedTools=new Set<string>()
     for(let index=0;index<steps.length;index++)if(detail.run.steps[index]?.status==='succeeded'){
       const existing=prior.find(item=>{const savedInput=item.input&&typeof item.input==='object'&&!Array.isArray(item.input)?item.input as Record<string,unknown>:{};return item.kind==='tool'&&item.status==='succeeded'&&item.name===steps[index]!.tool&&(savedInput.stepIndex===index||(!('stepIndex'in savedInput)&&!matchedTools.has(item.id)))})
@@ -105,7 +112,7 @@ export class ServerAgentRunner {
       const selection=director||productionReadOnly?{index:ready[0]!.index,input:ready[0]!.step.input}:await this.selectStep(job,detail,ready,[...completed].sort((a,b)=>a-b),outputs,prior,signal),index=selection.index,step=steps[index]!,parameters=selection.input,inputHash=JSON.stringify({tool:step.tool,input:parameters}),startedAt=new Date().toISOString()
       const duplicate=prior.find(item=>item.kind==='tool'&&item.name===step.tool&&(item.input as {stepIndex?:number})?.stepIndex===index)
       if(duplicate)throw Object.assign(new Error(duplicate.status==='succeeded'?'TOOL_RUN_STATE_MISMATCH':'TOOL_OUTCOME_UNRESOLVED'),{outcomeUnknown:duplicate.status==='pending'||duplicate.status==='outcome_unknown'})
-      const invocation:AgentInvocation={id:randomUUID(),projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,kind:'tool',name:step.tool,status:'pending',startedAt,completedAt:null,provider:'forge-tool-registry',input:{serverToolSchemaVersion:runToolVersion,stepIndex:index,parameters}}
+      const invocation:AgentInvocation={id:randomUUID(),projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,kind:'tool',name:step.tool,status:'pending',startedAt,completedAt:null,provider:'forge-tool-registry',input:{serverToolSchemaVersion:runToolVersion,stepIndex:index,parameters,...(detail.planDetail.review?{planRevision:detail.planDetail.planRevision}:{})}}
       await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);const repos=createPostgresRepositories(this.pool,{client});await repos.invocations.save(job.project_id,invocation);const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(!run)throw new Error('RUN_NOT_FOUND');const payload=run.payload as RuntimeRunPayload;payload.status='running';payload.startedAt??=startedAt;payload.steps[index]={...payload.steps[index]!,status:'running'};await repos.tasks.saveRun(job.project_id,payload)})
       const scope={projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,actorId:job.actor_id,idempotencyKey:`${job.task_run_id}:${index}:${inputHash}`}
       const candidates:CanvasGenerationCandidate[]=[]

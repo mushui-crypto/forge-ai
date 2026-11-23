@@ -9,6 +9,7 @@ import { ServerModeService } from '../server-mode/service.ts'
 import { ModelProviderError, TokenBoxAdapter } from './tokenbox-adapter.ts'
 import { createMockPlan } from './plan.ts'
 import { serverPlanSchema, serverToolSchemaVersion, serverToolSchemas, validateServerAgentPlan, type ServerPlanDetail, type ServerPlanStep } from './server-tool-contract.ts'
+import { readReviewPlan, validateReviewResources } from './plan-review.ts'
 import { AgentJobQueue } from './job-queue.ts'
 
 export class AgentRuntimeError extends Error {
@@ -122,11 +123,59 @@ export class ServerAgentOrchestrator{
     }
   }
 
+  async reviewPlan(input:{projectId:string;taskId:string;actorId:string;session:AuthenticatedSession;expectedRevision:unknown;
+    idempotencyKey:string;requestId:string;edit?:{goal:unknown;steps:unknown}}) {
+    const {projectId,taskId,actorId,expectedRevision,idempotencyKey,requestId,edit}=input
+    if (!Number.isSafeInteger(expectedRevision)) throw new AgentRuntimeError(422,'VALIDATION','需要指定计划版本。')
+    return withTransaction(this.pool,async({client})=>{
+      await this.identity.lockActiveSession(client,input.session)
+      await this.authorization.authorizeProject(client,actorId,projectId,'agent.execute',true)
+      await client.query('SELECT id FROM tasks WHERE project_id=$1 AND id=$2 FOR UPDATE',[projectId,taskId])
+      const repos=createPostgresRepositories(this.pool,{client}),service=new ServerModeService(repos)
+      const operationName=edit?'task.review.save':'task.review.validate'
+      const payloadHash=digest({taskId,actorId,expectedRevision,edit})
+      const prior=await repos.journal.findReceipt(projectId,'ServerAgentRuntime',operationName,idempotencyKey)
+      if(prior){
+        if(prior.payload_hash!==payloadHash)throw new AgentRuntimeError(409,'IDEMPOTENCY_CONFLICT','请求已用于不同的计划修订。')
+        return prior.result_snapshot
+      }
+      const current=await service.task(projectId,taskId),plan=current.plan as Record<string,unknown>|null
+      if (!plan || plan.status!=='awaiting_confirmation'||plan.revision!==expectedRevision||current.runs.length)
+        throw new AgentRuntimeError(409,'PLAN_REVISION_CONFLICT','计划版本已变化或任务已有执行。请重新读取。')
+      const revision=Number(expectedRevision)
+      const row=await repos.agentPlanDetails.get(projectId,taskId,revision)
+      const previous=row?.payload as ServerPlanDetail|undefined
+      if(!previous||!edit&&!previous.review)throw new AgentRuntimeError(409,'PLAN_DETAIL_MISSING','没有可验证的计划修订。')
+      const unresolved=await client.query("SELECT 1 FROM server_agent_model_operations WHERE project_id=$1 AND task_id=$2 AND state IN ('pending','outcome_unknown')",[projectId,taskId])
+      if(unresolved.rowCount)throw new AgentRuntimeError(409,'MODEL_RESULT_UNCERTAIN','规划调用仍有未决结果。')
+      const review=readReviewPlan(edit?edit.goal:previous.goal,edit?edit.steps:previous.steps)
+      await validateReviewResources(client,service,projectId,actorId,review.steps)
+      const at=new Date().toISOString()
+      const nextRevision=edit?revision+1:revision
+      const detail:ServerPlanDetail=edit?{...previous,...review,id:randomUUID(),planRevision:nextRevision,
+        planKey:taskId+':'+nextRevision,createdAt:at,review:{parentRevision:revision,actorId,validatedAt:null}}
+        :{...previous,review:{...previous.review!,validatedAt:at}}
+      if(edit){
+        await client.query('INSERT INTO agent_plan_details(id,project_id,task_id,plan_revision,plan_key,payload) VALUES($1,$2,$3,$4,$5,$6)',
+          [detail.id,projectId,taskId,nextRevision,detail.planKey,detail])
+        await repos.agentPlans.save(projectId,{...plan,revision:nextRevision,steps:detail.steps.map(({id,title})=>({id,title}))})
+      }else{
+        await client.query(`UPDATE agent_plan_details SET payload=jsonb_set(payload,'{review,validatedAt}',to_jsonb($4::text))
+          WHERE project_id=$1 AND task_id=$2 AND plan_revision=$3`,[projectId,taskId,revision,at])
+      }
+      const result={revision:nextRevision,validatedAt:detail.review!.validatedAt}
+      await repos.journal.recordReceipt(projectId,{id:randomUUID(),service:'ServerAgentRuntime',operationName,actorId,idempotencyKey,payloadHash,resultSnapshot:result,committedAt:at})
+      await new SecurityAuditService(client).record({actorId,projectId,action:operationName,resourceType:'task',resourceId:taskId,result:'success',requestId})
+      return result
+    })
+  }
+
   async confirmAndQueue(input:{projectId:string;taskId:string;actorId:string;session:AuthenticatedSession;expectedRevision:unknown;idempotencyKey:string;requestId:string}){
     if(!Number.isInteger(input.expectedRevision))throw new AgentRuntimeError(422,'VALIDATION','Expected plan revision is required.')
     return withTransaction(this.pool,async({client})=>{
       await this.identity.lockActiveSession(client,input.session)
       await this.authorization.authorizeProject(client,input.actorId,input.projectId,'agent.execute',true)
+      await client.query('SELECT id FROM tasks WHERE project_id=$1 AND id=$2 FOR UPDATE',[input.projectId,input.taskId])
       const repositories=createPostgresRepositories(this.pool,{client}),service=new ServerModeService(repositories),prior=await repositories.journal.findReceipt(input.projectId,'ServerAgentRuntime','task.confirm-and-start',input.idempotencyKey)
       const inputHash=digest({taskId:input.taskId,expectedRevision:input.expectedRevision})
       if(prior){if(prior.payload_hash!==inputHash)throw new AgentRuntimeError(409,'IDEMPOTENCY_CONFLICT','Idempotency key was reused with a different run request.');return prior.result_snapshot}
@@ -134,7 +183,13 @@ export class ServerAgentOrchestrator{
       if(!plan||plan.status!=='awaiting_confirmation'||Number(plan.revision)!==planRevision)throw new AgentRuntimeError(409,'PLAN_REVISION_CONFLICT','The current plan must be reviewed and confirmed before execution.')
       const detailRow=await repositories.agentPlanDetails.get(input.projectId,input.taskId,planRevision),detail=detailRow?.payload as ServerPlanDetail|undefined
       if(!detail||!Array.isArray(detail.steps)||!detail.steps.length)throw new AgentRuntimeError(409,'PLAN_DETAIL_MISSING','The validated Agent Plan detail is missing.')
-      const at=new Date().toISOString(),confirmedPlan={...plan,revision:planRevision+1,status:'confirmed',confirmation:{actorId:input.actorId,at}},runId=randomUUID(),runNumber=(await repositories.tasks.listRuns(input.projectId,input.taskId)).length+1
+      if(detail.review){
+        if(!detail.review.validatedAt || detail.planRevision!==planRevision || current.runs.length)
+          throw new AgentRuntimeError(409,'PLAN_REVIEW_REQUIRED','验证当前计划修订后才能执行。')
+        const review=readReviewPlan(detail.goal,detail.steps)
+        await validateReviewResources(client,service,input.projectId,input.actorId,review.steps)
+      }
+      const at=new Date().toISOString(),confirmedPlan={...plan,revision:planRevision+1,status:'confirmed',confirmation:{actorId:input.actorId,at,...(detail.review?{planRevision}: {})}},runId=randomUUID(),runNumber=(await repositories.tasks.listRuns(input.projectId,input.taskId)).length+1
       const steps=detail.steps.map((step,index)=>({id:randomUUID(),runId,sequence:index+1,title:step.title,status:'pending',inputRefs:[],outputRefs:[],error:null}))
       const run={id:runId,taskId:input.taskId,projectId:input.projectId,runNumber,status:'pending',planSnapshot:confirmedPlan,contextSnapshot:(current.task as {creationContextSnapshot:unknown}).creationContextSnapshot,steps,logs:[{id:randomUUID(),runId,at,message:'TaskRun 已加入服务端执行队列。',level:'info'}],workflowExecutionIds:[],budgetSnapshot:{},artifactRefs:[],createdAt:at,startedAt:null,completedAt:null,error:null}
       const task={...(current.task as Record<string,unknown>),runIds:[...((current.task as {runIds:string[]}).runIds??[]),runId],latestRunId:runId,updatedAt:at}

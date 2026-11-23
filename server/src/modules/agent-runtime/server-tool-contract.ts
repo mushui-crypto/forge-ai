@@ -1,3 +1,4 @@
+import type { PlanReview } from '../../../../src/agent/plan-review-contract.ts'
 import { validateToolInput } from '../../../../src/services/agent/tool-registry.ts'
 import type { AgentPlanDetail } from '../../../../src/infrastructure/repository/agent-runtime-repository.ts'
 
@@ -13,8 +14,8 @@ export type ServerToolName=
   |'project_context.get'|'canvas.list'|'asset.list'|'canvas_object.create_text'|'asset_specification.create'
   |'canvas_object.generate_image'|'workflow.query'|'material.query'|'canvas_object.update'|'asset.create'|'asset_version.create'|'material_reference.create'
 
-export type ServerPlanStep=Omit<AgentPlanDetail['steps'][number],'tool'>&{tool:ServerToolName}
-export type ServerPlanDetail=Omit<AgentPlanDetail,'steps'>&{serverToolSchemaVersion:1;steps:ServerPlanStep[]}
+export type ServerPlanStep=Omit<AgentPlanDetail['steps'][number],'tool'>&{tool:ServerToolName;description?:string}
+export type ServerPlanDetail=Omit<AgentPlanDetail,'steps'>&{serverToolSchemaVersion:1;steps:ServerPlanStep[];review?:PlanReview}
 
 const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value)
 const keys=(value:Record<string,unknown>,required:string[])=>Object.keys(value).every(key=>required.includes(key))&&required.every(key=>key in value)
