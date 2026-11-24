@@ -11,6 +11,7 @@
     "start": "node --experimental-strip-types server/src/index.ts",
     "start:api": "node --experimental-strip-types server/src/index.ts --api-only",
     "preview": "vite preview",
+    "perf:bundle": "node scripts/perf-bundle-report.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src server/src vite.config.ts",
     "test": "node --experimental-strip-types --test scripts/*.test.mjs",
