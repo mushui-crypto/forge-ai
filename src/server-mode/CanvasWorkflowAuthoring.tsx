@@ -11,6 +11,7 @@ import {readWorkflowBinding} from '@/infrastructure/repository/workflow-binding'
 import type {PersistedWorkflowDefinition,WorkflowDefinitionV2,WorkflowOutputDeclaration} from '@/infrastructure/repository/domain'
 import type {NodeManifest} from '@/infrastructure/repository/workflow-node-registry'
 import type {ConnectionCanvas} from '@/services/workflow/canvas-connections'
+import './workflow-management.css'
 
 const types=['asset.text@1','asset.image@1','ai.image.generate@1','output.canvas@1'] as const
 const links=[

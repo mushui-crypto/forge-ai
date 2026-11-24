@@ -1,10 +1,12 @@
-import {useRef,useState} from 'react'
+import {lazy,Suspense,useRef,useState} from 'react'
 import {Dialog} from 'radix-ui'
 import {PenLine,Plus} from 'lucide-react'
 import {Button} from '@/components/ui/button'
 import {apiClient} from '@/api/client'
 import type {WorkflowDefinitionV2} from '@/infrastructure/repository/domain'
-import {WorkflowDefinitionEditor} from './WorkflowDefinitionEditor'
+import './workflow-management.css'
+
+const WorkflowDefinitionEditor=lazy(()=>import('./WorkflowDefinitionEditor').then(module=>({default:module.WorkflowDefinitionEditor})))
 
 export function CanvasWorkflowEditorButton({projectId,canvasId,ready,selection,iconOnly=false,bindToCanvas=true,label,prepare,onSaved}:{
   projectId:string;canvasId:string;ready:boolean;iconOnly?:boolean;bindToCanvas?:boolean;label?:string;selection?:{id:string;revision:number}
@@ -45,13 +47,18 @@ export function CanvasWorkflowEditorButton({projectId,canvasId,ready,selection,i
         onEscapeKeyDown={event=>{
           if(revision===null)return
           event.preventDefault()
-          dialog.current?.querySelector<HTMLButtonElement>('[data-workflow-cancel]')?.click()
+          const cancel=dialog.current?.querySelector<HTMLButtonElement>('[data-workflow-cancel]')
+          if(cancel)cancel.click()
+          else close()
         }}
         onPointerDownOutside={event=>{if(revision!==null)event.preventDefault()}}
         onCloseAutoFocus={event=>{
           if(opener.current&&!opener.current.disabled){event.preventDefault();opener.current.focus()}
         }}>
-        {revision!==null&&<WorkflowDefinitionEditor root={root} definition={definition} inDialog
+        {revision!==null&&<Suspense fallback={<>
+          <header><Dialog.Title>{title}</Dialog.Title></header>
+          <p className="workflow-manager-dialog-body" role="status">正在载入编辑器…</p>
+        </>}><WorkflowDefinitionEditor root={root} definition={definition} inDialog
           canvasTarget={bindToCanvas?{id:canvasId,revision}:undefined} onCancel={close}
           onSaved={value=>{
             setBusy(true)
@@ -70,7 +77,7 @@ export function CanvasWorkflowEditorButton({projectId,canvasId,ready,selection,i
                 <section className="server-card workflow-detail-card" aria-label="节点编辑" tabIndex={0}>{inspector}</section>
               </div>
             </div>
-          </>}/>}
+          </>}/></Suspense>}
       </Dialog.Content>
     </Dialog.Portal>}
   </Dialog.Root>
