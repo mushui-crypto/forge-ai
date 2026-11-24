@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "baseCommit": "f80eb440f3dfc6a2cdc3cd342aa45f2909c0356a",
+  "generatedAt": "2026-11-24T11:37:58.524Z",
+  "largestChunk": {
+    "file": "assets/ServerModeWorkspace-CS8MhM4D.js",
+    "raw": 847214,
+    "gzip": 260259,
+    "brotli": 209415
+  },
+  "groups": {
+    "home": {
+      "root": "assets/ServerModeWorkspace-CS8MhM4D.js",
+      "js": {
+        "raw": 1126877,
+        "gzip": 349232,
+        "brotli": 286082
+      },
+      "css": {
+        "raw": 301135,
+        "gzip": 55321,
+        "brotli": 46843
+      }
+    },
+    "canvas": {
+      "root": "assets/ServerModeWorkspace-CS8MhM4D.js",
+      "js": {
+        "raw": 1126877,
+        "gzip": 349232,
+        "brotli": 286082
+      },
+      "css": {
+        "raw": 301135,
+        "gzip": 55321,
+        "brotli": 46843
+      }
+    },
+    "workflow": {
+      "root": "assets/ServerModeWorkspace-CS8MhM4D.js",
+      "js": {
+        "raw": 1126877,
+        "gzip": 349232,
+        "brotli": 286082
+      },
+      "css": {
+        "raw": 301135,
+        "gzip": 55321,
+        "brotli": 46843
+      }
+    },
+    "trace": {
+      "root": "assets/AgentTraceViewer-CwxDO348.js",
+      "js": {
+        "raw": 279663,
+        "gzip": 88973,
+        "brotli": 76667
+      },
+      "css": {
+        "raw": 92260,
+        "gzip": 18779,
+        "brotli": 16554
+      }
+    }
+  }
+}

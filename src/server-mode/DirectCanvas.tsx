@@ -10,11 +10,9 @@ import {CanvasExecutionPanel} from '@/components/canvas/CanvasExecutionPanel'
 import type {RunDetail} from '@/services/workflow/canvas-execution'
 import {CanvasWorkflowEditorButton} from './CanvasWorkflowEditorButton'
 import {requestCanvasTextImage,useServerCanvasController} from './useServerCanvasController'
+export {emptyDirectCanvas} from './direct-canvas-model'
 
 const name='未命名创作'
-export function emptyDirectCanvas(id:string):ConnectionCanvas{
-  return {document:{id,projectId:id,revision:0,objectIds:[],createdAt:'',updatedAt:''},objects:[]}
-}
 
 export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}:{
   data:ConnectionCanvas;actorId:string;authEpoch:number;onSaved:(data:ConnectionCanvas)=>Promise<void>;onBack:()=>void;onOpenAsset:(target:PromotedAsset)=>void
