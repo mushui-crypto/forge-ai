@@ -1,6 +1,6 @@
 import {useDirectCanvasSave} from './useDirectCanvasSave'
 import { canvasNodeLifetime, isCanvasGenerationNode } from '@/infrastructure/repository/canvas-generation'
-import { canvasResourcePreview } from '@/app/service-access/canvas-resources'
+import { canvasResourcePreview, invalidateCanvasResourceCache } from '@/app/service-access/canvas-resources'
 import { uploadProjectMaterial } from '@/app/service-access/project-material-upload'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { apiClient, ApiClientError } from '@/api/client'
@@ -275,6 +275,7 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
         name,type,materialId,source,...(category?{tags:[`category:${category}`]}:{}),
         specification:{usage:'画布素材',visualStyle:'',target:{width:null,height:null,format:null,engine:null},constraints:[],referenceAssetIds:[]},
       },attempt.key)
+      invalidateCanvasResourceCache(projectId)
       assetAttempt.current=null
       return {ok:true,assetId:result.asset.id,versionId:result.version.id}
     }catch(reason){
@@ -294,7 +295,7 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
       if(!canEdit)throw new Error('当前账号无法删除资源。')
       const assetRoute=`${path}/assets/${encodeURIComponent(assetId)}` as const
       const {asset}=await apiClient.get<{asset:{revision:number;deletedAt?:string|null}}>(assetRoute)
-      if(!asset.deletedAt)await apiClient.delete(assetRoute,{expectedRevision:asset.revision})
+      if(!asset.deletedAt){await apiClient.delete(assetRoute,{expectedRevision:asset.revision});invalidateCanvasResourceCache(projectId)}
     },
     materials:[],agentTasks:[],recoveryWarning:'',
     recovery:{projectId:'',phase:'idle',revision:0,recovered:0,failures:[],retry:()=>{},retainAgentAsset:async()=>{}},

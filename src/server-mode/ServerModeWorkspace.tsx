@@ -17,6 +17,8 @@ import { OutputPreview, WorkflowOutputCards } from './WorkflowOutputCards'
 import { WorkflowOutputNode, workflowOutputKind } from './WorkflowOutputNode'
 import { declaredWorkflowOutputs, workflowOutputStatus } from '@/presentation/workflow-outputs'
 import { MaterialThumbnail } from './MaterialThumbnail'
+import { getMaterialPreview, invalidateMaterialPreview } from '@/app/service-access/material-preview'
+import { invalidateCanvasResourceCache } from '@/app/service-access/canvas-resources'
 import { AgentOptionButton } from '@/components/canvas/AgentOptionButton'
 import { AgentComposer, type GenerationType } from '@/components/canvas/AgentComposer'
 import { ProjectDashboard } from './ProjectDashboard'
@@ -812,10 +814,10 @@ export default function ServerModeWorkspace() {
   const refreshDirectorCanvas=useCallback(()=>{
     if(directorCanvas?.projectId===projectId)void openCanvas(directorCanvas.canvasId)
   },[directorCanvas,projectId,openCanvas])
-  const openAsset=useCallback(async(id:string,readOnly=false,versionId?:string)=>{const epoch=requestEpoch.current;setBusy(true);setError('');try{const value=await apiClient.get(`${path}/assets/${encodeURIComponent(id)}` as `/api/v1/${string}`) as {asset:AssetRecord;versions:AssetVersionRecord[]};if(epoch!==requestEpoch.current)return;if(readOnly&&value.asset.deletedAt)throw new Error('资产已移入垃圾箱。');if(versionId&&!value.versions.some(item=>item.id===versionId))throw new Error('此固定版本不可用。');setEditingAsset(false);setViewVersion(versionId??'');setMaterialDraft(null);setAssetData(value);setAssetName(value.asset.name);setAssetDescription(value.asset.description??'');setAssetTags((value.asset.tags??[]).join(', '));const linked=await Promise.all(value.versions.map(async version=>{const result=await apiClient.get<{materials:{snapshot:ServerMaterial}[]}>(`${path}/assets/${encodeURIComponent(id)}/versions/${encodeURIComponent(version.id)}/materials` as `/api/v1/${string}`);return [version.id,result.materials.map(item=>item.snapshot)] as const}));if(epoch===requestEpoch.current)setAssetVersionMaterials(Object.fromEntries(linked))}catch(reason){if(epoch===requestEpoch.current)setError(reason instanceof Error?reason.message:'读取资产失败。')}finally{if(epoch===requestEpoch.current)setBusy(false)}},[path])
+  const openAsset=useCallback(async(id:string,readOnly=false,versionId?:string)=>{const epoch=requestEpoch.current;setBusy(true);setError('');try{const value=await apiClient.get(`${path}/assets/${encodeURIComponent(id)}` as `/api/v1/${string}`) as {asset:AssetRecord;versions:AssetVersionRecord[];versionMaterials?:Record<string,ServerMaterial[]>};if(epoch!==requestEpoch.current)return;if(readOnly&&value.asset.deletedAt)throw new Error('资产已移入垃圾箱。');if(versionId&&!value.versions.some(item=>item.id===versionId))throw new Error('此固定版本不可用。');setEditingAsset(false);setViewVersion(versionId??'');setMaterialDraft(null);setAssetData(value);setAssetName(value.asset.name);setAssetDescription(value.asset.description??'');setAssetTags((value.asset.tags??[]).join(', '));setAssetVersionMaterials(value.versionMaterials??{})}catch(reason){if(epoch===requestEpoch.current)setError(reason instanceof Error?reason.message:'读取资产失败。')}finally{if(epoch===requestEpoch.current)setBusy(false)}},[path])
   useEffect(()=>{if(tab==='assets'&&assetTarget?.projectId===projectId)void openAsset(assetTarget.id,true,assetTarget.versionId)},[tab,assetTarget,projectId,authEpoch,openAsset])
-  const saveAsset=()=>{if(!assetData)return;void mutate(async()=>{await apiClient.patch(`${path}/assets/${encodeURIComponent(assetData.asset.id)}` as `/api/v1/${string}`,{expectedRevision:assetData.asset.revision,name:assetName,description:assetDescription,tags:assetTags.split(',').map(tag=>tag.trim()).filter(Boolean)});await openAsset(assetData.asset.id)})}
-  const toggleAssetTrash=()=>{if(!assetData)return;void mutate(async()=>{const route=`${path}/assets/${encodeURIComponent(assetData.asset.id)}${assetData.asset.deletedAt?'/restore':''}` as `/api/v1/${string}`;if(assetData.asset.deletedAt)await apiClient.post(route,{expectedRevision:assetData.asset.revision});else await apiClient.delete(route,{expectedRevision:assetData.asset.revision});await openAsset(assetData.asset.id)})}
+  const saveAsset=()=>{if(!assetData)return;void mutate(async()=>{await apiClient.patch(`${path}/assets/${encodeURIComponent(assetData.asset.id)}` as `/api/v1/${string}`,{expectedRevision:assetData.asset.revision,name:assetName,description:assetDescription,tags:assetTags.split(',').map(tag=>tag.trim()).filter(Boolean)});invalidateCanvasResourceCache(projectId);await openAsset(assetData.asset.id)})}
+  const toggleAssetTrash=()=>{if(!assetData)return;void mutate(async()=>{const route=`${path}/assets/${encodeURIComponent(assetData.asset.id)}${assetData.asset.deletedAt?'/restore':''}` as `/api/v1/${string}`;if(assetData.asset.deletedAt)await apiClient.post(route,{expectedRevision:assetData.asset.revision});else await apiClient.delete(route,{expectedRevision:assetData.asset.revision});invalidateCanvasResourceCache(projectId);await openAsset(assetData.asset.id)})}
   const uploadRoute=(id:string)=>`/api/v1/projects/${encodeURIComponent(projectId)}/storage/uploads/${encodeURIComponent(id)}` as const
   const clearUpload=()=>{setUploadId('');setUploadFile(null);setUploadProgress(null)}
   const uploadMaterial=async()=>{
@@ -908,7 +910,7 @@ export default function ServerModeWorkspace() {
     }
   }
   const cleanupUpload=(id:string)=>void mutate(()=>apiClient.post(`${path}/storage/uploads/${encodeURIComponent(id)}/cleanup` as `/api/v1/${string}`,{}))
-  const openMaterial=(material:ServerMaterial)=>{void (async()=>{setError('');try{const result=await apiClient.get<{url:string}>(`${path}/storage/materials/${encodeURIComponent(material.materialId)}/preview` as `/api/v1/${string}`);setPreview({url:result.url,material})}catch(reason){setError(reason instanceof Error?reason.message:'无法预览此文件。')}})()}
+  const openMaterial=(material:ServerMaterial)=>{void (async()=>{setError('');try{const result=await getMaterialPreview(material.projectId,material.materialId);setPreview({url:result.url,material})}catch(reason){setError(reason instanceof Error?reason.message:'无法预览此文件。')}})()}
   const downloadMaterial=(material:ServerMaterial)=>{void (async()=>{setError('');try{const result=await apiClient.get<{url:string}>(`${path}/storage/materials/${encodeURIComponent(material.materialId)}/download` as `/api/v1/${string}`);window.open(result.url,'_blank','noopener,noreferrer')}catch(reason){setError(reason instanceof Error?reason.message:'下载链接获取失败。')}})()}
   const deleteMaterial=(material:ServerMaterial)=>{
     materialDangerMenu.current=material.materialId
@@ -916,6 +918,7 @@ export default function ServerModeWorkspace() {
     setDanger({title:'删除素材？',description:`将删除「${material.originalFileName}」。已关联到资产版本的文件不能删除。`,confirmLabel:'删除素材',opener,
       run:async()=>{
         await apiClient.delete(`${path}/storage/materials/${encodeURIComponent(material.materialId)}` as `/api/v1/${string}`,{})
+        invalidateMaterialPreview(material.projectId,material.materialId)
         await loadTab()
       }})
   }
@@ -925,6 +928,7 @@ export default function ServerModeWorkspace() {
     setPromotionState(outputId,{status:'confirming',checking:true})
     try{
       const {assetId}=await apiClient.get<{assetId:string|null}>(outputPromotionPath(path,executionId,outputId))
+      if(assetId)invalidateCanvasResourceCache(projectId)
       setPromotionState(outputId,assetId?{status:'succeeded',assetId}:{status:'confirming',checking:false})
     }catch{setPromotionState(outputId,{status:'confirming',checking:false})}
   }
@@ -939,6 +943,7 @@ export default function ServerModeWorkspace() {
     try{
       const saved=await apiClient.post<{asset:{id:string}}>(route,{outputId,name},undefined,{timeoutMs:60_000})
       if(!saved?.asset?.id)throw new Error('Missing asset identity')
+      invalidateCanvasResourceCache(projectId)
       setPromotionState(outputId,{status:'succeeded',assetId:saved.asset.id})
     }catch(reason){
       if(reason instanceof ApiClientError&&reason.status>0&&!['INVALID_RESPONSE','HTTP_ERROR','INTERNAL_ERROR','INTERNAL','UNAVAILABLE'].includes(reason.code)&&![502,504].includes(reason.status)){
@@ -1008,6 +1013,7 @@ export default function ServerModeWorkspace() {
         expectedRevision:asset.revision,materialId:linkedFiles[0].materialId,materialIds:linkedFiles.map(file=>file.materialId),
         changeNote:`基于 v${activeVersion.versionNumber} 更新关联素材`,source:{kind:'manual'},
       })
+      invalidateCanvasResourceCache(projectId)
       await openAsset(asset.id)
     })
   }
@@ -1020,7 +1026,7 @@ export default function ServerModeWorkspace() {
     }
     setLinkedPreview(pending)
     try{
-      const {url}=await apiClient.get<{url:string}>(`${path}/storage/materials/${encodeURIComponent(material.materialId)}/preview`)
+      const {url}=await getMaterialPreview(material.projectId,material.materialId)
       let text:string|undefined
       if(material.mediaType==='text/plain'&&material.sizeBytes<=1024*1024){
         const response=await fetch(url)

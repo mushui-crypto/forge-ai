@@ -20,7 +20,11 @@ function observeAbort<T>(promise:Promise<T>,signal?:AbortSignal):Promise<T>{
   })
 }
 
-export function invalidateMaterialPreview(projectId:string,materialId:string){links.delete(cacheKey(projectId,materialId))}
+export function invalidateMaterialPreview(projectId:string,materialId:string){
+  const key=cacheKey(projectId,materialId)
+  links.delete(key)
+  pending.delete(key)
+}
 
 export async function getMaterialPreview(projectId:string,materialId:string,signal?:AbortSignal):Promise<CachedLink>{
   const key=cacheKey(projectId,materialId),cached=links.get(key)
@@ -32,12 +36,12 @@ export async function getMaterialPreview(projectId:string,materialId:string,sign
     request=apiClient.get<PreviewLink>(path).then(result=>{
       const expiry=Date.parse(result.expiresAt??'')||Date.now()+(result.expiresIn??0)*1000
       const value={url:result.url,expiresAt:expiry}
-      if(expiry>Date.now()+1000){
+      if(pending.get(key)===request&&expiry>Date.now()+1000){
         links.delete(key);links.set(key,value)
         while(links.size>maxEntries)links.delete(links.keys().next().value!)
       }
       return value
-    }).finally(()=>pending.delete(key))
+    }).finally(()=>{if(pending.get(key)===request)pending.delete(key)})
     pending.set(key,request)
   }
   return observeAbort(request,signal)

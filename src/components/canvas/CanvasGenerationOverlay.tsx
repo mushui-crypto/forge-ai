@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useState } from 'react'
 import { apiClient } from '@/api/client'
+import { getMaterialPreview } from '@/app/service-access/material-preview'
 import { Button } from '@/components/ui/button'
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import type { CanvasGenerationRun, CanvasNodeRun } from '@/infrastructure/repository/canvas-generation'
@@ -39,7 +40,7 @@ export function CanvasGenerationOverlay({projectId,canvasId,canEdit,canConfirm,o
     for(const id of materialIds){
      if(previewRequests.has(id))continue
      previewRequests.add(id)
-     void apiClient.get<{url:string}>(`${path}/storage/materials/${encodeURIComponent(id)}/preview`,controller.signal)
+     void getMaterialPreview(projectId,id,controller.signal)
       .then(({url})=>{if(!controller.signal.aborted)setPreviews(current=>({...current,[id]:url}))})
       .catch(()=>previewRequests.delete(id))
     }

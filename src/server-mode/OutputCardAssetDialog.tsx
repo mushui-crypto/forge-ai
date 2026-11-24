@@ -4,6 +4,7 @@ import { useEffect, useId, useState } from 'react'
 import { PackagePlus } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { apiClient, ApiClientError } from '@/api/client'
+import { invalidateCanvasResourceCache } from '@/app/service-access/canvas-resources'
 import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
 import type { PromotedAsset } from './promotion-intent'
@@ -118,6 +119,8 @@ export function OutputCardAssetDialog({ path, projectPath, userId, image, disabl
             setDestination('new')
             const assetId = result.asset?.id ?? result.assetId
             const versionId = result.version?.id ?? result.versionId
+            const projectId=projectPath.match(/^\/api\/v1\/projects\/([^/]+)/)?.[1]
+            if(projectId)invalidateCanvasResourceCache(decodeURIComponent(projectId))
             onSaved(result.version?.versionNumber ?? result.versionNumber, assetId && versionId ? {assetId, versionId} : undefined)
           } catch (cause) {
             setError(cause instanceof ApiClientError && cause.code === 'ASSET_REVISION_CONFLICT'
