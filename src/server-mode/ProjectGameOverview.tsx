@@ -47,10 +47,10 @@ export function ProjectGameOverview({ projectId, context, updatedAt, onNavigate,
         {isDemo && <h3 className="server-game-wordmark">旧城巡夜</h3>}
         {isDemo && <p className="server-game-genre">叙事冒险 · 暗黑奇幻 · 单人</p>}
         {context || isDemo ? <dl>
-          <div><dt>项目描述</dt><dd><ProjectTextPreview label="项目描述" text={context?.description || (isDemo ? '夜幕降临后，旧城只剩钟楼还亮着灯。你将沿着最后一班巡夜路线，探索封闭的街区，从地标和居民的对白中拼凑出城门关闭的真相。' : '')} /></dd></div>
+          <ProjectTextPreview label="项目描述" text={context?.description || (isDemo ? '夜幕降临后，旧城只剩钟楼还亮着灯。你将沿着最后一班巡夜路线，探索封闭的街区，从地标和居民的对白中拼凑出城门关闭的真相。' : '')} />
           {context && <>
-            <div><dt>视觉风格</dt><dd><ProjectTextPreview label="视觉风格" text={context.visualStyle} /></dd></div>
-            <div><dt>创作约束</dt><dd><ProjectTextPreview label="创作约束" scrollExpanded text={context.constraints.join('\n')} /></dd></div>
+            <ProjectTextPreview label="视觉风格" text={context.visualStyle} />
+            <ProjectTextPreview label="创作约束" text={context.constraints.join('\n')} />
           </>}
         </dl> : <p>暂无项目资料</p>}
       </div>
