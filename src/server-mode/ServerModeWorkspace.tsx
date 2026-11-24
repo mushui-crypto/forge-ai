@@ -38,6 +38,11 @@ import './server-mode.css'
 import './project-modules.css'
 import './storage.css'
 
+function loadOnce<T>(load:()=>Promise<T>){
+  let pending:Promise<T>|undefined
+  return ()=>pending??=load()
+}
+
 const Community=lazy(()=>import('@/community/Community'))
 const MembershipWorkspace=lazy(()=>import('@/membership/MembershipWorkspace'))
 const TaskPlanReview=lazy(()=>import('./TaskPlanReview').then(module=>({default:module.TaskPlanReview})))
@@ -45,18 +50,22 @@ const AgentTraceViewer=lazy(()=>import('./AgentTraceViewer').then(module=>({defa
 const TraceEntry=lazy(()=>import('./AgentTraceViewer').then(module=>({default:module.TraceEntry})))
 const DirectCanvas=lazy(()=>import('./DirectCanvas').then(module=>({default:module.DirectCanvas})))
 const CanvasWorkflowAuthoring=lazy(()=>import('./CanvasWorkflowAuthoring').then(module=>({default:module.CanvasWorkflowAuthoring})))
-const CanvasWorkflowEditorButton=lazy(()=>import('./CanvasWorkflowEditorButton').then(module=>({default:module.CanvasWorkflowEditorButton})))
+const loadCanvasWorkflowEditor=loadOnce(()=>import('./CanvasWorkflowEditorButton'))
+const CanvasWorkflowEditorButton=lazy(()=>loadCanvasWorkflowEditor().then(module=>({default:module.CanvasWorkflowEditorButton})))
 const CanvasOutputCardDialog=lazy(()=>import('./CanvasOutputCardDialog').then(module=>({default:module.CanvasOutputCardDialog})))
 const OutputPreview=lazy(()=>import('./WorkflowOutputCards').then(module=>({default:module.OutputPreview})))
 const WorkflowOutputCards=lazy(()=>import('./WorkflowOutputCards').then(module=>({default:module.WorkflowOutputCards})))
 const WorkflowOutputNode=lazy(()=>import('./WorkflowOutputNode').then(module=>({default:module.WorkflowOutputNode})))
 const ProjectDashboard=lazy(()=>import('./ProjectDashboard').then(module=>({default:module.ProjectDashboard})))
 const ProjectGameOverview=lazy(()=>import('./ProjectGameOverview').then(module=>({default:module.ProjectGameOverview})))
-const WorkflowManagement=lazy(()=>import('./WorkflowManagement').then(module=>({default:module.WorkflowManagement})))
+const loadWorkflowManagement=loadOnce(()=>import('./WorkflowManagement'))
+const WorkflowManagement=lazy(()=>loadWorkflowManagement().then(module=>({default:module.WorkflowManagement})))
 const CloudExportWorkspace=lazy(()=>import('./CloudExportWorkspace').then(module=>({default:module.CloudExportWorkspace})))
 const TextExportPanel=lazy(()=>import('./TextExportPanel').then(module=>({default:module.TextExportPanel})))
-const CanvasWorkspaceView=lazy(()=>import('@/components/canvas/CanvasWorkspace').then(module=>({default:module.CanvasWorkspaceView})))
-const CanvasExecutionPanel=lazy(()=>import('@/components/canvas/CanvasExecutionPanel').then(module=>({default:module.CanvasExecutionPanel})))
+const loadCanvasWorkspace=loadOnce(()=>import('@/components/canvas/CanvasWorkspace'))
+const loadCanvasExecution=loadOnce(()=>import('@/components/canvas/CanvasExecutionPanel'))
+const CanvasWorkspaceView=lazy(()=>loadCanvasWorkspace().then(module=>({default:module.CanvasWorkspaceView})))
+const CanvasExecutionPanel=lazy(()=>loadCanvasExecution().then(module=>({default:module.CanvasExecutionPanel})))
 
 function CanvasLoading(){
   return <main className="server-canvas-loading">
@@ -612,6 +621,15 @@ export default function ServerModeWorkspace() {
     finally{if(epoch===requestEpoch.current)setBusy(false)}
   },[path,tab,project?.role,project?.deletionState,authEpoch,draftAssetScope])
 
+  // Start loading the selected route alongside its API reads. The home route
+  // and users without access to the selected project never enter this branch.
+  useEffect(()=>{
+    if(!project?.id||project.id!==projectId)return
+    if(tab==='canvas'){
+      void Promise.all([loadCanvasWorkspace(),loadCanvasExecution(),...(canDirect?[loadCanvasWorkflowEditor()]:[])]).catch(()=>{})
+    }
+    if(tab==='workflows')void loadWorkflowManagement().catch(()=>{})
+  },[tab,project?.id,projectId,canDirect])
   const loadMoreAssets=useCallback(async()=>{
     if(!assetNextCursor||!path||loadingAssetPage)return
     const epoch=requestEpoch.current
@@ -2006,6 +2024,6 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
         }} onOpenAsset={onOpenAsset}/>
     }}/>
     {removeWorkflow&&<DangerConfirmation action={removeWorkflow} onClose={()=>setRemoveWorkflow(null)} fallbackFocus={()=>document.querySelector<HTMLButtonElement>('button[aria-label="新建 Workflow"]')}/>}
-    {outputSelection&&<CanvasOutputCardDialog projectId={project.id} source={{canvasId:data.document.id,ids:outputSelection.ids,revision:outputSelection.revision}} opener={outputSelection.opener} fallbackFocus={()=>document.querySelector<HTMLElement>('.canvas-stage-scroll')} onClose={()=>setOutputSelection(null)} onAdded={onOutputAdded}/>}
+    {outputSelection&&<Suspense fallback={null}><CanvasOutputCardDialog projectId={project.id} source={{canvasId:data.document.id,ids:outputSelection.ids,revision:outputSelection.revision}} opener={outputSelection.opener} fallbackFocus={()=>document.querySelector<HTMLElement>('.canvas-stage-scroll')} onClose={()=>setOutputSelection(null)} onAdded={onOutputAdded}/></Suspense>}
   </>
 }
