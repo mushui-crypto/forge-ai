@@ -86,7 +86,7 @@ flowchart LR
 | Typecheck、Lint、生产构建、Git Diff Check | 通过。生产构建没有 500 kB chunk 告警。 |
 | 相关 Canvas 和 Workflow 单测 | 30 项中 29 通过、1 跳过、0 失败。 |
 | 全量 `npm test` | 接入专用本地 PostgreSQL 与测试存储后，736 项中 713 通过、9 跳过、14 失败。失败涉及 4 个历史迁移 fixture 的端口限制，以及后端 Trace、知识 fixture、调度、Worker、默认项目等断言。此次全量未达到通过门槛。 |
-| 生产预览 fixture | 首页进入、项目列表、Canvas 打开、Canvas 与 Workflow 重复切换通过。切换未出现未捕获异常或浏览器错误。 |
+| 生产预览 fixture | 首页进入、项目列表、Canvas 打开、Canvas 与 Workflow 重复切换通过。Canvas 内编辑器只在打开后下载，弹窗样式和 Escape 放弃确认正常。浏览器后退回 Canvas、前进和刷新恢复 Workflow，保留项目选择。切换未出现未捕获异常或浏览器错误。 |
 | Chunk 加载失败模拟 | 阻断 Workflow chunk 时自动重载一次。解除阻断后恢复原项目和页面。持续阻断时显示手动重载入口，未发生自动循环。 |
 | 现有 Agent、素材、Canvas 浏览器脚本 | Agent 计划覆盖创建、修订、验证和确认，执行断言失败。素材列表筛选后的分页、Canvas Execution 测试项目入口超时。这三处均在同一台机器的 main 上复现。 |
 
@@ -103,6 +103,6 @@ flowchart LR
 | C Workflow 编辑器和样式 | `20cb9b9` |
 | D 并行加载和局部等待 | `a1776e8` |
 | E 资源核查 | `eef9e48` |
-| F 任务表单样式和回归 | `7cbe8e3` 起 |
+| F 任务表单样式、回归和性能报告 | `7cbe8e3`、`2707904` |
 
-分支为 `codex/perf-01-workspace-optimization`。
+分支为 `codex/perf-01-workspace-optimization`。[草稿 PR #55](https://github.com/mushui-crypto/forge-ai/pull/55) 供审查，发布前回归见上表。
