@@ -1,3 +1,4 @@
+import { isAgentTraceEnabled } from '../config/env.ts'
 import { isSiteAdmin, siteAgentTrace, siteTracePath } from './site-agent-trace.ts'
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -233,7 +234,7 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
             pool!.query('SELECT (SELECT count(*)::int FROM identity_users) AS users, (SELECT count(*)::int FROM projects) AS projects'),
             pool!.query('SELECT id, email, display_name, status, created_at FROM identity_users ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2', [limit, (page - 1) * limit]),
           ])
-          send(response, 200, apiSuccess({ counts: counts.rows[0], users: users.rows, page, limit, registrationEnabled: config.registrationEnabled, agentTraceEnabled: process.env.FORGE_AGENT_TRACE_ENABLED === 'true' }, requestId), requestId)
+          send(response, 200, apiSuccess({ counts: counts.rows[0], users: users.rows, page, limit, registrationEnabled: config.registrationEnabled, agentTraceEnabled: isAgentTraceEnabled() }, requestId), requestId)
         } else if (method === 'GET' && pathname === `${AUTH_PREFIX}/sessions`) {
           const session = await identity.authenticate(token)
           const auth = resolveAuthContext(session)

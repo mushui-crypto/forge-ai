@@ -13,6 +13,10 @@ export type ServerConfig = {
   registrationEnabled: boolean
 }
 
+export function isAgentTraceEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (env.FORGE_AGENT_TRACE_ENABLED ?? 'true') === 'true'
+}
+
 const DEVELOPMENT_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost:4173', 'http://127.0.0.1:4173']
 
 function parseOrigins(value: string | undefined, environment: ServerConfig['environment']): ReadonlySet<string> {

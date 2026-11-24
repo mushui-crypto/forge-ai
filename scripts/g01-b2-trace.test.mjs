@@ -29,8 +29,9 @@ test('Trace HTTP projects scoped evidence and rejects unauthorized access', {ski
     return {cookie,user,project:projects[0]}
   }
   const owner=await register(),other=await register(), path=`/api/v1/projects/${owner.project.id}/agent-traces`
+  process.env.FORGE_AGENT_TRACE_ENABLED='false'
   assert.equal((await request(path,owner.cookie)).status,404)
-  process.env.FORGE_AGENT_TRACE_ENABLED='true'
+  delete process.env.FORGE_AGENT_TRACE_ENABLED
   const fixture=await seedTrace(pool,owner.project,owner.user)
   const foreign=await seedTrace(pool,other.project,other.user)
   assert.equal((await request(path)).status,401)

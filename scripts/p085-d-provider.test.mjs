@@ -33,6 +33,44 @@ test('P08.5-D structured streaming accumulates schema output, captures provider 
   await assert.rejects(()=>incomplete.structuredStreaming({projectId:'p',taskId:'t',prompt:'plan',context:'',schema:{type:'object'}}),error=>error instanceof ModelProviderError&&error.kind==='unavailable'&&error.retryable)
 })
 
+test('structured streaming finishes at DONE even if the HTTP body remains open', { timeout: 1000 }, async () => {
+  const { TokenBoxAdapter } = await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
+  let cancelled = false
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"{}"}}]}\r\n\r\ndata: [DO'))
+      controller.enqueue(new TextEncoder().encode('NE]\r\n\r\n'))
+    },
+    cancel() { cancelled = true },
+  })
+  const adapter = new TokenBoxAdapter(env, async () => new Response(body))
+  const result = await adapter.structuredStreaming({ projectId: 'p', taskId: 't', prompt: 'plan', context: '', schema: {} })
+  assert.deepEqual(result.result, {})
+  assert.equal(cancelled, true)
+})
+
+for (const timeout of ['total', 'idle']) {
+  test(`structured streaming preserves received metadata on ${timeout} timeout`, { timeout: 1500 }, async () => {
+    const { TokenBoxAdapter, ModelProviderError } = await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
+    const adapter = new TokenBoxAdapter({
+      ...env,
+      TOKENBOX_STRUCTURED_STREAM_TIMEOUT_MS: timeout === 'total' ? '100' : '5000',
+      TOKENBOX_STRUCTURED_STREAM_IDLE_TIMEOUT_MS: timeout === 'idle' ? '25' : '5000',
+    }, async (_url, { signal }) => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"id":"provider-stream-id","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":5,"total_tokens":14}}\n\n'))
+        signal.addEventListener('abort', () => controller.error(signal.reason), { once: true })
+      },
+    }), { headers: timeout === 'idle' ? { 'x-request-id': 'header-id' } : {} }))
+    await assert.rejects(
+      () => adapter.structuredStreaming({ projectId: 'p', taskId: 't', prompt: 'plan', context: '', schema: {} }),
+      error => error instanceof ModelProviderError && error.kind === 'timeout' &&
+        error.requestId === (timeout === 'idle' ? 'header-id' : 'provider-stream-id') &&
+        error.usage?.totalTokens === 14,
+    )
+  })
+}
+
 test('P08.5-D malformed completed stream retains provider request ID and usage for failure auditing',async()=>{
   const {TokenBoxAdapter,ModelProviderError}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
   const stream=['data: {"id":"provider-bad-json-id","choices":[{"delta":{"content":"not-json"}}]}\n\n','data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":8,"total_tokens":128}}\n\n','data: [DONE]\n\n'].join('')

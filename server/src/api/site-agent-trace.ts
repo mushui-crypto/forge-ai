@@ -1,3 +1,4 @@
+import { isAgentTraceEnabled } from '../config/env.ts'
 import type { Pool } from 'pg'
 import { listGlobalTraces, readTrace, safeTraceId, traceFilters } from '../modules/agent-runtime/trace-read.ts'
 import { SecurityAuditService } from '../modules/authorization/security-audit.ts'
@@ -29,7 +30,7 @@ export async function siteAgentTrace(pool: Pool, identity: IdentityService, toke
   }
   if (!session) return deny(new IdentityError('UNAUTHENTICATED', '请先登录。', 401))
   if (!isSiteAdmin(session.userId)) return deny(new IdentityError('FORBIDDEN', '需要站点管理员权限。', 403))
-  if (method !== 'GET' || process.env.FORGE_AGENT_TRACE_ENABLED !== 'true') {
+  if (method !== 'GET' || !isAgentTraceEnabled()) {
     return deny(new IdentityError('NOT_FOUND', '执行追踪不可用。', 404))
   }
 

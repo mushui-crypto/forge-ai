@@ -1,3 +1,4 @@
+import { isAgentTraceEnabled } from '../config/env.ts'
 import { currentReviewValidation, isTaskCreator } from '../modules/agent-runtime/plan-review.ts'
 import type { ServerPlanDetail } from '../modules/agent-runtime/server-tool-contract.ts'
 import { listTraces, readTrace, traceFilters } from '../modules/agent-runtime/trace-read.ts'
@@ -243,7 +244,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       let result:unknown, status=200
       const route=parts.slice(4)
       if(route[0]==='agent-traces'){
-        if(method!=='GET'||process.env.FORGE_AGENT_TRACE_ENABLED!=='true')
+        if(method!=='GET'||!isAgentTraceEnabled())
           throw new BusinessApiError(404,'NOT_FOUND','执行追踪不可用。')
         try { await read('agent.trace.read') }
         catch (error) {
@@ -1071,12 +1072,9 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           if(before!==undefined&&(!before||before.length>160))throw new BusinessApiError(400,'INVALID_CURSOR','Invalid conversation cursor.')
           result=await conversations.list(projectId,before)
         }else{
-          const conversation=await conversations.get(projectId,tail[1]!)
-          if(!conversation)throw new BusinessApiError(404,'NOT_FOUND','Conversation not found.')
-          const messages=await conversations.messages(projectId,conversation.id)
-          const runs=await conversations.runs(projectId,conversation.id)
-          const invocations=await conversations.modelUsage(projectId,conversation.id)
-          result={conversation,messages,runs,invocations}
+          const detail=await conversations.detail(projectId,tail[1]!)
+          if(!detail)throw new BusinessApiError(404,'NOT_FOUND','Conversation not found.')
+          result=detail
         }
       }
       else if(tail[0]==='conversations'&&tail[2]==='context-proposals'&&tail.length===4&&method==='POST'){
