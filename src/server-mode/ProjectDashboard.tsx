@@ -72,7 +72,7 @@ export function ProjectDashboard({projectId, updatedAt, information, screenshots
         <h2>最近编辑</h2>
         {edits.length?<ul>{edits.map(item=><li key={item.id}>
           <button type="button" className="project-dashboard-row" onClick={()=>onNavigate(item.type,item.id)}>
-            <span><strong>{item.name}</strong><small>{item.label}</small></span><small><UpdatedAt value={item.date}/></small>
+            <span><span className="project-dashboard-edit-name">{item.name}</span><small>{item.label}</small></span><small><UpdatedAt value={item.date}/></small>
           </button>
         </li>)}</ul>:(!data?<p>正在读取…</p>:data.canvases&&data.assets?<EmptyState compact title="暂无编辑记录"/>:<p>暂无法读取编辑记录</p>)}
       </section>

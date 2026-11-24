@@ -1037,7 +1037,7 @@
   white-space: nowrap;
 }
 
-.app-shell :is(.server-game-slide,.server-game-slide-controls button,.project-text-preview p[tabindex]):focus-visible {
+.app-shell :is(.server-game-slide,.server-game-slide-controls button,.project-text-preview[tabindex]):focus-visible {
   outline: 2px solid var(--color-accent-orange);
   outline-offset: -2px;
 }
@@ -1221,6 +1221,12 @@
   min-width: 0;
 }
 
+.app-shell .project-dashboard-edit-name {
+  font-size: var(--font-size-sm);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
 .app-shell .project-dashboard-row strong,
 .app-shell .project-dashboard dd {
   overflow-wrap: anywhere;
@@ -1390,11 +1396,6 @@
   gap: var(--space-3);
 }
 
-.app-shell .project-dashboard dl > div + div {
-  border-top: 1px solid var(--color-border-subtle);
-  padding-top: var(--space-3);
-}
-
 .app-shell .project-dashboard dt {
   margin-bottom: var(--space-1);
   color: var(--color-text-secondary);
@@ -1403,36 +1404,15 @@
 
 .app-shell .project-text-preview {
   min-width: 0;
-}
-
-.app-shell .project-text-preview p {
+  max-block-size: 9rem;
+  overflow-y: auto;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--space-2);
+  background: rgb(0 0 0 / 12%);
+  color: var(--color-text-secondary);
   font-size: var(--font-size-sm);
   line-height: var(--line-height-normal);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-}
-
-.app-shell .project-text-preview p[data-expanded="false"] {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  overflow: hidden;
-}
-
-.app-shell .project-text-preview p[data-expanded="true"][data-scroll-expanded="true"] {
-  max-block-size: 14rem;
-  overflow-y: auto;
-  padding-inline-end: var(--space-2);
-}
-
-.app-shell .project-text-toggle {
-  min-height: 32px;
-  margin-top: var(--space-1);
-  color: var(--color-text-secondary);
-}
-
-@media (pointer: coarse) {
-  .app-shell .project-text-toggle {
-    min-height: 44px;
-  }
 }
