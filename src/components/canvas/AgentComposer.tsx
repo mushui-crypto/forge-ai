@@ -6,13 +6,14 @@ import { Button } from '@/components/ui/button'
 import { AgentOptionButton } from './AgentOptionButton'
 import { parseCanvasRatio } from '@/infrastructure/repository/canvas-generation'
 
+export const defaultAgentImageRatio='16:9'
 export type GenerationType='image'|'text'
 export type ComposerOptions={
  modelControl?:ReactNode
  imageSize?:WorkflowImageSize
  onImageSizeChange?:(value:WorkflowImageSize)=>void
  aspectRatio?:string
- onAspectRatioChange?:(value:string)=>void
+ onAspectRatioChange?:(value:string|undefined)=>void
  referenceImage?:{id:string;name:string}|null
  onClearReference?:()=>void
 }
@@ -20,26 +21,28 @@ const generationOptions=[
  {value:'image',label:'图片'},{value:'text',label:'文本'},
  ...[['3d','3D资产'],['video','视频'],['gif','动图'],['audio','音频']].map(([value,label])=>({value,label:`${label}（TBD）`,disabled:true})),
 ]
-const imageCounts=[1,2,3,4].map(count=>({value:String(count),label:`${count} 张`}))
+const autoOption={value:'auto',label:'自动'}
+const imageCounts=[autoOption,...[1,2,3,4].map(count=>({value:String(count),label:`${count} 张`}))]
+const imageRatios=[autoOption,...workflowImageRatioOptions]
 
 export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,actions,generationType,onGenerationTypeChange,imageCount,onImageCountChange,
- modelControl,imageSize,onImageSizeChange,aspectRatio='1:1',onAspectRatioChange,referenceImage,onClearReference,generating=false,sendLabel='发送'}:ComposerOptions&{
+ modelControl,imageSize,onImageSizeChange,aspectRatio,onAspectRatioChange,referenceImage,onClearReference,generating=false,sendLabel='发送'}:ComposerOptions&{
  label:string;value:string;onChange:(value:string)=>void;onSend:()=>void;disabled:boolean;readOnly?:boolean;sendLabel?:string;generating?:boolean;actions?:ReactNode
- generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number)=>void
+ generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number|undefined)=>void
 }){
- const image=generationType!=='text',custom=!workflowImageRatios.includes(aspectRatio)
- const invalidRatio=image&&onAspectRatioChange&&parseCanvasRatio(aspectRatio)===null
+ const image=generationType!=='text',custom=aspectRatio!==undefined&&!workflowImageRatios.includes(aspectRatio)
+ const invalidRatio=image&&onAspectRatioChange&&custom&&parseCanvasRatio(aspectRatio)===null
  return <div className="canvas-agent-composer-wrap">
   {(modelControl||onGenerationTypeChange)&&<div className="canvas-agent-options" role="group" aria-label="生成设置">
    {modelControl}
    {onGenerationTypeChange&&<AgentOptionButton label="生成类型" value={generationType??'image'} disabled={readOnly} options={generationOptions}
     onValueChange={value=>{if(value==='image'||value==='text')onGenerationTypeChange(value)}}/>}
-   {image&&onImageCountChange&&<AgentOptionButton label="生成图片数量" value={String(imageCount??1)} disabled={readOnly} options={imageCounts} onValueChange={value=>onImageCountChange(Number(value))}/>}
+   {image&&onImageCountChange&&<AgentOptionButton label="生成图片数量" value={imageCount===undefined?autoOption.value:String(imageCount)} disabled={readOnly} options={imageCounts} onValueChange={value=>onImageCountChange(value===autoOption.value?undefined:Number(value))}/>}
    {image&&onImageSizeChange&&<AgentOptionButton label="图片分辨率" value={imageSize??workflowImageSizes[0]} disabled={readOnly}
      options={workflowImageQualityOptions} onValueChange={value=>{if(isWorkflowImageSize(value))onImageSizeChange(value)}}/>}
    {image&&onAspectRatioChange&&<>
-    <AgentOptionButton label="图片比例" value={custom?'custom':aspectRatio} disabled={readOnly} options={workflowImageRatioOptions}
-     onValueChange={value=>onAspectRatioChange(value==='custom'?'':value)}/>
+    <AgentOptionButton label="图片比例" value={custom?'custom':aspectRatio??autoOption.value} disabled={readOnly} options={imageRatios}
+     onValueChange={value=>onAspectRatioChange(value===autoOption.value?undefined:value==='custom'?'':value)}/>
    </>}
   </div>}
   {image&&onAspectRatioChange&&custom&&<input className="canvas-agent-custom-ratio" aria-label="自定义图片比例" aria-invalid={Boolean(aspectRatio&&invalidRatio)} placeholder="宽:高" title="1:4 至 4:1，例如 5:4" maxLength={9}

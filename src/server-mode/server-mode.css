@@ -104,7 +104,6 @@
 .canvas-server-director,.canvas-server-director .server-director-panel,.canvas-agent-new,.server-director-thread.is-compact{display:flex;flex:1;flex-direction:column;min-height:0}
 .canvas-server-director{padding:10px 12px 12px}
 .canvas-agent-history{display:flex;align-items:center}
-.canvas-agent-history-fallback{margin-top:auto}
 .canvas-agent-history>[aria-expanded=true]{background:#303941;color:#eef3f6}
 .canvas-agent-history-popover{z-index:var(--layer-popover);width:240px;max-width:var(--radix-popover-content-available-width);max-height:min(300px,var(--radix-popover-content-available-height));overflow:auto;overscroll-behavior:contain;padding:8px;border:1px solid #414b55;border-radius:8px;background:#20262e;color:#edf0f3}
 .canvas-agent-history-popover h2{margin:3px 6px 8px;font-size:12px}

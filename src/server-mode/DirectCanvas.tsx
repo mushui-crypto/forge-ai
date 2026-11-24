@@ -4,7 +4,7 @@ import {apiClient} from '@/api/client'
 import {canvasObjectView} from '@/presentation/canvas-mapper'
 import type {ConnectionCanvas} from '@/services/workflow/canvas-connections'
 import {CanvasWorkspaceView} from '@/components/canvas/CanvasWorkspace'
-import {AgentComposer,type GenerationType} from '@/components/canvas/AgentComposer'
+import {AgentComposer,defaultAgentImageRatio,type GenerationType} from '@/components/canvas/AgentComposer'
 import {DirectorHistory,DirectorModelControl,DirectorThread,clearDirectorTarget,readDirectorSubmission,rememberDirectorTarget,resumeDirectorTarget,submitDirector,type DirectorTarget} from './Director'
 import {CanvasExecutionPanel} from '@/components/canvas/CanvasExecutionPanel'
 import type {RunDetail} from '@/services/workflow/canvas-execution'
@@ -38,8 +38,8 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
   const [chatError,setChatError]=useState('')
   const sendingRef=useRef(false)
   const [generationType,setGenerationType]=useState<GenerationType>('image')
-  const [imageCount,setImageCount]=useState(1)
-  const [aspectRatio,setAspectRatio]=useState('1:1')
+  const [imageCount,setImageCount]=useState<number|undefined>(1)
+  const [aspectRatio,setAspectRatio]=useState<string|undefined>(defaultAgentImageRatio)
   const [modelChoice,setModelChoice]=useState('auto')
   const [models,setModels]=useState<Record<GenerationType,string|null>|null>(null)
   useEffect(()=>{
@@ -103,7 +103,7 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
     }:undefined}/>
   const director=<div className="server-director-panel" aria-label="Game Director">
     {conversation?<DirectorThread {...composerOptions} modelId={selectedModel} key={conversation.conversationId} active={conversation} userId={actorId} scope={scope}
-      compact canWrite composerActions={history} onSubmitted={openConversation} onCompleted={refreshAfterChat}/>
+      compact canWrite onSubmitted={openConversation} onCompleted={refreshAfterChat}/>
       :<div className="canvas-agent-new">
         {chatError?<p className="server-error" role="alert">{chatError}</p>:<p>想在这个草稿里做什么？</p>}
         <AgentComposer {...composerOptions}
@@ -111,7 +111,7 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
           imageCount={pendingNew?pendingNew.imageCount:imageCount}
           aspectRatio={pendingNew?pendingNew.aspectRatio:aspectRatio}
           label="新对话需求" value={pendingNew?.prompt??prompt} onChange={setPrompt}
-          onSend={()=>void sendChat()} readOnly={Boolean(pendingNew)} actions={history}
+          onSend={()=>void sendChat()} readOnly={Boolean(pendingNew)}
           disabled={sending||!pendingNew&&!prompt.trim()} sendLabel={sending?'发送中…':pendingNew?'重试发送':'发送'}/>
       </div>}
   </div>
@@ -145,7 +145,7 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
     canvas={{...canvas,importImage,connectionPort:saved?canvas.connectionPort:null}}
     server={{directDraft:true,canEdit:true,onGeneratedCanvasSaved:onSaved,
       onTextToImage:(objectId,revision)=>requestCanvasTextImage(id,id,objectId,revision),onGenerateImage:unavailable,onRemoveBackground:unavailable,onImageAction:unavailable,
-      imageModelControl:null,director,openDirector:directorOpen,onDirectorToggle:setDirectorOpen,projection,
+      imageModelControl:null,director,directorHistory:history,openDirector:directorOpen,onDirectorToggle:setDirectorOpen,projection,
       draftStatus:<div className="canvas-direct-status"><span role="status">{saveLabels[canvas.saveState]}</span></div>,
       draftFeedback:(canvas.error||canvas.saveState==='Error'||canvas.saveState==='Conflict')&&<div className="canvas-draft-feedback">
         {canvas.error&&<span role="alert">{canvas.error}</span>}

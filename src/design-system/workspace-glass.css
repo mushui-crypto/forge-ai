@@ -957,18 +957,10 @@
   color: var(--color-accent-orange);
 }
 
-.app-shell :is(.server-project-management,.server-game-overview,.server-game-gallery) {
-  display: grid;
-  gap: var(--space-4);
-  min-width: 0;
-}
-
 .app-shell .server-project-management {
-  gap: var(--space-6);
-}
-
-.app-shell .server-game-overview[data-demo="true"] {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2.5fr);
+  width: min(100%, 1200px);
+  min-width: 0;
+  margin-inline: auto;
 }
 
 .app-shell .server-game-hero {
@@ -988,23 +980,6 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-}
-
-.app-shell .server-game-info {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  padding-inline: var(--space-2);
-}
-
-.app-shell .workspace-project-page .server-game-info .server-project-actions {
-  justify-content: space-between;
-  margin-top: auto;
-}
-
-.app-shell .server-game-info .server-project-actions .danger {
-  margin-inline-start: auto;
 }
 
 .app-shell .server-game-intro {
@@ -1040,11 +1015,6 @@
   line-height: var(--line-height-tight);
 }
 
-.app-shell .server-game-description {
-  font-size: var(--font-size-sm);
-  line-height: var(--line-height-normal);
-}
-
 .app-shell :is(.server-game-demo,.server-game-genre,.server-game-screenshots button > span) {
   color: var(--color-text-secondary);
   font-size: var(--font-size-xs);
@@ -1054,7 +1024,7 @@
 .app-shell .server-game-screenshots {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: min(24%, 240px);
+  grid-auto-columns: clamp(112px, 28%, 200px);
   scroll-snap-type: x proximity;
   scroll-padding-inline: var(--space-2);
   gap: var(--space-4);
@@ -1064,15 +1034,10 @@
 }
 
 .app-shell .server-game-gallery {
-  grid-column: 1 / -1;
   gap: var(--space-2);
 }
 
 @container (max-width: 800px) {
-  .app-shell .server-game-overview[data-demo="true"] {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .app-shell .server-game-screenshots {
     grid-auto-columns: min(65%, 240px);
   }
@@ -1182,45 +1147,48 @@
   margin-inline-end: auto;
 }
 
-.app-shell :is(.project-dashboard-stats,.project-dashboard) {
-  grid-column: 1 / -1;
+.app-shell :is(.project-dashboard,.project-dashboard-main,.project-dashboard-side) {
   display: grid;
+  align-content: start;
+  align-items: start;
   gap: var(--space-4);
   min-width: 0;
 }
 
+.app-shell .project-dashboard {
+  grid-template-columns: minmax(0, 1.618fr) minmax(0, 1fr);
+}
+
 .app-shell .project-dashboard-stats {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr));
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--workspace-glass-border);
+  border-radius: var(--radius-xl);
+  background: var(--workspace-glass-panel);
 }
 
 .app-shell .project-dashboard-stats > * {
   display: grid;
-  justify-items: start;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
   gap: var(--space-2);
-  min-width: 0;
-  padding: var(--space-4);
-  background: var(--workspace-glass-panel);
-  border: 1px solid var(--workspace-glass-border);
-  border-radius: var(--radius-xl);
+  min-height: var(--space-10);
+  width: 100%;
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--space-2);
+  background: transparent;
   text-align: start;
   color: var(--color-text-primary);
 }
 
 .app-shell .project-dashboard-stats > button:hover {
-  border-color: var(--color-text-secondary);
+  background: #ffffff0c;
 }
 
-.app-shell .project-dashboard-stats strong {
-  font-size: var(--font-size-xl);
-  line-height: var(--line-height-tight);
-}
-
-.app-shell .project-dashboard-stats time {
-  font-size: var(--font-size-lg);
-}
-
-.app-shell .project-dashboard {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+.app-shell .project-dashboard-stats :is(strong,time) {
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
 }
 
 .app-shell .project-dashboard .server-card {
@@ -1283,16 +1251,6 @@
   overflow-wrap: anywhere;
 }
 
-.app-shell .project-dashboard-status {
-  flex: none;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-}
-
-.app-shell .project-dashboard-status[data-status="failed"] {
-  color: var(--color-danger);
-}
-
 .app-shell .project-dashboard-categories {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr));
@@ -1317,25 +1275,9 @@
   outline-offset: -2px;
 }
 
-@container (max-width: 680px) {
+@container (max-width: 780px) {
   .app-shell .project-dashboard {
     grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@container (min-width: 1040px) {
-  .app-shell .server-game-overview[data-demo="true"] {
-    grid-template-columns: minmax(0, 3fr) minmax(0, 3fr) minmax(0, 4fr);
-  }
-
-  .app-shell .server-game-overview[data-demo="true"] .project-dashboard-stats {
-    grid-column: auto;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-2);
-  }
-
-  .app-shell .server-game-overview[data-demo="true"] .project-dashboard-stats > * {
-    padding: var(--space-2) var(--space-4);
   }
 }
 
@@ -1467,10 +1409,6 @@
 
 .app-shell .server-material-name .server-material-linked-tag {
   color: var(--color-text-primary);
-}
-
-.app-shell .project-dashboard {
-  align-items: start;
 }
 
 .app-shell .project-dashboard dl {
