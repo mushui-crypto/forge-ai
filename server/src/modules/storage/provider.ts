@@ -75,7 +75,7 @@ export class S3StorageAdapter implements ObjectStorageProvider {
     const encoded = sourceKey.split('/').map(encodeURIComponent).join('/')
     await this.client.send(new CopyObjectCommand({ Bucket: this.config.bucket, Key: targetKey, CopySource: `${this.config.bucket}/${encoded}`, MetadataDirective: 'COPY' }))
   }
-  async delete(key: string): Promise<void> { await this.client.send(new DeleteObjectCommand({ Bucket: this.config.bucket, Key: key })) }
+  async delete(key: string): Promise<void> { await this.client.send(new DeleteObjectCommand({ Bucket: this.config.bucket, Key: key }), {abortSignal:AbortSignal.timeout(10000)}) }
   close(): void { this.client.destroy() }
 }
 

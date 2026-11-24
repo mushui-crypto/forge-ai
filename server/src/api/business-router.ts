@@ -1006,8 +1006,11 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         if(begin.existing){result={material:begin.existing};status=200}
         else {
           try {
-            const check=await storageRequired(storage).verifyAndPromote(begin.row)
-            const material=await write('asset.write','storage-upload-complete',tail[2]!,async(_service,_repositories,_audit,client)=>storageRequired(storage).finishComplete(client,projectId,tail[2]!,check))
+            const material=await write('asset.write','storage-upload-complete',tail[2]!,async(_service,_repositories,_audit,client)=>{
+              const service=storageRequired(storage)
+              const check=await service.verifyAndPromote(begin.row)
+              return service.finishComplete(client,projectId,tail[2]!,check)
+            })
             try{await storageProvider!.delete(begin.row.staging_key);await write('asset.write','storage-upload-cleanup',tail[2]!,async(_service,_repositories,_audit,client)=>storageRequired(storage).finishCleanup(client,projectId,tail[2]!,actor.userId))}catch{/* completed metadata remains authoritative; cleanup can be retried explicitly */}
             result={material};status=201
           } catch(error) {

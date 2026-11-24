@@ -1049,4 +1049,47 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
     assert.ok(projected.items[0].projectionReceipt)
     assert.deepEqual((await expect(fixture.outputPath, 200, {actor})).items, [])
   })
+  await t.test('project purge retains shared objects and retries partial storage cleanup', async () => {
+    const {MembershipService}=await import('../server/src/modules/membership/service.ts')
+    const memberships=new MembershipService(pool)
+    const fixture=await setup('Project pending deletion')
+    const output=await fixture.attach(fixture.target,'text')
+    const run=await fixture.submit(output.id,await fixture.commandBody('generate'))
+    await fixture.finish(run.executionId)
+    const published=await fixture.output(output.id)
+    assert.ok(published.currentOutputId)
+    const survivor=await setup('Project not being deleted')
+    const prefix=`projects/${fixture.projectId}/objects/`
+    const [first,second,shared]=['a-project','b-project','shared'].map(name=>prefix+name)
+    for(const key of [first,second,shared]){
+      await pool.query("INSERT INTO storage_orphan_objects(id,project_id,storage_key,reason) VALUES($1,$2,$3,'fixture')",
+        [randomUUID(),fixture.projectId,key])
+    }
+    const foreignId=randomUUID()
+    await pool.query(`INSERT INTO material_metadata(id,project_id,material_id,uri,storage_key,payload)
+      VALUES($1,$2,$1,$3,$4,$5)`,[foreignId,survivor.projectId,`forge-material://test/${foreignId}`,shared,{storageState:'referenced'}])
+
+    const submitted=await expect(fixture.projectPath,202,{actor,method:'DELETE'})
+    assert.equal(submitted.state,'pending')
+    assert.equal((await request(fixture.projectPath,{actor})).error.code,'PROJECT_DELETION_PENDING')
+    const attempts=[]
+    for(let attempt=0;attempt<3;attempt++){
+      await pool.query("UPDATE projects SET payload=jsonb_set(payload,'{deletion,nextAttemptAt}','\"2000-01-01T00:00:00Z\"') WHERE id=$1",[fixture.projectId])
+      assert.equal(await memberships.processProjectDeletion({delete:async key=>{
+        attempts.push(key)
+        if(key===second)throw Error('Fixture storage failure')
+      }}),true)
+    }
+    assert.deepEqual(attempts,[first,second,first,second,first,second])
+    const list=await expect('/api/v1/projects',200,{actor})
+    assert.equal(list.projects.find(project=>project.id===fixture.projectId).deletionState,'failed')
+    assert.equal((await pool.query('SELECT 1 FROM workflow_canvas_output_results WHERE project_id=$1',[fixture.projectId])).rowCount,1)
+    await expect(fixture.projectPath,202,{actor,method:'DELETE'})
+    const deleted=[]
+    assert.equal(await memberships.processProjectDeletion({delete:async key=>{deleted.push(key)}}),true)
+    assert.deepEqual(deleted,[first,second])
+    assert.equal((await pool.query('SELECT 1 FROM projects WHERE id=$1',[fixture.projectId])).rowCount,0)
+    assert.equal((await pool.query('SELECT 1 FROM material_metadata WHERE id=$1',[foreignId])).rowCount,1)
+  })
+
 })

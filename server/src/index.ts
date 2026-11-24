@@ -17,6 +17,7 @@ import { createStorageProviderFromEnvironment } from './modules/storage/provider
 import { MaterialDerivativeRunner } from './modules/storage/derivative-runner.ts'
 import { getTokenBoxConfig, imageRequestTimeout } from '../tokenbox-gateway.mjs'
 import { createD2TextRuntime, type WorkflowTextProvider, type WorkflowImagePolicy } from './modules/workflow-runtime/d2-text.ts'
+import { MembershipService } from './modules/membership/service.ts'
 import type { Pool } from 'pg'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -108,6 +109,18 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
   }
   const workflowLoop = workflowRunner ? startWorkerLoop(workflowRunner, { onError: error => console.error(JSON.stringify({ event: 'workflow.worker.error', errorType: error instanceof Error ? error.name : 'UnknownError' })) }) : undefined
   const derivativeLoop=derivativeRunner?startWorkerLoop(derivativeRunner,{onError:error=>console.error(JSON.stringify({event:'storage.derivative-worker.error',errorType:error instanceof Error?error.name:'UnknownError'}))}):undefined
+  const projectDeletion = pool ? new MembershipService(pool) : undefined
+  const deletionStorage = projectDeletion ? createStorageProviderFromEnvironment() : undefined
+  let deletingProject: Promise<boolean> | undefined
+  let deletionStopped = false
+  const deletionLoop = projectDeletion ? startWorkerLoop({
+    get isStopped() { return deletionStopped },
+    runOnce() { return deletingProject = projectDeletion.processProjectDeletion(deletionStorage ?? undefined) },
+    stop() { deletionStopped = true },
+    async waitForIdle() { await deletingProject?.catch(() => false); deletionStorage?.close() },
+  }, {intervalMs:2000, onError:error=>console.error(JSON.stringify({
+    event:'project.deletion.worker-error', errorType:error instanceof Error?error.name:'UnknownError',
+  }))}) : undefined
   const publicDir = path.join(root, 'dist')
   const serveStatic = staticHandler(publicDir)
   const server: Server = createServer(async (request, response) => {
@@ -131,10 +144,10 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
   server.keepAliveTimeout = 5_000
   server.maxHeadersCount = 100
   if (runner) { workerTimer=setTimeout(pump, 500);workerTimer.unref() }
-  if (ownsPool||workflowLoop||derivativeLoop) server.on('close', () => {
+  if (ownsPool||workflowLoop||derivativeLoop||deletionLoop) server.on('close', () => {
     if(workerTimer)clearTimeout(workerTimer)
     runner?.stop()
-    void Promise.all([runner?.waitForIdle(),workflowLoop?.stop(),derivativeLoop?.stop()]).then(()=>{derivativeProvider?.close?.();return ownsPool?pool?.end():undefined}).catch(error=>console.error(JSON.stringify({event:'server.shutdown.worker-error',errorType:error instanceof Error?error.name:'UnknownError'})))
+    void Promise.all([runner?.waitForIdle(),workflowLoop?.stop(),derivativeLoop?.stop(),deletionLoop?.stop()]).then(()=>{derivativeProvider?.close?.();return ownsPool?pool?.end():undefined}).catch(error=>console.error(JSON.stringify({event:'server.shutdown.worker-error',errorType:error instanceof Error?error.name:'UnknownError'})))
   })
   return server
 }

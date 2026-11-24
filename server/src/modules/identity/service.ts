@@ -7,7 +7,7 @@ export type PublicUser = { id: string; email: string; displayName: string; statu
 export type IssuedSession = { sessionId: string; token: string; csrfToken: string; expiresAt: string; user: PublicUser }
 export type AuthenticatedSession = { id: string; userId: string; tokenHash: string; csrfToken: string; expiresAt: string; user: PublicUser }
 export class IdentityError extends Error {
-  readonly code: 'VALIDATION' | 'EMAIL_UNAVAILABLE' | 'LOGIN_REJECTED' | 'RATE_LIMITED' | 'UNAUTHENTICATED' | 'NOT_FOUND' | 'FORBIDDEN' | 'CSRF' | 'DATABASE' | 'REGISTRATION_DISABLED'
+  readonly code: 'VALIDATION' | 'EMAIL_UNAVAILABLE' | 'PROJECT_DELETE_RESTRICTED' | 'PROJECT_DELETION_PENDING' | 'LOGIN_REJECTED' | 'RATE_LIMITED' | 'UNAUTHENTICATED' | 'NOT_FOUND' | 'FORBIDDEN' | 'CSRF' | 'DATABASE' | 'REGISTRATION_DISABLED'
   readonly status: number
   readonly retryAfterSeconds?: number
   constructor(code: IdentityError['code'], message: string, status: number, retryAfterSeconds?: number) { super(message); this.code = code; this.status = status; this.retryAfterSeconds = retryAfterSeconds; this.name = 'IdentityError' }

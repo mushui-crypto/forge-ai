@@ -48,6 +48,25 @@ test('P08.5-D Asset create/version/history APIs use real PostgreSQL and RustFS w
   const racing=await Promise.all([call(owner,`${path}/assets/${output.asset.id}/versions`,'POST',racingBody,`asset-version-race-a:${suffix}`),call(owner,`${path}/assets/${output.asset.id}/versions`,'POST',{...racingBody,changeNote:'Concurrent version candidate B'},`asset-version-race-b:${suffix}`)])
   assert.deepEqual(racing.map(response=>response.status).sort(),[201,409],'concurrent stale-revision requests must create one immutable version')
   const history=await call(owner,`${path}/assets/${output.asset.id}/history`);assert.equal((await history.json()).data.versions.length,3)
+  const latest=await call(owner,`${path}/assets/${output.asset.id}`),latestData=(await latest.json()).data
+  const candidateResponse=await call(owner,`${path}/assets/${output.asset.id}/versions`,'POST',{expectedRevision:latestData.asset.revision,materialId:nextMaterial.materialId,source:{kind:'manual'},changeNote:'Character direction candidate'},`asset-candidate:${suffix}`)
+  assert.equal(candidateResponse.status,201,await candidateResponse.clone().text());const candidate=(await candidateResponse.json()).data
+  const laterResponse=await call(owner,`${path}/assets/${output.asset.id}/versions`,'POST',{expectedRevision:candidate.asset.revision,materialId:material.materialId,source:{kind:'manual'},changeNote:'Later current version'},`asset-later:${suffix}`)
+  assert.equal(laterResponse.status,201,await laterResponse.clone().text());const later=(await laterResponse.json()).data
+  const canvasResponse=await call(owner,`${path}/canvases`,'POST',{},`canvas-select:${suffix}`);assert.equal(canvasResponse.status,201,await canvasResponse.clone().text())
+  const canvas=(await canvasResponse.json()).data,groupId=randomUUID(),childId=randomUUID()
+  const group={id:groupId,projectId:project.id,documentId:canvas.id,kind:'result',position:{x:0,y:0},size:{width:64,height:64},source:{kind:'manual'},revision:1,references:[],content:{name:'Robot directions',container:'group',characterPreview:{schema_version:'0.5',output_asset_id:output.asset.id,output_version_id:later.version.id,candidates:{front_right:[{direction:'front_right',version_id:candidate.version.id,direction_material_id:nextMaterial.materialId,status:'passed',adopted:false}]}}}}
+  const child={id:childId,projectId:project.id,documentId:canvas.id,kind:'image',position:{x:0,y:0},size:{width:64,height:64},source:{kind:'manual'},revision:1,references:[{assetId:output.asset.id,versionId:later.version.id}],content:{parentId:groupId,characterDirection:'front_right',material:{id:material.materialId,uri:material.uri,mediaType:material.mediaType,mock:false}}}
+  const canvasEdit=await call(owner,`${path}/canvases/${canvas.id}`,'PATCH',{expectedRevision:canvas.revision,upsert:[group,child],deleteIds:[]});assert.equal(canvasEdit.status,200,await canvasEdit.clone().text())
+  const selection=await call(owner,`${path}/assets/${output.asset.id}/versions/${candidate.version.id}/select`,'POST',{expectedRevision:later.asset.revision,canvasId:canvas.id,groupId,direction:'front_right'},`candidate-select:${suffix}`)
+  assert.equal(selection.status,200,await selection.clone().text())
+  const selectedAsset=(await (await call(owner,`${path}/assets/${output.asset.id}`)).json()).data.asset
+  const selectedCanvas=(await (await call(owner,`${path}/canvases/${canvas.id}`)).json()).data
+  assert.equal(selectedAsset.currentVersionId,candidate.version.id,'explicit candidate adoption updates the current AssetVersion')
+  assert.equal(selectedCanvas.objects.find(item=>item.id===childId).references[0].versionId,candidate.version.id,'adoption changes only the selected direction layer reference')
+  const selectedPreview=selectedCanvas.objects.find(item=>item.id===groupId).content.characterPreview
+  assert.equal(selectedPreview.output_version_id,candidate.version.id)
+  assert.equal(selectedPreview.candidates.front_right[0].adopted,true)
   const siblingCreated=await call(owner,`${path}/assets`,'POST',{...body,name:'Sibling asset with shared material',changeNote:'Shared material reference'});assert.equal(siblingCreated.status,201,await siblingCreated.clone().text());const sibling=(await siblingCreated.json()).data
   assert.equal((await call(owner,`${path}/assets/${output.asset.id}/versions/${sibling.version.id}`)).status,404,'valid Asset parent with another AssetVersion ID must be rejected')
   const snapshot=await pool.query('SELECT snapshot FROM asset_version_materials WHERE project_id=$1 AND version_id=$2',[project.id,output.version.id]);assert.equal(snapshot.rows[0].snapshot.sha256,material.sha256)

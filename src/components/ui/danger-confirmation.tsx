@@ -9,6 +9,9 @@ export type DangerAction = {
   title: string
   description: string
   confirmLabel: string
+  busyLabel?: string
+  retryLabel?: string
+  confirmVariant?: 'default' | 'destructive'
   opener: HTMLElement | null
   run: () => Promise<void>
 }
@@ -54,13 +57,13 @@ export function DangerConfirmation({ action, onClose, fallbackFocus, appearance 
       <AlertDialog.Overlay className="modal-backdrop"/>
       <AlertDialog.Content className="modal danger-confirmation" data-appearance={appearance}
         aria-busy={busy}
-        onKeyDown={glass ? event => {
-          event.stopPropagation()
+        onKeyDown={event => {
+          if (glass || event.key === 'Escape') event.stopPropagation()
           if (event.key === 'Escape') {
             event.preventDefault()
             dismiss()
           }
-        } : undefined}
+        }}
         onCloseAutoFocus={event => restoreDialogFocus(event, action.opener, fallbackFocus?.())}>
         {glass ? <div className="danger-confirmation-heading">
           <span className="danger-confirmation-icon" aria-hidden="true"><Trash2 size={20}/></span>
@@ -70,9 +73,9 @@ export function DangerConfirmation({ action, onClose, fallbackFocus, appearance 
         </div> : copy}
         {error && <p className="danger-confirmation-error" role="alert">{error}</p>}
         <div className="modal-actions">
-          <AlertDialog.Cancel asChild><Button type="button" variant={glass ? 'outline' : 'default'} disabled={busy}>取消</Button></AlertDialog.Cancel>
-          <AlertDialog.Action asChild><Button type="button" variant="destructive" aria-disabled={busy}
-            onClick={event => { event.preventDefault(); void confirm() }}>{busy ? '正在处理…' : action.confirmLabel}</Button></AlertDialog.Action>
+          <AlertDialog.Cancel asChild><Button type="button" variant="outline" disabled={busy}>取消</Button></AlertDialog.Cancel>
+          <AlertDialog.Action asChild><Button type="button" variant={action.confirmVariant ?? 'destructive'} aria-disabled={busy}
+            onClick={event => { event.preventDefault(); void confirm() }}>{busy ? action.busyLabel ?? '正在处理…' : error && action.retryLabel ? action.retryLabel : action.confirmLabel}</Button></AlertDialog.Action>
         </div>
       </AlertDialog.Content>
     </AlertDialog.Portal>
