@@ -4,12 +4,14 @@ import { useEffect, useId, useState } from 'react'
 import { PackagePlus } from 'lucide-react'
 import { Dialog } from 'radix-ui'
 import { apiClient, ApiClientError } from '@/api/client'
+import { invalidateCanvasResourceCache } from '@/app/service-access/canvas-resources'
 import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
 import type { PromotedAsset } from './promotion-intent'
 
 type ApiPath = `/api/v1/${string}`
 type Asset = { id: string; name: string; type: string; revision: number }
+type AssetPage={items:Asset[];nextCursor:string|null}
 type Promotion = { assetId: string; versionId: string; versionNumber: number }
 
 export function OutputCardAssetDialog({ path, projectPath, userId, image, disabled, onSaved, outputId, onDialogOpenChange, iconOnly = false }: {
@@ -25,6 +27,8 @@ export function OutputCardAssetDialog({ path, projectPath, userId, image, disabl
   const [destination, setDestination] = useState('new')
   const [assetId, setAssetId] = useState('')
   const [assets, setAssets] = useState<Asset[] | null>(null)
+  const [assetNextCursor,setAssetNextCursor]=useState<string|null>(null)
+  const [loadingMoreAssets,setLoadingMoreAssets]=useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
@@ -34,13 +38,26 @@ export function OutputCardAssetDialog({ path, projectPath, userId, image, disabl
   useEffect(() => {
     if (!canAppendVersion || !open || destination !== 'existing') return
     const controller = new AbortController()
-    void apiClient.get<{ assets: Asset[] }>(`${projectPath}/assets` as ApiPath, controller.signal).then(result => {
-      if (!controller.signal.aborted) setAssets(result.assets.filter(asset => asset.type === (image ? 'image' : 'text')))
+    setAssets(null);setAssetNextCursor(null)
+    void apiClient.get<AssetPage>(`${projectPath}/assets?limit=50` as ApiPath, controller.signal).then(result => {
+      if (!controller.signal.aborted) {setAssets(result.items.filter(asset => asset.type === (image ? 'image' : 'text')));setAssetNextCursor(result.nextCursor)}
     }).catch(() => {
       if (!controller.signal.aborted) setError('无法读取资产。')
     })
     return () => controller.abort()
   }, [canAppendVersion, open, destination, projectPath, image, retry])
+
+  const loadMoreAssets=async()=>{
+    if(!assetNextCursor||loadingMoreAssets)return
+    const controller=new AbortController()
+    setLoadingMoreAssets(true)
+    try{
+      const result=await apiClient.get<AssetPage>(`${projectPath}/assets?limit=50&cursor=${encodeURIComponent(assetNextCursor)}` as ApiPath,controller.signal)
+      setAssets(current=>[...(current??[]),...result.items.filter(asset=>asset.type===(image?'image':'text'))])
+      setAssetNextCursor(result.nextCursor)
+    }catch{setError('无法继续读取资产。')}
+    finally{setLoadingMoreAssets(false)}
+  }
 
   const target = assets?.find(asset => asset.id === assetId)
   return <Dialog.Root open={open} onOpenChange={value => {
@@ -102,6 +119,8 @@ export function OutputCardAssetDialog({ path, projectPath, userId, image, disabl
             setDestination('new')
             const assetId = result.asset?.id ?? result.assetId
             const versionId = result.version?.id ?? result.versionId
+            const projectId=projectPath.match(/^\/api\/v1\/projects\/([^/]+)/)?.[1]
+            if(projectId)invalidateCanvasResourceCache(decodeURIComponent(projectId))
             onSaved(result.version?.versionNumber ?? result.versionNumber, assetId && versionId ? {assetId, versionId} : undefined)
           } catch (cause) {
             setError(cause instanceof ApiClientError && cause.code === 'ASSET_REVISION_CONFLICT'
@@ -140,6 +159,7 @@ export function OutputCardAssetDialog({ path, projectPath, userId, image, disabl
                   onChange={() => setAssetId(asset.id)} />
                 <span>{asset.name}</span>
               </label>)}
+              {assetNextCursor&&<Button type="button" variant="outline" className="ui-button" disabled={loadingMoreAssets} onClick={()=>void loadMoreAssets()}>{loadingMoreAssets?'正在加载…':'加载更多资产'}</Button>}
             </fieldset>}
           </>}
         </form>

@@ -9,14 +9,15 @@ import {StatusBadge} from '@/components/ui/status-badge'
 import './export.css'
 const labels={prepared:'待生成',generating:'生成中',ready:'文件就绪',failed:'生成失败'}
 export type ExportWorkspaceBackend = {
- load:()=>Promise<{assets:{asset:Asset;versions:AssetVersion[]}[];records:ExportRecord[];warning?:string}>
+ load:()=>Promise<{assets:{asset:Asset;versions:AssetVersion[]}[];records:ExportRecord[];nextCursor?:string|null;warning?:string}>
+ loadMoreAssets?:(cursor:string)=>Promise<{assets:{asset:Asset;versions:AssetVersion[]}[];nextCursor:string|null}>
  create:(format:ExportFormat,sources:{assetId:string;assetVersionId:string}[],key:string)=>Promise<ExportRecord>
  generate:(id:string)=>Promise<void>
  download:(record:ExportRecord)=>Promise<{bytes:Blob;fileName:string}>
 }
 
 export function ExportWorkspace({backend,projectName,embedded=false}:{backend:ExportWorkspaceBackend;projectName?:string;embedded?:boolean}){
- const [assets,setAssets]=useState<{asset:Asset;versions:AssetVersion[]}[]>([]),[records,setRecords]=useState<ExportRecord[]>([]),[chosen,setChosen]=useState<Record<string,string>>({}),[format,setFormat]=useState<ExportFormat>('zip'),[selected,select]=useState(''),[revision,refresh]=useState(0),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('')
+ const [assets,setAssets]=useState<{asset:Asset;versions:AssetVersion[]}[]>([]),[assetCursor,setAssetCursor]=useState<string|null>(null),[loadingMoreAssets,setLoadingMoreAssets]=useState(false),[records,setRecords]=useState<ExportRecord[]>([]),[chosen,setChosen]=useState<Record<string,string>>({}),[format,setFormat]=useState<ExportFormat>('zip'),[selected,select]=useState(''),[revision,refresh]=useState(0),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('')
  const objectUrls=useRef(new Set<string>())
  useEffect(()=>()=>{for(const url of objectUrls.current)URL.revokeObjectURL(url);objectUrls.current.clear()},[])
  const inFlight=useRef(false),attempt=useRef<{payload:string;key:string}|null>(null)
@@ -26,11 +27,20 @@ export function ExportWorkspace({backend,projectName,embedded=false}:{backend:Ex
   void backend.load().then(result=>{
    if(!live)return
    setAssets(result.assets)
+   setAssetCursor(result.nextCursor??null)
    setRecords(result.records.sort((a,b)=>b.createdAt.localeCompare(a.createdAt)))
    setError(result.warning??'')
   }).catch(cause=>{if(live)setError(String(cause))}).finally(()=>{if(live)setLoading(false)})
   return ()=>{live=false}
  },[backend,revision])
+ async function loadMoreAssets(){
+  if(!assetCursor||!backend.loadMoreAssets||loadingMoreAssets)return
+  setLoadingMoreAssets(true);setError('')
+  try{
+   const page=await backend.loadMoreAssets(assetCursor)
+   setAssets(current=>[...current,...page.assets]);setAssetCursor(page.nextCursor)
+  }catch(cause){setError(String(cause))}finally{setLoadingMoreAssets(false)}
+ }
  const current=records.find(r=>r.id===selected)??records[0],sources=Object.entries(chosen).map(([assetId,assetVersionId])=>({assetId,assetVersionId}))
  const unsupportedOriginal=embedded&&format==='original'&&sources.some(source=>{
   const version=assets.find(item=>item.asset.id===source.assetId)?.versions.find(item=>item.id===source.assetVersionId)
@@ -50,6 +60,7 @@ export function ExportWorkspace({backend,projectName,embedded=false}:{backend:Ex
       <label className="export-source-check"><input type="checkbox" checked={!!chosen[asset.id]} onChange={event=>setChosen(old=>{const next={...old};if(event.target.checked)next[asset.id]=asset.currentVersionId;else delete next[asset.id];return next})}/><span><strong>{asset.name}</strong><small>{asset.type}</small></span></label>
       <Select label={asset.name+'导出版本'} value={chosen[asset.id]??asset.currentVersionId} onValueChange={value=>setChosen(old=>({...old,[asset.id]:value}))} options={versions.map(item=>({value:item.id,label:'V1.'+(item.versionNumber-1)+(item.id===asset.currentVersionId?' · 当前':'')}))}/>
      </div>)}</div>:<EmptyState title="暂无可导出的资产"/>}
+     {assetCursor&&backend.loadMoreAssets&&<Button className="ui-button" disabled={loadingMoreAssets} onClick={()=>void loadMoreAssets()}>{loadingMoreAssets?'正在加载…':'加载更多资产'}</Button>}
      {(!embedded||assets.length>0)&&<div className="export-options"><div><span>文件格式</span><Select label="文件格式" value={format} onValueChange={value=>setFormat(value==='original'?'original':'zip')} options={[{value:'zip',label:'ZIP + manifest'},{value:'original',label:'原素材文件'}]}/></div>
       {format==='original'&&sources.length>1&&<p className="export-format-error" role="status">原素材文件一次只能导出一个版本。</p>}
       {unsupportedOriginal&&<p className="export-format-error" role="status">原文件导出支持 Workflow 文本，请为其他素材选择 ZIP。</p>}

@@ -18,6 +18,7 @@ import {WorkflowPortOutputSettings} from './WorkflowPortOutputSettings'
 import {incompatibleInputConnections,inputSourceMode,switchInputOutput,switchInputSource,workflowInputMode,
   workflowInputValues,type WorkflowDraftNode,type WorkflowInputMode} from './workflow-input-draft'
 import {useWorkflowRead,workflowReadError} from './workflow-read'
+import {useMaterialResource} from '@/app/service-access/material-preview'
 import {workflowConnectionIssue,workflowCreatesCycle} from './workflow-editor-connections'
 
 const manifestKey=(type:string,schema:number,registry:string)=>`${type} · ${schema} · ${registry}`
@@ -47,6 +48,7 @@ const inputManifestMode=(item:NodeManifest)=>inputSourceMode({type:item.typeId,i
 const canAddManifest=(item:NodeManifest)=>item.category!=='output'&&!item.typeId.startsWith('output.')&&item.typeId!=='ai.image.describe@1'&&
   !isManagedOutputVersion(item.registryVersion)&&item.configSchema.properties.canvasId===undefined&&
   (item.registryVersion!=='forge-workflow-d2-tokenbox-reference-v1'||item.typeId==='ai.image.generate@1')
+type AssetChoicePage={items:{id:string;name:string}[];nextCursor:string|null}
 const initialParameters=(manifest:NodeManifest)=>Object.fromEntries(
   Object.entries(manifest.configSchema.properties).filter(([,rule])=>rule.required)
     .map(([key,rule])=>[key,rule.type==='boolean'?false:rule.type==='number'?0:'']),
@@ -57,41 +59,68 @@ function AssetImageFields({root,parameters,onChange,disabled}:{
 }){
   const project=root.replace(/\/workflows$/,'') as `/api/v1/${string}`
   const assetId=String(parameters.assetId??''),versionId=String(parameters.versionId??'')
-  const assets=useWorkflowRead<{assets:{id:string;name:string}[]}>(`${project}/assets`)
+  const [assetChoices,setAssetChoices]=useState<{id:string;name:string}[]>([])
+  const [assetNextCursor,setAssetNextCursor]=useState<string|null>(null)
+  const [assetsLoading,setAssetsLoading]=useState(true)
+  const [loadingMoreAssets,setLoadingMoreAssets]=useState(false)
+  const [assetsError,setAssetsError]=useState('')
+  const [assetListRevision,setAssetListRevision]=useState(0)
+  const [resolvedAsset,setResolvedAsset]=useState<{id:string;name:string}|null>(null)
+  useEffect(()=>{
+    const controller=new AbortController();setAssetsLoading(true);setAssetsError('');setAssetChoices([]);setAssetNextCursor(null)
+    void apiClient.get<AssetChoicePage>(`${project}/assets?limit=50`,controller.signal).then(page=>{
+      if(!controller.signal.aborted){setAssetChoices(page.items);setAssetNextCursor(page.nextCursor)}
+    }).catch(reason=>{if(!controller.signal.aborted)setAssetsError(workflowReadError(reason))})
+      .finally(()=>{if(!controller.signal.aborted)setAssetsLoading(false)})
+    return()=>controller.abort()
+  },[project,assetListRevision])
+  const loadMoreAssets=async()=>{
+    if(!assetNextCursor||loadingMoreAssets)return
+    const controller=new AbortController();setLoadingMoreAssets(true)
+    try{
+      const page=await apiClient.get<AssetChoicePage>(`${project}/assets?limit=50&cursor=${encodeURIComponent(assetNextCursor)}`,controller.signal)
+      setAssetChoices(current=>[...current,...page.items]);setAssetNextCursor(page.nextCursor)
+    }catch(reason){if(!controller.signal.aborted)setAssetsError(workflowReadError(reason))}
+    finally{if(!controller.signal.aborted)setLoadingMoreAssets(false)}
+  }
+  const assetName=assetChoices.find(item=>item.id===assetId)?.name??(resolvedAsset?.id===assetId?resolvedAsset.name:undefined)
+  useEffect(()=>{
+    if(!assetId||assetChoices.some(item=>item.id===assetId)||assetsLoading){setResolvedAsset(null);return}
+    const controller=new AbortController()
+    void apiClient.get<{asset:{id:string;name:string}}>(`${project}/assets/${encodeURIComponent(assetId)}`,controller.signal)
+      .then(value=>{if(!controller.signal.aborted)setResolvedAsset(value.asset)})
+      .catch(()=>{if(!controller.signal.aborted)setResolvedAsset(null)})
+    return()=>controller.abort()
+  },[project,assetId,assetChoices,assetsLoading])
   const versions=useWorkflowRead<{versions:{id:string;versionNumber:number;material:{id:string;mediaType:string|null;mock:boolean}}[]}>(
     assetId?`${project}/assets/${encodeURIComponent(assetId)}/versions`:null)
   const images=versions.data?.versions.filter(item=>!item.material.mock&&
     ['image/png','image/jpeg','image/webp'].includes(item.material.mediaType??''))??[]
   const selected=images.find(item=>item.id===versionId)
-  const preview=useWorkflowRead<{url:string}>(selected?.material.id?
-    `${project}/storage/materials/${encodeURIComponent(selected.material.id)}/preview`:null)
+  const projectId=decodeURIComponent(project.split('/')[4]??'')
+  const preview=useMaterialResource(projectId,selected?.material.id,'preview',Boolean(selected))
+  const fallback=useMaterialResource(projectId,selected?.material.id,'original',Boolean(selected)&&(preview.status!==undefined&&preview.status!=='ready'||Boolean(preview.error)))
   const [failedUrl,setFailedUrl]=useState<string>()
-  const url=preview.data?.url
-  const previewFailed=Boolean(preview.error||(url&&failedUrl===url))
-  const assetName=assets.data?.assets.find(item=>item.id===assetId)?.name
-  const refreshedAsset=useRef('')
-  useEffect(()=>{
-    if(assetId&&assets.data&&!assetName&&refreshedAsset.current!==assetId){
-      refreshedAsset.current=assetId
-      assets.retry()
-    }
-  },[assetId,assetName,assets])
+  const url=preview.status==='ready'?preview.url:fallback.url
+  const previewFailed=Boolean(fallback.error||(url&&failedUrl===url))
+  const assetOptions=resolvedAsset&&resolvedAsset.id===assetId&&!assetChoices.some(item=>item.id===assetId)?[resolvedAsset,...assetChoices]:assetChoices
   return <div className="workflow-image-input">
     <div className="workflow-image-input-selectors">
       <div className="workflow-inspector-field"><span>图片资产</span>
         <Select label="图片资产" appearance="workspace" placeholder="选择图片资产" value={assetId}
-          options={(assets.data?.assets??[]).map(asset=>({value:asset.id,label:asset.name}))}
-          disabled={disabled||assets.loading} onValueChange={id=>onChange({assetId:id,versionId:''})}/>
+          options={assetOptions.map(asset=>({value:asset.id,label:asset.name}))}
+          disabled={disabled||assetsLoading} onValueChange={id=>onChange({assetId:id,versionId:''})}/>
       </div>
+      {assetNextCursor&&<Button type="button" size="sm" variant="outline" disabled={loadingMoreAssets} onClick={()=>void loadMoreAssets()}>{loadingMoreAssets?'正在加载…':'加载更多资产'}</Button>}
       <div className="workflow-inspector-field"><span>图片版本</span>
         <Select label="图片版本" appearance="workspace" placeholder="选择固定版本" value={versionId}
           options={images.map(item=>({value:item.id,label:`v${item.versionNumber}`}))}
           disabled={disabled||!images.length||versions.loading} onValueChange={id=>onChange({assetId,versionId:id})}/>
       </div>
     </div>
-    {assets.error&&<p role="alert">{assets.error} <Button size="sm" onClick={assets.retry}>重试</Button></p>}
+    {assetsError&&<p role="alert">{assetsError} <Button size="sm" onClick={()=>setAssetListRevision(value=>value+1)}>重试</Button></p>}
     {versions.error&&<p role="alert">{versions.error} <Button size="sm" onClick={versions.retry}>重试</Button></p>}
-    <div className="workflow-image-preview" aria-label="图片预览" aria-busy={versions.loading||preview.loading}>
+    <div className="workflow-image-preview" aria-label="图片预览" aria-busy={versions.loading||preview.loading||fallback.loading}>
       {url&&!previewFailed?<img src={url} alt={`${assetName||'图片资产'} · v${selected?.versionNumber}`} onError={()=>setFailedUrl(url)}/>:
         previewFailed?<div role="alert">无法加载图片预览。 <Button type="button" size="sm" variant="outline" onClick={()=>{
           setFailedUrl(undefined)

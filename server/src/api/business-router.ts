@@ -46,7 +46,7 @@ import { IdentityError, IdentityService } from '../modules/identity/service.ts'
 import { ServerModeService } from '../modules/server-mode/service.ts'
 import { createPostgresRepositories, PersistenceError, withTransaction } from '../persistence/postgres.ts'
 import { resolveAuthContext } from '../middleware/auth.ts'
-import { createStorageProviderFromEnvironment } from '../modules/storage/provider.ts'
+import { createStorageProviderFromEnvironment, type ObjectStorageProvider } from '../modules/storage/provider.ts'
 import { StorageError, StorageService } from '../modules/storage/service.ts'
 import { ServerAgentOrchestrator, AgentRuntimeError } from '../modules/agent-runtime/orchestrator.ts'
 import { AgentJobQueue } from '../modules/agent-runtime/job-queue.ts'
@@ -64,6 +64,7 @@ import {promoteOutput,readImagePromotion} from '../modules/workflow-runtime/prom
 import { generateTextExport, readTextExport } from '../modules/server-mode/text-export.ts'
 import { findGameEngine } from '../../../src/game-engines/catalog.ts'
 import { gameStarterArchive } from '../modules/game-engines/starter.ts'
+import { decodeKeysetCursor } from '../shared/keyset-cursor.ts'
 
 export class BusinessApiError extends Error {
   readonly status: number
@@ -78,7 +79,22 @@ const DEV_COOKIE='forge_session', PROD_COOKIE='__Host-forge_session', CSRF_COOKI
 function cookie(request:IncomingMessage,name:string):string|undefined { return request.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith(`${name}=`))?.slice(name.length+1) }
 function sessionCookie(environment:ServerConfig['environment']):string{return environment==='production'?PROD_COOKIE:DEV_COOKIE}
 function decodeCookie(value:string|undefined):string|undefined { if(!value)return undefined;try{return decodeURIComponent(value)}catch{return undefined} }
-export function isBusinessPath(path:string):boolean { return /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|agent-models|agent-traces|conversations|tasks|runs|workflows|reviews|exports|storage|production-plans|game-engines)(?:\/.*)?|$)/.test(path) }
+export function isBusinessPath(path:string):boolean { return /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|agent-models|agent-traces|conversations|tasks|runs|workflows|reviews|exports|storage|production-plans|game-engines)(?:\/.*)?|$)/.test(path) || /^\/api\/v1\/library\/assets(?:\/recent)?$/.test(path) }
+function pageLimit(params:URLSearchParams):number {
+  const value=params.get('limit')
+  if(value===null)return 50
+  if(!/^[1-9]\d*$/.test(value)||Number(value)>50)throw new BusinessApiError(422,'VALIDATION','分页数量须为 1 到 50。')
+  return Number(value)
+}
+function pageCursor(params:URLSearchParams){
+  try{return decodeKeysetCursor(params.get('cursor'))}
+  catch{throw new BusinessApiError(422,'INVALID_CURSOR','分页游标无效，请刷新列表后重试。')}
+}
+function assetQuery(params:URLSearchParams):string {
+  const query=(params.get('q')??'').trim()
+  if(query.length>120)throw new BusinessApiError(422,'VALIDATION','搜索内容过长。')
+  return query
+}
 function pgError(error:unknown):BusinessApiError {
   if(error instanceof ProductionPlanError)return new BusinessApiError(error.status,error.code,error.message)
   if(error instanceof BusinessApiError)return error
@@ -101,7 +117,7 @@ function idempotency(request:IncomingMessage):string { const value=request.heade
 function storageRequired(service:StorageService|undefined):StorageService { if(!service)throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','Object storage is not configured on this server.',true);return service }
 
 /** Authenticated, scoped business APIs. Every write locks the active membership row through commit. */
-export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityService|undefined, config:AuthConfig,workflowOptions?:ConstructorParameters<typeof WorkflowExecutionApi>[2],d2?:WorkflowTextIntegration,suppliedAdapter?:TokenBoxAdapter,proposalFixture=false) {
+export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityService|undefined, config:AuthConfig,workflowOptions?:ConstructorParameters<typeof WorkflowExecutionApi>[2],d2?:WorkflowTextIntegration,suppliedAdapter?:TokenBoxAdapter,proposalFixture=false,providedStorageProvider?:ObjectStorageProvider) {
   if (workflowOptions && config.environment !== 'test') throw new Error('Workflow test injection requires environment=test.')
   if(proposalFixture&&(config.environment!=='test'||!suppliedAdapter))throw new Error('Proposal preview requires an isolated Fixture adapter.')
   const adapter=suppliedAdapter??new TokenBoxAdapter()
@@ -110,7 +126,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
   const agentRuntime=pool&&identity?new ServerAgentOrchestrator(pool,identity,adapter):undefined
   const textForProject=(projectId:string)=>d2&&(d2.projectId===null||d2.projectId===projectId)?d2:undefined
   const workflowRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,d2?{registry:d2.registry,d2ProjectId:d2.projectId,d2ImageModel:d2.imageModel,d2TextModel:d2.model,maxPromptBytes:d2.maxPromptBytes,dispatchLimits:d2.dispatchLimits,simulation:d2.simulation,multiImageFixture:d2.multiImageFixture}:workflowOptions):undefined
-  const storageProvider=createStorageProviderFromEnvironment()
+  const storageProvider=providedStorageProvider??createStorageProviderFromEnvironment()
   const storage=storageProvider?new StorageService(storageProvider,pool):undefined
   const agentModels=()=>{
     const {llm,image}=getTokenBoxConfig()
@@ -130,8 +146,9 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
     const finishRead=async(commit:boolean)=>{if(!readTransaction)return;const client=readTransaction;readTransaction=undefined;try{await client.query(commit?'COMMIT':'ROLLBACK')}finally{client.release()}}
     try {
       if(!pool||!identity)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Server project storage is not configured.',true)
-      const parts=path.split('/').filter(Boolean).map(decodeURIComponent),projectId=parts[3]
-      if(!draftRoute&&!projectId)throw new BusinessApiError(404,'NOT_FOUND','Resource not found.')
+      const workspaceAssetsRoute=/^\/api\/v1\/library\/assets(?:\/recent)?$/.test(path)
+      const parts=path.split('/').filter(Boolean).map(decodeURIComponent),projectId=workspaceAssetsRoute?'':(parts[3]??'')
+      if(!draftRoute&&!workspaceAssetsRoute&&!projectId)throw new BusinessApiError(404,'NOT_FOUND','Resource not found.')
       const sessionToken=decodeCookie(cookie(request,sessionCookie(config.environment))),session=await identity.authenticate(sessionToken),auth=resolveAuthContext(session)
       if(!session||!auth)throw new BusinessApiError(401,'UNAUTHENTICATED','Sign in is required.')
       authenticatedUserId=auth.userId
@@ -182,6 +199,17 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       const authorizationDb=readTransaction??pool
       const registry=textForProject(projectId)?.registry??workflowOptions?.registry??workflowNodeRegistry
       const svc=new ServerModeService(createPostgresRepositories(pool,readTransaction?{client:readTransaction}:undefined),registry)
+      if(workspaceAssetsRoute){
+        if(method!=='GET')throw new BusinessApiError(404,'NOT_FOUND','Resource not found.')
+        const params=new URL(request.url||path,'http://localhost').searchParams
+        const scopedProject=params.get('projectId')
+        if(scopedProject)await authorization.authorizeProject(authorizationDb,actor.userId,scopedProject,'asset.read',Boolean(readTransaction))
+        const result=parts[4]==='recent'
+          ? {items:await svc.listRecentWorkspaceAssets(actor.userId,4)}
+          : await svc.listWorkspaceAssetPage(actor.userId,scopedProject,pageCursor(params),pageLimit(params),assetQuery(params))
+        await finishRead(true)
+        return {status:200,data:result}
+      }
       const read=async(action:ProjectAction,resource?:ScopedResource,resourceId?:string,parentId?:string)=>{
         readRole = await authorization.authorizeProject(authorizationDb,actor.userId,projectId,action,Boolean(readTransaction))
         if(resource&&resourceId&&!await authorization.authorizeResource(authorizationDb,projectId,resource,resourceId,parentId))throw new BusinessApiError(404,'NOT_FOUND','Resource not found in this project.')
@@ -845,14 +873,15 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           return saved
         })
       }
+      else if(tail[0]==='assets'&&tail[1]==='summary'&&tail.length===2&&method==='GET'){
+        await read('asset.read')
+        result=await svc.projectAssetSummary(projectId,4)
+      }
       else if(tail[0]==='assets'&&tail.length===1&&method==='GET'){
         await read('asset.read')
-        const query = new URL(request.url||path,'http://localhost').searchParams
-        const cursor = query.get('cursor')
-        if (cursor !== null && (!cursor || cursor.length > 160)) throw new BusinessApiError(400,'INVALID_CURSOR','Invalid asset cursor.')
-        result = query.get('paged') === 'true'
-          ? await svc.listActiveAssetPage(projectId,cursor)
-          : {assets:await svc.listAssets(projectId,body.includeDeleted===true)}
+        const params=new URL(request.url||path,'http://localhost').searchParams
+        const page=await svc.listActiveAssetPage(projectId,pageCursor(params),pageLimit(params),assetQuery(params))
+        result=params.has('paged')||!params.has('limit')&&!params.has('cursor')?{...page,assets:page.items}:page
       }
       else if(tail[0]==='assets'&&tail.length===1&&method==='POST'){
         const source=body.source&&typeof body.source==='object'&&!Array.isArray(body.source)?body.source as Record<string,unknown>:{kind:'manual'}
@@ -968,17 +997,28 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         result={cleaned:true}
       }
       else if(tail[0]==='storage'&&tail[1]==='materials'&&tail.length===2&&method==='GET'){
-        await read('asset.read');result={materials:await storageRequired(storage).list(readTransaction!,projectId)}
+        await read('asset.read')
+        const params=new URL(request.url||path,'http://localhost').searchParams
+        const page=await storageRequired(storage).listMaterialsPage(readTransaction!,projectId,pageCursor(params),pageLimit(params))
+        result=params.has('limit')||params.has('cursor')?page:{...page,materials:page.items}
       }
       else if(tail[0]==='storage'&&tail[1]==='materials'&&tail.length===3&&method==='GET'){
         await read('asset.read');result={material:(await storageRequired(storage).get(readTransaction!,projectId,tail[2]!)).material}
       }
       else if(tail[0]==='storage'&&tail[1]==='materials'&&tail.length===4&&['download','preview'].includes(tail[3]!)&&method==='GET'){
-        await read('asset.read');const link=await storageRequired(storage).signedUrl(readTransaction!,projectId,tail[2]!,tail[3]==='preview');result={...link,expiresAt:new Date(Date.now()+link.expiresIn*1000).toISOString()}
+        await read('asset.read')
+        const params=new URL(request.url||path,'http://localhost').searchParams,requested=params.get('variant')
+        if(tail[3]==='preview'&&requested!==null){
+          if(!['thumbnail','preview','original'].includes(requested))throw new BusinessApiError(422,'VALIDATION','图片资源规格无效。')
+          result=await storageRequired(storage).imageResource(readTransaction!,projectId,tail[2]!,requested as 'thumbnail'|'preview'|'original')
+        }else{
+          const link=await storageRequired(storage).signedUrl(readTransaction!,projectId,tail[2]!,tail[3]==='preview')
+          result={...link,expiresAt:new Date(Date.now()+link.expiresIn*1000).toISOString()}
+        }
       }
       else if(tail[0]==='storage'&&tail[1]==='materials'&&tail.length===3&&method==='DELETE'){
         const job=await write('asset.delete','storage-material-delete',tail[2]!,async(_service,_repositories,_audit,client)=>storageRequired(storage).beginDelete(client,projectId,tail[2]!))
-        try{await storageProvider!.delete(job.storageKey);await write('asset.delete','storage-material-delete',tail[2]!,async(_service,_repositories,_audit,client)=>storageRequired(storage).finishDelete(client,projectId,tail[2]!,job.jobId));result={deleted:true}}
+        try{await storageProvider!.delete(job.storageKey);for(const key of job.derivativeStorageKeys)await storageProvider!.delete(key);await write('asset.delete','storage-material-delete',tail[2]!,async(_service,_repositories,_audit,client)=>storageRequired(storage).finishDelete(client,projectId,tail[2]!,job.jobId));result={deleted:true}}
         catch{try{await write('asset.delete','storage-material-delete',tail[2]!,async(_service,_repositories,_audit,client)=>storageRequired(storage).failDelete(client,projectId,tail[2]!,job.jobId))}catch{/* pending job remains recoverable */}throw new BusinessApiError(503,'DELETE_PENDING','Object deletion is pending and can be retried.',true)}
       }
       else if(tail[0]==='agent-models'&&tail.length===1&&method==='GET'){

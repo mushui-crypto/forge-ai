@@ -127,6 +127,7 @@ test('P08.5-C4 business APIs use C1 sessions, C3 scopes and PostgreSQL repositor
     await pool.query('INSERT INTO assets(id,project_id,name,revision,current_version_id,created_at,updated_at,payload) VALUES($1,$2,$3,1,$4,$5,$5,$6)',[assetId,project.id,asset.name,versionId,stamp,asset])
     await pool.query('INSERT INTO asset_versions(id,project_id,asset_id,version_number,created_at,specification_snapshot,material_ref,actual_metadata,source_snapshot,payload) VALUES($1,$2,$3,1,$4,$5,$6,$7,$8,$9)',[versionId,project.id,assetId,stamp,{},version.material,{}, {},version])
     await pool.query('INSERT INTO material_metadata(id,project_id,material_id,uri,sha256,size_bytes,payload) VALUES($1,$2,$3,$4,$5,$6,$7)',[randomUUID(),project.id,materialId,metadata.uri,metadata.sha256,metadata.sizeBytes,metadata])
+    await pool.query('INSERT INTO asset_version_materials(id,project_id,version_id,material_id,snapshot,created_at) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),project.id,versionId,materialId,metadata,stamp])
     await pool.query('INSERT INTO tasks(id,project_id,revision,created_at,updated_at,creation_context_snapshot,payload) VALUES($1,$2,1,$3,$3,$4,$5)',[taskId,project.id,stamp,context,task])
     await pool.query('INSERT INTO task_runs(id,project_id,task_id,run_number,status,created_at,completed_at,plan_snapshot,context_snapshot,payload) VALUES($1,$2,$3,1,$4,$5,$5,$6,$7,$8)',[runId,project.id,taskId,'completed',stamp,{},context,run])
     await pool.query('INSERT INTO agent_invocations(id,project_id,task_id,task_run_id,kind,status,started_at,completed_at,payload) VALUES($1,$2,$3,$4,$5,$6,$7,$7,$8)',[invocationId,project.id,taskId,runId,'model','succeeded',stamp,{id:invocationId,projectId:project.id,taskId,taskRunId:runId,kind:'model',status:'succeeded',startedAt:stamp,completedAt:stamp}])
@@ -136,11 +137,51 @@ test('P08.5-C4 business APIs use C1 sessions, C3 scopes and PostgreSQL repositor
     await pool.query('INSERT INTO review_actions(id,project_id,review_id,idempotency_key,created_at,payload) VALUES($1,$2,$3,$4,$5,$6)',[reviewAction.id,project.id,reviewId,reviewAction.idempotencyKey,stamp,reviewAction])
     await pool.query('INSERT INTO review_operations(id,project_id,review_id,operation_kind,idempotency_key,payload_hash,state,revision,created_at,payload) VALUES($1,$2,$3,$4,$5,$6,$7,1,$8,$9)',[reviewOperation.id,project.id,reviewId,'open',reviewOperation.idempotencyKey,reviewOperation.payloadHash,'completed',stamp,reviewOperation])
     await pool.query('INSERT INTO export_records(id,project_id,revision,actor_id,idempotency_key,payload_hash,status,source_snapshot,created_at,updated_at,payload) VALUES($1,$2,1,$3,$4,$5,$6,$7,$8,$8,$9)',[exportId,project.id,userId,exportRecord.idempotencyKey,'fixture-hash','prepared',[],stamp,exportRecord])
-    return {assetId,versionId,taskId,runId,invocationId,executionId,nodeId,reviewId,exportId}
+    return {assetId,versionId,materialId,taskId,runId,invocationId,executionId,nodeId,reviewId,exportId}
   }
   const resourceA=await seedDomainRows(project,owner.id,definition.id),resourceB=await seedDomainRows(otherProject,other.id,seedId('wf-b'))
+  const pageFixtures=Array.from({length:101},(_,index)=>{
+    const id=randomUUID(),versionId=randomUUID(),createdAt=new Date(Date.now()+index).toISOString()
+    const asset={id,projectId:project.id,name:`Paged asset ${String(index).padStart(3,'0')}`,revision:1,currentVersionId:versionId,deletedAt:null,createdAt,updatedAt:createdAt,description:'pagination fixture',tags:[]}
+    const version={id:versionId,projectId:project.id,assetId:id,versionNumber:1,parentVersionId:null,restoredFromVersionId:null,createdAt,specificationSnapshot:{},material:{id:`material-${id}`,uri:`fixture://${id}`,mediaType:null,mock:true},actualMetadata:{},sourceSnapshot:{},changeNote:'pagination fixture'}
+    return {asset,version}
+  })
+  await pool.query(`INSERT INTO assets(id,project_id,name,revision,current_version_id,created_at,updated_at,payload)
+    SELECT id,project_id,name,revision,current_version_id,created_at,updated_at,payload FROM jsonb_to_recordset($1::jsonb)
+    AS x(id text,project_id text,name text,revision integer,current_version_id text,created_at timestamptz,updated_at timestamptz,payload jsonb)`,
+    [JSON.stringify(pageFixtures.map(({asset})=>({id:asset.id,project_id:project.id,name:asset.name,revision:1,current_version_id:asset.currentVersionId,created_at:asset.createdAt,updated_at:asset.updatedAt,payload:asset})))])
+  await pool.query(`INSERT INTO asset_versions(id,project_id,asset_id,version_number,created_at,specification_snapshot,material_ref,actual_metadata,source_snapshot,payload)
+    SELECT id,project_id,asset_id,version_number,created_at,specification_snapshot,material_ref,actual_metadata,source_snapshot,payload FROM jsonb_to_recordset($1::jsonb)
+    AS x(id text,project_id text,asset_id text,version_number integer,created_at timestamptz,specification_snapshot jsonb,material_ref jsonb,actual_metadata jsonb,source_snapshot jsonb,payload jsonb)`,
+    [JSON.stringify(pageFixtures.map(({version})=>({id:version.id,project_id:project.id,asset_id:version.assetId,version_number:1,created_at:version.createdAt,specification_snapshot:version.specificationSnapshot,material_ref:version.material,actual_metadata:version.actualMetadata,source_snapshot:version.sourceSnapshot,payload:version})))])
+  const readAllAssetPages=async(path,actor)=>{
+    const items=[];let cursor=null
+    do{
+      const query=new URLSearchParams({limit:'37'});if(cursor)query.set('cursor',cursor)
+      const response=await call(actor,`${path}?${query}`);assert.equal(response.status,200)
+      const page=(await response.json()).data;items.push(...page.items);cursor=page.nextCursor
+    }while(cursor)
+    return items
+  }
+  const projectPageItems=await readAllAssetPages(`${projectPath}/assets`,owner)
+  assert.equal(projectPageItems.length,102)
+  assert.equal(new Set(projectPageItems.map(item=>item.id)).size,102)
+  const firstProjectPage=(await (await call(owner,`${projectPath}/assets?limit=50`)).json()).data
+  assert.equal(firstProjectPage.items.length,50);assert.ok(firstProjectPage.nextCursor)
+  assert.equal((await call(owner,`${projectPath}/assets?limit=51`)).status,422)
+  const globalItems=await readAllAssetPages('/api/v1/library/assets',owner)
+  assert.equal(globalItems.length,102);assert.ok(globalItems.every(item=>item.projectId===project.id))
+  assert.equal((await call(owner,`/api/v1/library/assets?projectId=${otherProject.id}`)).status,404)
+  const otherGlobal=(await call(other,'/api/v1/library/assets')).json()
+  assert.ok((await otherGlobal).data.items.every(item=>item.projectId===otherProject.id))
+  assert.equal((await (await call(owner,'/api/v1/library/assets/recent')).json()).data.items.length,4)
+  const summary=(await (await call(owner,`${projectPath}/assets/summary`)).json()).data
+  assert.equal(summary.count,102);assert.equal(summary.items.length,4)
+  assert.equal(summary.typeCounts.other,102)
   assert.equal((await call(owner,`${projectPath}/assets`)).status,200)
-  assert.equal((await call(owner,`${projectPath}/assets/${resourceA.assetId}`)).status,200)
+  const assetDetail=(await call(owner,`${projectPath}/assets/${resourceA.assetId}`));assert.equal(assetDetail.status,200)
+  const assetDetailData=(await assetDetail.json()).data
+  assert.equal(assetDetailData.versionMaterials[resourceA.versionId][0].materialId,resourceA.materialId)
   const assetVersionsResponse=await call(owner,`${projectPath}/assets/${resourceA.assetId}/versions`)
   assert.equal(assetVersionsResponse.status,200);assert.equal((await assetVersionsResponse.json()).data.versions.length,1)
   const assetEdited=await call(owner,`${projectPath}/assets/${resourceA.assetId}`,'PATCH',{expectedRevision:1,name:'Route fixture edited'})

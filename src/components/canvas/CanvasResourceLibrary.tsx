@@ -2,30 +2,31 @@ import {EmptyState} from '@/components/ui/empty-state'
 import { useEffect, useRef, useState } from 'react'
 import { Check, ImagePlus, Layers3, Search, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { resolveCanvasResource, type CanvasResource } from '@/app/service-access/canvas-resources'
+import { type CanvasResource } from '@/app/service-access/canvas-resources'
+import { useMaterialResource } from '@/app/service-access/material-preview'
 
 function ResourceThumbnail({item,projectId}:{item:CanvasResource;projectId?:string}){
  const container=useRef<HTMLSpanElement>(null)
- const [image,setImage]=useState(item.image)
+ const [visible,setVisible]=useState(false)
+ const materialId=item.materialId??item.ref?.id
+ const preview=useMaterialResource(projectId,materialId,'thumbnail',visible&&Boolean(projectId&&materialId))
  useEffect(()=>{
   if(!projectId||!container.current)return
-  const controller=new AbortController()
   const observer=new IntersectionObserver(entries=>{
    if(!entries.some(entry=>entry.isIntersecting))return
    observer.disconnect()
-   void resolveCanvasResource(projectId,item,controller.signal).then(result=>{
-    if(!controller.signal.aborted)setImage(result.image)
-   }).catch(()=>{})
+   setVisible(true)
   })
   observer.observe(container.current)
-  return ()=>{observer.disconnect();controller.abort()}
- },[projectId,item])
- return <span ref={container} className="canvas-resource-preview">{item.image||image?<img src={item.image||image} alt="" draggable={false}/>:<Layers3 size={24}/>}</span>
+  return ()=>observer.disconnect()
+ },[projectId,item.versionId])
+ return <span ref={container} className="canvas-resource-preview">{preview.url?<img src={preview.url} alt="" draggable={false} loading="lazy" decoding="async" onError={preview.retry}/>:<Layers3 size={24}/>}</span>
 }
 
-export function CanvasResourceLibrary({projectId,items,selected,query,onQuery,onToggle,onAdd,onClose,onDragStart,onDragEnd,loading,error,disabled,onDelete}:{
+export function CanvasResourceLibrary({projectId,items,selected,query,onQuery,onToggle,onAdd,onClose,onDragStart,onDragEnd,loading,error,disabled,onDelete,hasMore,loadingMore,onLoadMore}:{
  projectId?:string;items:CanvasResource[];selected:string[];query:string;onQuery:(value:string)=>void;onToggle:(id:string)=>void;onAdd:()=>void;onClose:()=>void
  onDragStart:(event:React.DragEvent,id:string)=>void;onDragEnd:()=>void;loading:boolean;error:string;disabled:boolean;onDelete?:(id:string)=>void
+ hasMore?:boolean;loadingMore?:boolean;onLoadMore?:()=>void
 }){
  const visible=items.filter(item=>item.assetName.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
  return <aside id="canvas-resources" className="canvas-layers canvas-resources" aria-label="画布资源库">
@@ -50,6 +51,7 @@ export function CanvasResourceLibrary({projectId,items,selected,query,onQuery,on
    })}
   </div>
   <footer className="canvas-resource-footer">
+   {hasMore&&<Button variant="outline" className="ui-button canvas-wide" onClick={onLoadMore} disabled={loadingMore}>{loadingMore?'正在加载…':'加载更多资源'}</Button>}
    <Button className="ui-button primary canvas-wide" onClick={onAdd} disabled={disabled||!selected.length}>添加到画布{selected.length>0&&` · ${selected.length}`}</Button>
   </footer>
  </aside>

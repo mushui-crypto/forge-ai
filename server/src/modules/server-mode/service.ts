@@ -12,6 +12,7 @@ import { PersistenceError } from '../../persistence/postgres.ts'
 import { IdentityError } from '../identity/service.ts'
 import { workflowBindingConflict, findWorkflowNode, readWorkflowBinding, withWorkflowBinding, type WorkflowBinding } from '../../../../src/infrastructure/repository/workflow-binding.ts'
 import type { ProjectRole } from '../authorization/policy.ts'
+import { encodeKeysetCursor, type KeysetCursor } from '../../shared/keyset-cursor.ts'
 
 export type ServerActor = { userId: string; email: string }
 export type ProjectScope = { projectId: string; role: 'owner'|'admin'|'editor'|'viewer' }
@@ -158,18 +159,48 @@ export class ServerModeService {
     const rows = await this.repos().assets.list(projectId), assets = rows.map(row => row.payload as Asset)
     return assets.filter(asset => includeDeleted || !asset.deletedAt)
   }
-  async listActiveAssetPage(projectId: string, after: string | null) {
-    const rows = await this.repos().assets.listActivePage(projectId, after)
-    const assets = rows.slice(0, 50).map(row => ({...row.payload as Asset, materialId:row.material_id as string|null,
-      materialMediaType:row.material_media_type as string|null, materialMock:row.material_mock===true}))
-    return { assets, nextCursor: rows.length > 50 ? assets.at(-1)!.id : null }
+  private assetPage(rows: Record<string, unknown>[], limit: number) {
+    const items = rows.slice(0, limit).map(row => ({
+      ...row.payload as Asset,
+      ...(row.project_id ? {projectId:row.project_id as string} : {}),
+      materialId:row.material_id as string|null,
+      materialMediaType:row.material_media_type as string|null,
+      materialMock:row.material_mock===true,
+      currentMaterial:(row.material_ref??null) as AssetVersion['material']|null,
+    }))
+    const last = rows.length > limit ? rows[limit - 1] : undefined
+    const lastItem = items.at(-1)
+    const sortAt = last?.sort_at
+    const nextCursor = lastItem && sortAt
+      ? encodeKeysetCursor({sortAt:sortAt instanceof Date?sortAt.toISOString():new Date(String(sortAt)).toISOString(),id:lastItem.id})
+      : null
+    return {items,nextCursor}
+  }
+  async listActiveAssetPage(projectId: string, after: KeysetCursor | null, limit = 50, query = '') {
+    const rows = await this.repos().assets.listActivePage(projectId, after, limit, query.trim())
+    return this.assetPage(rows,limit)
+  }
+  async listWorkspaceAssetPage(userId:string, projectId:string|null, after:KeysetCursor|null, limit=50, query='') {
+    const rows=await this.repos().assets.listWorkspacePage(userId,projectId,after,limit,query.trim())
+    return this.assetPage(rows,limit)
+  }
+  async listRecentWorkspaceAssets(userId:string,limit=4) {
+    const rows=await this.repos().assets.listRecentWorkspace(userId,limit)
+    return this.assetPage(rows,limit).items
+  }
+  async projectAssetSummary(projectId:string,limit=4) {
+    const summary=await this.repos().assets.summarize(projectId,limit)
+    return {items:summary.items.map(row=>row.payload as Asset),count:summary.totalCount,typeCounts:summary.typeCounts}
   }
 
   async asset(projectId: string, assetId: string) {
     const repos = this.repos(), asset = payload<Asset>(await repos.assets.get(projectId, assetId))
     if (!asset) return notFound()
     const versions = (await repos.assets.listVersions(projectId, assetId)).map(row => row.payload)
-    return { asset, versions }
+    const linked=await repos.assets.listVersionMaterials(projectId,assetId)
+    const versionMaterials:Record<string,unknown[]>={}
+    for(const row of linked)(versionMaterials[String(row.version_id)]??=[]).push(row.snapshot)
+    return { asset, versions, versionMaterials }
   }
   async updateAssetMetadata(projectId: string, assetId: string, expectedRevision: number, patch: {name?: unknown; description?: unknown; tags?: unknown}) {
     if (!Number.isInteger(expectedRevision) || (patch.name !== undefined && (typeof patch.name !== 'string' || !patch.name.trim() || patch.name.length > 160)) || (patch.description !== undefined && typeof patch.description !== 'string') || (patch.tags !== undefined && (!Array.isArray(patch.tags) || patch.tags.some(tag => typeof tag !== 'string')))) return invalid('Asset metadata is invalid.')

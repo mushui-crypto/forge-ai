@@ -12,6 +12,8 @@ type Destination = 'canvas'|'assets'|'workflows'|'agent'
 type DashboardData = {
   canvases?: CanvasDocument[]
   assets?: Asset[]
+  assetCount?:number
+  assetTypeCounts?:Record<string,number>
   definitions?: Definition[]
   tasks?: (Task & {runStatus?:string})[]
   executions?: Execution[]
@@ -42,9 +44,9 @@ export function ProjectDashboard({projectId, updatedAt, context, onNavigate, onE
     const path=`/api/v1/projects/${encodeURIComponent(projectId)}` as const
     const get=<T,>(resource:string)=>apiClient.get<T>(`${path}/${resource}`,controller.signal)
     const read=async()=>{
-      const [canvases, assets, definitions, tasks, executions]=await Promise.allSettled([
+      const [canvases, assetSummary, definitions, tasks, executions]=await Promise.allSettled([
         get<{canvases:CanvasDocument[]}>('canvases'),
-        get<{assets:Asset[]}>('assets'),
+        get<{items:Asset[];count:number;typeCounts:Record<string,number>}>('assets/summary'),
         get<{definitions:Definition[]}>('workflows/definitions'),
         get<{tasks:Task[]}>('tasks'),
         get<{items:Execution[]}>('workflows/executions?limit=6'),
@@ -63,7 +65,9 @@ export function ProjectDashboard({projectId, updatedAt, context, onNavigate, onE
       if(controller.signal.aborted)return
       setData({
         canvases:canvases.status==='fulfilled'?canvases.value.canvases:undefined,
-        assets:assets.status==='fulfilled'?assets.value.assets:undefined,
+        assets:assetSummary.status==='fulfilled'?assetSummary.value.items:undefined,
+        assetCount:assetSummary.status==='fulfilled'?assetSummary.value.count:undefined,
+        assetTypeCounts:assetSummary.status==='fulfilled'?assetSummary.value.typeCounts:undefined,
         definitions:definitions.status==='fulfilled'?definitions.value.definitions:undefined,
         tasks:recentTasks?withStatus:undefined,
         executions:executions.status==='fulfilled'?executions.value.items:undefined,
@@ -85,7 +89,7 @@ export function ProjectDashboard({projectId, updatedAt, context, onNavigate, onE
 
   const stats=[
     {label:'打开画布',icon:Boxes,count:undefined,type:'canvas' as const},
-    {label:'资产',icon:Box,count:data?.assets?.length,type:'assets' as const},
+    {label:'资产',icon:Box,count:data?.assetCount,type:'assets' as const},
     {label:'工作流',icon:Workflow,count:data?.definitions?.length,type:'workflows' as const},
   ]
   return <>
@@ -116,7 +120,7 @@ export function ProjectDashboard({projectId, updatedAt, context, onNavigate, onE
       <section className="server-card">
         <header><h2>资产概览</h2><Button variant="outline" className="ui-button" onClick={()=>onNavigate('assets')}>查看资产<ArrowRight size={14}/></Button></header>
         {data?.assets&&<div className="project-dashboard-categories">{projectAssetCategories.filter(([id])=>id!=='all').map(([id,label])=>
-          <div key={id}><span>{label}</span><strong>{recentAssets.filter(asset=>classifyProjectAsset(asset)===id).length}</strong></div>
+          <div key={id}><span>{label}</span><strong>{data?.assetTypeCounts?.[id]??recentAssets.filter(asset=>classifyProjectAsset(asset)===id).length}</strong></div>
         )}</div>}
         {recentAssets.length?<ul aria-label="最近更新的资产">{recentAssets.slice(0,4).map(asset=><li key={asset.id}>
           <button type="button" className="project-dashboard-row" onClick={()=>onNavigate('assets',asset.id)}>

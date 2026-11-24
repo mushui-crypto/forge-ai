@@ -13,6 +13,7 @@ import './production-plans.css'
 
 type ApiPath = `/api/v1/${string}`
 type Material = {materialId:string;originalFileName:string}
+type MaterialPage={items:Material[];nextCursor:string|null}
 type Candidate = {id:string;name:string;revision:number}
 type Props = {projectId:string;userId:string;canEdit:boolean;onAssets:()=>void}
 
@@ -88,6 +89,8 @@ function PlanEditor({path,projectId,canEdit,onAssets,onChanged}:Omit<Props,'user
   const [proposalJump,setProposalJump]=useState<{id:string}|null>(null)
   const [history,setHistory] = useState<PlanRevision|null>(null)
   const [materials,setMaterials] = useState<Material[]>([])
+  const [materialCursor,setMaterialCursor] = useState<string|null>(null)
+  const [loadingMoreMaterials,setLoadingMoreMaterials] = useState(false)
   const [materialError,setMaterialError] = useState('')
   const [candidates,setCandidates] = useState<Candidate[]>([])
   const [after,setAfter] = useState<string|null>(null)
@@ -120,14 +123,25 @@ function PlanEditor({path,projectId,canEdit,onAssets,onChanged}:Omit<Props,'user
   useEffect(()=>{
     if(!canEdit)return
     const abort = new AbortController()
-    apiClient.get<{materials:Material[]}>(`${projectRoute}/storage/materials`,abort.signal)
-      .then(result=>setMaterials(result.materials))
+    setMaterials([]);setMaterialCursor(null)
+    apiClient.get<MaterialPage>(`${projectRoute}/storage/materials?limit=50`,abort.signal)
+      .then(result=>{setMaterials(result.items);setMaterialCursor(result.nextCursor)})
       .catch(reason=>{if(!abort.signal.aborted)setMaterialError(message(reason))})
     apiClient.get<{items:Candidate[];nextAfter:string|null}>(`${projectRoute}/workflows/catalog`,abort.signal)
       .then(result=>{setCandidates(result.items);setAfter(result.nextAfter)})
       .catch(reason=>{if(!abort.signal.aborted)setError(message(reason))})
     return ()=>abort.abort()
   },[projectRoute,canEdit])
+
+  async function loadMoreMaterials(){
+    if(!materialCursor||loadingMoreMaterials)return
+    const abort=new AbortController();setLoadingMoreMaterials(true)
+    try{
+      const page=await apiClient.get<MaterialPage>(`${projectRoute}/storage/materials?limit=50&cursor=${encodeURIComponent(materialCursor)}`,abort.signal)
+      setMaterials(current=>[...current,...page.items]);setMaterialCursor(page.nextCursor)
+    }catch(reason){if(!abort.signal.aborted)setMaterialError(message(reason))}
+    finally{if(!abort.signal.aborted)setLoadingMoreMaterials(false)}
+  }
 
   async function perform(work:()=>Promise<void>) {
     setBusy(true)
@@ -261,6 +275,7 @@ function PlanEditor({path,projectId,canEdit,onAssets,onChanged}:Omit<Props,'user
             <label>项目素材<select value={materialId} onChange={event=>setMaterialId(event.target.value)}>
               <option value="">选择参考素材</option>{materials.filter(item=>!draft.brief.materialIds.includes(item.materialId)).map(item=><option key={item.materialId} value={item.materialId}>{item.originalFileName}</option>)}
             </select></label>
+            {materialCursor&&<Button className="ui-button" disabled={loadingMoreMaterials} onClick={()=>void loadMoreMaterials()}>{loadingMoreMaterials?'正在加载…':'加载更多素材'}</Button>}
             <Button className="ui-button" disabled={!materialId||draft.brief.materialIds.length>=30} onClick={()=>{
               setDraft({...draft,brief:{...draft.brief,materialIds:[...draft.brief.materialIds,materialId]}})
               setMaterialId('')

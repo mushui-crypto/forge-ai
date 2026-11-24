@@ -1,4 +1,5 @@
 import {apiClient} from '@/api/client'
+import {invalidateCanvasResourceCache} from '@/app/service-access/canvas-resources'
 
 export type TextPromotionIntent = { key: string; name: string; assetId?: string; versionId?: string }
 export type PromotedAsset = {assetId:string;versionId:string}
@@ -32,5 +33,7 @@ export async function submitTextPromotion(route:`/api/v1/${string}`,outputId:str
   const result=await apiClient.post<{asset:{id:string};version:{id:string}}>(
     route,{outputId,name:command.name},command.key,options)
   if(!result?.asset?.id||!result?.version?.id)throw Error('Missing promoted asset version')
+  const projectId=route.match(/^\/api\/v1\/projects\/([^/]+)/)?.[1]
+  if(projectId)invalidateCanvasResourceCache(decodeURIComponent(projectId))
   return {assetId:result.asset.id,versionId:result.version.id}
 }

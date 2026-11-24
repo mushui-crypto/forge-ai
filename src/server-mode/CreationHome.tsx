@@ -2,12 +2,12 @@ import {EmptyState} from '@/components/ui/empty-state'
 import homeAgentsSelectedIcon from '@/assets/home-agents-selected.svg'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { demoCover } from './demo-covers'
-import { useEffect, useRef, useState } from 'react'
-import { useWorkflowRead } from './workflow-read'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useMaterialResource } from '@/app/service-access/material-preview'
 import { Dialog, Popover } from 'radix-ui'
 import { ArrowRight, Box, ClipboardCheck, ArrowDownToLine, Grid2X2, Layers3, Sparkles, Workflow, Check, ChevronDown, FolderKanban, Image, FileText, AudioLines, Film, PenLine, Plus, X } from 'lucide-react'
 import { classifyProjectAsset, type ProjectAssetCategory } from '@/presentation/project-asset-categories'
-import { ApiClientError, apiClient } from '@/api/client'
+import { apiClient } from '@/api/client'
 import { Button } from '@/components/ui/button'
 
 const assetPreviewIcons: Partial<Record<ProjectAssetCategory, typeof Image>> = {
@@ -24,8 +24,9 @@ export type WorkspaceProject = {
   role: 'owner' | 'admin' | 'editor' | 'viewer'
   updatedAt: string
   lastActivityAt?: string
+  deletionState?: 'pending' | 'failed'
 }
-export type WorkspaceEntry = Pick<WorkspaceProject, 'id' | 'name' | 'updatedAt' | 'lastActivityAt'> & {
+export type WorkspaceEntry = Pick<WorkspaceProject, 'id' | 'name' | 'updatedAt' | 'lastActivityAt' | 'deletionState'> & {
   kind: 'project' | 'draft'
 }
 export type LibraryAsset = {
@@ -36,6 +37,10 @@ export type LibraryAsset = {
   tags?: string[]
   currentVersionId: string | null
   updatedAt: string
+  materialId?: string | null
+  materialMediaType?: string | null
+  materialMock?: boolean
+  currentMaterial?: {id:string;uri:string;mediaType:string|null;mock:boolean}|null
 }
 
 export function ProjectCover({entry,className}:{entry:WorkspaceEntry;className:string}){
@@ -55,7 +60,6 @@ function AssetCover({asset,className}:{asset:LibraryAsset;className:string}){
   const previewRef=useRef<HTMLDivElement>(null)
   const [visible,setVisible]=useState(false)
   const [failedUrls,setFailedUrls]=useState<string[]>([])
-  const root=`/api/v1/projects/${encodeURIComponent(asset.projectId)}` as const
   useEffect(()=>{
     if(!previewRef.current||visible)return
     if(typeof IntersectionObserver==='undefined'){setVisible(true);return}
@@ -65,52 +69,60 @@ function AssetCover({asset,className}:{asset:LibraryAsset;className:string}){
     observer.observe(previewRef.current)
     return ()=>observer.disconnect()
   },[visible])
-  const versions=useWorkflowRead<{versions:{id:string;material:{id:string;mediaType:string|null;mock:boolean}}[]}>(
-    visible&&asset.currentVersionId?`${root}/assets/${encodeURIComponent(asset.id)}/versions`:null)
-  const material=versions.data?.versions.find(version=>version.id===asset.currentVersionId)?.material
-  const preview=useWorkflowRead<{url:string}>(material&&!material.mock&&
-    ['image/png','image/jpeg','image/webp'].includes(material.mediaType??'')?
-      `${root}/storage/materials/${encodeURIComponent(material.id)}/preview`:null)
-  const cover=[preview.data?.url,demoCover(asset.id)].find(url=>url&&!failedUrls.includes(url))
+  const material=asset.currentMaterial??(asset.materialId?{id:asset.materialId,mediaType:asset.materialMediaType??null,mock:asset.materialMock===true}:null)
+  const supported=Boolean(material&&!material.mock&&['image/png','image/jpeg','image/webp'].includes(material.mediaType??''))
+  const preview=useMaterialResource(asset.projectId,supported?material!.id:undefined,'thumbnail',visible&&supported)
+  const cover=preview.url&&!failedUrls.includes(preview.url)?preview.url:undefined
   const Icon=assetPreviewIcons[classifyProjectAsset(asset)]??Image
   return <div ref={previewRef} className={className+' home-card-preview'} aria-hidden="true">
-    {cover?<img className="concept-image" src={cover} alt="" loading="lazy" onError={()=>setFailedUrls(urls=>[...urls,cover])}/>:
+    {cover?<img className="concept-image" src={cover} alt="" loading="lazy" decoding="async" onError={()=>{if(cover===preview.url)preview.retry();setFailedUrls(urls=>[...urls,cover])}}/>:
       <div className="home-card-placeholder"><Icon size={28}/></div>}
   </div>
 }
 
-export function useLibraryAssets(projects: WorkspaceProject[], enabled: boolean, authEpoch: number) {
-  const [result, setResult] = useState<{ assets: LibraryAsset[]; error: string; loaded: boolean }>({
-    assets: [], error: '', loaded: false,
-  })
-
-  useEffect(() => {
-    if (!enabled) return
-    const controller = new AbortController()
-    Promise.allSettled(projects.map(async ({ id }) => {
-      const assets: LibraryAsset[] = []
-      let cursor: string | null = null
-      do {
-        const route: `/api/v1/${string}` = `/api/v1/projects/${encodeURIComponent(id)}/assets?paged=true${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
-        const page: { assets: LibraryAsset[]; nextCursor: string | null } = await apiClient.get(route, controller.signal)
-        assets.push(...page.assets.filter(asset => asset.projectId === id))
-        cursor = page.nextCursor
-      } while (cursor)
-      return assets
-    })).then(responses => {
-      if (controller.signal.aborted) return
-      const hasError = responses.some(response => response.status === 'rejected' &&
-        !(response.reason instanceof ApiClientError && response.reason.status === 404))
-      setResult({
-        assets: responses.flatMap(response => response.status === 'fulfilled' ? response.value : []),
-        error: hasError ? '部分项目的资产加载失败，请刷新重试。' : '',
-        loaded: true,
-      })
+type AssetPage = {items:LibraryAsset[];nextCursor:string|null}
+type LibraryResult = {assets:LibraryAsset[];error:string;loaded:boolean;nextCursor:string|null;loadingMore:boolean}
+export function useLibraryAssets(enabled:boolean,authEpoch:number) {
+  const [result,setResult]=useState<LibraryResult>({assets:[],error:'',loaded:false,nextCursor:null,loadingMore:false})
+  const loading=useRef(false)
+  const generation=useRef(0)
+  useEffect(()=>{
+    const request=++generation.current
+    loading.current=false
+    if(!enabled){setResult({assets:[],error:'',loaded:false,nextCursor:null,loadingMore:false});return}
+    const controller=new AbortController()
+    setResult({assets:[],error:'',loaded:false,nextCursor:null,loadingMore:false})
+    void apiClient.get<AssetPage>('/api/v1/library/assets?limit=50',controller.signal).then(page=>{
+      if(!controller.signal.aborted&&request===generation.current)setResult({assets:page.items,error:'',loaded:true,nextCursor:page.nextCursor,loadingMore:false})
+    }).catch(reason=>{
+      if(!controller.signal.aborted&&request===generation.current)setResult({assets:[],error:reason instanceof Error?reason.message:'资产加载失败。',loaded:true,nextCursor:null,loadingMore:false})
     })
-    return () => controller.abort()
-  }, [projects, enabled, authEpoch])
+    return ()=>controller.abort()
+  },[enabled,authEpoch])
+  const loadMore=useCallback(async()=>{
+    if(!enabled||!result.nextCursor||loading.current)return
+    const request=generation.current
+    loading.current=true;setResult(current=>({...current,loadingMore:true}))
+    try{
+      const page=await apiClient.get<AssetPage>(`/api/v1/library/assets?limit=50&cursor=${encodeURIComponent(result.nextCursor)}`)
+      if(request===generation.current)setResult(current=>({assets:[...current.assets,...page.items],error:'',loaded:true,nextCursor:page.nextCursor,loadingMore:false}))
+    }catch(reason){if(request===generation.current)setResult(current=>({...current,error:reason instanceof Error?reason.message:'资产加载失败。',loadingMore:false}))}
+    finally{if(request===generation.current)loading.current=false}
+  },[enabled,result.nextCursor])
+  return {...result,loadMore}
+}
 
-  return { ...result, assets: result.assets.filter(asset => projects.some(project => project.id === asset.projectId)) }
+export function useRecentAssets(enabled:boolean,authEpoch:number){
+  const [result,setResult]=useState<{assets:LibraryAsset[];loaded:boolean}>({assets:[],loaded:false})
+  useEffect(()=>{
+    if(!enabled){setResult({assets:[],loaded:false});return}
+    const controller=new AbortController()
+    void apiClient.get<{items:LibraryAsset[]}>('/api/v1/library/assets/recent',controller.signal)
+      .then(value=>{if(!controller.signal.aborted)setResult({assets:value.items,loaded:true})})
+      .catch(()=>{if(!controller.signal.aborted)setResult({assets:[],loaded:true})})
+    return ()=>controller.abort()
+  },[enabled,authEpoch])
+  return result
 }
 
 export function ProjectPicker({ projects, projectId, onSelect, onCreate }: {
@@ -281,10 +293,13 @@ export function CreationHome({ projects, entries, projectId, assets, prompt, onP
   </div>
 }
 
-export function GlobalAssetLibrary({ assets, projects, loaded, onAsset }: {
+export function GlobalAssetLibrary({ assets, projects, loaded, hasMore, loadingMore, onLoadMore, onAsset }: {
   assets: LibraryAsset[]
   projects: WorkspaceProject[]
   loaded: boolean
+  hasMore:boolean
+  loadingMore:boolean
+  onLoadMore:()=>void
   onAsset: (asset: LibraryAsset) => void
 }) {
   const sorted = [...assets].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
@@ -301,5 +316,6 @@ export function GlobalAssetLibrary({ assets, projects, loaded, onAsset }: {
         </span>
       </button>)}
     </div>
+    {hasMore&&<div className="workspace-page-actions"><Button variant="outline" className="ui-button" onClick={onLoadMore} disabled={loadingMore}>{loadingMore?'正在加载…':'加载更多资产'}</Button></div>}
   </section>
 }

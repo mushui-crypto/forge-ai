@@ -8,6 +8,7 @@ import { resolveAuthContext } from '../middleware/auth.ts'
 import { MembershipService } from '../modules/membership/service.ts'
 import { apiFailure, apiSuccess } from '../shared/api-response.ts'
 import { BusinessApiError, createBusinessApiHandler, isBusinessPath } from './business-router.ts'
+import type { ObjectStorageProvider } from '../modules/storage/provider.ts'
 
 const REQUEST_ID = /^[\w.-]{1,100}$/
 const SERVICE_NAME = 'FORGE AI API'
@@ -103,11 +104,11 @@ function writeIdentityError(response: ServerResponse, error: unknown, requestId:
   send(response, 503, apiFailure('SERVICE_UNAVAILABLE', 'The authentication service is temporarily unavailable.', requestId, true), requestId)
 }
 
-export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'maxBodyBytes' | 'environment' | 'sessionTtlSeconds' | 'sessionIdleSeconds' | 'loginFailureLimit' | 'loginFailureWindowSeconds' | 'registrationEnabled'>, pool?: Pool, workflowOptions?: Parameters<typeof createBusinessApiHandler>[3], d2?: Parameters<typeof createBusinessApiHandler>[4],adapter?:Parameters<typeof createBusinessApiHandler>[5], proposalFixture=false) {
+export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'maxBodyBytes' | 'environment' | 'sessionTtlSeconds' | 'sessionIdleSeconds' | 'loginFailureLimit' | 'loginFailureWindowSeconds' | 'registrationEnabled'>, pool?: Pool, workflowOptions?: Parameters<typeof createBusinessApiHandler>[3], d2?: Parameters<typeof createBusinessApiHandler>[4],adapter?:Parameters<typeof createBusinessApiHandler>[5], proposalFixture=false,storageProvider?:ObjectStorageProvider) {
   if (workflowOptions && config.environment !== 'test') throw new Error('Workflow test injection requires environment=test.')
   const identity = pool ? new IdentityService(pool, config) : undefined
   const memberships = pool ? new MembershipService(pool) : undefined
-  const businessApi = createBusinessApiHandler(pool, identity, config, workflowOptions,d2,adapter,proposalFixture)
+  const businessApi = createBusinessApiHandler(pool, identity, config, workflowOptions,d2,adapter,proposalFixture,storageProvider)
   return async function handleApi(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const requestUrl = new URL(request.url || '/', 'http://localhost')
     if (requestUrl.pathname !== '/api/v1' && !requestUrl.pathname.startsWith('/api/v1/')) return false
