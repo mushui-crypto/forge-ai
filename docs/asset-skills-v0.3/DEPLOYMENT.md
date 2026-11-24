@@ -4,14 +4,14 @@
 
 | Skill | 状态 | 已接入 |
 | --- | --- | --- |
-| character-multiview | partial | AI Chat 菜单、Agent 工具、分离输入/目标相机、共享目标相机结构基准、关键点偏差检测、最多两次自动局部修复、指定方向候选版本、前后预览/历史/显式采用、平铺/叠加/Runtime |
-| character-layer-separation | partial | AI Chat 菜单、独立 CLI、Worker、Agent 工具、标准资产包、画布图层组发布 |
-| game-ui-layer-reconstruction | partial | AI Chat 菜单、Vision 分割计划、背景局部重建、PNG 图层、scene.json、栅格分层 PSD、画布组发布 |
+| character-multiview | partial | AI Tools 菜单、Agent 工具、分离输入/目标相机、共享目标相机结构基准、关键点偏差检测、最多两次自动局部修复、指定方向候选版本、前后预览/历史/显式采用、平铺/叠加/Runtime |
+| character-layer-separation | partial | AI Tools 菜单、独立 CLI、Worker、Agent 工具、标准资产包、画布图层组发布 |
+| game-ui-layer-reconstruction | partial | AI Tools 菜单、Vision 分割计划、背景局部重建、PNG 图层、scene.json、栅格分层 PSD、画布组发布 |
 
 ## FORGE AI 使用入口
 
 1. 在项目资源库将一张已保存的 PNG、JPEG 或 WebP 资产放到目标画布，并选中该图层。
-2. 打开画布右侧 Game Director AI Chat，点输入框左下的星光菜单，选择「角色八方向」「人物图层拆分」或「游戏界面重建」。菜单使用共享 DropdownMenu 与 Button 组件。
+2. 打开画布顶部的 AI Tools 菜单，选择「角色八方向」「人物图层拆分」或「游戏界面重建」。从同一菜单选择 AI Chat 可查看对话。
 3. FORGE AI 将选中的项目资产 ID、版本和当前画布 ID 带入现有 Agent 对话。AI 自动识别输入并选择对应 Asset Skill，不要求填写分割模板或模型参数。
 4. 等待 Agent 完成。结果会保存为项目资产；可拆分图层会加入当前画布，使用已有图层面板选择、移动和旋转。
 

@@ -87,7 +87,6 @@ export function ProjectDashboard({projectId, updatedAt, information, screenshots
           </button>
         </li>)}</ul>:(!data?<p>正在读取…</p>:data.assets?<EmptyState compact title="暂无项目资产"/>:<p>暂无法读取项目资产</p>)}
       </section>
-      {screenshots}
     </div>
     <div className="project-dashboard-side">
       <GameEngineStarter projectId={projectId}/>
@@ -97,6 +96,7 @@ export function ProjectDashboard({projectId, updatedAt, information, screenshots
         </button>)}
         <div><Clock size={18} aria-hidden="true"/><span>项目资料更新</span><UpdatedAt value={updatedAt}/></div>
       </div>
+      {screenshots}
     </div>
   </div>
 }

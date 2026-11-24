@@ -104,7 +104,7 @@
 .canvas-server-director,.canvas-server-director .server-director-panel,.canvas-agent-new,.server-director-thread.is-compact{display:flex;flex:1;flex-direction:column;min-height:0}
 .canvas-server-director{padding:10px 12px 12px}
 .canvas-agent-history{display:flex;align-items:center}
-.canvas-agent-history>[aria-expanded=true]{background:#303941;color:#eef3f6}
+.canvas-agent-history>[aria-expanded=true]{color:#eef3f6}
 .canvas-agent-history-popover{z-index:var(--layer-popover);width:240px;max-width:var(--radix-popover-content-available-width);max-height:min(300px,var(--radix-popover-content-available-height));overflow:auto;overscroll-behavior:contain;padding:8px;border:1px solid #414b55;border-radius:8px;background:#20262e;color:#edf0f3}
 .canvas-agent-history-popover h2{margin:3px 6px 8px;font-size:12px}
 .canvas-agent-history-popover .server-director-history>section{gap:3px}
@@ -118,7 +118,6 @@
 .server-director-thread.is-compact .server-director-messages strong{font-size:11px;color:#b5bfc8}
 .server-director-thread.is-compact .server-director-messages p{font-size:13px;line-height:1.55}
 .canvas-server-director form.canvas-agent-composer{gap:10px}
-.canvas-server-director form.canvas-agent-composer button{justify-self:auto}
 
 .director-run-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:6px}
 .director-run-row>[role=status]{min-height:24px;line-height:24px;color:#bcc6ce;font-size:12px}
@@ -155,56 +154,4 @@
     position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
   }
   .canvas-workspace[data-direct-draft] .canvas-left-dock:has(.canvas-draft-feedback) { z-index:10; }
-}
-
-.server-canvas-loading {
-  display: grid;
-  place-items: center;
-  min-height: 100dvh;
-  background: var(--color-background);
-  color: var(--color-text-secondary);
-}
-
-.server-canvas-loading-indicator {
-  display: grid;
-  justify-items: center;
-  gap: var(--space-3);
-  width: min(220px, 80vw);
-  font-size: 12px;
-}
-
-.server-canvas-loading-indicator img {
-  width: 36px;
-  height: 36px;
-  margin-bottom: var(--space-2);
-}
-
-.server-canvas-loading-track {
-  width: 100%;
-  height: 4px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--color-border);
-}
-
-.server-canvas-loading-track::before {
-  content: "";
-  display: block;
-  width: 36%;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--forge-gradient);
-  animation: server-canvas-load 1.25s ease-in-out infinite;
-}
-
-@keyframes server-canvas-load {
-  from { transform: translateX(-100%); }
-  to { transform: translateX(278%); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .server-canvas-loading-track::before {
-    animation: none;
-    transform: translateX(89%);
-  }
 }

@@ -470,7 +470,7 @@ function CanvasRulers({camera,zoom}:{camera:{x:number;y:number};zoom:number}){
 
 export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  canvas:ReturnType<typeof useCanvasController>&{isSavePending?:()=>boolean}
- server?:{workflowNodes?:ProjectWorkflowNodes;workflowLocationRef?:Ref<(ids:string[])=>void>;onSelectCanvasNode?:(objectId:string)=>void;onAssetSkillSelection?:(source:{assetId:string;versionId:string;projectId:string;canvasId:string}|null)=>void;onRegenerateCharacterDirection?:(input:{canvasId:string;groupId:string;sourceAssetId:string;sourceAssetVersionId:string;outputAssetId:string;baseVersionId:string;direction:string;notes:string})=>Promise<void>;onAdoptCharacterDirection?:(input:{canvasId:string;groupId:string;outputAssetId:string;direction:string;versionId:string})=>Promise<void>;onDropWorkflow?:(id:string,position:{x:number;y:number})=>void;directDraft?:boolean;draftStatus?:ReactNode;draftFeedback?:ReactNode;onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onTextToImage?:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;directorHistory?:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
+ server?:{workflowNodes?:ProjectWorkflowNodes;workflowLocationRef?:Ref<(ids:string[])=>void>;onSelectCanvasNode?:(objectId:string)=>void;onAssetSkillSelection?:(source:{assetId:string;versionId:string;projectId:string;canvasId:string}|null)=>void;onRegenerateCharacterDirection?:(input:{canvasId:string;groupId:string;sourceAssetId:string;sourceAssetVersionId:string;outputAssetId:string;baseVersionId:string;direction:string;notes:string})=>Promise<void>;onAdoptCharacterDirection?:(input:{canvasId:string;groupId:string;outputAssetId:string;direction:string;versionId:string})=>Promise<void>;onDropWorkflow?:(id:string,position:{x:number;y:number})=>void;directDraft?:boolean;draftStatus?:ReactNode;draftFeedback?:ReactNode;onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onTextToImage?:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;directorHistory?:ReactNode;aiToolItems?:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
 }){
  const [textImageId,setTextImageId]=useState<string|null>(null)
  const [importingImages,setImportingImages]=useState(false)
@@ -2587,7 +2587,28 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      aria-label={label} aria-keyshortcuts={ariaKeys} title={`${label} (${keys})`} disabled={view!=='canvas'||disabled}><Icon size={15}/></button>)}
    </div>
    <div className="canvas-topbar-group" role="group" aria-label="面板"><button onClick={toggleLayers} className={layersOpen&&!resourcesOpen?'active':''} aria-expanded={layersOpen&&!resourcesOpen} aria-controls="canvas-layers" title={layersOpen&&!resourcesOpen?'收起图层':'展开图层'}><Layers3 size={15}/>图层</button><button onClick={()=>resourcesOpen?setResourcesOpen(false):showResources()} className={resourcesOpen?'active':''} aria-expanded={resourcesOpen} aria-controls="canvas-resources"><ImagePlus size={15}/>资源</button><button onClick={toggleInspector} className={inspectorOpen?'active':''} title={inspectorOpen?'收起属性':'展开属性'}><Move size={15}/>属性</button></div>
-   {!server?.directDraft&&<div className="canvas-topbar-group" role="group" aria-label="项目内容"><button onClick={()=>{if(server&&inspectorOpen&&panel==='agent'){setInspectorOpen(false);server.onDirectorToggle?.(false)}else openPanel('agent');setAgentPreview(false)}} aria-expanded={inspectorOpen&&panel==='agent'} title="打开 AI Chat"><Sparkles size={15}/>AI Chat</button></div>}
+   {!server?.directDraft&&<div className="canvas-topbar-menu-wrap">
+    <DropdownMenu.Root modal={false}>
+     <DropdownMenu.Trigger asChild>
+      <button type="button" className={`canvas-topbar-ai-tools${inspectorOpen&&panel==='agent'?' active':''}`}>
+       <Sparkles size={15} aria-hidden="true"/>AI Tools<ChevronDown size={13} aria-hidden="true"/>
+      </button>
+     </DropdownMenu.Trigger>
+     <DropdownMenu.Portal>
+      <DropdownMenu.Content className="canvas-file-menu canvas-topbar-menu" align="end" sideOffset={8} collisionPadding={10} aria-label="AI Tools">
+       <DropdownMenu.Item aria-controls="canvas-inspector" onSelect={()=>{
+        if(server&&inspectorOpen&&panel==='agent'){setInspectorOpen(false);server.onDirectorToggle?.(false)}
+        else openPanel('agent')
+        setAgentPreview(false)
+       }}><Sparkles size={15} aria-hidden="true"/>AI Chat</DropdownMenu.Item>
+       {server?.aiToolItems&&<>
+        <DropdownMenu.Separator className="canvas-tool-menu-separator"/>
+        {server.aiToolItems}
+       </>}
+      </DropdownMenu.Content>
+     </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+   </div>}
    {!server?.directDraft&&<div className="canvas-topbar-menu-wrap">
     <DropdownMenu.Root modal={false}>
      <DropdownMenu.Trigger asChild>
@@ -2731,7 +2752,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    </div>
    {!server?.directDraft&&<div className="canvas-tool-group" role="group" aria-label="版本与创作">
     <button aria-pressed={view==='compare'} onClick={()=>{openPanel('compare');setView(view==='compare'?'canvas':'compare')}} title="版本探索" aria-label="版本探索"><Layers3 size={17}/></button>
-    <button type="button" title="AI 生成" aria-label="AI 生成" aria-expanded={composerOpen} aria-controls={composerOpen?'canvas-ai-composer':undefined}
+    <button type="button" className="canvas-generate-trigger" title="AI 生成" aria-label="AI 生成" aria-expanded={composerOpen} aria-controls={composerOpen?'canvas-ai-composer':undefined}
      onClick={()=>setComposerOpen(open=>!open)}>
      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" aria-hidden="true">
       <path d="M8 2.5 9.5 7 14 8.5 9.5 10 8 14.5 6.5 10 2 8.5 6.5 7Z"/>

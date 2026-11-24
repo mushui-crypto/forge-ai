@@ -85,14 +85,20 @@ try{
   assert.ok(detail.invocations[0].model)
   assert.ok(Number.isSafeInteger(detail.invocations[0].usage?.totalTokens))
   await wait(()=>evaluate("document.querySelector('.server-director-thread')?.textContent.includes('Forge ready.') && document.querySelector('.director-run-status [role=status]')?.textContent==='已完成'"),'Agent completion status rendered')
-  await click('button[title="打开 AI Chat"]')
-  await wait(()=>evaluate("document.querySelector('.canvas-side').classList.contains('closed')"),'close existing AI Chat panel')
-  await click('button[title="打开 AI Chat"]')
-  await wait(()=>evaluate("!!document.querySelector('#canvas-inspector .server-director-thread')"),'reopen AI Chat in the same inspector')
-  await evaluate("document.querySelector('.canvas-topbar-jump').focus()")
   const sendMenuKey=async(key,virtualKeyCode)=>{
     for(const type of ['keyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key,code:key,windowsVirtualKeyCode:virtualKeyCode,nativeVirtualKeyCode:virtualKeyCode})
   }
+  const toggleAIChat=async()=>{
+    await evaluate("document.querySelector('.canvas-topbar-ai-tools').focus()")
+    await sendMenuKey('ArrowDown',40)
+    await wait(()=>evaluate("document.activeElement?.textContent==='AI Chat'"),'AI Tools focuses AI Chat')
+    await sendMenuKey('Enter',13)
+  }
+  await toggleAIChat()
+  await wait(()=>evaluate("document.querySelector('.canvas-side').classList.contains('closed')"),'close existing AI Chat panel')
+  await toggleAIChat()
+  await wait(()=>evaluate("!!document.querySelector('#canvas-inspector .server-director-thread')"),'reopen AI Chat in the same inspector')
+  await evaluate("document.querySelector('.canvas-topbar-jump').focus()")
   await sendMenuKey('ArrowDown',40)
   await wait(()=>evaluate("document.activeElement?.textContent==='工作台首页'"),'keyboard opens jump menu and focuses the first destination')
   await sendMenuKey('Enter',13)

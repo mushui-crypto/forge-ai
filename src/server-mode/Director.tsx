@@ -4,7 +4,7 @@ import type { CanvasOutputRequest } from '@/infrastructure/repository/canvas-gen
 import { History, Pause, Play, Square } from 'lucide-react'
 import { Popover } from 'radix-ui'
 import { AgentComposer, type GenerationType, type ComposerOptions } from '@/components/canvas/AgentComposer'
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { apiClient, ApiClientError } from '@/api/client'
 import {AgentOptionButton} from '@/components/canvas/AgentOptionButton'
 import { Button } from '@/components/ui/button'
@@ -157,8 +157,8 @@ function statusLabel(run:Run){
 const contextFieldLabel:Record<ProjectContextChange['field'],string>={description:'项目描述',visualStyle:'视觉风格',constraints:'创作约束'}
 const contextValueText=(value:string|string[])=>Array.isArray(value)?value.join('\n'):value
 
-export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,compact=false,composerActions,imageCount,onImageCountChange,generationType,onGenerationTypeChange,modelId,...composerOptions}:ComposerOptions&{
-  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;compact?:boolean;composerActions?:ReactNode;modelId?:string;generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number|undefined)=>void;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
+export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,compact=false,imageCount,onImageCountChange,generationType,onGenerationTypeChange,modelId,...composerOptions}:ComposerOptions&{
+  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;compact?:boolean;modelId?:string;generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number|undefined)=>void;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
 }){
   const saved=()=>{const pending=readDirectorSubmission(userId,scope);return pending?.conversationId===active.conversationId?pending.prompt:''}
   const [draft,setDraft]=useState(saved),[detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[busy,setBusy]=useState(false)
@@ -305,7 +305,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
           </Fragment>
         })}
       </div>
-      {canWrite&&(compact?<AgentComposer {...composerOptions} imageSize={retrying?pending.imageSize:composerOptions.imageSize} aspectRatio={retrying?pending.aspectRatio:composerOptions.aspectRatio} generationType={retrying?pending.generationType:generationType} onGenerationTypeChange={onGenerationTypeChange} imageCount={retrying?pending.imageCount:imageCount} onImageCountChange={onImageCountChange} actions={composerActions} label="继续对话" value={draft} readOnly={retrying} onChange={setDraft} onSend={()=>void send()}
+      {canWrite&&(compact?<AgentComposer {...composerOptions} imageSize={retrying?pending.imageSize:composerOptions.imageSize} aspectRatio={retrying?pending.aspectRatio:composerOptions.aspectRatio} generationType={retrying?pending.generationType:generationType} onGenerationTypeChange={onGenerationTypeChange} imageCount={retrying?pending.imageCount:imageCount} onImageCountChange={onImageCountChange} label="继续对话" value={draft} readOnly={retrying} onChange={setDraft} onSend={()=>void send()}
         disabled={busy||Boolean(working)&&!retrying||!draft.trim()} sendLabel={retrying?'重试发送':busy?'发送中…':'发送'}/>:<form onSubmit={event=>{event.preventDefault();void send()}}>
         <textarea aria-label="继续对话" placeholder="继续对话" value={draft} readOnly={retrying} maxLength={12000} onChange={event=>setDraft(event.target.value)}/>
         <Button className="ui-button primary" disabled={busy||Boolean(working)&&!retrying||!draft.trim()}>{retrying?'重试发送':'发送'}</Button>
