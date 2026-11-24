@@ -1566,8 +1566,8 @@ export default function ServerModeWorkspace() {
             setEditingProject(open)
             if(!open){setNewName('');setContextDraft(null)}
           }}>
-            <ProjectGameOverview key={project.id} projectId={project.id} name={project.name}
-              description={context?.description} visualStyle={context?.visualStyle}
+            <ProjectGameOverview key={project.id} projectId={project.id}
+              description={context?.description}
               actions={<div className="server-actions">
                 <Button variant="outline" className="ui-button" onClick={()=>showTab('agent')}>任务记录</Button>
                 <TraceEntry key={JSON.stringify([user.id,project.id,project.role,authEpoch])} projectId={project.id}/>

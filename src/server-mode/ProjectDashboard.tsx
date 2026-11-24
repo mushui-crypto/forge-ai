@@ -1,3 +1,4 @@
+import { ProjectTextPreview } from './ProjectTextPreview'
 import {EmptyState} from '@/components/ui/empty-state'
 import { useEffect, useState } from 'react'
 import { ArrowRight, Box, Boxes, Clock, Workflow } from 'lucide-react'
@@ -131,9 +132,9 @@ export function ProjectDashboard({projectId, updatedAt, context, onNavigate, onE
       <section className="server-card">
         <header><h2>项目上下文</h2>{onEdit&&<Button variant="outline" className="ui-button" onClick={onEdit}>编辑</Button>}</header>
         {context?<dl>
-          <div><dt>项目描述</dt><dd>{context.description||'—'}</dd></div>
-          <div><dt>视觉风格</dt><dd>{context.visualStyle||'—'}</dd></div>
-          <div><dt>创作约束</dt><dd>{context.constraints.length?<ul>{context.constraints.map((value,index)=><li key={index}>{value}</li>)}</ul>:'—'}</dd></div>
+          <div><dt>项目描述</dt><dd><ProjectTextPreview text={context.description} label="项目描述" /></dd></div>
+          <div><dt>视觉风格</dt><dd><ProjectTextPreview text={context.visualStyle} label="视觉风格" /></dd></div>
+          <div><dt>创作约束</dt><dd><ProjectTextPreview text={context.constraints.join('\n')} label="创作约束" /></dd></div>
         </dl>:<p>暂无项目上下文</p>}
       </section>
     </div>
