@@ -941,6 +941,40 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         });status=201
       }
       else if(tail[0]==='assets'&&tail.length===3&&tail[2]==='versions'&&method==='GET'){await read('asset.read','assets',tail[1]);result={versions:(await svc.asset(projectId,tail[1]!)).versions}}
+      else if(tail[0]==='assets'&&tail.length===5&&tail[2]==='versions'&&tail[4]==='select'&&method==='POST'){
+        const requestInput={expectedRevision:Number(body.expectedRevision),canvasId:String(body.canvasId??''),groupId:String(body.groupId??''),direction:String(body.direction??'')}
+        result=await write('asset.write','asset-version-select',tail[1]!,async(service,_repositories,_audit,client)=>{
+          if(!await authorization.authorizeProject(client,actor.userId,projectId,'canvas.write',true))throw new BusinessApiError(404,'NOT_FOUND','Canvas not found.')
+          if(!requestInput.canvasId||!requestInput.groupId||!['front','front_right','right','back_right','back','back_left','left','front_left'].includes(requestInput.direction))throw new BusinessApiError(422,'VALIDATION','Direction selection input is invalid.')
+          const canvas=await service.canvas(projectId,requestInput.canvasId),group=canvas.objects.find(item=>item.id===requestInput.groupId)
+          const groupContent=group?.content&&typeof group.content==='object'&&!Array.isArray(group.content)?group.content as Record<string,unknown>:{}
+          const preview=groupContent.characterPreview&&typeof groupContent.characterPreview==='object'&&!Array.isArray(groupContent.characterPreview)?groupContent.characterPreview as Record<string,unknown>:{}
+          const candidateLists=preview.candidates&&typeof preview.candidates==='object'&&!Array.isArray(preview.candidates)?preview.candidates as Record<string,unknown[]>:{}
+          const list=Array.isArray(candidateLists[requestInput.direction])?candidateLists[requestInput.direction] as Array<Record<string,unknown>>:[]
+          const candidate=list.find(item=>item.version_id===tail[3]&&item.direction===requestInput.direction)
+          if(!group||preview.output_asset_id!==tail[1]||!candidate||typeof candidate.direction_material_id!=='string')throw new BusinessApiError(404,'NOT_FOUND','Candidate version is unavailable for this Canvas direction.')
+          const {material}=await storageRequired(storage).get(client,projectId,candidate.direction_material_id)
+          const child=canvas.objects.find(item=>{
+            const content=item.content&&typeof item.content==='object'&&!Array.isArray(item.content)?item.content as Record<string,unknown>:{}
+            return content.parentId===requestInput.groupId&&content.characterDirection===requestInput.direction
+          })
+          if(!child)throw new BusinessApiError(404,'NOT_FOUND','Canvas direction layer was not found.')
+          await service.selectAssetVersion(projectId,tail[1]!,requestInput.expectedRevision,tail[3]!)
+          const childContent=child.content&&typeof child.content==='object'&&!Array.isArray(child.content)?child.content as Record<string,unknown>:{}
+          const adoptedList=list.map(item=>({...item,adopted:item.version_id===tail[3]}))
+          candidateLists[requestInput.direction]=adoptedList
+          const baseline=preview.baseline_report&&typeof preview.baseline_report==='object'&&!Array.isArray(preview.baseline_report)?preview.baseline_report as Record<string,unknown>:{}
+          const selectedReport=candidate.baseline===true?baseline:candidate
+          const updatedPreview={...preview,candidates:candidateLists,output_version_id:tail[3],
+            consistency_report:selectedReport.consistency_report??preview.consistency_report,
+            checks:selectedReport.checks??preview.checks,issues:selectedReport.issues??preview.issues}
+          const updatedChild={...child,references:[{assetId:tail[1],versionId:tail[3]}],content:{...childContent,material:{id:material.materialId,uri:material.uri,mediaType:material.mediaType,mock:false},characterReviewStatus:candidate.status,
+            characterKeypoints:candidate.keypoints??childContent.characterKeypoints,characterNormalizedBounds:candidate.normalized_bounds??childContent.characterNormalizedBounds,characterModelChecks:candidate.model_checks??childContent.characterModelChecks}}
+          const updatedGroup={...group,content:{...groupContent,characterPreview:updatedPreview}}
+          const saved=await service.applyCanvas(projectId,requestInput.canvasId,canvas.document.revision,{upsert:[updatedChild,updatedGroup],deleteIds:[]})
+          return{assetId:tail[1],versionId:tail[3],direction:requestInput.direction,canvasRevision:saved.document.revision}
+        })
+      }
       else if(tail[0]==='assets'&&tail.length===3&&tail[2]==='history'&&method==='GET'){await read('asset.read','assets',tail[1]);result={asset:(await svc.asset(projectId,tail[1]!)).asset,versions:(await svc.asset(projectId,tail[1]!)).versions}}
       else if(tail[0]==='assets'&&tail.length===4&&tail[2]==='versions'&&method==='GET'){await read('asset.read','assets',tail[1]);if(!await authorization.authorizeResource(authorizationDb,projectId,'asset_versions',tail[3]!,tail[1]!))throw new BusinessApiError(404,'NOT_FOUND','AssetVersion not found in this project.');result={version:await svc.assetVersion(projectId,tail[1]!,tail[3]!)} }
       else if(tail[0]==='assets'&&tail.length===2&&method==='PATCH')result=await write('asset.write','asset',tail[1]!,service=>service.updateAssetMetadata(projectId,tail[1]!,Number(body.expectedRevision),body))

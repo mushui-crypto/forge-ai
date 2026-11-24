@@ -8,6 +8,7 @@ import { CanvasGenerationStatus } from './CanvasGenerationStatus'
 import { CanvasGenerationOverlay } from './CanvasGenerationOverlay'
 import { CanvasWorkflowInputCard } from './CanvasWorkflowInputCard'
 import { CanvasManagedOutput } from './CanvasManagedOutput'
+import type {CharacterPreviewFrame,CharacterPreviewPayload} from './CharacterMultiviewPreview'
 import {workflowOutputReadiness,type WorkflowInputIssue} from '@/server-mode/workflow-output-readiness'
 import {workflowDraftKey} from '@/server-mode/workflow-execution-drafts'
 import type { CanvasOutput, CanvasOutputMutation, CanvasOutputType } from '@/services/workflow/canvas-output'
@@ -28,7 +29,7 @@ import { CanvasResourceLibrary } from './CanvasResourceLibrary'
 import { resolveCanvasResource, useCanvasResources, type CanvasResource } from '@/app/service-access/canvas-resources'
 import { AgentComposer } from './AgentComposer'
 import {WorkflowConnections,type OpenCanvasOutputPicker} from './WorkflowConnections'
-import { useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type ReactNode, type MouseEvent, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { lazy, Suspense, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type ReactNode, type MouseEvent, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { AlignLeft, AlignCenter, AlignRight, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceBetween, AlignStartHorizontal, AlignStartVertical, AlignVerticalSpaceBetween, FlipHorizontal2, FlipVertical2, RotateCwSquare, RotateCw } from 'lucide-react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Eye, EyeOff, Lock, Unlock, ChevronDown, ChevronRight, Circle, ClipboardPaste, Copy, Eraser, Expand, File, GitBranch, Group, ImageUp, Scan, ExternalLink, Hand, ImagePlus, Layers3, LayoutDashboard, LogIn, LogOut, Minus, MousePointer2, Move, PackagePlus, Pencil, Plus, Redo2, Ruler, Save, Sparkles, Square, Trash2, Type, Undo2, UserRound, Workflow, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -43,6 +44,8 @@ import layersSelectedIcon from './icons/layers-selected.svg'
 import pointerSelectedIcon from './icons/pointer-selected.svg'
 import rulerSelectedIcon from './icons/ruler-selected.svg'
 import './canvas.css'
+
+const CharacterMultiviewPreview=lazy(()=>import('./CharacterMultiviewPreview').then(module=>({default:module.CharacterMultiviewPreview})))
 
 type ResizeDirection = {x:number;y:number;label:string}
 const resizeCorners:ResizeDirection[]=[
@@ -145,6 +148,9 @@ const distributionActions = [
  { action: 'space-x', label: '水平等距', Icon: AlignHorizontalSpaceBetween },
 ] as const
 const clone=(objects:CanvasObject[])=>objects.map(o=>({...o}))
+const contentRecord=(value:unknown):Record<string,unknown>=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:{}
+const characterDirectionLabels:Record<string,string>={front:'正面',front_right:'右前',right:'右侧',back_right:'右后',back:'背面',back_left:'左后',left:'左侧',front_left:'左前'}
+const characterDirectionYaw:Record<string,number>={front:0,front_right:45,right:90,back_right:135,back:180,back_left:225,left:270,front_left:315}
 function GamePrototypeFrame({html,title,objectId}:{html:string;title:string;objectId?:string}){
  const policy="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
  const meta=`<meta http-equiv="Content-Security-Policy" content="${policy.replaceAll('&','&amp;').replaceAll('"','&quot;')}">`
@@ -464,7 +470,7 @@ function CanvasRulers({camera,zoom}:{camera:{x:number;y:number};zoom:number}){
 
 export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  canvas:ReturnType<typeof useCanvasController>&{isSavePending?:()=>boolean}
- server?:{workflowNodes?:ProjectWorkflowNodes;workflowLocationRef?:Ref<(ids:string[])=>void>;onSelectCanvasNode?:(objectId:string)=>void;onDropWorkflow?:(id:string,position:{x:number;y:number})=>void;directDraft?:boolean;draftStatus?:ReactNode;draftFeedback?:ReactNode;onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onTextToImage?:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
+ server?:{workflowNodes?:ProjectWorkflowNodes;workflowLocationRef?:Ref<(ids:string[])=>void>;onSelectCanvasNode?:(objectId:string)=>void;onAssetSkillSelection?:(source:{assetId:string;versionId:string;projectId:string;canvasId:string}|null)=>void;onRegenerateCharacterDirection?:(input:{canvasId:string;groupId:string;sourceAssetId:string;sourceAssetVersionId:string;outputAssetId:string;baseVersionId:string;direction:string;notes:string})=>Promise<void>;onAdoptCharacterDirection?:(input:{canvasId:string;groupId:string;outputAssetId:string;direction:string;versionId:string})=>Promise<void>;onDropWorkflow?:(id:string,position:{x:number;y:number})=>void;directDraft?:boolean;draftStatus?:ReactNode;draftFeedback?:ReactNode;onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onTextToImage?:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
 }){
  const [textImageId,setTextImageId]=useState<string|null>(null)
  const [importingImages,setImportingImages]=useState(false)
@@ -487,6 +493,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
 
  const projectMetadata=[project.genre,project.style].filter(Boolean).join(' · ')
  const [objects,setObjects]=useState<CanvasObject[]>([])
+ const [characterPreviewGroupId,setCharacterPreviewGroupId]=useState<string|null>(null)
  const [storageError,setStorageError]=useState('')
  const [selected,setSelected]=useState<string[]>([])
  const lastProjectId=useRef(project.id),lastDocumentId=useRef<string|null>(null)
@@ -885,6 +892,34 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const selectedObjects=objects.filter(object=>selected.includes(object.id)&&!hiddenIds.has(object.id))
  const editableSelectionCount = rootLayers(objects,selectedObjects.map(object=>object.id)).filter(object=>!lockedIds.has(object.id)).length
  const selectedObject=selectedObjects.find(object=>object.id===selected[0])??selectedObjects[0]
+ const characterPreviewGroups=useMemo(()=>objects.flatMap(group=>{
+  const groupContent=contentRecord(group.domainContent),rawPayload=contentRecord(groupContent.characterPreview)
+  if(group.container!=='group'||!['0.4','0.5'].includes(String(rawPayload.schema_version)))return []
+  const frames=objects.flatMap(child=>{
+   const childContent=contentRecord(child.domainContent),direction=childContent.characterDirection
+   if(child.parentId!==group.id||typeof direction!=='string'||!child.image)return []
+   const bounds=contentRecord(childContent.characterNormalizedBounds),normalizedBounds=[bounds.x,bounds.y,bounds.width,bounds.height].every(value=>typeof value==='number'&&Number.isFinite(value))?
+    {x:Number(bounds.x),y:Number(bounds.y),width:Number(bounds.width),height:Number(bounds.height)}:undefined
+   return [{id:child.id,direction,label:characterDirectionLabels[direction]??child.name,yawDeg:typeof childContent.characterYawDeg==='number'?childContent.characterYawDeg:characterDirectionYaw[direction]??0,
+    image:child.image,keypoints:contentRecord(childContent.characterKeypoints) as CharacterPreviewFrame['keypoints'],
+    reviewStatus:childContent.characterReviewStatus==='passed'?'passed' as const:'needs_review' as const,normalizedBounds,
+    modelChecks:contentRecord(childContent.characterModelChecks)}]
+  }).sort((a,b)=>(characterDirectionYaw[a.direction]??0)-(characterDirectionYaw[b.direction]??0))
+  if(frames.length!==8||new Set(frames.map(frame=>frame.direction)).size!==8)return []
+  return [{id:group.id,payload:rawPayload as unknown as CharacterPreviewPayload,frames}]
+ }),[objects])
+ const selectedCharacterGroup=useMemo(()=>{
+  if(!selectedObject)return undefined
+  const id=selectedObject.container==='group'?selectedObject.id:selectedObject.parentId
+  return id?characterPreviewGroups.find(group=>group.id===id):undefined
+ },[characterPreviewGroups,selectedObject])
+ const activeCharacterPreview=characterPreviewGroups.find(group=>group.id===characterPreviewGroupId)
+ const selectedCanvasId=canvas.document?.id
+ const selectedAssetReference=Boolean(selectedCanvasId)&&selectedObjects.length===1&&canvas.saveState==='Saved'&&selectedObject?.material?.mediaType?.startsWith('image/')
+  ?selectedObject.references?.find(reference=>reference.assetId&&reference.versionId):undefined
+ useEffect(()=>{
+  server?.onAssetSkillSelection?.(selectedCanvasId&&selectedAssetReference?{assetId:selectedAssetReference.assetId!,versionId:selectedAssetReference.versionId!,projectId:project.id,canvasId:selectedCanvasId}:null)
+ },[server?.onAssetSkillSelection,selectedAssetReference?.assetId,selectedAssetReference?.versionId,project.id,selectedCanvasId])
  const selectedWorkflowCard=selectedObject?workflowCardFor(selectedObject):undefined
  const selectedWorkflowType=selectedWorkflowCard&&(selectedWorkflowCard.role==='input'?selectedWorkflowCard.mode:
   selectedWorkflowCard.role==='managed-output'?selectedWorkflowCard.output.generationType:
@@ -2444,6 +2479,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      {!textShortcut&&!multiSelection&&(readCanvasOutputDraft(selectedObject.domainContent)||nodeRuns.some(run=>run.targetId===selectedObject.id&&run.applied))&&
       <button aria-label="来源明细" aria-haspopup="dialog" aria-expanded={sourceDetailId===selectedObject.id}
        onClick={event=>toggleSourceDetails(selectedObject.id,event.currentTarget)}><Layers3 size={15}/></button>}
+     {!multiSelection&&selectedCharacterGroup&&<button type="button" title="八方向角色预览" aria-label="打开八方向角色预览"
+      onClick={()=>setCharacterPreviewGroupId(selectedCharacterGroup.id)}><Scan size={15}/></button>}
      {multiSelection?<>
       <button onClick={zoomSelection} aria-label="缩放到选区"><Expand size={15}/></button>
      </>:<>
@@ -2989,5 +3026,17 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     </Dialog.Content>
    </Dialog.Portal>
   </Dialog.Root>}
+  {activeCharacterPreview&&<Suspense fallback={<div className="character-preview-loading" role="status">正在加载八方向预览…</div>}><CharacterMultiviewPreview key={activeCharacterPreview.id} frames={activeCharacterPreview.frames} payload={activeCharacterPreview.payload} projectId={project.id}
+   onRegenerateDirection={server?.onRegenerateCharacterDirection?async(direction,notes)=>{
+    const payload=activeCharacterPreview.payload
+    if(!selectedCanvasId||!payload.source_asset_id||!payload.source_asset_version_id||!payload.output_asset_id||!payload.output_version_id)throw Error('当前方向图集缺少源版本或输出版本引用，无法创建修复候选。')
+    await server.onRegenerateCharacterDirection!({canvasId:selectedCanvasId,groupId:activeCharacterPreview.id,sourceAssetId:payload.source_asset_id,sourceAssetVersionId:payload.source_asset_version_id,
+     outputAssetId:payload.output_asset_id,baseVersionId:payload.output_version_id,direction,notes})
+   }:undefined}
+   onAdoptDirection={server?.onAdoptCharacterDirection?async(direction,versionId)=>{
+    if(!selectedCanvasId||!activeCharacterPreview.payload.output_asset_id)throw Error('当前画布角色资产引用已失效。')
+    await server.onAdoptCharacterDirection!({canvasId:selectedCanvasId,groupId:activeCharacterPreview.id,outputAssetId:activeCharacterPreview.payload.output_asset_id,direction,versionId})
+   }:undefined}
+   onClose={()=>setCharacterPreviewGroupId(null)}/></Suspense>}
  </div>
 }

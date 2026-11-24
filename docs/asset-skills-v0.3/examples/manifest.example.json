@@ -1,0 +1,30 @@
+{
+  "schema_version": "0.3",
+  "run_id": "example-run",
+  "skill": "character-layer-separation",
+  "source_asset_id": "example-source",
+  "source_sha256": "example-only",
+  "status": "needs_review",
+  "profile": {
+    "asset_type": "character",
+    "observations": {
+      "note": "example only"
+    },
+    "unknowns": [
+      "occluded arm"
+    ],
+    "assumptions": []
+  },
+  "artifacts": [],
+  "checks": [],
+  "issues": [
+    {
+      "issue_code": "OCCLUDED_PART",
+      "severity": "warning",
+      "message": "遮挡部件尚未补全"
+    }
+  ],
+  "provenance": {
+    "note": "illustrative; not a real generation"
+  }
+}

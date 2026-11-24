@@ -1,0 +1,500 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://forge-ai.local/schemas/asset-skills-v0.3.json",
+  "$defs": {
+    "request": {
+      "type": "object",
+      "required": [
+        "skill",
+        "source_asset_id",
+        "intent"
+      ],
+      "properties": {
+        "skill": {
+          "enum": [
+            "character-multiview",
+            "character-layer-separation",
+            "game-ui-layer-reconstruction"
+          ]
+        },
+        "source_asset_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_asset_version_id": {"type": "string", "minLength": 1},
+        "canvas_id": {"type": "string", "minLength": 1},
+        "direction": {"enum": ["front", "front_right", "right", "back_right", "back", "back_left", "left", "front_left"]},
+        "base_asset_id": {"type": "string", "minLength": 1},
+        "base_version_id": {"type": "string", "minLength": 1},
+        "character_group_id": {"type": "string", "minLength": 1},
+        "repair_notes": {"type": "string", "maxLength": 1000},
+        "intent": {
+          "type": "string",
+          "minLength": 1
+        },
+        "overrides": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "profile": {
+      "type": "object",
+      "required": [
+        "asset_type",
+        "observations",
+        "unknowns",
+        "assumptions"
+      ],
+      "properties": {
+        "asset_type": {
+          "enum": [
+            "character",
+            "game_ui",
+            "unknown"
+          ]
+        },
+        "observations": {
+          "type": "object"
+        },
+        "unknowns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "assumptions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "artifact": {
+      "type": "object",
+      "required": [
+        "id",
+        "path",
+        "role",
+        "origin"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "extracted",
+            "generated",
+            "reconstructed",
+            "derived"
+          ]
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "issue": {
+      "type": "object",
+      "required": [
+        "issue_code",
+        "severity",
+        "message"
+      ],
+      "properties": {
+        "issue_code": {
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "info",
+            "warning",
+            "error"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "artifact_id": {
+          "type": "string"
+        },
+        "suggested_fix": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "characterLandmark": {
+      "type": "object",
+      "required": ["x", "y", "visibility", "model_confidence"],
+      "properties": {
+        "x": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+        "y": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+        "visibility": {"enum": ["visible", "occluded", "unknown"]},
+        "model_confidence": {"oneOf": [{"type": "number", "minimum": 0, "maximum": 1}, {"type": "string", "enum": ["low", "medium", "high"]}, {"type": "null"}]}
+      },
+      "additionalProperties": false
+    },
+    "characterReferenceSpecification": {
+      "type": "object",
+      "required": ["schema_version", "source_canvas", "character", "proportions", "input_camera", "target_camera", "camera", "pose", "asymmetry", "body_bounds", "landmarks", "unknowns", "analysis_complete"],
+      "properties": {
+        "schema_version": {"const": "0.5"},
+        "source_canvas": {"type": "object", "required": ["width", "height"], "properties": {"width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}, "additionalProperties": false},
+        "character": {"type": "object", "required": ["type", "structure", "identity_lock"], "properties": {"type": {"type": "string"}, "structure": {"type": "string"}, "identity_lock": {"type": "array", "items": {"type": "string"}}}, "additionalProperties": false},
+        "proportions": {"type": "object", "additionalProperties": {"type": ["number", "null"]}},
+        "input_camera": {"type": "object", "required": ["projection", "kind", "elevation_deg", "azimuth_deg", "confidence", "evidence"], "properties": {"projection": {"enum": ["orthographic", "perspective", "unknown"]}, "kind": {"enum": ["orthographic_horizontal", "orthographic_tilted", "perspective", "unknown"]}, "elevation_deg": {"type": ["number", "null"]}, "azimuth_deg": {"type": ["number", "null"]}, "confidence": {"enum": ["low", "medium", "high"]}, "evidence": {"type": "string"}}, "additionalProperties": false},
+        "target_camera": {"type": "object", "required": ["projection", "kind", "elevation_deg", "azimuth_deg", "confidence", "selection_basis", "landmark_validation", "notes"], "properties": {"projection": {"enum": ["orthographic", "perspective"]}, "kind": {"enum": ["orthographic_horizontal", "orthographic_tilted", "perspective"]}, "elevation_deg": {"type": "number"}, "azimuth_deg": {"type": "number"}, "confidence": {"enum": ["low", "medium", "high"]}, "selection_basis": {"enum": ["vision_recommended", "game_asset_default"]}, "landmark_validation": {"enum": ["shared_horizontal_levels", "projected_model_review"]}, "landmark_levels": {"type": "object", "additionalProperties": {"type": "number", "minimum": 0, "maximum": 1}}, "notes": {"type": "string"}}, "additionalProperties": false},
+        "camera": {"type": "object", "required": ["projection", "elevation_deg", "azimuth_deg", "notes"], "properties": {"projection": {"enum": ["orthographic", "perspective", "unknown"]}, "elevation_deg": {"type": ["number", "null"]}, "azimuth_deg": {"type": ["number", "null"]}, "notes": {"type": "string"}}, "additionalProperties": false},
+        "pose": {"type": "object", "required": ["description", "source_root_anchor", "source_ground_y", "output_root_anchor", "output_ground_y"], "properties": {"description": {"type": "string"}, "source_root_anchor": {"type": "object", "required": ["x", "y"], "properties": {"x": {"type": ["number", "null"]}, "y": {"type": ["number", "null"]}}, "additionalProperties": false}, "source_ground_y": {"type": ["number", "null"]}, "output_root_anchor": {"type": "object", "required": ["x", "y"], "properties": {"x": {"type": "number"}, "y": {"type": "number"}}, "additionalProperties": false}, "output_ground_y": {"type": "number"}}, "additionalProperties": false},
+        "asymmetry": {"type": "object", "required": ["character_left", "character_right", "orientation_notes"], "properties": {"character_left": {"type": "array", "items": {"type": "string"}}, "character_right": {"type": "array", "items": {"type": "string"}}, "orientation_notes": {"type": "array", "items": {"type": "string"}}}, "additionalProperties": false},
+        "body_bounds": {"type": "object", "required": ["left", "top", "right", "bottom"], "properties": {"left": {"type": ["number", "null"]}, "top": {"type": ["number", "null"]}, "right": {"type": ["number", "null"]}, "bottom": {"type": ["number", "null"]}}, "additionalProperties": false},
+        "landmarks": {"type": "object", "additionalProperties": {"$ref": "#/$defs/characterLandmark"}},
+        "unknowns": {"type": "array", "items": {"type": "string"}},
+        "analysis_complete": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "characterMultiview": {
+      "type": "object",
+      "required": ["schema_version", "character_reference_spec", "views", "alignment_check", "consistency_report"],
+      "properties": {
+        "schema_version": {"const": "0.5"},
+        "character_reference_spec": {"$ref": "#/$defs/characterReferenceSpecification"},
+        "views": {"type": "array", "minItems": 8, "maxItems": 8, "items": {"type": "object", "required": ["direction", "yaw_deg", "image_path", "canvas_size", "anchor_px", "root_anchor_px", "ground_y_px", "keypoints", "review_status", "attempt"], "properties": {"direction": {"enum": ["front", "front_right", "right", "back_right", "back", "back_left", "left", "front_left"]}, "yaw_deg": {"enum": [0, 45, 90, 135, 180, 225, 270, 315]}, "image_path": {"type": "string"}, "canvas_size": {"type": "object", "required": ["width", "height"], "properties": {"width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}, "additionalProperties": false}, "anchor_px": {"type": "object", "required": ["x", "y"], "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}}, "additionalProperties": false}, "root_anchor_px": {"type": "object", "required": ["x", "y"], "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}}, "additionalProperties": false}, "ground_y_px": {"type": "integer"}, "keypoints": {"type": "object", "additionalProperties": {"$ref": "#/$defs/characterLandmark"}}, "review_status": {"enum": ["passed", "needs_review"]}, "attempt": {"type": "integer", "minimum": 1, "maximum": 32}}, "additionalProperties": true}},
+        "alignment_check": {"type": "object", "required": ["schema_version", "reference", "views", "findings", "tolerances"], "properties": {"schema_version": {"const": "0.5"}, "reference": {"const": "character_reference.json"}, "views": {"type": "array", "minItems": 8, "maxItems": 8}, "findings": {"type": "array", "items": {"type": "object"}}, "tolerances": {"type": "object"}}, "additionalProperties": true},
+        "consistency_report": {"type": "object", "required": ["status", "checks", "findings", "repair_attempts", "repaired_directions", "unresolved_directions"], "properties": {"status": {"enum": ["passed", "needs_review"]}, "checks": {"type": "array"}, "findings": {"type": "array"}, "repair_attempts": {"type": "array"}, "repaired_directions": {"type": "array", "items": {"type": "string"}}, "unresolved_directions": {"type": "array", "items": {"type": "string"}}}, "additionalProperties": false}
+      },
+      "additionalProperties": false
+    },
+    "manifest": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "run_id",
+        "skill",
+        "source_asset_id",
+        "source_sha256",
+        "status",
+        "profile",
+        "artifacts",
+        "checks",
+        "issues",
+        "provenance"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "0.3"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "skill": {
+          "enum": [
+            "character-multiview",
+            "character-layer-separation",
+            "game-ui-layer-reconstruction"
+          ]
+        },
+        "source_asset_id": {
+          "type": "string"
+        },
+        "source_sha256": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "queued",
+            "analyzing",
+            "planning",
+            "processing",
+            "validating",
+            "repairing",
+            "passed",
+            "needs_review",
+            "blocked",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "profile": {
+          "$ref": "#/$defs/profile"
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/artifact"
+          }
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "passed"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "passed": {
+                "type": "boolean"
+              },
+              "evidence": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/issue"
+          }
+        },
+        "provenance": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "layer": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "type",
+        "parent_id",
+        "bounds_px",
+        "pivot_px",
+        "z_index",
+        "opacity",
+        "visible",
+        "locked",
+        "blend_mode",
+        "origin",
+        "transform"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "background",
+            "character",
+            "panel",
+            "button",
+            "icon",
+            "text",
+            "decoration",
+            "effect",
+            "composite",
+            "group"
+          ]
+        },
+        "parent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bounds_px": {
+          "type": "object",
+          "required": [
+            "x",
+            "y",
+            "width",
+            "height"
+          ],
+          "properties": {
+            "x": {
+              "type": "integer"
+            },
+            "y": {
+              "type": "integer"
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        "pivot_px": {
+          "type": "object",
+          "required": [
+            "x",
+            "y"
+          ],
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
+        },
+        "z_index": {
+          "type": "integer"
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "blend_mode": {
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "extracted",
+            "generated",
+            "reconstructed",
+            "derived"
+          ]
+        },
+        "image_path": {
+          "type": "string"
+        },
+        "visible_mask_path": {
+          "type": "string"
+        },
+        "reconstruction_mask_path": {
+          "type": "string"
+        },
+        "text": {
+          "type": "object"
+        },
+        "transform": {
+          "type": "object",
+          "required": [
+            "dx",
+            "dy",
+            "scale_x",
+            "scale_y",
+            "rotation_deg"
+          ],
+          "properties": {
+            "dx": {
+              "type": "number"
+            },
+            "dy": {
+              "type": "number"
+            },
+            "scale_x": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "scale_y": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "rotation_deg": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "background"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "image_path",
+              "reconstruction_mask_path"
+            ]
+          }
+        }
+      ]
+    },
+    "scene": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "source_asset_id",
+        "width",
+        "height",
+        "layers"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "0.3"
+        },
+        "source_asset_id": {
+          "type": "string"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "layers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/layer"
+          },
+          "contains": {
+            "properties": {
+              "type": {
+                "const": "background"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

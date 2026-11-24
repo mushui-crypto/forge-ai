@@ -1,0 +1,5 @@
+{
+  "skill": "character-layer-separation",
+  "source_asset_id": "replace-with-real-asset-id",
+  "intent": "自动拆分这个角色，保留透明 PNG 并生成可重组的图层"
+}
