@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Pool, type PoolClient, type QueryResultRow } from 'pg'
 import { createWorkflowReviewExportRepositories, type WorkflowReviewExportRepositories } from './domain-repositories.ts'
+import type { KeysetCursor } from '../shared/keyset-cursor.ts'
 
 export type PersistenceErrorCode = 'CONFLICT' | 'NOT_FOUND' | 'VALIDATION' | 'UNAVAILABLE' | 'UNSUPPORTED_SCHEMA' | 'INTERNAL'
 export type PersistenceErrorStage = 'connection' | 'query' | 'transaction' | 'migration' | 'concurrency'
@@ -131,7 +132,7 @@ export interface PostgresRepositorySet {
   gameSpecifications: { get(projectId:string,id:string):Promise<QueryResultRow|null> }
   contexts: { save(projectId: string, record: JsonRecord): Promise<QueryResultRow>; get(projectId: string, id: string): Promise<QueryResultRow | null> }
   canvases: { getOrCreateDocument(projectId: string, record: JsonRecord): Promise<QueryResultRow>; apply(projectId: string, document: JsonRecord, objects: JsonRecord[], deleteIds: string[], expectedRevision: number): Promise<QueryResultRow>; listDocuments(projectId: string): Promise<QueryResultRow[]>; saveObject(projectId: string, record: JsonRecord): Promise<QueryResultRow>; getDocument(projectId: string, id: string): Promise<QueryResultRow | null>; listObjects(projectId: string, documentId: string): Promise<QueryResultRow[]> }
-  assets: { save(projectId: string, record: JsonRecord, expectedRevision?: number | null): Promise<QueryResultRow>; saveVersion(projectId: string, record: JsonRecord): Promise<QueryResultRow>; get(projectId: string, id: string): Promise<QueryResultRow | null>; list(projectId: string): Promise<QueryResultRow[]>; listVersions(projectId: string, assetId: string): Promise<QueryResultRow[]>; listActivePage(projectId: string, after: string | null): Promise<QueryResultRow[]>; preservePermanentDelete(projectId: string, assetId: string, tombstoneId: string): Promise<QueryResultRow> }
+  assets: { save(projectId: string, record: JsonRecord, expectedRevision?: number | null): Promise<QueryResultRow>; saveVersion(projectId: string, record: JsonRecord): Promise<QueryResultRow>; get(projectId: string, id: string): Promise<QueryResultRow | null>; list(projectId: string): Promise<QueryResultRow[]>; listVersions(projectId: string, assetId: string): Promise<QueryResultRow[]>; listActivePage(projectId: string, after: KeysetCursor | null, limit: number, query?: string): Promise<QueryResultRow[]>; listWorkspacePage(userId: string, projectId: string | null, after: KeysetCursor | null, limit: number, query?: string): Promise<QueryResultRow[]>; listRecentWorkspace(userId: string, limit: number): Promise<QueryResultRow[]>; listVersionMaterials(projectId: string, assetId: string): Promise<QueryResultRow[]>; summarize(projectId: string, limit: number): Promise<{items: QueryResultRow[]; totalCount: number; typeCounts: Record<string, number>}>; preservePermanentDelete(projectId: string, assetId: string, tombstoneId: string): Promise<QueryResultRow> }
   assetSpecifications: { save(projectId:string,record:JsonRecord):Promise<QueryResultRow>; get(projectId:string,assetId:string):Promise<QueryResultRow|null> }
   tasks: { save(projectId: string, record: JsonRecord): Promise<QueryResultRow>; saveRun(projectId: string, record: JsonRecord): Promise<QueryResultRow>; list(projectId: string): Promise<QueryResultRow[]>; get(projectId: string, id: string): Promise<QueryResultRow | null>; getRun(projectId: string, id: string): Promise<QueryResultRow | null>; listRuns(projectId: string, taskId: string): Promise<QueryResultRow[]> }
   agentPlans: { save(projectId:string,record:JsonRecord):Promise<QueryResultRow>; get(projectId:string,taskId:string):Promise<QueryResultRow|null> }
@@ -221,13 +222,91 @@ export function createPostgresRepositories(pool: Pool, transaction?: Transaction
       saveVersion: (projectId: string, record: JsonRecord) => executor.query('INSERT INTO asset_versions(id,project_id,asset_id,version_number,parent_version_id,restored_from_version_id,created_at,specification_snapshot,material_ref,actual_metadata,source_snapshot,payload) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(id) DO NOTHING RETURNING *', [record.id, projectId, record.assetId, record.versionNumber, record.parentVersionId ?? null, record.restoredFromVersionId ?? null, record.createdAt, record.specificationSnapshot, record.material, record.actualMetadata, record.source ?? {}, record]).then(r => { if (!r.rowCount) throw new PersistenceError('CONFLICT', 'Asset version already exists.'); return r.rows[0] }),
       get: (projectId: string, id: string) => scoped('assets', projectId, id),
       list: projectId => executor.query('SELECT * FROM assets WHERE project_id=$1 ORDER BY updated_at DESC,id LIMIT 50', [projectId]).then(r => r.rows),
-      listActivePage: (projectId, after) => executor.query(
-        `SELECT a.payload, v.material_ref->>'id' AS material_id, v.material_ref->>'mediaType' AS material_media_type,
+      listActivePage: (projectId, after, limit, query = '') => executor.query(
+        `SELECT a.payload, a.updated_at AS sort_at, v.material_ref,
+          v.material_ref->>'id' AS material_id, v.material_ref->>'mediaType' AS material_media_type,
           v.material_ref->'mock'='true'::jsonb AS material_mock
         FROM assets a LEFT JOIN asset_versions v ON v.project_id=a.project_id AND v.asset_id=a.id AND v.id=a.current_version_id
-        WHERE a.project_id=$1 AND a.deleted_at IS NULL AND ($2::text IS NULL OR a.id>$2) ORDER BY a.id LIMIT 51`,
-        [projectId, after],
+        WHERE a.project_id=$1 AND a.deleted_at IS NULL
+          AND ($2::timestamptz IS NULL OR (a.updated_at,a.id)<($2::timestamptz,$3::text))
+          AND ($4::text='' OR strpos(lower(a.name),lower($4))>0)
+        ORDER BY a.updated_at DESC,a.id DESC LIMIT $5`,
+        [projectId, after?.sortAt ?? null, after?.id ?? null, query, limit + 1],
       ).then(result => result.rows),
+      listWorkspacePage: (userId, projectId, after, limit, query = '') => executor.query(
+        `SELECT a.payload, a.project_id, a.updated_at AS sort_at, v.material_ref,
+          v.material_ref->>'id' AS material_id, v.material_ref->>'mediaType' AS material_media_type,
+          v.material_ref->'mock'='true'::jsonb AS material_mock
+        FROM assets a
+        JOIN projects p ON p.id=a.project_id
+        JOIN project_memberships m ON m.project_id=p.id AND m.user_id=$1 AND m.status='active'
+        LEFT JOIN asset_versions v ON v.project_id=a.project_id AND v.asset_id=a.id AND v.id=a.current_version_id
+        WHERE a.deleted_at IS NULL AND NOT (p.payload ? 'deletion') AND NOT (p.payload ? 'canvasDraftOwnerId')
+          AND ($2::text IS NULL OR a.project_id=$2)
+          AND ($3::timestamptz IS NULL OR (a.updated_at,a.id)<($3::timestamptz,$4::text))
+          AND ($5::text='' OR strpos(lower(a.name),lower($5))>0)
+        ORDER BY a.updated_at DESC,a.id DESC LIMIT $6`,
+        [userId, projectId, after?.sortAt ?? null, after?.id ?? null, query, limit + 1],
+      ).then(result => result.rows),
+      listRecentWorkspace: (userId, limit) => executor.query(
+        `SELECT jsonb_build_object('id',a.id,'projectId',a.project_id,'name',a.name,'type',a.payload->'type',
+            'tags',coalesce(a.payload->'tags','[]'::jsonb),'currentVersionId',a.current_version_id,'updatedAt',a.updated_at) AS payload,
+          a.project_id, a.updated_at AS sort_at, v.material_ref,
+          v.material_ref->>'id' AS material_id, v.material_ref->>'mediaType' AS material_media_type,
+          v.material_ref->'mock'='true'::jsonb AS material_mock
+        FROM assets a
+        JOIN projects p ON p.id=a.project_id
+        JOIN project_memberships m ON m.project_id=p.id AND m.user_id=$1 AND m.status='active'
+        LEFT JOIN asset_versions v ON v.project_id=a.project_id AND v.asset_id=a.id AND v.id=a.current_version_id
+        WHERE a.deleted_at IS NULL AND NOT (p.payload ? 'deletion') AND NOT (p.payload ? 'canvasDraftOwnerId')
+        ORDER BY a.updated_at DESC,a.id DESC LIMIT $2`,
+        [userId, limit],
+      ).then(result => result.rows),
+      listVersionMaterials: (projectId, assetId) => executor.query(
+        `SELECT avm.version_id, avm.snapshot, avm.material_id, avm.created_at
+        FROM asset_versions av JOIN asset_version_materials avm
+          ON avm.project_id=av.project_id AND avm.version_id=av.id
+        WHERE av.project_id=$1 AND av.asset_id=$2
+        ORDER BY av.version_number, avm.created_at, avm.id`,
+        [projectId, assetId],
+      ).then(result => result.rows),
+      summarize: async (projectId, limit) => {
+        const [items, total, types] = await Promise.all([
+          executor.query(
+            `SELECT jsonb_build_object('id',a.id,'projectId',a.project_id,'name',a.name,'type',a.payload->'type',
+                'tags',coalesce(a.payload->'tags','[]'::jsonb),'revision',a.revision,'currentVersionId',a.current_version_id,
+                'updatedAt',a.updated_at) AS payload, a.updated_at AS sort_at FROM assets a
+            WHERE a.project_id=$1 AND a.deleted_at IS NULL
+            ORDER BY a.updated_at DESC,a.id DESC LIMIT $2`, [projectId, limit],
+          ),
+          executor.query<{count: string}>('SELECT count(*)::text AS count FROM assets WHERE project_id=$1 AND deleted_at IS NULL', [projectId]),
+          executor.query<{type: string; count: string}>(
+            `WITH classified AS (
+              SELECT CASE
+                WHEN coalesce(a.payload->'tags','[]'::jsonb) ? 'category:audio' THEN 'audio'
+                WHEN coalesce(a.payload->'tags','[]'::jsonb) ? 'category:motion' THEN 'motion'
+                WHEN coalesce(a.payload->'tags','[]'::jsonb) ? 'category:text' THEN 'text'
+                WHEN coalesce(a.payload->'tags','[]'::jsonb) ? 'category:icons' THEN 'icons'
+                WHEN coalesce(a.payload->'tags','[]'::jsonb) ? 'category:components' THEN 'components'
+                WHEN coalesce(a.payload->'tags','[]'::jsonb) ? 'category:screens' THEN 'screens'
+                WHEN coalesce(a.payload->'tags','[]'::jsonb) ? 'category:graphics' THEN 'graphics'
+                WHEN coalesce(a.payload->'tags','[]'::jsonb) ? 'category:other' THEN 'other'
+                WHEN lower(concat_ws(' ',a.name,a.payload->>'type',a.payload->'tags',v.material_ref->>'mediaType')) ~ '(^|[^a-z])(audio|sfx|music)([^a-z]|$)|^audio/|音效|音频|配乐|\\.(mp3|wav|ogg)$' THEN 'audio'
+                WHEN lower(concat_ws(' ',a.name,a.payload->>'type',a.payload->'tags',v.material_ref->>'mediaType')) ~ '(^|[^a-z])(animation|motion|video|vfx|lottie)([^a-z]|$)|^video/|动效|动画|特效|视频|\\.(mp4|mov|gif|lottie)$' THEN 'motion'
+                WHEN lower(concat_ws(' ',a.name,a.payload->>'type',a.payload->'tags',v.material_ref->>'mediaType')) ~ '(^|[^a-z])(font|typography|text|localization)([^a-z]|$)|^font/|^text/plain$|字体|文案|本地化|\\.(txt|ttf|otf|woff2?)$' THEN 'text'
+                WHEN lower(concat_ws(' ',a.name,a.payload->>'type',a.payload->'tags',v.material_ref->>'mediaType')) ~ '图标|徽章|(^|[^a-z])(icon|icons|badge|badges|glyph|glyphs)([^a-z]|$)' THEN 'icons'
+                WHEN lower(concat_ws(' ',a.name,a.payload->>'type',a.payload->'tags',v.material_ref->>'mediaType')) ~ '组件|按钮|进度条|滑块|控件|(^|[^a-z])(component|components|widget|widgets|button|buttons|slider|sliders|progress[ _]bar)([^a-z]|$)' THEN 'components'
+                WHEN lower(concat_ws(' ',a.name,a.payload->>'type',a.payload->'tags',v.material_ref->>'mediaType')) ~ '界面|主菜单|暂停菜单|背包页|(^|[^a-z])(hud|screen|screens|menu|menus|layout)([^a-z]|$)|\\.(uxml|uss|tscn)$' THEN 'screens'
+                WHEN lower(concat_ws(' ',a.name,a.payload->>'type',a.payload->'tags',v.material_ref->>'mediaType')) ~ '插画|背景|贴图|^image/|(^|[^a-z])(image|sprite|illustration|texture|background)([^a-z]|$)|\\.(png|jpe?g|webp|svg|psd)$' THEN 'graphics'
+                ELSE 'other' END AS type
+              FROM assets a LEFT JOIN asset_versions v
+                ON v.project_id=a.project_id AND v.asset_id=a.id AND v.id=a.current_version_id
+              WHERE a.project_id=$1 AND a.deleted_at IS NULL
+            ) SELECT type,count(*)::text AS count FROM classified GROUP BY type`, [projectId],
+          ),
+        ])
+        return {items: items.rows, totalCount: Number(total.rows[0]?.count ?? 0), typeCounts: Object.fromEntries(types.rows.map(row => [row.type, Number(row.count)]))}
+      },
       listVersions: (projectId: string, assetId: string) => executor.query('SELECT * FROM asset_versions WHERE project_id=$1 AND asset_id=$2 ORDER BY version_number', [projectId, assetId]).then(r => r.rows),
       preservePermanentDelete: async (projectId: string, assetId: string, tombstoneId: string) => {
         const result = await executor.query('INSERT INTO asset_history_tombstones(id,project_id,asset_id,deleted_at,version_snapshots,payload) SELECT $3::text,$1::text,$2::text,now(),coalesce(jsonb_agg(payload ORDER BY version_number),\'[]\'::jsonb),jsonb_build_object(\'assetId\',$2::text) FROM asset_versions WHERE project_id=$1::text AND asset_id=$2::text RETURNING *', [projectId, assetId, tombstoneId])

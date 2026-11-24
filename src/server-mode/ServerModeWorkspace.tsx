@@ -26,7 +26,7 @@ import { displayedWorkflowNodeStatus,runStatusLabels,type RunDetail } from '@/se
 import { WorkflowManagement,workflowStepErrors } from './WorkflowManagement'
 import { CloudExportWorkspace } from './CloudExportWorkspace'
 import { DirectorHistory, DirectorModelControl, DirectorThread, submitDirector, readDirectorSubmission, resumeDirectorTarget, clearDirectorTarget, clearDirectorSubmission, type DirectorTarget } from './Director'
-import { CreationHome, GlobalAssetLibrary, NewProjectDialog, ProjectCover, ProjectPicker, useLibraryAssets, type LibraryAsset, type WorkspaceEntry, type WorkspaceProject } from './CreationHome'
+import { CreationHome, GlobalAssetLibrary, NewProjectDialog, ProjectCover, ProjectPicker, useLibraryAssets, useRecentAssets, type LibraryAsset, type WorkspaceEntry, type WorkspaceProject } from './CreationHome'
 import { readTextPromotionIntent, submitTextPromotion, textPromotionStorageKey, writeTextPromotionIntent, type PromotedAsset } from './promotion-intent'
 import { TextExportPanel, type TextExportRecord } from './TextExportPanel'
 import { CanvasWorkspaceView } from '@/components/canvas/CanvasWorkspace'
@@ -337,6 +337,7 @@ export default function ServerModeWorkspace() {
   const [assetTarget,setAssetTarget]=useState<AssetTarget|null>(null)
   const [canvas,setCanvas]=useState<ConnectionCanvas|null>(null)
   const [materials,setMaterials]=useState<ServerMaterial[]>([]),[uploads,setUploads]=useState<UploadSession[]>([]),[uploadFile,setUploadFile]=useState<File|null>(null),[uploadId,setUploadId]=useState(''),[uploadProgress,setUploadProgress]=useState<number|null>(null),[preview,setPreview]=useState<{url:string;material:ServerMaterial}|null>(null)
+  const [assetNextCursor,setAssetNextCursor]=useState<string|null>(null),[materialNextCursor,setMaterialNextCursor]=useState<string|null>(null),[loadingAssetPage,setLoadingAssetPage]=useState(false),[loadingMaterialPage,setLoadingMaterialPage]=useState(false)
   const activeUpload=useRef<ActiveUpload|null>(null)
   const [uploadPhase,setUploadPhase]=useState<UploadPhase|null>(null)
   const [sidebarExport,setSidebarExport]=useState(false)
@@ -375,7 +376,14 @@ export default function ServerModeWorkspace() {
   const projectTabs=tabs.filter(item=>draftAssetScope?item.id==='assets':item.id!=='output'||canDirect)
   const hasActiveProjectTab=projectTabs.some(item=>item.id===tab)
   const fullWidthProjectView=!globalView&&tab!=='canvas'
-  const library=useLibraryAssets(projects,Boolean(user)&&(tab==='home'||tab==='library'||tab==='community'),authEpoch)
+  const library=useLibraryAssets(Boolean(user)&&tab==='library',authEpoch)
+  const recentLibrary=useRecentAssets(Boolean(user)&&tab==='home',authEpoch)
+  const loadCommunityAssets=useCallback(async(sourceProject:string,cursor?:string)=>{
+    const query=new URLSearchParams({limit:'50'})
+    if(cursor)query.set('cursor',cursor)
+    const page=await apiClient.get<{items:LibraryAsset[];nextCursor:string|null}>(`/api/v1/projects/${encodeURIComponent(sourceProject)}/assets?${query}` as `/api/v1/${string}`)
+    return {assets:page.items,nextCursor:page.nextCursor}
+  },[])
   const refresh=useCallback(async()=>{
     const epoch=++requestEpoch.current
     setData(null);setCanvas(null);setAssetData(null);setTaskDetails({});setWorkflowNames({});setBusy(true);setError('')
@@ -531,6 +539,7 @@ export default function ServerModeWorkspace() {
     const epoch=++requestEpoch.current
     const acceptData=(value:unknown)=>{if(epoch===requestEpoch.current)setData(value)}
     setData(null);setTaskDetails({});setWorkflowNames({});setCanvas(null)
+    if(tab==='assets'){setMaterials([]);setUploads([]);setAssetNextCursor(null);setMaterialNextCursor(null)}
     setBusy(true);setError('')
     if(tab==='overview'){
       try{acceptData(await apiClient.get(`${path}` as `/api/v1/${string}`))}
@@ -539,10 +548,60 @@ export default function ServerModeWorkspace() {
       return
     }
     const routes:Record<Exclude<Tab,'trace'|'home'|'library'|'overview'|'members'|'projects'|'community'|'output'>,string>={agent:'/tasks',canvas:'/canvases',assets:'/assets',workflows:'/workflows/definitions',reviews:'/reviews',exports:'/exports'}
-    try {const loaded=await apiClient.get(`${path}${routes[tab]}` as `/api/v1/${string}`,undefined,tab==='workflows'?integrationTimeout:undefined);if(tab==='workflows'){const executions=await apiClient.get<{executions:Record<string,unknown>[]}>(`${path}/workflows/executions` as `/api/v1/${string}`,undefined,integrationTimeout);acceptData({...loaded as Record<string,unknown>,executions:executions.executions})}else acceptData(loaded);if(tab==='assets'&&!draftAssetScope&&epoch===requestEpoch.current){try{const files=await apiClient.get<{materials:ServerMaterial[]}>(`${path}/storage/materials` as `/api/v1/${string}`);if(epoch!==requestEpoch.current)return;setMaterials(files.materials);if(['owner','editor'].includes(project?.role??'')){const pending=await apiClient.get<{uploads:UploadSession[]}>(`${path}/storage/uploads` as `/api/v1/${string}`);if(epoch===requestEpoch.current)setUploads(pending.uploads)}else setUploads([])}catch(reason){if(epoch!==requestEpoch.current)return;setMaterials([]);setUploads([]);setError(reason instanceof Error?reason.message:'服务端对象存储尚未配置。')}}}
+    try {
+      if(tab==='assets'){
+        const canReadUploads=!draftAssetScope&&['owner','editor'].includes(project?.role??'')
+        const [pageResult,filesResult,pendingResult]=await Promise.allSettled([
+          apiClient.get<{items:AssetRecord[];assets?:AssetRecord[];nextCursor:string|null}>(`${path}/assets?limit=50` as `/api/v1/${string}`),
+          draftAssetScope?Promise.resolve(null):apiClient.get<{items:ServerMaterial[];materials?:ServerMaterial[];nextCursor:string|null}>(`${path}/storage/materials?limit=50` as `/api/v1/${string}`),
+          canReadUploads?apiClient.get<{uploads:UploadSession[]}>(`${path}/storage/uploads` as `/api/v1/${string}`):Promise.resolve(null),
+        ])
+        if(epoch!==requestEpoch.current)return
+        if(pageResult.status==='rejected')throw pageResult.reason
+        const page=pageResult.value,files=filesResult.status==='fulfilled'?filesResult.value:null,pending=pendingResult.status==='fulfilled'?pendingResult.value:null
+        const assets=page.items??page.assets??[]
+        acceptData({assets,nextCursor:page.nextCursor})
+        setAssetNextCursor(page.nextCursor)
+        setMaterials(files?.items??files?.materials??[])
+        setMaterialNextCursor(files?.nextCursor??null)
+        setUploads(pending?.uploads??[])
+        if(filesResult.status==='rejected')setError(filesResult.reason instanceof Error?filesResult.reason.message:'素材列表加载失败。')
+        else if(pendingResult.status==='rejected')setError(pendingResult.reason instanceof Error?pendingResult.reason.message:'未完成上传列表加载失败。')
+      }else{
+        const loaded=await apiClient.get(`${path}${routes[tab]}` as `/api/v1/${string}`,undefined,tab==='workflows'?integrationTimeout:undefined)
+        if(tab==='workflows'){
+          const executions=await apiClient.get<{executions:Record<string,unknown>[]}>(`${path}/workflows/executions` as `/api/v1/${string}`,undefined,integrationTimeout)
+          acceptData({...loaded as Record<string,unknown>,executions:executions.executions})
+        }else acceptData(loaded)
+      }
+    }
     catch(reason){if(epoch===requestEpoch.current){setData(null);setError(reason instanceof Error?reason.message:'请求失败。')}}
     finally{if(epoch===requestEpoch.current)setBusy(false)}
-  },[path,tab,project?.role,authEpoch,draftAssetScope])
+  },[path,tab,project?.role,project?.deletionState,authEpoch,draftAssetScope])
+  const loadMoreAssets=useCallback(async()=>{
+    if(!assetNextCursor||!path||loadingAssetPage)return
+    const epoch=requestEpoch.current
+    setLoadingAssetPage(true)
+    try{
+      const page=await apiClient.get<{items:AssetRecord[];nextCursor:string|null}>(`${path}/assets?limit=50&cursor=${encodeURIComponent(assetNextCursor)}` as `/api/v1/${string}`)
+      if(epoch!==requestEpoch.current)return
+      setData((current:unknown)=>{const record=current as {assets?:AssetRecord[]}|null;return {...record,assets:[...(record?.assets??[]),...page.items]}})
+      setAssetNextCursor(page.nextCursor)
+    }catch(reason){if(epoch===requestEpoch.current)setError(reason instanceof Error?reason.message:'加载更多资产失败。')}
+    finally{if(epoch===requestEpoch.current)setLoadingAssetPage(false)}
+  },[assetNextCursor,path,loadingAssetPage])
+  const loadMoreMaterials=useCallback(async()=>{
+    if(!materialNextCursor||!path||loadingMaterialPage)return
+    const epoch=requestEpoch.current
+    setLoadingMaterialPage(true)
+    try{
+      const page=await apiClient.get<{items:ServerMaterial[];nextCursor:string|null}>(`${path}/storage/materials?limit=50&cursor=${encodeURIComponent(materialNextCursor)}` as `/api/v1/${string}`)
+      if(epoch!==requestEpoch.current)return
+      setMaterials(current=>[...current,...page.items])
+      setMaterialNextCursor(page.nextCursor)
+    }catch(reason){if(epoch===requestEpoch.current)setError(reason instanceof Error?reason.message:'加载更多素材失败。')}
+    finally{if(epoch===requestEpoch.current)setLoadingMaterialPage(false)}
+  },[materialNextCursor,path,loadingMaterialPage])
   useEffect(()=>{void loadTab()},[loadTab])
   const mutate=async(operation:()=>Promise<unknown>)=>{
     let epoch=requestEpoch.current
@@ -1024,6 +1083,7 @@ export default function ServerModeWorkspace() {
         }}>
         <strong title={asset.name}>{asset.name}</strong><span>版本 {asset.revision}</span>
       </button>)}
+      {assetNextCursor&&<Button variant="outline" className="ui-button" disabled={loadingAssetPage} onClick={()=>void loadMoreAssets()}>{loadingAssetPage?'正在加载…':'加载更多资产'}</Button>}
     </div>:!error&&visibleMaterials.length>0?<EmptyState compact title="暂无关联资产"/>:null
     if(!data)return error?null:<EmptyState title={tab==='reviews'?'暂无审核记录':'暂无记录'}/>
     const collection=(data as Record<string,unknown>)[({canvas:'canvases',assets:'assets',tasks:'tasks',workflows:'definitions',reviews:'reviews',exports:'exports'} as Record<string,string>)[tab]]
@@ -1201,10 +1261,10 @@ export default function ServerModeWorkspace() {
       {error&&<div className="server-error" role="alert">{error}</div>}
       {(tab==='home'||tab==='library')&&library.error&&<p className="server-error" role="status">{library.error}</p>}
       {tab==='home'&&pendingHome&&pendingHome.projectId!==projectId&&<p role="status" className="server-note">请切换回待确认消息所属的项目后重试。</p>}
-      {tab==='home'&&<CreationHome projects={projects} entries={workspaceEntries} draftBusy={busy} projectId={projectId} assets={library.assets} prompt={pendingHome?.projectId===projectId?pendingHome.prompt:homePrompt}
+      {tab==='home'&&<CreationHome projects={projects} entries={workspaceEntries} draftBusy={busy} projectId={projectId} assets={recentLibrary.assets} prompt={pendingHome?.projectId===projectId?pendingHome.prompt:homePrompt}
         onTools={showTab} onPrompt={setHomePrompt} onSelect={id=>{if(id!==projectId)selectProject(id)}} onCreate={opener=>{newProjectOpener.current=opener;setNewProjectOpen(true)}} onEntry={openWorkspaceEntry} onAsset={enterAsset} sending={sending} sendDisabled={!canDirect||!!pendingHome&&pendingHome.projectId!==projectId} retrying={pendingHome?.projectId===projectId} onSend={()=>void sendDirectorPrompt(homePrompt)}/>}
       <NewProjectDialog opener={newProjectOpener.current} open={newProjectOpen} onOpenChange={setNewProjectOpen} onCreate={createProject}/>
-      {tab==='library'&&<GlobalAssetLibrary assets={library.assets} projects={projects} loaded={library.loaded} onAsset={enterAsset}/>}
+      {tab==='library'&&<GlobalAssetLibrary assets={library.assets} projects={projects} loaded={library.loaded} hasMore={Boolean(library.nextCursor)} loadingMore={library.loadingMore} onLoadMore={()=>void library.loadMore()} onAsset={enterAsset}/>}
       {tab==='projects'&&<section aria-labelledby="workspace-projects-title">
         <div className="workspace-page-heading">
           <h1 id="workspace-projects-title">项目</h1>
@@ -1233,7 +1293,7 @@ export default function ServerModeWorkspace() {
           })}
         </div>
       </section>}
-      {tab==='community'&&<Suspense fallback={<p role="status">正在载入创作者社区…</p>}><Community projects={projects} onPublishDirtyChange={setCommunityPublishDirty} assets={library.assets.map(asset=>({...asset,project:asset.projectId}))}/></Suspense>}
+      {tab==='community'&&<Suspense fallback={<p role="status">正在载入创作者社区…</p>}><Community projects={projects} onPublishDirtyChange={setCommunityPublishDirty} loadAssets={loadCommunityAssets}/></Suspense>}
       {!globalView&&(project||tab==='members')&&<section className={`workspace-project-page ${fullWidthProjectView?'workspace-wide-page':''}`}>
         <div className={draftAssetScope?'workspace-page-heading':'workspace-page-heading project-title-row'}>
           {!draftAssetScope&&<Button variant="ghost" size="icon" aria-label="返回项目列表" title="返回项目列表" onClick={()=>showTab('projects')}>
@@ -1444,6 +1504,8 @@ export default function ServerModeWorkspace() {
               </div>
             </section>
           </div>}
+          {tab==='assets'&&assetNextCursor&&!visibleAssets?.length&&<div className="workspace-page-actions"><Button variant="outline" className="ui-button" disabled={loadingAssetPage} onClick={()=>void loadMoreAssets()}>{loadingAssetPage?'正在加载…':'加载更多资产'}</Button></div>}
+          {tab==='assets'&&!draftAssetScope&&materialNextCursor&&!visibleMaterials.length&&<div className="workspace-page-actions"><Button variant="outline" className="ui-button" disabled={loadingMaterialPage} onClick={()=>void loadMoreMaterials()}>{loadingMaterialPage?'正在加载…':'加载更多素材'}</Button></div>}
           {tab==='assets'&&draftAssetScope&&assetCategoryEmpty&&<EmptyState title="暂无草稿资产"/>}
           {tab==='assets'&&!draftAssetScope&&<section className="server-storage"><div className="server-storage-head"><h3>项目素材</h3><div className="server-material-toolbar"><div className="server-material-view" role="group" aria-label="素材视图">
             <Button type="button" variant="ghost" className="ui-button" aria-label="网格视图" title="网格视图" aria-pressed={materialView==='grid'} onClick={()=>setMaterialView('grid')}><LayoutGrid size={16}/></Button>
@@ -1490,7 +1552,7 @@ export default function ServerModeWorkspace() {
                   </DropdownMenu.Item>}
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>
-            </DropdownMenu.Root></article>})}</div>}{visiblePreview&&<div className="server-material-preview"><div className="server-card-head"><strong>{visiblePreview.material.originalFileName}</strong><Button variant="outline" className="ui-button" onClick={()=>setPreview(null)}>关闭</Button></div>{visiblePreview.material.mediaType.startsWith('image/')&&visiblePreview.material.mediaType!=='image/svg+xml'?<img src={visiblePreview.url} alt={visiblePreview.material.originalFileName}/>:visiblePreview.material.mediaType.startsWith('audio/')?<audio controls src={visiblePreview.url}/>:visiblePreview.material.mediaType.startsWith('video/')?<video controls src={visiblePreview.url}/>:<p>此文件类型通过短时链接下载。</p>}</div>}</section>}{tab==='assets'&&<Dialog.Root open={!!materialLinkInfo} onOpenChange={open=>{if(!open)setMaterialLinkInfo(null)}}>
+            </DropdownMenu.Root></article>})}</div>}{materialNextCursor&&<div className="workspace-page-actions"><Button variant="outline" className="ui-button" disabled={loadingMaterialPage} onClick={()=>void loadMoreMaterials()}>{loadingMaterialPage?'正在加载…':'加载更多素材'}</Button></div>}{visiblePreview&&<div className="server-material-preview"><div className="server-card-head"><strong>{visiblePreview.material.originalFileName}</strong><Button variant="outline" className="ui-button" onClick={()=>setPreview(null)}>关闭</Button></div>{visiblePreview.material.mediaType.startsWith('image/')&&visiblePreview.material.mediaType!=='image/svg+xml'?<img src={visiblePreview.url} alt={visiblePreview.material.originalFileName}/>:visiblePreview.material.mediaType.startsWith('audio/')?<audio controls src={visiblePreview.url}/>:visiblePreview.material.mediaType.startsWith('video/')?<video controls src={visiblePreview.url}/>:<p>此文件类型通过短时链接下载。</p>}</div>}</section>}{tab==='assets'&&<Dialog.Root open={!!materialLinkInfo} onOpenChange={open=>{if(!open)setMaterialLinkInfo(null)}}>
             <Dialog.Portal>
               <Dialog.Overlay className="server-project-overlay"/>
               <Dialog.Content className="server-card server-project-dialog server-link-info" aria-describedby={undefined}>

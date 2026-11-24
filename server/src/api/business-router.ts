@@ -64,6 +64,7 @@ import {promoteOutput,readImagePromotion} from '../modules/workflow-runtime/prom
 import { generateTextExport, readTextExport } from '../modules/server-mode/text-export.ts'
 import { findGameEngine } from '../../../src/game-engines/catalog.ts'
 import { gameStarterArchive } from '../modules/game-engines/starter.ts'
+import { decodeKeysetCursor } from '../shared/keyset-cursor.ts'
 
 export class BusinessApiError extends Error {
   readonly status: number
@@ -78,7 +79,22 @@ const DEV_COOKIE='forge_session', PROD_COOKIE='__Host-forge_session', CSRF_COOKI
 function cookie(request:IncomingMessage,name:string):string|undefined { return request.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith(`${name}=`))?.slice(name.length+1) }
 function sessionCookie(environment:ServerConfig['environment']):string{return environment==='production'?PROD_COOKIE:DEV_COOKIE}
 function decodeCookie(value:string|undefined):string|undefined { if(!value)return undefined;try{return decodeURIComponent(value)}catch{return undefined} }
-export function isBusinessPath(path:string):boolean { return /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|agent-models|agent-traces|conversations|tasks|runs|workflows|reviews|exports|storage|production-plans|game-engines)(?:\/.*)?|$)/.test(path) }
+export function isBusinessPath(path:string):boolean { return /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|agent-models|agent-traces|conversations|tasks|runs|workflows|reviews|exports|storage|production-plans|game-engines)(?:\/.*)?|$)/.test(path) || /^\/api\/v1\/library\/assets(?:\/recent)?$/.test(path) }
+function pageLimit(params:URLSearchParams):number {
+  const value=params.get('limit')
+  if(value===null)return 50
+  if(!/^[1-9]\d*$/.test(value)||Number(value)>50)throw new BusinessApiError(422,'VALIDATION','分页数量须为 1 到 50。')
+  return Number(value)
+}
+function pageCursor(params:URLSearchParams){
+  try{return decodeKeysetCursor(params.get('cursor'))}
+  catch{throw new BusinessApiError(422,'INVALID_CURSOR','分页游标无效，请刷新列表后重试。')}
+}
+function assetQuery(params:URLSearchParams):string {
+  const query=(params.get('q')??'').trim()
+  if(query.length>120)throw new BusinessApiError(422,'VALIDATION','搜索内容过长。')
+  return query
+}
 function pgError(error:unknown):BusinessApiError {
   if(error instanceof ProductionPlanError)return new BusinessApiError(error.status,error.code,error.message)
   if(error instanceof BusinessApiError)return error
@@ -130,8 +146,9 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
     const finishRead=async(commit:boolean)=>{if(!readTransaction)return;const client=readTransaction;readTransaction=undefined;try{await client.query(commit?'COMMIT':'ROLLBACK')}finally{client.release()}}
     try {
       if(!pool||!identity)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Server project storage is not configured.',true)
-      const parts=path.split('/').filter(Boolean).map(decodeURIComponent),projectId=parts[3]
-      if(!draftRoute&&!projectId)throw new BusinessApiError(404,'NOT_FOUND','Resource not found.')
+      const workspaceAssetsRoute=/^\/api\/v1\/library\/assets(?:\/recent)?$/.test(path)
+      const parts=path.split('/').filter(Boolean).map(decodeURIComponent),projectId=workspaceAssetsRoute?'':(parts[3]??'')
+      if(!draftRoute&&!workspaceAssetsRoute&&!projectId)throw new BusinessApiError(404,'NOT_FOUND','Resource not found.')
       const sessionToken=decodeCookie(cookie(request,sessionCookie(config.environment))),session=await identity.authenticate(sessionToken),auth=resolveAuthContext(session)
       if(!session||!auth)throw new BusinessApiError(401,'UNAUTHENTICATED','Sign in is required.')
       authenticatedUserId=auth.userId
@@ -182,6 +199,17 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       const authorizationDb=readTransaction??pool
       const registry=textForProject(projectId)?.registry??workflowOptions?.registry??workflowNodeRegistry
       const svc=new ServerModeService(createPostgresRepositories(pool,readTransaction?{client:readTransaction}:undefined),registry)
+      if(workspaceAssetsRoute){
+        if(method!=='GET')throw new BusinessApiError(404,'NOT_FOUND','Resource not found.')
+        const params=new URL(request.url||path,'http://localhost').searchParams
+        const scopedProject=params.get('projectId')
+        if(scopedProject)await authorization.authorizeProject(authorizationDb,actor.userId,scopedProject,'asset.read',Boolean(readTransaction))
+        const result=parts[4]==='recent'
+          ? {items:await svc.listRecentWorkspaceAssets(actor.userId,4)}
+          : await svc.listWorkspaceAssetPage(actor.userId,scopedProject,pageCursor(params),pageLimit(params),assetQuery(params))
+        await finishRead(true)
+        return {status:200,data:result}
+      }
       const read=async(action:ProjectAction,resource?:ScopedResource,resourceId?:string,parentId?:string)=>{
         readRole = await authorization.authorizeProject(authorizationDb,actor.userId,projectId,action,Boolean(readTransaction))
         if(resource&&resourceId&&!await authorization.authorizeResource(authorizationDb,projectId,resource,resourceId,parentId))throw new BusinessApiError(404,'NOT_FOUND','Resource not found in this project.')
@@ -845,14 +873,15 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           return saved
         })
       }
+      else if(tail[0]==='assets'&&tail[1]==='summary'&&tail.length===2&&method==='GET'){
+        await read('asset.read')
+        result=await svc.projectAssetSummary(projectId,4)
+      }
       else if(tail[0]==='assets'&&tail.length===1&&method==='GET'){
         await read('asset.read')
-        const query = new URL(request.url||path,'http://localhost').searchParams
-        const cursor = query.get('cursor')
-        if (cursor !== null && (!cursor || cursor.length > 160)) throw new BusinessApiError(400,'INVALID_CURSOR','Invalid asset cursor.')
-        result = query.get('paged') === 'true'
-          ? await svc.listActiveAssetPage(projectId,cursor)
-          : {assets:await svc.listAssets(projectId,body.includeDeleted===true)}
+        const params=new URL(request.url||path,'http://localhost').searchParams
+        const page=await svc.listActiveAssetPage(projectId,pageCursor(params),pageLimit(params),assetQuery(params))
+        result=params.has('paged')||!params.has('limit')&&!params.has('cursor')?{...page,assets:page.items}:page
       }
       else if(tail[0]==='assets'&&tail.length===1&&method==='POST'){
         const source=body.source&&typeof body.source==='object'&&!Array.isArray(body.source)?body.source as Record<string,unknown>:{kind:'manual'}
@@ -968,7 +997,10 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         result={cleaned:true}
       }
       else if(tail[0]==='storage'&&tail[1]==='materials'&&tail.length===2&&method==='GET'){
-        await read('asset.read');result={materials:await storageRequired(storage).list(readTransaction!,projectId)}
+        await read('asset.read')
+        const params=new URL(request.url||path,'http://localhost').searchParams
+        const page=await storageRequired(storage).listMaterialsPage(readTransaction!,projectId,pageCursor(params),pageLimit(params))
+        result=params.has('limit')||params.has('cursor')?page:{...page,materials:page.items}
       }
       else if(tail[0]==='storage'&&tail[1]==='materials'&&tail.length===3&&method==='GET'){
         await read('asset.read');result={material:(await storageRequired(storage).get(readTransaction!,projectId,tail[2]!)).material}

@@ -6,22 +6,33 @@ import { apiClient } from '@/api/client'
 import { Button } from '@/components/ui/button'
 
 type TextVersion = {id:string;versionNumber:number;material:{mediaType:string;mock:boolean};source:{kind:string}}
+type AssetPage={items:{id:string;name:string;type:string;deletedAt?:string|null}[];nextCursor:string|null}
 export type TextExportRecord = {id:string;status:string;sourceSnapshot:{asset:{name:string};version:TextVersion}[];file:{fileName:string;sizeBytes:number}|null;failure:{message:string}|null}
 type Props = {path:string;canExport:boolean;records:TextExportRecord[];onSaved:()=>Promise<void>}
 const statuses:Record<string,string>={prepared:'待生成',generating:'生成中',ready:'可下载',failed:'失败'}
 
 export function TextExportPanel({path,canExport,records,onSaved}:Props){
-  const [assets,setAssets]=useState<{id:string;name:string}[]>([]),[assetId,setAssetId]=useState(''),[versions,setVersions]=useState<TextVersion[]>([]),[versionId,setVersionId]=useState('')
+  const [assets,setAssets]=useState<{id:string;name:string}[]>([]),[assetNextCursor,setAssetNextCursor]=useState<string|null>(null),[loadingMoreAssets,setLoadingMoreAssets]=useState(false),[assetId,setAssetId]=useState(''),[versions,setVersions]=useState<TextVersion[]>([]),[versionId,setVersionId]=useState('')
   const [busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[error,setError]=useState(''),[notice,setNotice]=useState('')
   const active=useRef(new AbortController()),intent=useRef<{source:string;key:string;exportId?:string}|null>(null)
   useEffect(()=>{
     const controller=new AbortController();active.current=controller
-    void apiClient.get<{assets:{id:string;name:string;type:string;deletedAt?:string|null}[]}>(`${path}/assets` as `/api/v1/${string}`,controller.signal)
-      .then(value=>{if(!controller.signal.aborted)setAssets(value.assets.filter(asset=>asset.type==='text'&&!asset.deletedAt))})
+    setAssets([]);setAssetNextCursor(null);setLoading(true)
+    void apiClient.get<AssetPage>(`${path}/assets?limit=50` as `/api/v1/${string}`,controller.signal)
+      .then(value=>{if(!controller.signal.aborted){setAssets(value.items.filter(asset=>asset.type==='text'&&!asset.deletedAt));setAssetNextCursor(value.nextCursor)}})
       .catch(reason=>{if(!controller.signal.aborted)setError(reason instanceof Error?reason.message:'无法读取 Text 资产。')})
       .finally(()=>{if(!controller.signal.aborted)setLoading(false)})
     return()=>controller.abort()
   },[path])
+  const loadMoreAssets=async()=>{
+    if(!assetNextCursor||loadingMoreAssets)return
+    setLoadingMoreAssets(true)
+    try{
+      const page=await apiClient.get<AssetPage>(`${path}/assets?limit=50&cursor=${encodeURIComponent(assetNextCursor)}` as `/api/v1/${string}`)
+      if(!active.current.signal.aborted){setAssets(current=>[...current,...page.items.filter(asset=>asset.type==='text'&&!asset.deletedAt)]);setAssetNextCursor(page.nextCursor)}
+    }catch(reason){if(!active.current.signal.aborted)setError(reason instanceof Error?reason.message:'无法继续读取 Text 资产。')}
+    finally{if(!active.current.signal.aborted)setLoadingMoreAssets(false)}
+  }
   useEffect(()=>{
     const controller=new AbortController();setVersions([]);setVersionId('')
     if(assetId)void apiClient.get<{versions:TextVersion[]}>(`${path}/assets/${encodeURIComponent(assetId)}` as `/api/v1/${string}`,controller.signal)
@@ -66,6 +77,7 @@ export function TextExportPanel({path,canExport,records,onSaved}:Props){
     <header className="project-module-header"><h2>导出</h2></header>
     {canExport&&<form onSubmit={event=>{event.preventDefault();void create()}}>
       <label>Text 资产<select aria-label="Text 资产" value={assetId} disabled={busy||loading} onChange={event=>{setAssetId(event.target.value);intent.current=null;setError('')}}><option value="">{loading?'正在读取…':'选择资产'}</option>{assets.map(asset=><option key={asset.id} value={asset.id}>{asset.name}</option>)}</select></label>
+      {assetNextCursor&&<Button type="button" variant="outline" className="ui-button" disabled={loadingMoreAssets} onClick={()=>void loadMoreAssets()}>{loadingMoreAssets?'正在加载…':'加载更多 Text 资产'}</Button>}
       <label>固定版本<select aria-label="固定版本" value={versionId} disabled={busy||!assetId} onChange={event=>{setVersionId(event.target.value);intent.current=null;setError('')}}><option value="">选择版本</option>{versions.map(version=><option key={version.id} value={version.id}>v{version.versionNumber}{version.material.mock?' · Simulation':''}</option>)}</select></label>
       <Button className="ui-button primary" disabled={busy||!selected}>{busy?'处理中…':'导出 .txt'}</Button>
     </form>}

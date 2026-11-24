@@ -45,7 +45,24 @@ test('P08.5-E storage routes use PostgreSQL and real S3-compatible object bytes'
   const material=(await completed.json()).data.material,expectedHash=createHash('sha256').update(bytes).digest('hex')
   assert.equal(material.sha256,expectedHash);assert.equal(material.sizeBytes,bytes.byteLength);assert.equal(material.originalFileName,'large art.png');assert.equal(material.storageState,'verified')
   assert.equal((await call(owner,`${projectPath}/storage/uploads/${upload.uploadId}/complete`,'POST',{})).status,200)
-  const list=(await call(owner,`${projectPath}/storage/materials`)).json();assert.equal((await list).data.materials[0].materialId,material.materialId)
+  const seededMaterials=Array.from({length:101},(_,index)=>{
+    const materialId=randomUUID(),createdAt=new Date(Date.now()+index).toISOString()
+    const payload={projectId:project.id,materialId,uri:`fixture://${project.id}/${materialId}`,originalFileName:`paged-${String(index).padStart(3,'0')}.txt`,mediaType:'text/plain',sizeBytes:1,sha256:'b'.repeat(64),actual:{},mock:false,state:'pinned',storageState:'verified',createdAt}
+    return {id:randomUUID(),project_id:project.id,material_id:materialId,uri:payload.uri,sha256:payload.sha256,size_bytes:1,payload}
+  })
+  await pool.query(`INSERT INTO material_metadata(id,project_id,material_id,uri,sha256,size_bytes,payload)
+    SELECT id,project_id,material_id,uri,sha256,size_bytes,payload FROM jsonb_to_recordset($1::jsonb)
+    AS x(id text,project_id text,material_id text,uri text,sha256 text,size_bytes bigint,payload jsonb)`,[JSON.stringify(seededMaterials)])
+  const pageOne=(await (await call(owner,`${projectPath}/storage/materials?limit=50`)).json()).data
+  assert.equal(pageOne.items.length,50);assert.ok(pageOne.nextCursor)
+  const allMaterialIds=[];let materialCursor=null
+  do{
+    const query=new URLSearchParams({limit:'37'});if(materialCursor)query.set('cursor',materialCursor)
+    const response=await call(owner,`${projectPath}/storage/materials?${query}`);assert.equal(response.status,200)
+    const page=(await response.json()).data;allMaterialIds.push(...page.items.map(item=>item.materialId));materialCursor=page.nextCursor
+  }while(materialCursor)
+  assert.equal(allMaterialIds.length,102);assert.equal(new Set(allMaterialIds).size,102);assert.ok(allMaterialIds.includes(material.materialId))
+  const list=(await call(owner,`${projectPath}/storage/materials`)).json();assert.equal((await list).data.materials.length,50)
   assert.equal((await call(other,`${projectPath}/storage/materials/${material.materialId}`)).status,404)
   assert.equal((await call(owner,`${otherPath}/storage/materials/${material.materialId}/download`)).status,404)
   const detail=(await call(owner,`${projectPath}/storage/materials/${material.materialId}`)).json();assert.equal((await detail).data.material.sha256,expectedHash)
