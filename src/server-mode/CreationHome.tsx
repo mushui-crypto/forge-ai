@@ -7,7 +7,7 @@ import { useMaterialResource } from '@/app/service-access/material-preview'
 import { Dialog, Popover } from 'radix-ui'
 import { ArrowRight, Box, ClipboardCheck, ArrowDownToLine, Grid2X2, Layers3, Sparkles, Workflow, Check, ChevronDown, FolderKanban, Image, FileText, AudioLines, Film, PenLine, Plus, X } from 'lucide-react'
 import { classifyProjectAsset, type ProjectAssetCategory } from '@/presentation/project-asset-categories'
-import { apiClient } from '@/api/client'
+import { apiClient, ApiClientError } from '@/api/client'
 import { Button } from '@/components/ui/button'
 
 const assetPreviewIcons: Partial<Record<ProjectAssetCategory, typeof Image>> = {
@@ -81,7 +81,7 @@ function AssetCover({asset,className}:{asset:LibraryAsset;className:string}){
 }
 
 type AssetPage = {items:LibraryAsset[];nextCursor:string|null}
-type LibraryResult = {assets:LibraryAsset[];error:string;loaded:boolean;nextCursor:string|null;loadingMore:boolean}
+type LibraryResult = {assets:LibraryAsset[];error:string;expired?:boolean;loaded:boolean;nextCursor:string|null;loadingMore:boolean}
 export function useLibraryAssets(enabled:boolean,authEpoch:number) {
   const [result,setResult]=useState<LibraryResult>({assets:[],error:'',loaded:false,nextCursor:null,loadingMore:false})
   const loading=useRef(false)
@@ -95,7 +95,7 @@ export function useLibraryAssets(enabled:boolean,authEpoch:number) {
     void apiClient.get<AssetPage>('/api/v1/library/assets?limit=50',controller.signal).then(page=>{
       if(!controller.signal.aborted&&request===generation.current)setResult({assets:page.items,error:'',loaded:true,nextCursor:page.nextCursor,loadingMore:false})
     }).catch(reason=>{
-      if(!controller.signal.aborted&&request===generation.current)setResult({assets:[],error:reason instanceof Error?reason.message:'资产加载失败。',loaded:true,nextCursor:null,loadingMore:false})
+      if(!controller.signal.aborted&&request===generation.current)setResult({assets:[],error:reason instanceof Error?reason.message:'资产加载失败。',expired:reason instanceof ApiClientError&&reason.status===401,loaded:true,nextCursor:null,loadingMore:false})
     })
     return ()=>controller.abort()
   },[enabled,authEpoch])

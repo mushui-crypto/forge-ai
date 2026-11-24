@@ -181,6 +181,7 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 /* Figma exports carry their own strokes. Share the same colors with inline icons. */
 .canvas-icon-defs { position:absolute; pointer-events:none; }
 @media (forced-colors:none) {
+  :is(.canvas-agent-tools-trigger,.canvas-generate-trigger) > svg,
   .canvas-tools button:is([aria-pressed=true],[aria-expanded=true]):not(:disabled) > svg,
   .canvas-left-rail button[aria-pressed=true] .canvas-rail-icon > svg,
   .canvas-topbar :is(.canvas-topbar-group,.canvas-topbar-menu-wrap) > button:is(.active,[aria-expanded=true]) > svg {
@@ -201,9 +202,19 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
   padding:6px calc(var(--canvas-inspector-gutter) + 28px) 6px var(--canvas-inspector-gutter);
   border-bottom:1px solid var(--canvas-panel-glass-border);
 }
-.canvas-agent-tab { display:flex; align-items:center; }
+.canvas-agent-tab {
+  display:flex;
+  align-items:center;
+  border-radius:5px;
+}
+.canvas-agent-tab:hover,
+.canvas-agent-tab:focus-within,
+.canvas-side[data-panel="agent"] .canvas-agent-tab {
+  background:var(--canvas-control-highlight);
+}
 .canvas-side:not([data-panel="agent"]) .canvas-agent-tab .canvas-agent-history { visibility:hidden; }
-.canvas-inspector-tabs .canvas-agent-history button { width:28px; height:28px; padding:0; }
+.canvas-inspector-tabs .canvas-agent-history button { width:28px; height:28px; padding:0; background:transparent; }
+.canvas-inspector-tabs .canvas-agent-history button:hover { color:#eef3f6; }
 .canvas-inspector-tabs button {
   min-width:0;
   min-height:28px;
@@ -214,8 +225,8 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
   font-size:12px;
   white-space:nowrap;
 }
-.canvas-inspector-tabs button:hover,
-.canvas-inspector-tabs button[aria-pressed=true] {
+.canvas-inspector-tabs > button:hover,
+.canvas-inspector-tabs > button[aria-pressed=true] {
   background:var(--canvas-control-highlight);
 }
 .canvas-inspector-tabs button[aria-pressed=true] {
@@ -693,8 +704,10 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 
 .canvas-layer-row .canvas-layer-disclosure{display:grid;flex:none;place-items:center;width:22px;height:24px;padding:0}
 .canvas-layer-disclosure:focus-visible{outline:1px solid var(--cyan);outline-offset:-1px}
-.canvas-agent-composer-actions{display:flex;align-items:flex-end;justify-content:space-between;gap:8px}
-.canvas-agent-skill-menu-label{padding:6px 10px 3px;color:#acb4bc;font-size:11px;line-height:1.4}
+.canvas-agent-composer-footer{display:flex;align-items:flex-end;gap:8px}
+.canvas-agent-composer-footer button[type=submit]{margin-inline-start:auto}
+.canvas-agent-tools-trigger{background:transparent;color:var(--canvas-accent-peach)}
+.canvas-agent-tools-trigger:is(:hover,[aria-expanded=true]){background:var(--canvas-control-highlight)}
 .canvas-agent-composer button[type=submit]{border-radius:50%;background:#d5dce1;color:#20262b}
 .canvas-agent-composer button[type=submit]:disabled{background:#545c64;color:#d5dce1;opacity:1}
 
@@ -837,6 +850,8 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 .canvas-file-menu [data-highlighted]{background:#2a3438;color:#f0a16c}
 .canvas-file-menu [data-disabled]{opacity:.4}
 .canvas-file-menu.canvas-topbar-menu{min-width:180px}
+.canvas-tool-menu-separator{height:1px;margin:4px;background:var(--canvas-panel-glass-border)}
+.canvas-tool-menu-hint{padding:6px 9px 3px;color:#acb4bc;font-size:11px;line-height:1.4}
 
 .canvas-resource-card{position:relative;min-width:0}
 .canvas-resource-card .canvas-resource-delete{

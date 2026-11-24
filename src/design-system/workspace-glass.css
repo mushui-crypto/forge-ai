@@ -963,29 +963,9 @@
   margin-inline: auto;
 }
 
-.app-shell .server-game-hero {
-  position: relative;
-  aspect-ratio: 16 / 9;
-  align-self: start;
-  overflow: hidden;
-  border: 1px solid var(--workspace-glass-border);
-  border-radius: var(--radius-xl);
-  background: var(--workspace-glass-panel);
-}
-
-.app-shell .server-game-cover {
-  position: absolute;
-  inset: 0;
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
 .app-shell .server-game-intro {
   display: grid;
   align-content: start;
-  justify-items: start;
   gap: var(--space-2);
   min-width: 0;
 }
@@ -994,11 +974,6 @@
 .app-shell .server-game-gallery h2,
 .server-game-lightbox h2 {
   margin: 0;
-}
-
-.app-shell .server-game-intro p {
-  max-width: 56ch;
-  overflow-wrap: anywhere;
 }
 
 .app-shell .server-game-wordmark {
@@ -1015,54 +990,54 @@
   line-height: var(--line-height-tight);
 }
 
-.app-shell :is(.server-game-demo,.server-game-genre,.server-game-screenshots button > span) {
+.app-shell :is(.server-game-demo,.server-game-genre,.server-game-slide-controls p) {
   color: var(--color-text-secondary);
   font-size: var(--font-size-xs);
   line-height: var(--line-height-normal);
 }
 
-.app-shell .server-game-screenshots {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: clamp(112px, 28%, 200px);
-  scroll-snap-type: x proximity;
-  scroll-padding-inline: var(--space-2);
-  gap: var(--space-4);
-  overflow-x: auto;
-  scrollbar-width: thin;
-  padding: var(--space-2);
-}
-
-.app-shell .server-game-gallery {
-  gap: var(--space-2);
-}
-
-@container (max-width: 800px) {
-  .app-shell .server-game-screenshots {
-    grid-auto-columns: min(65%, 240px);
-  }
-}
-
-.app-shell .server-game-screenshots button {
-  display: grid;
-  scroll-snap-align: start;
-  gap: var(--space-2);
-  padding: 0;
-  background: transparent;
-  border: 0;
-  border-radius: var(--space-2);
-  color: var(--color-text-primary);
-  text-align: start;
-}
-
-.app-shell .server-game-screenshots img {
+.app-shell .server-game-slide {
+  position: relative;
+  display: block;
   width: 100%;
   aspect-ratio: 16 / 9;
-  object-fit: cover;
+  overflow: hidden;
+  border: 1px solid var(--workspace-glass-border);
   border-radius: var(--space-2);
+  background: var(--workspace-glass-panel);
+  padding: 0;
+  cursor: zoom-in;
 }
 
-.app-shell .server-game-screenshots button:focus-visible {
+.app-shell .server-game-slide img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.app-shell .server-game-slide-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.app-shell .server-game-slide-controls p {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-1) var(--space-2);
+  text-align: center;
+}
+
+.app-shell .server-game-slide-controls p span:last-child {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.app-shell :is(.server-game-slide,.server-game-slide-controls button,.project-text-preview p[tabindex]):focus-visible {
   outline: 2px solid var(--color-accent-orange);
   outline-offset: -2px;
 }
@@ -1160,7 +1135,7 @@
 }
 
 .app-shell .project-dashboard-stats {
-  padding: var(--space-2) var(--space-4);
+  padding: var(--space-2);
   border: 1px solid var(--workspace-glass-border);
   border-radius: var(--radius-xl);
   background: var(--workspace-glass-panel);
@@ -1428,11 +1403,9 @@
 
 .app-shell .project-text-preview {
   min-width: 0;
-  max-width: 72ch;
 }
 
 .app-shell .project-text-preview p {
-  max-width: none;
   font-size: var(--font-size-sm);
   line-height: var(--line-height-normal);
   overflow-wrap: anywhere;
@@ -1444,6 +1417,12 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   overflow: hidden;
+}
+
+.app-shell .project-text-preview p[data-expanded="true"][data-scroll-expanded="true"] {
+  max-block-size: 14rem;
+  overflow-y: auto;
+  padding-inline-end: var(--space-2);
 }
 
 .app-shell .project-text-toggle {

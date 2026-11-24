@@ -4,7 +4,7 @@ import {WorkflowTopologyPreview} from './WorkflowTopologyPreview'
 import {OutputPreview} from './WorkflowOutputCards'
 import {DangerConfirmation,type DangerAction} from '@/components/ui/danger-confirmation'
 import {EmptyState} from '@/components/ui/empty-state'
-import {useRef,useState,type ReactNode} from 'react'
+import {useEffect,useRef,useState,type ReactNode} from 'react'
 import {Workflow,ExternalLink,X,Check,History,RefreshCw,ChevronLeft,ChevronRight,Pencil,Copy,Trash2} from 'lucide-react'
 import {useWorkflowRead,workflowReadError} from './workflow-read'
 import {Button} from '@/components/ui/button'
@@ -38,8 +38,8 @@ function ReadStatus({loading,error,retry}:{loading:boolean;error:string;retry:()
   return error?<div role="alert" className="server-error">{error} <Button size="sm" variant="outline" onClick={retry}>重试读取</Button></div>:
     loading?<p role="status" className="server-note">正在读取…</p>:null
 }
-export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutputs,initialWorkflowId='',onWorkflowSelect}:{
-  initialWorkflowId?:string;onWorkflowSelect?:(id:string)=>void;
+export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutputs,initialWorkflowId='',onWorkflowSelect,onInitialRead}:{
+  onInitialRead?:(expired:boolean)=>void;initialWorkflowId?:string;onWorkflowSelect?:(id:string)=>void;
   project:{id:string};canEdit:boolean;onCanvas:(id:string)=>void;onRun:()=>Promise<void>;renderRunOutputs?:(id:string,run:RunDetail)=>ReactNode
 }){
   const [selection,onSelection]=useState<WorkflowSelection>({q:'',id:initialWorkflowId,runId:''})
@@ -66,6 +66,9 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
   const catalog=useWorkflowRead<{items:CatalogItem[];nextAfter:string|null}>(`${root}/catalog?${query}`,hasActiveRun)
   const definitionPath=selection.id?`${root}/definitions/${encodeURIComponent(selection.id)}` as const:null
   const definition=useWorkflowRead<DefinitionView>(definitionPath)
+  useEffect(()=>{
+    if(!catalog.loading&&!definition.loading)onInitialRead?.(catalog.status===401||definition.status===401)
+  },[catalog.loading,catalog.status,definition.loading,definition.status,onInitialRead])
   const versions=useWorkflowRead<{items:RevisionItem[];nextBefore:number|null}>(definitionPath?`${definitionPath}/revisions${before?`?before=${before}`:''}`:null)
   const runs=useWorkflowRead<{items:RunSummary[];nextCursor:string|null}>(selection.id?
     `${root}/executions?limit=3&definitionId=${encodeURIComponent(selection.id)}${cursor?`&cursor=${encodeURIComponent(cursor)}`:''}`:null)

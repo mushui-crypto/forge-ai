@@ -1,7 +1,8 @@
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import { isWorkflowImageSize, workflowImageSizes, workflowImageQualityOptions, workflowImageRatios, workflowImageRatioOptions, type WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import type { ReactNode } from 'react'
-import { ArrowUp, X } from 'lucide-react'
+import { ArrowUp, Sparkles, X } from 'lucide-react'
+import { DropdownMenu } from 'radix-ui'
 import { Button } from '@/components/ui/button'
 import { AgentOptionButton } from './AgentOptionButton'
 import { parseCanvasRatio } from '@/infrastructure/repository/canvas-generation'
@@ -10,6 +11,7 @@ export const defaultAgentImageRatio='16:9'
 export type GenerationType='image'|'text'
 export type ComposerOptions={
  modelControl?:ReactNode
+ toolItems?:ReactNode
  imageSize?:WorkflowImageSize
  onImageSizeChange?:(value:WorkflowImageSize)=>void
  aspectRatio?:string
@@ -25,9 +27,9 @@ const autoOption={value:'auto',label:'自动'}
 const imageCounts=[autoOption,...[1,2,3,4].map(count=>({value:String(count),label:`${count} 张`}))]
 const imageRatios=[autoOption,...workflowImageRatioOptions]
 
-export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,actions,generationType,onGenerationTypeChange,imageCount,onImageCountChange,
- modelControl,imageSize,onImageSizeChange,aspectRatio,onAspectRatioChange,referenceImage,onClearReference,generating=false,sendLabel='发送'}:ComposerOptions&{
- label:string;value:string;onChange:(value:string)=>void;onSend:()=>void;disabled:boolean;readOnly?:boolean;sendLabel?:string;generating?:boolean;actions?:ReactNode
+export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,generationType,onGenerationTypeChange,imageCount,onImageCountChange,
+ modelControl,toolItems,imageSize,onImageSizeChange,aspectRatio,onAspectRatioChange,referenceImage,onClearReference,generating=false,sendLabel='发送'}:ComposerOptions&{
+ label:string;value:string;onChange:(value:string)=>void;onSend:()=>void;disabled:boolean;readOnly?:boolean;sendLabel?:string;generating?:boolean
  generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number|undefined)=>void
 }){
  const image=generationType!=='text',custom=aspectRatio!==undefined&&!workflowImageRatios.includes(aspectRatio)
@@ -53,8 +55,19 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,act
     if(event.key!=='Enter'||event.shiftKey||event.nativeEvent.isComposing||event.nativeEvent.keyCode===229)return
     event.preventDefault();event.currentTarget.form?.requestSubmit()
    }}/>
-   <div className="canvas-agent-composer-actions">
-    <div>{actions}</div>
+   <div className="canvas-agent-composer-footer">
+    {toolItems&&<DropdownMenu.Root modal={false}>
+     <DropdownMenu.Trigger asChild>
+      <Button type="button" variant="ghost" size="icon-sm" className="canvas-agent-tools-trigger" aria-label="AI 资产处理" title="AI 资产处理">
+       <Sparkles size={16} aria-hidden="true"/>
+      </Button>
+     </DropdownMenu.Trigger>
+     <DropdownMenu.Portal>
+      <DropdownMenu.Content className="canvas-file-menu canvas-topbar-menu" align="start" side="top" sideOffset={8} collisionPadding={10} aria-label="AI 资产处理">
+       {toolItems}
+      </DropdownMenu.Content>
+     </DropdownMenu.Portal>
+    </DropdownMenu.Root>}
     <Button type="submit" size="icon" aria-label={sendLabel} title={sendLabel} disabled={disabled||Boolean(invalidRatio)}>{generating?<GenerationSpinner size={18}/>:<ArrowUp size={18}/>}</Button>
    </div>
   </form>
