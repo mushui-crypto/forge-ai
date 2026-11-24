@@ -75,26 +75,27 @@ test('D4-R2 HTTP, PostgreSQL, real worker and Invocation persistence', {skip:!ur
   assert.equal((await request(thread+'/messages',owner,{prompt:'Too early'})).status,409)
   const repo=new ConversationRepository(pool)
   await repo.messages(defaultProject.id,first.conversationId)
-  await repo.runs(defaultProject.id,first.conversationId)
-  await repo.modelUsage(defaultProject.id,first.conversationId)
+  await repo.detail(defaultProject.id,first.conversationId)
   const viewerRead=await request(thread,viewer)
   assert.equal(viewerRead.status,200,JSON.stringify(viewerRead.error))
   assert.equal(viewerRead.data.runs[0].jobState,'queued')
 
   const calls=[]
   const step=(title,tool,input,dependsOn)=>({title,tool,input:JSON.stringify(input),dependsOn,expectedOutput:'Result',completionCriteria:'Done'})
+  const planResponse=(answerMode,answerText,steps=[],contextUpdate={description:null,visualStyle:null,constraints:null})=>
+    ({answerMode,answerText,contextUpdate,steps})
   const responsesFromProvider=[
-    {result:{mode:'clarify',message:'Which title?',steps:[]},usage:{prompt_tokens:10,completion_tokens:4,total_tokens:14}},
-    {result:{mode:'execute',message:'I will add the note.',steps:[
+    {result:planResponse('clarify','Which title?'),usage:{prompt_tokens:10,completion_tokens:4,total_tokens:14}},
+    {result:planResponse('execute','I will add the note.',[
       step('Read context','project_context.get',{},[]),
       step('Add note','canvas_object.create_text',{documentId:first.canvasId,text:'Moon Forge',x:30,y:30,width:220,height:100},[0]),
-    ]},usage:{prompt_tokens:20,completion_tokens:6,total_tokens:26}},
+    ]),usage:{prompt_tokens:20,completion_tokens:6,total_tokens:26}},
     {result:{message:'Added Moon Forge.'},usage:null},
-    {result:{mode:'context_proposal',message:'我草拟了一版项目简介，请确认是否替换。',steps:[],contextUpdate:{description:'一座围绕月炉建立的边境城镇。',visualStyle:null,constraints:null}},usage:{prompt_tokens:18,completion_tokens:12,total_tokens:30}},
-    {result:{mode:'execute',message:'Unsafe write',steps:[
+    {result:planResponse('context_proposal','我草拟了一版项目简介，请确认是否替换。',[],{description:'一座围绕月炉建立的边境城镇。',visualStyle:null,constraints:null}),usage:{prompt_tokens:18,completion_tokens:12,total_tokens:30}},
+    {result:planResponse('execute','Unsafe write',[
       step('Read context','project_context.get',{},[]),
       step('Wrong Canvas','canvas_object.create_text',{documentId:'foreign',text:'unsafe',x:0,y:0,width:20,height:20},[0]),
-    ]},usage:{prompt_tokens:9,completion_tokens:2,total_tokens:11}},
+    ]),usage:{prompt_tokens:9,completion_tokens:2,total_tokens:11}},
   ]
   const provider=new TokenBoxAdapter({FORGE_AI_ENABLED:'true',TOKENBOX_BASE_URL:'https://provider.invalid',TOKENBOX_LLM_API_KEY:'fixture-key',TOKENBOX_LLM_MODEL_ID:'fixture-model'},async (_url,init)=>{
     calls.push(JSON.parse(init.body))
@@ -152,7 +153,7 @@ test('D4-R2 HTTP, PostgreSQL, real worker and Invocation persistence', {skip:!ur
   assert.equal(calls.length,4)
 
   async function createContextProposal(prompt,contextUpdate) {
-    responsesFromProvider.unshift({result:{mode:'context_proposal',message:'上下文修改草稿。',steps:[],contextUpdate},usage:{prompt_tokens:7,completion_tokens:5,total_tokens:12}})
+    responsesFromProvider.unshift({result:planResponse('context_proposal','上下文修改草稿。',[],contextUpdate),usage:{prompt_tokens:7,completion_tokens:5,total_tokens:12}})
     const turn=await request(thread+'/messages',owner,{prompt})
     assert.equal(turn.status,202,JSON.stringify(turn.error))
     assert.equal(await worker.drain(10,defaultProject.id),1)

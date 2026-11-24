@@ -52,7 +52,8 @@ test('P08.5-D generated-asset pipeline persists verified RustFS bytes and formal
       receivedReference=true
       return Response.json({data:[{b64_json:validPng.toString('base64')}]})
     }
-    const result=planned?{message:'Image placed on the canvas'}:{mode:'execute',message:'I will generate an image',steps:[
+    const result=planned?{message:'Image placed on the canvas'}:{
+      answerMode:'execute',answerText:'I will generate an image',contextUpdate:{description:null,visualStyle:null,constraints:null},steps:[
       canvasStep('Read context','project_context.get',{},[]),canvasStep('Generate image','canvas_object.generate_image',{documentId:turn.canvasId,name:'Cave landscape',prompt:'Cave landscape'},[0]),
     ]}
     planned=true
