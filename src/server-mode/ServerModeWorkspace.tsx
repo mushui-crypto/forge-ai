@@ -37,6 +37,7 @@ import { classifyProjectAsset, projectAssetCategories, type ProjectAssetCategory
 import './server-mode.css'
 import './project-modules.css'
 import './storage.css'
+import './task-plan-review.css'
 
 function loadOnce<T>(load:()=>Promise<T>){
   let pending:Promise<T>|undefined
