@@ -120,5 +120,8 @@ export class AgentJobQueue {
   })}
 
   async history(projectId:string,jobId:string){return this.pool.query(`SELECT id,event_type,actor_id,occurred_at,payload FROM server_agent_job_events WHERE project_id=$1 AND job_id=$2 ORDER BY occurred_at,id`,[projectId,jobId]).then(r=>r.rows)}
+  async directorProgress(client:PoolClient,job:AgentJob,type:'director_context_read'|'director_knowledge_started'|'director_knowledge_finished'){
+    await this.event(client,job.project_id,job.id,type,job.actor_id,{})
+  }
   private async event(client:PoolClient,projectId:string,jobId:string,type:string,actorId:string|null,payload:Record<string,unknown>){await client.query(`INSERT INTO server_agent_job_events(id,project_id,job_id,event_type,actor_id,payload) VALUES($1,$2,$3,$4,$5,$6)`,[randomUUID(),projectId,jobId,type,actorId,payload])}
 }

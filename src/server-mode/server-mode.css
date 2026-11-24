@@ -111,7 +111,6 @@
 .canvas-agent-history-popover .server-director-history button{display:block;min-width:0;min-height:30px;padding:4px 8px;border-color:transparent;background:transparent;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .canvas-agent-history-popover .server-director-history button:hover,.canvas-agent-history-popover .server-director-history button[aria-current=true]{border-color:transparent;background:#303941;color:#eef3f6}
 .canvas-server-director .canvas-agent-new{gap:12px}
-.server-director-thread.is-compact>h3{flex:none;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .canvas-server-director .server-director-messages{display:flex;flex:1;flex-direction:column;min-height:0;max-height:none;overscroll-behavior:contain}
 .server-director-thread.is-compact .server-director-messages article{border:0;padding:8px 0}
 .server-director-thread.is-compact .server-director-messages .is-user{align-self:flex-end;max-width:92%;padding:8px 10px;border-radius:8px;background:#293138}
@@ -120,7 +119,7 @@
 .canvas-server-director form.canvas-agent-composer{gap:10px}
 
 .director-run-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:6px}
-.director-run-row>[role=status]{min-height:24px;line-height:24px;color:#bcc6ce;font-size:12px}
+.director-run-timing>[role=status]{min-height:24px;line-height:24px;color:#bcc6ce;font-size:12px}
 .director-run-controls{display:flex;gap:2px}
 .director-run-controls button{color:#c1cbd4}
 .director-run-controls button:hover{background:#39434c;color:#fff}
@@ -155,3 +154,24 @@
   }
   .canvas-workspace[data-direct-draft] .canvas-left-dock:has(.canvas-draft-feedback) { z-index:10; }
 }
+
+.director-progress {
+  margin-block: 6px;
+  color: #b5bfc8;
+  font-size: 12px;
+}
+.director-progress summary { cursor: pointer; }
+.director-progress ol { margin: 6px 0; padding-inline-start: 20px; }
+.director-progress li + li { margin-top: 4px; }
+.director-run-timing { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; }
+.director-elapsed, .director-reply-incomplete { color: #b5bfc8; font-size: 12px; }
+.director-reply { overflow-wrap: anywhere; }
+.server-director-thread.is-compact .director-reply :is(h1,h2,h3,h4,h5,h6) {
+  margin: 8px 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.server-director-thread.is-compact .director-reply strong { font: inherit; font-weight: 600; color: inherit; }
+.director-reply :is(ul,ol) { padding-inline-start: 22px; }
+.director-reply pre { overflow-x: auto; white-space: pre; }
+.director-reply p + :is(p,ul,ol,pre,blockquote) { margin-block-start: 8px; }

@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict'
+import { createServer } from 'vite'
+import { openChrome } from './lib/workflow-fixture-chrome.mjs'
+
+const vite=await createServer({server:{host:'127.0.0.1',port:0,watch:null,hmr:false}})
+const evidence=process.env.FORGE_DIRECTOR_EVIDENCE_DIR
+let browser
+try{
+  await vite.listen()
+  browser=await openChrome()
+  browser.onEvent('Runtime.consoleAPICalled',event=>{
+    if(event.type==='error')console.error(event.args.map(arg=>arg.description??arg.value).join(' '))
+  })
+  await browser.call('Page.addScriptToEvaluateOnNewDocument',{source:`(() => {
+    document.cookie='forge_csrf=fixture-token; path=/'
+    const storage=sessionStorage, fixture=window.directorFixture={mode:storage.getItem('fixture-mode')||'plan',reads:0,writes:0}
+    const now=new Date().toISOString(), past=new Date(Date.now()-30000).toISOString()
+    const user={id:'user',email:'fixture@example.test',displayName:'Fixture'}
+    const project={id:'project',name:'战士角色方案',revision:1,role:'owner',updatedAt:now}
+    const doc={id:'canvas',projectId:project.id,revision:1,objectIds:[],createdAt:now,updatedAt:now}
+    const prompt='为当前游戏设计战士角色。\\n'+('覆盖定位、轮廓、技能和战斗反馈。'.repeat(45))
+    const conversation={id:'thread',projectId:'project',canvasId:'canvas',title:prompt.slice(0,80)}
+    const partial='## 战士角色方案\\n\\n**定位**：守护型近战。\\n\\n'+('前线保护与反击的节奏设计。\\n\\n'.repeat(45))
+    if(!storage.getItem('fixture-seeded')){
+      storage.setItem('forge-director-target:user',JSON.stringify({projectId:'project',canvasId:'canvas',conversationId:'thread'}))
+      storage.setItem('fixture-seeded','yes')
+    }
+    fixture.change=mode=>{fixture.mode=mode;storage.setItem('fixture-mode',mode)}
+    const base=window.fetch.bind(window)
+    window.fetch=async(url,options)=>{
+      const path=new URL(url,location.href).pathname
+      if(!path.startsWith('/api/v1/'))return base(url,options)
+      let data={items:[],assets:[],drafts:[],bindings:[],definitions:[],executions:[],runs:[]}
+      if(path.endsWith('/auth/me'))data={user}
+      else if(path.endsWith('/projects'))data={projects:[project]}
+      else if(path.endsWith('/canvases'))data={canvases:[doc]}
+      else if(path.endsWith('/canvases/canvas'))data={document:doc,objects:[]}
+      else if(path.endsWith('/node-manifests'))data={manifests:[],models:{}}
+      else if(path.endsWith('/conversations'))data={conversations:[conversation]}
+      else if(path.endsWith('/runs/run/control')){fixture.writes++;fixture.change('cancelled')}
+      else if(path.endsWith('/conversations/thread')){
+        fixture.reads++
+        if(fixture.mode==='offline')throw new TypeError('offline')
+        const complete=fixture.mode==='done', cancelled=fixture.mode==='cancelled'
+        const preview=['reply','cancelled'].includes(fixture.mode)?partial:null
+        const messages=[{id:'prompt',role:'user',kind:'prompt',content:prompt}]
+        if(complete)messages.push({id:'final',runId:'run',role:'assistant',kind:'reply',content:partial+'- 最终建议：强化盾反。'})
+        const events=[
+          {id:'claim',type:'claimed',at:past,status:null},
+          {id:'ctx',type:'director_context_read',at:past,status:null},
+          {id:'plan',type:'director.plan',at:past,status:fixture.mode==='plan'?'pending':'succeeded'},
+          ...(fixture.mode==='plan'?[]:[{id:'reply',type:'director.reply',at:now,status:complete?'succeeded':cancelled?'outcome_unknown':'pending'}]),
+        ]
+        data={conversation,messages,runs:[{id:'run',messageId:'prompt',jobState:complete?'completed':cancelled?'outcome_unknown':'running',steps:[],startedAt:past,completedAt:complete||cancelled?now:null}],invocations:[],progress:{version:1,runs:[{runId:'run',preview,events}]}}
+      }
+      return Response.json({data,error:null,meta:{}})
+    }
+  })()`})
+  await browser.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
+  const address=new URL('?view=canvas&project=project&canvas=canvas',vite.resolvedUrls.local[0]).href
+  await browser.navigate(address)
+  const run='.server-director-thread.is-compact [data-run-id="run"]'
+  const query=selector=>`document.querySelector(${JSON.stringify(selector)})`
+  const runNode=query(run), progress=query(run+' details'), reply=query(run+' .director-reply')
+  async function capture(name){
+    await browser.evaluate(`(() => {
+      const log=document.querySelector('.server-director-messages')
+      log.scrollTop+=${runNode}.getBoundingClientRect().top-log.getBoundingClientRect().top
+    })()`)
+    await browser.capture(name,evidence,'.server-director-thread.is-compact')
+  }
+  await browser.wait(`${progress}?.open === true`,'execution process is initially open')
+  assert.equal(await browser.evaluate(`${runNode}.querySelector('[role=status]').textContent`),'正在制定回复或执行方案')
+  assert.equal(await browser.evaluate("document.querySelectorAll('.server-director-thread.is-compact > h3, .server-director-messages .is-user').length"),1)
+  assert.ok(await browser.evaluate(`Boolean(${runNode}.querySelector('.director-elapsed'))`))
+  await browser.wait(`${runNode}.textContent.includes('等待新的执行更新')`,'idle status retains real phase')
+  await capture('01-execution')
+  await browser.evaluate("directorFixture.change('reply'); true")
+  await browser.wait(`${reply}?.querySelector('h2')?.textContent === '战士角色方案'`,'streamed Markdown')
+  assert.equal(await browser.evaluate(`${progress}.open`),false)
+  await browser.clickSelector(run+' summary')
+  assert.equal(await browser.evaluate(`${progress}.open`),true)
+  await browser.evaluate(`window.previousAgent = ${runNode}; true`)
+  await browser.call('Page.reload')
+  await browser.wait(`!window.previousAgent && Boolean(${reply})`,'saved preview after refresh')
+  await browser.evaluate(`window.previousAgent = ${runNode}; directorFixture.change('offline'); true`)
+  await browser.wait("document.querySelector('.server-error[role=status]')?.textContent.includes('重新获取')",'separate network state')
+  assert.ok(await browser.evaluate(`Boolean(${reply})`))
+  await browser.evaluate("const log=document.querySelector('.server-director-messages'); log.scrollTop=0; log.dispatchEvent(new Event('scroll')); true")
+  await browser.evaluate("directorFixture.change('done'); true")
+  await browser.wait(`${reply}?.textContent.includes('强化盾反')`,'final Markdown after reconnection')
+  assert.equal(await browser.evaluate(`window.previousAgent === ${runNode}`),true)
+  assert.equal(await browser.evaluate("document.querySelectorAll('.director-reply').length"),1)
+  assert.equal(await browser.evaluate('directorFixture.writes'),0)
+  assert.equal(await browser.evaluate("document.querySelector('.server-director-messages').scrollTop"),0)
+  await browser.clickSelector('[aria-label="对话历史"]')
+  await browser.clickSelector('.canvas-agent-history-popover button[aria-current=true]')
+  await browser.wait(`${reply}?.textContent.includes('强化盾反')`,'conversation is available through history')
+  await capture('02-complete')
+  await browser.evaluate("directorFixture.change('reply'); true")
+  await browser.wait(`Boolean(${runNode}?.querySelector('[aria-label=取消]'))`,'existing cancel control')
+  await browser.activate('取消',run+' [aria-label=取消]')
+  await browser.wait(`Boolean(${runNode}?.querySelector('.director-reply-incomplete'))`,'cancelled request retains incomplete text')
+  assert.equal(await browser.evaluate('directorFixture.writes'),1)
+  assert.match(await browser.evaluate(`${runNode}.textContent`),/结果待核对/)
+  assert.match(await browser.evaluate(`${reply}.textContent`),/盾|战士/)
+  await capture('03-interrupted')
+  await browser.call('Emulation.setDeviceMetricsOverride',{width:780,height:860,deviceScaleFactor:1,mobile:false})
+  await browser.wait(`${runNode}?.getBoundingClientRect().width>0 && document.documentElement.scrollWidth<=innerWidth`,'narrow panel fits')
+  await capture('04-narrow')
+  console.log('Director browser acceptance passed: progress, Markdown, refresh, reconnect, stable reply, cancellation')
+}catch(error){
+  if(browser)console.error(await browser.evaluate("({body:document.body.innerText.slice(0,800),mode:window.directorFixture?.mode,reads:window.directorFixture?.reads})"),browser.errors)
+  throw error
+}finally{
+  await browser?.close()
+  await vite.close()
+}

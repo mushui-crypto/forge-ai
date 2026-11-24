@@ -160,7 +160,7 @@ export class TokenBoxAdapter {
   }
 
   /** Structured streaming keeps the same schema contract while consuming TokenBox SSE deltas server-side. */
-  private async requestStructuredStream(input:{projectId:string;taskId:string;prompt:string;context:string;schema:Record<string,unknown>;maxOutputTokens?:number;signal?:AbortSignal}):Promise<StructuredResult>{
+  private async requestStructuredStream(input:{projectId:string;taskId:string;prompt:string;context:string;schema:Record<string,unknown>;maxOutputTokens?:number;signal?:AbortSignal;onContent?:(content:string,done:boolean)=>Promise<void>}):Promise<StructuredResult>{
     const config=getTokenBoxConfig(this.env)
     if(!config.llm.configured)throw new ModelProviderError('not_configured')
     const maxOutputTokens=this.outputTokenLimit(input.maxOutputTokens)
@@ -180,9 +180,15 @@ export class TokenBoxAdapter {
             try{const event=JSON.parse(data) as {id?:unknown;choices?:{delta?:{content?:unknown}}[];usage?:unknown};if(typeof event.id==='string')upstreamId=event.id;const delta=event.choices?.[0]?.delta?.content;if(typeof delta==='string'){content+=delta;if(content.length>65536)throw new ModelProviderError('invalid_response')}if(event.usage)usage=event.usage}catch(error){if(error instanceof ModelProviderError)throw error;throw new ModelProviderError('invalid_response')}
           }
         }
+        if(input.onContent&&content)await input.onContent(content,complete)
       }
+      if(!complete&&input.onContent&&content)await input.onContent(content,true)
       buffer+=decoder.decode()
-    }catch(error){if(error instanceof ModelProviderError)throw error;throw new ModelProviderError(error instanceof Error&&error.name==='TimeoutError'?'timeout':'unavailable',true)}finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
+    }catch(error){
+      if(input.onContent&&content)await input.onContent(content,true)
+      if(error instanceof ModelProviderError)throw error
+      throw new ModelProviderError(error instanceof Error&&error.name==='TimeoutError'?'timeout':'unavailable',true)
+    }finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
     if(!complete)throw new ModelProviderError('unavailable',true,{requestId:response.headers.get('x-request-id')||response.headers.get('request-id')||upstreamId,usage:usageFromResponse(usage)})
     try{const result=JSON.parse(content) as unknown;if(!result||typeof result!=='object'||Array.isArray(result))throw new Error('invalid structured object');return{result:result as Record<string,unknown>,requestId:response.headers.get('x-request-id')||response.headers.get('request-id')||upstreamId,usage:{...usageFromResponse(usage),modelId:config.llm.modelId}}}catch{throw new ModelProviderError('invalid_response',false,{requestId:response.headers.get('x-request-id')||response.headers.get('request-id')||upstreamId,modelId:config.llm.modelId,usage:usageFromResponse(usage)})}
   }

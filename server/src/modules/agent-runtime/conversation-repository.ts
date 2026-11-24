@@ -7,7 +7,7 @@ import type { PoolClient } from 'pg'
 
 type Executor = Pick<PoolClient,'query'>
 export type DirectorConversation = {id:string;projectId:string;canvasId:string;title:string;createdBy:string;createdAt:string;lastMessageAt:string}
-export type DirectorMessage = {id:string;role:'user'|'assistant';kind:'prompt'|'clarification'|'reply';content:string;createdAt:string}
+export type DirectorMessage = {id:string;role:'user'|'assistant';kind:'prompt'|'clarification'|'reply';content:string;createdAt:string;runId?:string|null}
 const projection='id,project_id AS "projectId",canvas_id AS "canvasId",title,created_by AS "createdBy",created_at AS "createdAt",last_message_at AS "lastMessageAt"'
 
 export class ConversationRepository {
@@ -41,15 +41,31 @@ export class ConversationRepository {
     const marker=await this.db.query(`INSERT INTO agent_conversation_replies(task_run_id)
       SELECT task_run_id FROM agent_conversation_runs WHERE project_id=$1 AND conversation_id=$2 AND task_run_id=$3
       ON CONFLICT DO NOTHING RETURNING task_run_id`,[projectId,conversationId,runId])
-    if(marker.rowCount)await this.append(projectId,conversationId,'assistant',kind,content)
+    if(marker.rowCount){
+      const messageId=await this.append(projectId,conversationId,'assistant',kind,content)
+      await this.db.query('UPDATE agent_conversation_replies SET message_id=$2 WHERE task_run_id=$1',[runId,messageId])
+      await this.db.query('DELETE FROM agent_director_reply_previews WHERE task_run_id=$1',[runId])
+    }
   }
+  async saveReplyPreview(projectId:string,runId:string,content:string) {
+    await this.db.query(`INSERT INTO agent_director_reply_previews(task_run_id,content)
+      SELECT l.task_run_id,$3 FROM agent_conversation_runs l
+      WHERE l.project_id=$1 AND l.task_run_id=$2 AND NOT EXISTS (
+        SELECT 1 FROM agent_conversation_replies a WHERE a.task_run_id=l.task_run_id
+      )
+      ON CONFLICT (task_run_id) DO UPDATE SET content=EXCLUDED.content,updated_at=clock_timestamp()
+      WHERE char_length(agent_director_reply_previews.content)<char_length(EXCLUDED.content)`,[projectId,runId,content])
+  }
+
   async linkRun(projectId:string,conversationId:string,messageId:string,runId:string) {
     await this.db.query('INSERT INTO agent_conversation_runs(project_id,conversation_id,message_id,task_run_id) VALUES ($1,$2,$3,$4)',
       [projectId,conversationId,messageId,runId])
   }
   async messages(projectId:string,conversationId:string) {
     const {rows}=await this.db.query<DirectorMessage>(
-      'SELECT id,role,kind,content,created_at AS "createdAt" FROM agent_messages WHERE project_id=$1 AND conversation_id=$2 ORDER BY created_at,id',
+      `SELECT m.id,m.role,m.kind,m.content,m.created_at AS "createdAt",a.task_run_id AS "runId"
+      FROM agent_messages m LEFT JOIN agent_conversation_replies a ON a.message_id=m.id
+      WHERE m.project_id=$1 AND m.conversation_id=$2 ORDER BY m.created_at,m.id`,
       [projectId,conversationId])
     return rows
   }
@@ -154,10 +170,42 @@ export class ConversationRepository {
       WHERE l.project_id=$1 AND l.conversation_id=$2 AND j.state IN ('queued','running','paused') LIMIT 1`,[projectId,conversationId])
     return Boolean(result.rowCount)
   }
+  async progress(projectId:string,conversationId:string) {
+    const {rows}=await this.db.query(`WITH scope AS (
+      SELECT l.task_run_id,r.payload,j.id AS job_id FROM agent_conversation_runs l
+      JOIN task_runs r ON r.project_id=l.project_id AND r.id=l.task_run_id
+      LEFT JOIN server_agent_jobs j ON j.project_id=l.project_id AND j.task_run_id=l.task_run_id
+      WHERE l.project_id=$1 AND l.conversation_id=$2
+    ), events AS (
+      SELECT s.task_run_id,'job:'||e.id AS id,e.event_type AS type,e.occurred_at AS at,NULL::timestamptz AS ended,NULL::text AS status
+      FROM scope s JOIN server_agent_job_events e ON e.project_id=$1 AND e.job_id=s.job_id
+      WHERE e.event_type IN ('claimed','director_context_read','director_knowledge_started','director_knowledge_finished','paused','completed','failed','cancelled','outcome_unknown')
+      UNION ALL
+      SELECT s.task_run_id,'invocation:'||i.id,
+        CASE WHEN i.kind='model' THEN i.payload->>'name'
+          WHEN i.payload->>'name' IN ('project_context.get','asset_skill.execute','workflow.query','canvas_object.create_text','canvas_object.generate_image') THEN i.payload->>'name'
+          ELSE 'tool' END,
+        i.started_at,i.completed_at,i.status
+      FROM scope s JOIN agent_invocations i ON i.project_id=$1 AND i.task_run_id=s.task_run_id
+      WHERE i.kind='tool' OR i.kind='model' AND i.payload->>'name' IN ('director.plan','director.reply','image.generate')
+      UNION ALL
+      SELECT s.task_run_id,'workflow:'||e.id,'workflow.'||e.event_type,e.occurred_at,NULL::timestamptz,NULL::text
+      FROM scope s JOIN server_workflow_jobs j ON j.project_id=$1
+        AND (s.payload->'workflowExecutionIds') ? j.execution_id
+      JOIN server_workflow_job_events e ON e.project_id=j.project_id AND e.job_id=j.id
+      WHERE e.event_type IN ('claimed','waiting_approval','completed','failed','cancelled','outcome_unknown')
+    )
+    SELECT s.task_run_id AS "runId",p.content AS preview,p.updated_at AS "previewUpdatedAt",
+      COALESCE((SELECT jsonb_agg(jsonb_build_object('id',e.id,'type',e.type,'at',e.at,'endedAt',e.ended,'status',e.status)
+        ORDER BY e.at,e.id) FROM events e WHERE e.task_run_id=s.task_run_id),'[]') AS events
+    FROM scope s LEFT JOIN agent_director_reply_previews p ON p.task_run_id=s.task_run_id`,[projectId,conversationId])
+    return {version:1,runs:rows}
+  }
+
   async runs(projectId:string,conversationId:string) {
     const {rows}=await this.db.query(`SELECT r.id,r.task_id AS "taskId",r.status,r.payload->'steps' AS steps,l.message_id AS "messageId",
       j.state AS "jobState",j.control_requested AS "controlRequested",
-      CASE WHEN j.last_error IN ('STORAGE_UNAVAILABLE','MODEL_NOT_CONFIGURED') THEN j.last_error END AS "configurationError",r.completed_at AS "completedAt"
+      CASE WHEN j.last_error IN ('STORAGE_UNAVAILABLE','MODEL_NOT_CONFIGURED') THEN j.last_error END AS "configurationError",r.payload->>'startedAt' AS "startedAt",r.completed_at AS "completedAt"
       FROM agent_conversation_runs l JOIN task_runs r ON r.id=l.task_run_id AND r.project_id=l.project_id
       LEFT JOIN server_agent_jobs j ON j.project_id=r.project_id AND j.task_run_id=r.id
       WHERE l.project_id=$1 AND l.conversation_id=$2 ORDER BY r.created_at,r.id`,[projectId,conversationId])

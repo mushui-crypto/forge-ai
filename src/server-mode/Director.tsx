@@ -1,10 +1,11 @@
+import { DirectorElapsed, DirectorProgress, directorPhase, type DirectorEvent } from './DirectorProgress'
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import type { WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import type { CanvasOutputRequest } from '@/infrastructure/repository/canvas-generation'
 import { History, Pause, Play, Square } from 'lucide-react'
 import { Popover } from 'radix-ui'
 import { AgentComposer, type GenerationType, type ComposerOptions } from '@/components/canvas/AgentComposer'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { apiClient, ApiClientError } from '@/api/client'
 import {AgentOptionButton} from '@/components/canvas/AgentOptionButton'
 import { Button } from '@/components/ui/button'
@@ -13,11 +14,11 @@ import { parseProjectContextProposal, parseProjectContextProposalResolution, req
 
 export type DirectorTarget={projectId:string;conversationId:string;canvasId:string}
 type Conversation=Omit<DirectorTarget,'conversationId'>&{id:string;title:string;lastMessageAt:string}
-type Message={id:string;role:'user'|'assistant';kind:string;content:string}
-type Run={id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
+type Message={id:string;role:'user'|'assistant';kind:string;content:string;runId?:string|null}
+type Run={id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
 type Usage={inputTokens?:number|null;outputTokens?:number|null;totalTokens?:number|null}
 type Invocation={id:string;runId:string;model:string|null;usage:Usage|null;status:string;name:string}
-type Detail={conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[]}
+type Detail={conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[];progress?:{version:1;runs:{runId:string;preview:string|null;previewUpdatedAt?:string|null;events:DirectorEvent[]}[]}}
 type Submission={projectId:string;conversationId?:string;canvasId?:string;prompt:string;imageCount?:number;generationType?:GenerationType;modelId?:string;aspectRatio?:string;imageSize?:WorkflowImageSize;referenceObjectId?:string;output?:CanvasOutputRequest;key:string}
 const path=(projectId:string)=>`/api/v1/projects/${encodeURIComponent(projectId)}` as const
 const target=(row:Conversation):DirectorTarget=>({projectId:row.projectId,conversationId:row.id,canvasId:row.canvasId})
@@ -154,6 +155,16 @@ function statusLabel(run:Run){
     outcome_unknown:'结果待核对'} as Record<string,string>)[run.jobState]??run.status
 }
 
+const Markdown = lazy(() => import('react-markdown'))
+
+const DirectorReply = memo(function DirectorReply({text}:{text:string}){
+  return <div className="director-reply">
+    <Suspense fallback={<p>{text}</p>}>
+      <Markdown skipHtml disallowedElements={['img']}>{text}</Markdown>
+    </Suspense>
+  </div>
+})
+
 const contextFieldLabel:Record<ProjectContextChange['field'],string>={description:'项目描述',visualStyle:'视觉风格',constraints:'创作约束'}
 const contextValueText=(value:string|string[])=>Array.isArray(value)?value.join('\n'):value
 
@@ -182,7 +193,8 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
             setDetail(null)
             controller.abort()
           }
-          setReadError(reason instanceof Error?reason.message:'读取对话失败。')
+          setReadError(reason instanceof ApiClientError&&[401,403,404].includes(reason.status)
+            ?reason.message:'暂时无法连接，正在重新获取对话…')
         }
       }finally{if(!controller.signal.aborted)timer=setTimeout(poll,1500)}
     }
@@ -239,35 +251,65 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
   }
   const messagesRef=useRef<HTMLDivElement>(null)
   const followMessages=useRef(true)
-  const lastMessage=detail?.messages.at(-1)?.id
-  useEffect(()=>{const list=messagesRef.current;if(compact&&list&&followMessages.current)list.scrollTop=list.scrollHeight},[compact,lastMessage])
+  useLayoutEffect(()=>{const list=messagesRef.current;if(compact&&list&&followMessages.current)list.scrollTop=list.scrollHeight},[compact,detail])
   const invocations=detail?.invocations??[]
   const conversationResolutions=new Map((detail?.messages??[]).flatMap(message=>{
     const resolution=message.role==='assistant'?parseProjectContextProposalResolution(message.content)?.resolution:null
     return resolution?[[resolution.proposalRunId,resolution] as const]:[]
   }))
+  const finalReplies=new Map((detail?.messages??[]).flatMap(message=>message.runId?[[message.runId,message] as const]:[]))
+  const progressByRun=new Map(detail?.progress?.runs.map(row=>[row.runId,row]))
   return <section className={`server-director-thread ${compact?'is-compact':''}`} aria-label="当前对话">
-    {readError&&<p className="server-error" role="alert">{readError}</p>}
+    {readError&&<p className="server-error" role="status">{readError}</p>}
     {!detail&&!readError&&<p role="status">正在读取对话…</p>}
     {detail&&<>
-      <h3>{detail.conversation.title}</h3>
+      {!compact&&<h3>{detail.conversation.title}</h3>}
       {!compact&&<details><summary>对话累计 Token</summary><p>{usageText(invocations)}</p></details>}
       <div className="server-director-messages" ref={messagesRef} role="log" aria-label="对话消息" onScroll={event=>{
         const list=event.currentTarget
         followMessages.current=list.scrollHeight-list.scrollTop-list.clientHeight<32
       }}>
         {detail.messages.map(message=>{
+          if(message.runId)return null
           const run=detail.runs.find(row=>row.messageId===message.id)
+          const reply=run?finalReplies.get(run.id):message.role==='assistant'?message:undefined
+          const progress=run?progressByRun.get(run.id):undefined
+          const events=progress?.events??[]
+          const lastActivity=events.reduce((latest,event)=>Math.max(latest, Date.parse(event.endedAt??event.at)),
+            Date.parse(progress?.previewUpdatedAt??run?.startedAt??'')||0)
+          const active=run?.jobState==='running'
+          const interrupted=Boolean(run&&['failed','cancelled','outcome_unknown'].includes(run.jobState))
           const controllable=canWrite&&run&&!run.controlRequested&&['queued','running','paused'].includes(run.jobState)
-          const contextProposal=message.role==='assistant'?parseProjectContextProposal(message.content):null
-          const contextResolution=message.role==='assistant'?parseProjectContextProposalResolution(message.content):null
-          if(contextResolution)return null
+          const contextProposal=reply?parseProjectContextProposal(reply.content):null
+          if(reply&&parseProjectContextProposalResolution(reply.content))return null
           const proposalRunId=contextProposal?.proposal.proposalRunId
           const savedResolution=proposalRunId?conversationResolutions.get(proposalRunId):undefined
           const proposalResolution=proposalRunId?proposalStates[proposalRunId]??savedResolution:undefined
-          const visibleMessage=contextProposal?.message??message.content
+          const visibleMessage=contextProposal?.message??reply?.content??progress?.preview
+          const state=run?(contextProposal&&!proposalResolution?'等待确认'
+            :run.controlRequested==='cancel'?'正在请求取消'
+            :active?(reply?'正在保存结果':visibleMessage?'正在回答':directorPhase(events)):statusLabel(run)):undefined
           return <Fragment key={message.id}>
-            <article className={message.role==='user'?'is-user':undefined}><strong>{message.role==='user'?'你':'Game Director'}</strong><p>{visibleMessage}</p>
+            {message.role==='user'&&<article className="is-user"><strong>你</strong><p>{message.content}</p></article>}
+            {(run||reply)&&<article className="director-run-status" data-run-id={run?.id}>
+              <strong>Game Director</strong>
+              {run&&<div className="director-run-row">
+                <div className="director-run-timing">
+                  <span className="generation-status-inline" role="status">
+                    {active&&<GenerationSpinner size={14}/>}
+                    {state}
+                  </span>
+                  {run.startedAt&&<DirectorElapsed startedAt={run.startedAt} completedAt={run.completedAt} running={active} lastActivity={lastActivity}/>}
+                </div>
+                {controllable&&<div className="director-run-controls" role="group" aria-label="任务操作">
+                  {run.jobState==='running'&&<Button type="button" variant="ghost" size="icon-xs" title="暂停" aria-label="暂停" disabled={busy} onClick={()=>void control(run.id,'pause')}><Pause/></Button>}
+                  {run.jobState==='paused'&&<Button type="button" variant="ghost" size="icon-xs" title="继续" aria-label="继续" disabled={busy} onClick={()=>void control(run.id,'resume')}><Play/></Button>}
+                  <Button type="button" variant="ghost" size="icon-xs" title="取消" aria-label="取消" disabled={busy} onClick={()=>void control(run.id,'cancel')}><Square/></Button>
+                </div>}
+              </div>}
+              {run&&<DirectorProgress events={events} collapse={Boolean(visibleMessage)||!['running','queued','paused'].includes(run.jobState)} interrupted={interrupted}/>}
+              {visibleMessage&&<DirectorReply text={visibleMessage}/>}
+              {interrupted&&!reply&&visibleMessage&&<p className="director-reply-incomplete">回复未完成</p>}
               {contextProposal&&proposalRunId&&<section className="director-context-proposal" aria-label="项目上下文替换草稿">
                 <h4>项目上下文替换草稿</h4>
                 {contextProposal.proposal.changes.map(change=><div className="director-context-change" key={change.field}>
@@ -285,22 +327,10 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                   </div>}
                 {proposalErrors[proposalRunId]&&<p className="director-context-proposal-error" role="alert">{proposalErrors[proposalRunId]}</p>}
               </section>}
-            </article>
-            {run&&<article className="director-run-status">
-             <strong>Game Director</strong>
-             <div className="director-run-row">
-              <span className="generation-status-inline" role="status">
-                {run.jobState==='running'&&<GenerationSpinner size={14}/>}
-                {statusLabel(run)}
-              </span>
-            {controllable&&<div className="director-run-controls" role="group" aria-label="任务操作">
-              {run.jobState==='running'&&<Button type="button" variant="ghost" size="icon-xs" title="暂停" aria-label="暂停" disabled={busy} onClick={()=>void control(run.id,'pause')}><Pause/></Button>}
-              {run.jobState==='paused'&&<Button type="button" variant="ghost" size="icon-xs" title="继续" aria-label="继续" disabled={busy} onClick={()=>void control(run.id,'resume')}><Play/></Button>}
-              <Button type="button" variant="ghost" size="icon-xs" title="取消" aria-label="取消" disabled={busy} onClick={()=>void control(run.id,'cancel')}><Square/></Button>
-            </div>}
-             </div>
-             {run.jobState==='outcome_unknown'&&<p>调用结果待核对，可在任务记录中查看。</p>}
-             {run.jobState==='failed'&&<p>{run.configurationError==='STORAGE_UNAVAILABLE'?'服务端尚未连接对象存储，图片无法保存到画布。':run.configurationError==='MODEL_NOT_CONFIGURED'?'服务端尚未配置可用模型。':'可以补充信息后重试。'}</p>}
+              {run&&<>
+                {run.jobState==='outcome_unknown'&&<p>调用结果待核对，可在任务记录中查看。</p>}
+                {run.jobState==='failed'&&<p>{run.configurationError==='STORAGE_UNAVAILABLE'?'服务端尚未连接对象存储，图片无法保存到画布。':run.configurationError==='MODEL_NOT_CONFIGURED'?'服务端尚未配置可用模型。':'可以补充信息后重试。'}</p>}
+              </>}
             </article>}
           </Fragment>
         })}
