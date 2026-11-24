@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { Dialog } from 'radix-ui'
 import { X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { ProjectTextPreview } from './ProjectTextPreview'
 import { GameEngineStarter } from './GameEngineStarter'
 
 const oldCityProject = '32170d2a-cea8-4cb1-9aad-de7e926c4083'
@@ -21,18 +22,15 @@ const screenshots = [
 
 type ProjectGameOverviewProps = {
   projectId: string
-  name: string
   description?: string
-  visualStyle?: string
   editAction?: ReactNode
   actions?: ReactNode
   dashboard?: ReactNode
 }
 
-export function ProjectGameOverview({ projectId, name, description, visualStyle, editAction, actions, dashboard }: ProjectGameOverviewProps) {
+export function ProjectGameOverview({ projectId, description, editAction, actions, dashboard }: ProjectGameOverviewProps) {
   const [screenshot, setScreenshot] = useState<(typeof screenshots)[number] | null>(null)
   const isDemo = projectId === oldCityProject
-  const gameName = isDemo ? '旧城巡夜' : name
 
   return (
     <section className="server-game-overview" data-demo={isDemo} aria-label="游戏介绍">
@@ -46,10 +44,9 @@ export function ProjectGameOverview({ projectId, name, description, visualStyle,
             {editAction}
           </header>
           {isDemo && <span className="server-game-demo">演示资料</span>}
-          <h3 className="server-game-wordmark">{gameName}</h3>
+          {isDemo && <h3 className="server-game-wordmark">旧城巡夜</h3>}
           {isDemo && <p className="server-game-genre">叙事冒险 · 暗黑奇幻 · 单人</p>}
-          {(description || isDemo) && <p className="server-game-description">{description || '夜幕降临后，旧城只剩钟楼还亮着灯。你将沿着最后一班巡夜路线，探索封闭的街区，从地标和居民的对白中拼凑出城门关闭的真相。'}</p>}
-          {visualStyle && <p className="server-game-genre">{visualStyle}</p>}
+          {(description || isDemo) && <ProjectTextPreview label="项目简介" text={description || '夜幕降临后，旧城只剩钟楼还亮着灯。你将沿着最后一班巡夜路线，探索封闭的街区，从地标和居民的对白中拼凑出城门关闭的真相。'} /> }
         </div>
         {actions}
       </div>
