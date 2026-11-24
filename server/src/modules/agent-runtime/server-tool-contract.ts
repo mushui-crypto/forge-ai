@@ -1,3 +1,4 @@
+import {assetSkills, validateSkillInput} from '../asset-skills/contract.ts'
 import type { PlanReview } from '../../../../src/agent/plan-review-contract.ts'
 import { validateToolInput } from '../../../../src/services/agent/tool-registry.ts'
 import type { AgentPlanDetail } from '../../../../src/infrastructure/repository/agent-runtime-repository.ts'
@@ -11,6 +12,7 @@ export const mixedProductionContextPlan = (steps: readonly {tool:unknown}[]) =>
 
 export type ServerToolName=
   |typeof productionContextTools[number]
+  |'asset_skill.execute'
   |'project_context.get'|'canvas.list'|'asset.list'|'canvas_object.create_text'|'asset_specification.create'
   |'canvas_object.generate_image'|'workflow.query'|'material.query'|'canvas_object.update'|'asset.create'|'asset_version.create'|'material_reference.create'
 
@@ -32,6 +34,7 @@ const isRevision=(value:unknown)=>typeof value==='number'&&Number.isInteger(valu
 const isId=(value:unknown)=>text(value,160,1)&&String(value).trim()===value
 
 export const serverToolSchemas:Record<ServerToolName,Record<string,unknown>>={
+  'asset_skill.execute':{type:'object',additionalProperties:false,properties:{skill:{enum:[...assetSkills,'game-ui-layer-extraction']},source_asset_id:idSchema,source_asset_version_id:idSchema,canvas_id:idSchema,intent:{type:'string',minLength:1,maxLength:2000},direction:{enum:['front','front_right','right','back_right','back','back_left','left','front_left']},base_asset_id:idSchema,base_version_id:idSchema,character_group_id:idSchema,repair_notes:{type:'string',maxLength:1000}},required:['skill','source_asset_id','intent']},
   'production_brief.get':planRevisionSchema,
   'production_plan.get':planRevisionSchema,
   'production_workflow.list':{oneOf:[
@@ -58,6 +61,7 @@ export function validateServerToolInput(tool:unknown,value:unknown):value is Rec
   if(typeof tool!=='string'||!record(value))return false
   if(legacyNames.has(tool as ServerToolName))return validateToolInput(tool as Parameters<typeof validateToolInput>[0],value)
   switch(tool as ServerToolName){
+    case'asset_skill.execute':return validateSkillInput(value)
     case'production_brief.get':
     case'production_plan.get':return keys(value,['planId','revision'])&&isId(value.planId)&&isRevision(value.revision)
     case'production_workflow.list':return value.mode==='catalog'

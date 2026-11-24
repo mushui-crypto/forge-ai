@@ -1,0 +1,70 @@
+{
+  "schema_version": "0.3",
+  "source_asset_id": "example-ui",
+  "width": 1920,
+  "height": 1080,
+  "layers": [
+    {
+      "id": "bg",
+      "name": "背景",
+      "type": "background",
+      "parent_id": null,
+      "bounds_px": {
+        "x": 0,
+        "y": 0,
+        "width": 1920,
+        "height": 1080
+      },
+      "pivot_px": {
+        "x": 960,
+        "y": 540
+      },
+      "z_index": 0,
+      "opacity": 1,
+      "visible": true,
+      "locked": true,
+      "blend_mode": "normal",
+      "origin": "reconstructed",
+      "image_path": "layers/bg.png",
+      "reconstruction_mask_path": "masks/bg_reconstructed.png",
+      "transform": {
+        "dx": 0,
+        "dy": 0,
+        "scale_x": 1,
+        "scale_y": 1,
+        "rotation_deg": 0
+      }
+    },
+    {
+      "id": "button",
+      "name": "开始",
+      "type": "button",
+      "parent_id": null,
+      "bounds_px": {
+        "x": 800,
+        "y": 850,
+        "width": 320,
+        "height": 80
+      },
+      "pivot_px": {
+        "x": 960,
+        "y": 890
+      },
+      "z_index": 1,
+      "opacity": 1,
+      "visible": true,
+      "locked": false,
+      "blend_mode": "normal",
+      "origin": "extracted",
+      "image_path": "layers/button.png",
+      "reconstruction_mask_path": "masks/button_reconstructed.png",
+      "transform": {
+        "dx": 0,
+        "dy": 0,
+        "scale_x": 1,
+        "scale_y": 1,
+        "rotation_deg": 0
+      }
+    }
+  ]
+}

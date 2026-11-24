@@ -157,6 +157,15 @@ export class StorageService {
     if(!this.provider.readObject||!['image/png','image/jpeg','image/webp'].includes(material.mediaType))throw new StorageError(422,'CONTENT_MISMATCH','Unsupported image reference.')
     return {bytes:await this.provider.readObject(storageKey,maxUploadBytes()),mediaType:material.mediaType}
   }
+  async readGeneratedBundle(client:PoolClient,projectId:string,materialId:string){
+    const {material,storageKey}=await this.get(client,projectId,materialId)
+    if(!this.provider.readObject||material.mediaType!=='application/zip'||material.sizeBytes>34*1024*1024)
+      throw new StorageError(422,'CONTENT_MISMATCH','Unsupported or oversized Asset Skill bundle.')
+    const bytes=await this.provider.readObject(storageKey,34*1024*1024)
+    const buffer=Buffer.from(bytes)
+    if(buffer.length<4||buffer.readUInt32LE(0)!==0x04034b50)throw new StorageError(422,'CONTENT_MISMATCH','Asset Skill bundle is invalid.')
+    return {bytes:buffer,mediaType:material.mediaType}
+  }
   async signedUrl(client:PoolClient,projectId:string,materialId:string,inline:boolean):Promise<{material:ServerMaterial;url:string;expiresIn:number}>{const {material,storageKey}=await this.get(client,projectId,materialId),safeInline=inline&&material.mediaType!=='image/svg+xml'&&material.mediaType!=='application/octet-stream';return {material,url:await this.provider.createDownloadUrl(storageKey,material.mediaType,material.originalFileName,safeInline,downloadTtlSeconds()),expiresIn:downloadTtlSeconds()}}
   async imageResource(client:PoolClient,projectId:string,materialId:string,variant:MaterialImageVariant):Promise<{material:ServerMaterial;variant:MaterialImageVariant;state:'ready'|'pending'|'failed'|'unsupported';url?:string;expiresIn?:number;expiresAt?:string;resourceVersion?:string}>{
     if(variant==='original'){

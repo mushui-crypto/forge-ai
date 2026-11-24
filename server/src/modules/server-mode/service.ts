@@ -234,18 +234,29 @@ export class ServerModeService {
     return{asset,specification,version}
   }
 
-  async appendAssetVersion(projectId:string,assetId:string,expectedRevision:number,input:{material:{id:string;uri:string;mediaType:string;mock:boolean};actual:{width:number|null;height:number|null;format:string|null;sizeBytes:number};source:AssetVersion['source'];changeNote:string}){
+  async appendAssetVersion(projectId:string,assetId:string,expectedRevision:number,input:{material:{id:string;uri:string;mediaType:string;mock:boolean};actual:{width:number|null;height:number|null;format:string|null;sizeBytes:number};source:AssetVersion['source'];changeNote:string;selectCurrent?:boolean;parentVersionId?:string}){
     if(!Number.isInteger(expectedRevision)||!input.material.id||!input.material.uri||!input.material.mediaType||!Number.isSafeInteger(input.actual.sizeBytes)||input.actual.sizeBytes<1||!input.changeNote.trim()||input.changeNote.length>500)return invalid('AssetVersion input is invalid.')
     const repos=this.repos(),current=await this.asset(projectId,assetId),asset=current.asset
     if(asset.deletedAt)throw new IdentityError('EMAIL_UNAVAILABLE','Restore this Asset before adding a version.',409)
     if(asset.revision!==expectedRevision)throw new IdentityError('EMAIL_UNAVAILABLE','Asset revision conflict.',409)
     const specification=payload<AssetSpecification>(await repos.assetSpecifications.get(projectId,asset.id))
     if(!specification)return notFound()
-    const at=now(),version:AssetVersion={id:id(),projectId,assetId,versionNumber:current.versions.length+1,parentVersionId:asset.currentVersionId,restoredFromVersionId:null,createdAt:at,specificationSnapshot:specification,material:input.material,actualMetadata:input.actual,source:input.source,changeNote:input.changeNote.trim()}
-    const updated:Asset={...asset,currentVersionId:version.id,revision:asset.revision+1,updatedAt:at}
+    const parentVersionId=input.parentVersionId??asset.currentVersionId
+    if(!current.versions.some(version=>version.id===parentVersionId))return invalid('AssetVersion parent is unavailable.')
+    const at=now(),version:AssetVersion={id:id(),projectId,assetId,versionNumber:current.versions.length+1,parentVersionId,restoredFromVersionId:null,createdAt:at,specificationSnapshot:specification,material:input.material,actualMetadata:input.actual,source:input.source,changeNote:input.changeNote.trim()}
+    const updated:Asset={...asset,...(input.selectCurrent===false?{}:{currentVersionId:version.id}),revision:asset.revision+1,updatedAt:at}
     await repos.assets.saveVersion(projectId,version as unknown as Record<string,unknown>)
     await repos.assets.save(projectId,updated as unknown as Record<string,unknown>,expectedRevision)
     return{asset:updated,version}
+  }
+  async selectAssetVersion(projectId:string,assetId:string,expectedRevision:number,versionId:string){
+    if(!versionId||versionId.length>160)return invalid('AssetVersion selection is invalid.')
+    const repos=this.repos(),current=await this.asset(projectId,assetId),asset=current.asset
+    if(asset.deletedAt||asset.revision!==expectedRevision)throw new IdentityError('EMAIL_UNAVAILABLE','Asset revision conflict.',409)
+    if(!current.versions.some(version=>version.id===versionId))return notFound()
+    const updated:Asset={...asset,currentVersionId:versionId,revision:asset.revision+1,updatedAt:now()}
+    await repos.assets.save(projectId,updated as unknown as Record<string,unknown>,expectedRevision)
+    return updated
   }
 
   async assetVersion(projectId:string,assetId:string,versionId:string){

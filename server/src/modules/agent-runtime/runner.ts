@@ -1,3 +1,4 @@
+import {runAssetWorker, AssetWorkerError} from '../asset-skills/worker-client.ts'
 import { isWorkflowImageSize, workflowImageSizes, type WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import sharp from 'sharp'
 import { parseCanvasRatio } from '../../../../src/infrastructure/repository/canvas-generation.ts'
@@ -124,6 +125,14 @@ export class ServerAgentRunner {
       const scope={projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,actorId:job.actor_id,idempotencyKey:`${job.task_run_id}:${index}:${inputHash}`}
       const candidates:CanvasGenerationCandidate[]=[]
       try{
+        const assetSkill=step.tool==='asset_skill.execute'?await (async()=>{
+          if(detail.runtimeMode!=='tokenbox')throw new AssetWorkerError('REAL_MODEL_REQUIRED')
+          const source=await withTransaction(this.pool,async({client})=>{
+            await this.assertCurrent(client,job)
+            return this.tools.readAssetSkillSource(client,new ServerModeService(createPostgresRepositories(this.pool,{client})),scope,parameters)
+          })
+          return runAssetWorker({...source,key:invocation.id,signal,...(source.repair?{repair:source.repair}:{})})
+        })():undefined
         let generatedImage:{bytes:Uint8Array;revisedPrompt:string|null}|undefined
         if(step.tool==='asset_specification.create'||step.tool==='canvas_object.generate_image'){
           if(detail.runtimeMode!=='tokenbox')throw new Error('REAL_MODEL_REQUIRED')
@@ -197,7 +206,7 @@ export class ServerAgentRunner {
         }
         const output=await withTransaction(this.pool,async({client})=>{
           await this.assertCurrent(client,job)
-          const repos=createPostgresRepositories(this.pool,{client}),service=new ServerModeService(repos),result=await this.tools.execute({tool:step.tool,parameters,scope,client,service,generation:director?.generation,generatedImage,canvasCandidates:candidates.length?candidates.sort((a,b)=>(a.slotIndex??0)-(b.slotIndex??0)):undefined}),at=new Date().toISOString()
+          const repos=createPostgresRepositories(this.pool,{client}),service=new ServerModeService(repos),result=await this.tools.execute({tool:step.tool,parameters,scope,client,service,generation:director?.generation,generatedImage,assetSkill,canvasCandidates:candidates.length?candidates.sort((a,b)=>(a.slotIndex??0)-(b.slotIndex??0)):undefined}),at=new Date().toISOString()
           await repos.invocations.save(job.project_id,{...invocation,status:'succeeded',completedAt:at,output:result})
           const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(!run)throw new Error('RUN_NOT_FOUND')
           const payload=run.payload as RuntimeRunPayload,outputId=result&&typeof result==='object'&&'id'in result?String((result as {id:unknown}).id):null
@@ -205,7 +214,7 @@ export class ServerAgentRunner {
           await repos.tasks.saveRun(job.project_id,payload)
           return result
         })
-        if(generatedImage&&output&&typeof output==='object'&&'materialId'in output){try{
+        if((generatedImage||assetSkill)&&output&&typeof output==='object'&&'materialId'in output){try{
           const ids='materialIds'in output&&Array.isArray(output.materialIds)?output.materialIds:[output.materialId]
           for(const id of ids)await this.tools.markGeneratedCommitted(job.project_id,String(id))
         }catch{console.warn(JSON.stringify({event:'agent.generated-orphan-marker.retained',projectId:job.project_id,taskRunId:job.task_run_id}))}}
@@ -213,7 +222,7 @@ export class ServerAgentRunner {
       }catch(error){
         if(error&&typeof error==='object'&&'outcomeUnknown'in error)throw error
         const cause=error instanceof PersistenceError?error.cause:error
-        const stepError=productionReadOnly&&(cause instanceof ServerToolError||cause instanceof IdentityError)
+        const stepError=error instanceof AssetWorkerError?error.name:productionReadOnly&&(cause instanceof ServerToolError||cause instanceof IdentityError)
           ? cause.code : error instanceof Error?error.name:'UnknownError'
         const at=new Date().toISOString();await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);const repos=createPostgresRepositories(this.pool,{client});await repos.invocations.save(job.project_id,{...invocation,status:'failed',...(candidates.length?{output:{candidates}}:{}),completedAt:at,error:stepError});const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(run){const payload=run.payload as RuntimeRunPayload;payload.steps[index]={...payload.steps[index]!,status:'failed',error:stepError};await repos.tasks.saveRun(job.project_id,payload)}});throw error
       }
