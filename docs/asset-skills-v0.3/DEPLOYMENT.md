@@ -77,8 +77,10 @@ npm run build
 
 ## PR 与线上发布状态（2026-11-24）
 
-三个 Skill 与 Canvas AI Chat 下拉入口已在 PR #51 合并到 `main`，合并提交 `2eb1bcba5fcb58118d7de8fcb86a340d942c86d1`。PR 的 GitHub CI 类型检查、Lint 和生产构建均通过；Asset Skills 专项测试 10/10 通过。
+三个 Skill 与 Canvas AI Chat 下拉入口已在 PR #51 合并到 `main`，合并提交 `2eb1bcba5fcb58118d7de8fcb86a340d942c86d1`。部署记录 PR #52 也已合并，提交 `d46016c841996e010c5fda6b2defbbdb0ecb6012`。PR #51 的 GitHub CI 类型检查、Lint 和生产构建均通过；Asset Skills 专项测试 10/10 通过。
 
-此次合并尚未发布到线上。合并后检查 `https://forge.stellaxtrade.com/` 仍返回旧前端入口 `/assets/index-oSt-oXF3.js`；公开 API 健康接口返回 `status: ok`。仓库只配置 CI 工作流，没有部署工作流、GitHub Environment 或 Deployment 记录。生产 API / Worker 的目标主机、发布凭据和 Worker 私有模型环境尚无已确认的部署入口，因此本轮没有宣称线上功能可用，也没有尝试登录未确认主机或变更生产服务。
+已发布镜像 `forge-ai:d46016c-media`，应用镜像标签对应 `d46016c841996e010c5fda6b2defbbdb0ecb6012`。Asset Skill Worker 与 API 在同一容器运行：启动器先用私有 Bearer Token 检查 Worker 配置及三个 Skill，再启动 API。`FORGE_ASSET_WORKER_TOKEN` 保存在服务器私有环境文件中；模型凭据没有进入前端产物。
 
-确认现有发布入口与 Worker 运行目标后，需要部署最新 `main` 的 Web/API 与 Asset Skill Worker，私有配置 `FORGE_ASSET_WORKER_TOKEN`、TokenBox Vision/Image 模型凭据，并通过 AI Chat 分别启动三个 Skill 完成线上冒烟。模型密钥只写入服务端/Worker 的私有环境。
+部署后检查通过：公开 `/api/v1/health` 返回 `status: ok`，`/api/v1/system/info` 可访问；容器内鉴权 Worker 健康检查返回 `configured: true` 和三个 Skill ID；发布脚本验证了主画布、角色预览相关 JavaScript/CSS 的线上文件哈希与镜像内文件一致。部署沿用既有数据库与媒体服务，没有数据库结构迁移。
+
+本次仅验证了服务配置、启动和静态资源发布，没有从线上 AI Chat 发起模型生成调用，因此尚未验收线上生成结果、耗时或费用。生成样本仍应按前述 `needs_review` 与质量边界进行人工复核；模型密钥只写入服务端/Worker 的私有环境。
