@@ -74,3 +74,11 @@ npm run build
 
 
 2026-11-24 本地 Worker 完成一轮 Character Reference 0.5 真实生成。八张正式 PNG 的尺寸、透明度和统一锚点通过。局部朝向和后向站姿仍待处理，当前样本为 `needs_review`。浏览器交互、修复任务及发布状态见 [Skill 01 验收报告](./skill01-final-acceptance.md)。
+
+## PR 与线上发布状态（2026-11-24）
+
+三个 Skill 与 Canvas AI Chat 下拉入口已在 PR #51 合并到 `main`，合并提交 `2eb1bcba5fcb58118d7de8fcb86a340d942c86d1`。PR 的 GitHub CI 类型检查、Lint 和生产构建均通过；Asset Skills 专项测试 10/10 通过。
+
+此次合并尚未发布到线上。合并后检查 `https://forge.stellaxtrade.com/` 仍返回旧前端入口 `/assets/index-oSt-oXF3.js`；公开 API 健康接口返回 `status: ok`。仓库只配置 CI 工作流，没有部署工作流、GitHub Environment 或 Deployment 记录。生产 API / Worker 的目标主机、发布凭据和 Worker 私有模型环境尚无已确认的部署入口，因此本轮没有宣称线上功能可用，也没有尝试登录未确认主机或变更生产服务。
+
+确认现有发布入口与 Worker 运行目标后，需要部署最新 `main` 的 Web/API 与 Asset Skill Worker，私有配置 `FORGE_ASSET_WORKER_TOKEN`、TokenBox Vision/Image 模型凭据，并通过 AI Chat 分别启动三个 Skill 完成线上冒烟。模型密钥只写入服务端/Worker 的私有环境。
