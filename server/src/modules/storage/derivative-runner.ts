@@ -84,10 +84,11 @@ export class MaterialDerivativeRunner {
       const row=(await client.query<Claim>(`SELECT j.id,j.project_id,j.material_id,j.source_sha256,j.processor_version,j.attempts,j.max_attempts,j.fencing_token,
           m.storage_key,m.payload->>'mediaType' AS media_type,m.size_bytes,m.payload
         FROM material_derivative_jobs j JOIN material_metadata m USING(project_id,material_id)
-        WHERE ((j.state IN ('queued','retry') AND j.next_attempt_at<=now())
+        JOIN projects p ON p.id=j.project_id
+        WHERE NOT (p.payload ? 'deletion') AND ((j.state IN ('queued','retry') AND j.next_attempt_at<=now())
           OR (j.state='running' AND j.lease_expires_at<=now()))
         ORDER BY j.next_attempt_at,j.created_at
-        FOR UPDATE OF j SKIP LOCKED LIMIT 1`)).rows[0]
+        FOR UPDATE OF j SKIP LOCKED FOR SHARE OF p SKIP LOCKED LIMIT 1`)).rows[0]
       if(!row)return null
       if(!row.storage_key||!['verified','referenced'].includes(row.payload.storageState??'')){
         await client.query("UPDATE material_derivative_jobs SET state='cancelled',lease_owner=NULL,lease_expires_at=NULL,updated_at=now() WHERE id=$1",[row.id])
@@ -128,6 +129,10 @@ export class MaterialDerivativeRunner {
   }
   private async publish(job:Claim,image:DerivativeSource):Promise<void>{
     await inTransaction(this.pool,async client=>{
+      // Serialize object publication with the transition to project deletion.
+      const project=await client.query(
+        "SELECT 1 FROM projects WHERE id=$1 AND NOT (payload ? 'deletion') FOR SHARE",[job.project_id])
+      if(!project.rowCount)return
       const material=(await client.query<{storage_key:string;sha256:string|null;payload:{storageState?:string}}>(
         'SELECT storage_key,sha256,payload FROM material_metadata WHERE project_id=$1 AND material_id=$2 FOR UPDATE',[job.project_id,job.material_id])).rows[0]
       const locked=(await client.query<Claim>("SELECT * FROM material_derivative_jobs WHERE id=$1 FOR UPDATE",[job.id])).rows[0]
@@ -156,6 +161,10 @@ export class MaterialDerivativeRunner {
   }
   private async markUnsupported(job:Claim,message:string):Promise<void>{
     await inTransaction(this.pool,async client=>{
+      // Serialize object publication with the transition to project deletion.
+      const project=await client.query(
+        "SELECT 1 FROM projects WHERE id=$1 AND NOT (payload ? 'deletion') FOR SHARE",[job.project_id])
+      if(!project.rowCount)return
       const material=(await client.query<{payload:{storageState?:string}}>('SELECT payload FROM material_metadata WHERE project_id=$1 AND material_id=$2 FOR UPDATE',[job.project_id,job.material_id])).rows[0]
       const locked=(await client.query<Claim>('SELECT * FROM material_derivative_jobs WHERE id=$1 FOR UPDATE',[job.id])).rows[0]
       if(!locked||locked.state!=='running'||locked.lease_owner!==this.workerId||String(locked.fencing_token)!==String(job.fencing_token))return

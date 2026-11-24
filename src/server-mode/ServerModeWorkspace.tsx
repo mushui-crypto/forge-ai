@@ -1454,7 +1454,7 @@ export default function ServerModeWorkspace() {
       {tab==='library'&&<GlobalAssetLibrary assets={library.assets} projects={projects} loaded={library.loaded} hasMore={Boolean(library.nextCursor)} loadingMore={library.loadingMore} onLoadMore={()=>void library.loadMore()} onAsset={enterAsset}/>}
       {tab==='projects'&&<section aria-labelledby="workspace-projects-title">
         <div className="workspace-page-heading">
-          <h1 id="workspace-projects-title">项目</h1>
+          <h1 id="workspace-projects-title" ref={projectListHeading} tabIndex={-1}>项目</h1>
           <div className="button-row">
             <Button type="button" variant="outline" className="ui-button" disabled={busy} onClick={startDraft}><PenLine size={16} aria-hidden="true"/>即兴创作</Button>
             <Button type="button" className="ui-button primary" onClick={event=>{newProjectOpener.current=event.currentTarget;setNewProjectOpen(true)}}><Plus size={16} aria-hidden="true"/>新建项目</Button>

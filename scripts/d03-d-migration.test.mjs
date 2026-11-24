@@ -49,7 +49,7 @@ test('D03-D migrates a populated 032 database and rolls back an interrupted 033'
   const after=await rows()
   assert.deepEqual(after.slice(0,before.length),before)
   assert.deepEqual(after.slice(before.length).map(row=>row.version),
-    ['033_production_task_selections.sql','034_workflow_canvas_outputs.sql','035_immutable_task_creator.sql','036_project_deletion.sql'])
+    ['033_production_task_selections.sql','034_workflow_canvas_outputs.sql','035_immutable_task_creator.sql','037_material_image_derivatives.sql','038_project_deletion.sql'])
   assert.deepEqual(await expect(200,revision),history)
   assert.deepEqual(await expect(200,runs,'POST',{confirmationId:confirmation.id}),first)
   await expect(200,plan+'/draft','PATCH',{...draft,title:'Old API still writes',expectedDraftVersion:4})

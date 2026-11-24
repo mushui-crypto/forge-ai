@@ -170,7 +170,8 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
   const worker = () => new WorkflowScheduler(pool, {executors, heartbeatMs: 30})
 
   async function setup(name, kind = 'text', prompt = sourceText, declaredOutput = false) {
-    const {project} = await expect('/api/v1/projects', 201, {actor, body: {name}})
+    const createKey=randomUUID()
+    const {project} = await expect('/api/v1/projects', 201, {actor, body: {name},key:createKey})
     const projectPath = `/api/v1/projects/${project.id}`
     const canvas = await expect(projectPath + '/canvases', 201, {actor, body: {}})
     const canvasPath = `${projectPath}/canvases/${canvas.id}`
@@ -218,7 +219,7 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
       return expect(`${canvasPath}/workflows/${original.id}`, status, {actor, method: 'PATCH', body: {schemaVersion: 2,
         name, expectedRevision: current.revision, expectedCanvasRevision: await canvasRevision(), nodes, edges}})
     }
-    return {projectId: project.id, projectPath, canvasPath, canvasRevision, outputPath, original, source, target, readCanvas,
+    return {projectId: project.id, projectPath, createKey, canvasPath, canvasRevision, outputPath, original, source, target, readCanvas,
       readDefinition, executionPath, output, history, attach, changeType, commandBody, submit, select, detail, cancel, finish, snapshot, save}
   }
 
@@ -1049,6 +1050,111 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
     assert.ok(projected.items[0].projectionReceipt)
     assert.deepEqual((await expect(fixture.outputPath, 200, {actor})).items, [])
   })
+  await t.test('project deletion waits for active Workflows, rejects writes and retries a database failure',async()=>{
+    const {MembershipService}=await import('../server/src/modules/membership/service.ts')
+    const fixture=await setup('Concurrent project deletion')
+    const output=await fixture.attach(fixture.target,'text')
+    const body=await fixture.commandBody('generate')
+    const run=await fixture.submit(output.id,body)
+    await pool.query(`UPDATE server_workflow_jobs SET state='running',lease_owner='fixture interrupted worker',
+      lease_expires_at=now()+interval '1 hour' WHERE project_id=$1`,[fixture.projectId])
+    const projectBefore=await expect(fixture.projectPath,200,{actor})
+    const editor=await pool.connect()
+    let deletion
+    try{
+      await editor.query('BEGIN')
+      await editor.query('SELECT 1 FROM projects WHERE id=$1 FOR UPDATE',[fixture.projectId])
+      deletion=request(fixture.projectPath,{actor,method:'DELETE'})
+      await editor.query('UPDATE projects SET name=$2 WHERE id=$1',[fixture.projectId,'Concurrent project edit'])
+      await editor.query('COMMIT')
+    }finally{await editor.query('ROLLBACK');editor.release()}
+    assert.equal((await deletion).status,202)
+    assert.equal((await pool.query('SELECT name FROM projects WHERE id=$1',[fixture.projectId])).rows[0].name,'Concurrent project edit')
+    const service=new MembershipService(pool)
+    assert.equal(await service.processProjectDeletion(),false)
+    await expect('/api/v1/projects',409,{actor,key:fixture.createKey,body:{name:'Concurrent project deletion'}})
+    await expect(fixture.projectPath,409,{actor,method:'PATCH',body:{expectedRevision:projectBefore.project.revision,name:'Too late'}})
+    await fixture.submit(output.id,body,409)
+
+    await pool.query("UPDATE server_workflow_jobs SET lease_expires_at=now()-interval '1 second' WHERE project_id=$1",[fixture.projectId])
+    assert.equal(await worker().runOnce(fixture.projectId),false)
+    assert.equal((await pool.query("SELECT 1 FROM server_workflow_jobs WHERE project_id=$1 AND state='running'",[fixture.projectId])).rowCount,0)
+    const key='fixture-db-failure-'+randomUUID()
+    await pool.query("INSERT INTO storage_orphan_objects(id,project_id,storage_key,reason) VALUES($1,$2,$3,'fixture')",[randomUUID(),fixture.projectId,key])
+    // The failure occurs inside the purge transaction before storage deletion.
+    await pool.query(`CREATE FUNCTION reject_fixture_purge() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'Fixture database failure'; END $$;
+      CREATE TRIGGER reject_fixture_purge BEFORE DELETE ON projects FOR EACH ROW EXECUTE FUNCTION reject_fixture_purge();`)
+    const deleted=[]
+    const storage={delete:async key=>{deleted.push(key)}}
+    try{
+      assert.equal(await service.processProjectDeletion(storage),true)
+      assert.deepEqual(deleted,[])
+      assert.equal((await pool.query("SELECT payload#>>'{deletion,attempts}' AS attempts FROM projects WHERE id=$1",[fixture.projectId])).rows[0].attempts,'1')
+    }finally{
+      await pool.query('DROP TRIGGER reject_fixture_purge ON projects; DROP FUNCTION reject_fixture_purge()')
+    }
+    await pool.query("UPDATE projects SET payload=jsonb_set(payload,'{deletion,nextAttemptAt}',to_jsonb('2000-01-01T00:00:00Z'::text)) WHERE id=$1",[fixture.projectId])
+    assert.equal(await new MembershipService(pool).processProjectDeletion(storage),true)
+    assert.deepEqual(deleted,[key])
+    assert.equal(await worker().runOnce(fixture.projectId),false)
+    await expect(fixture.executionPath(run.executionId),404,{actor})
+    await expect('/api/v1/projects',404,{actor,key:fixture.createKey,body:{name:'Concurrent project deletion'}})
+    const receipt=(await pool.query('SELECT result_snapshot FROM command_receipts WHERE idempotency_key=$1',[fixture.createKey])).rows[0]
+    assert.deepEqual(receipt.result_snapshot,{project:{id:fixture.projectId}})
+  })
+
+  await t.test('a derivative Worker claimed before deletion cannot publish a late result',async()=>{
+    const {MembershipService}=await import('../server/src/modules/membership/service.ts')
+    const {MaterialDerivativeRunner}=await import('../server/src/modules/storage/derivative-runner.ts')
+    const fixture=await setup('Late derivative Worker result')
+    const materialId=randomUUID(), image=pngs[0]
+    await pool.query(`INSERT INTO material_metadata(id,project_id,material_id,uri,storage_key,sha256,size_bytes,payload)
+      VALUES($1,$2,$1,$3,$4,$5,$6,$7)`,[materialId,fixture.projectId,`forge-material://test/${materialId}`,'late-fixture-original',
+        createHash('sha256').update(image).digest('hex'),image.length,{storageState:'referenced',mediaType:'image/png'}])
+    await pool.query("UPDATE material_derivative_jobs SET next_attempt_at='infinity' WHERE project_id<>$1 AND state IN ('queued','retry')",[fixture.projectId])
+    const reading=Promise.withResolvers()
+    const release=Promise.withResolvers()
+    const writes=[]
+    const runner=new MaterialDerivativeRunner(pool,{
+      readObject:async()=>{reading.resolve();await release.promise;return image},
+      putObject:async key=>{writes.push(key)},
+    })
+    const running=runner.runOnce()
+    const claimed=await Promise.race([reading.promise.then(()=>true),running.then(()=>false)])
+    assert.equal(claimed,true)
+    try{
+      await expect(fixture.projectPath,202,{actor,method:'DELETE'})
+      const purged=await new MembershipService(pool).processProjectDeletion({delete:async()=>{}})
+      assert.equal(purged,true)
+    }finally{release.resolve();await running}
+    assert.deepEqual(writes,[])
+    assert.equal((await pool.query('SELECT 1 FROM material_derivatives WHERE project_id=$1',[fixture.projectId])).rowCount,0)
+    assert.equal((await pool.query('SELECT 1 FROM material_derivative_jobs WHERE project_id=$1',[fixture.projectId])).rowCount,0)
+  })
+
+  await t.test('project deletion waits until a previously signed upload can no longer write',async()=>{
+    const {MembershipService}=await import('../server/src/modules/membership/service.ts')
+    const fixture=await setup('Project with a signed upload')
+    const upload=await expect(fixture.projectPath+'/storage/uploads',201,{actor,body:{fileName:'fixture.txt',mediaType:'text/plain',sizeBytes:3}})
+    const retry=await expect(fixture.projectPath+'/storage/uploads/'+upload.uploadId+'/retry',200,{actor,body:{}})
+    const signedExpiry=url=>Number(new URL(url).searchParams.get('X-Amz-Expires'))
+    assert.ok(signedExpiry(upload.uploadUrl)>0)
+    assert.ok(signedExpiry(retry.uploadUrl)<=signedExpiry(upload.uploadUrl))
+    const {rows:[session]}=await pool.query('SELECT staging_key,presign_bounded FROM storage_upload_sessions WHERE id=$1',[upload.uploadId])
+    assert.equal(session.presign_bounded,true)
+    await expect(fixture.projectPath,202,{actor,method:'DELETE'})
+    await expect(fixture.projectPath+'/storage/uploads/'+upload.uploadId+'/retry',409,{actor,body:{}})
+    const service=new MembershipService(pool)
+    const deleted=[]
+    const storage={delete:async key=>{deleted.push(key)}}
+    assert.equal(await service.processProjectDeletion(storage),false)
+    assert.deepEqual(deleted,[])
+    await pool.query("UPDATE storage_upload_sessions SET expires_at=now()-interval '2 minutes' WHERE id=$1",[upload.uploadId])
+    assert.equal(await service.processProjectDeletion(storage),true)
+    assert.deepEqual(deleted,[session.staging_key])
+  })
+
   await t.test('project purge retains shared objects and retries partial storage cleanup', async () => {
     const {MembershipService}=await import('../server/src/modules/membership/service.ts')
     const memberships=new MembershipService(pool)
@@ -1067,29 +1173,94 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
     }
     const foreignId=randomUUID()
     await pool.query(`INSERT INTO material_metadata(id,project_id,material_id,uri,storage_key,payload)
-      VALUES($1,$2,$1,$3,$4,$5)`,[foreignId,survivor.projectId,`forge-material://test/${foreignId}`,shared,{storageState:'referenced'}])
+      VALUES($1,$2,$1,$3,$4,$5)`,[foreignId,survivor.projectId,`forge-material://test/${foreignId}`,shared,{storageState:'referenced',mediaType:'text/plain',originalFileName:'shared.txt'}])
+
+    const originalId=randomUUID()
+    const originalKey=prefix+'original'
+    await pool.query(`INSERT INTO material_metadata(id,project_id,material_id,uri,storage_key,sha256,size_bytes,payload)
+      VALUES($1,$2,$1,$3,$4,$5,3,$6)`,
+      [originalId,fixture.projectId,`forge-material://test/${originalId}`,originalKey,'a'.repeat(64),
+        {storageState:'referenced',mediaType:'image/png'}])
+    const derivatives=(await pool.query(
+      'SELECT storage_key FROM material_derivatives WHERE project_id=$1 ORDER BY storage_key',[fixture.projectId])).rows.map(row=>row.storage_key)
+    assert.equal(derivatives.length,2)
+    const [sharedDerivative]=derivatives
+    await pool.query(
+      "INSERT INTO storage_orphan_objects(id,project_id,storage_key,reason) VALUES($1,$2,$3,'shared derivative fixture')",
+      [randomUUID(),survivor.projectId,sharedDerivative])
+    const bucketKey=key=>'/forge-phase-b-fixture/'+key
+    for(const key of [first,second,shared,originalKey,...derivatives])objects.set(bucketKey(key),Buffer.from('abc'))
+    const exclusiveKeys=[first,second,originalKey,...derivatives.filter(key=>key!==sharedDerivative)].sort()
+    const sharedPreviewPath=`${survivor.projectPath}/storage/materials/${foreignId}/preview`
+    const signed=await expect(sharedPreviewPath,200,{actor})
+    const expires=Number(new URL(signed.url).searchParams.get('X-Amz-Expires'))
+    assert.equal(expires,signed.expiresIn)
+    assert.ok(expires>=30&&expires<=600)
+    await expect(sharedPreviewPath,404,{actor:outsider})
+    assert.equal(await (await fetch(signed.url)).text(),'abc')
+
+    await expect(fixture.projectPath,401,{method:'DELETE'})
+    await expect(fixture.projectPath,404,{actor:outsider,method:'DELETE'})
+    for(const role of ['admin','editor','viewer']){
+      await pool.query(`INSERT INTO project_memberships(id,project_id,user_id,role,status) VALUES($1,$2,$3,$4,'active')
+        ON CONFLICT (project_id,user_id) WHERE status='active' DO UPDATE SET role=excluded.role`,
+        [randomUUID(),fixture.projectId,outsider.user.id,role])
+      await expect(fixture.projectPath,404,{actor:outsider,method:'DELETE'})
+    }
+
+    const siteAdminBefore=process.env.FORGE_SITE_ADMIN_USER_IDS
+    try{
+      process.env.FORGE_SITE_ADMIN_USER_IDS=outsider.user.id
+      await expect(fixture.projectPath,404,{actor:outsider,method:'DELETE'})
+    }finally{
+      if(siteAdminBefore===undefined)delete process.env.FORGE_SITE_ADMIN_USER_IDS
+      else process.env.FORGE_SITE_ADMIN_USER_IDS=siteAdminBefore
+    }
 
     const submitted=await expect(fixture.projectPath,202,{actor,method:'DELETE'})
     assert.equal(submitted.state,'pending')
+    assert.deepEqual(await expect(fixture.projectPath,202,{actor,method:'DELETE'}),submitted)
     assert.equal((await request(fixture.projectPath,{actor})).error.code,'PROJECT_DELETION_PENDING')
+    const {MaterialDerivativeRunner}=await import('../server/src/modules/storage/derivative-runner.ts')
+    await pool.query("UPDATE material_derivative_jobs SET next_attempt_at='infinity' WHERE project_id<>$1 AND state IN ('queued','retry')",[fixture.projectId])
+    const runner=new MaterialDerivativeRunner(pool,{readObject:async()=>assert.fail('Deleting project must not dispatch')})
+    assert.equal(await runner.runOnce(),false)
+
     const attempts=[]
     for(let attempt=0;attempt<3;attempt++){
       await pool.query("UPDATE projects SET payload=jsonb_set(payload,'{deletion,nextAttemptAt}','\"2000-01-01T00:00:00Z\"') WHERE id=$1",[fixture.projectId])
       assert.equal(await memberships.processProjectDeletion({delete:async key=>{
         attempts.push(key)
         if(key===second)throw Error('Fixture storage failure')
+        objects.delete(bucketKey(key))
       }}),true)
     }
-    assert.deepEqual(attempts,[first,second,first,second,first,second])
+    const keysUntilFailure=exclusiveKeys.slice(0,exclusiveKeys.indexOf(second)+1)
+    assert.deepEqual(attempts,Array.from({length:3},()=>keysUntilFailure).flat())
     const list=await expect('/api/v1/projects',200,{actor})
     assert.equal(list.projects.find(project=>project.id===fixture.projectId).deletionState,'failed')
     assert.equal((await pool.query('SELECT 1 FROM workflow_canvas_output_results WHERE project_id=$1',[fixture.projectId])).rowCount,1)
+    assert.equal((await pool.query('SELECT 1 FROM material_derivatives WHERE project_id=$1',[fixture.projectId])).rowCount,2)
     await expect(fixture.projectPath,202,{actor,method:'DELETE'})
+    const restarted=new MembershipService(pool)
     const deleted=[]
-    assert.equal(await memberships.processProjectDeletion({delete:async key=>{deleted.push(key)}}),true)
-    assert.deepEqual(deleted,[first,second])
+    assert.equal(await restarted.processProjectDeletion({delete:async key=>{deleted.push(key);objects.delete(bucketKey(key))}}),true)
+    assert.deepEqual(deleted,exclusiveKeys)
+    for(const key of exclusiveKeys)assert.equal(objects.has(bucketKey(key)),false)
+    for(const key of [shared,sharedDerivative])assert.deepEqual(objects.get(bucketKey(key)),Buffer.from('abc'))
+    assert.equal((await pool.query('SELECT 1 FROM material_derivatives WHERE project_id=$1',[fixture.projectId])).rowCount,0)
     assert.equal((await pool.query('SELECT 1 FROM projects WHERE id=$1',[fixture.projectId])).rowCount,0)
     assert.equal((await pool.query('SELECT 1 FROM material_metadata WHERE id=$1',[foreignId])).rowCount,1)
+    await expect(fixture.projectPath,404,{actor})
+    await expect(`${fixture.projectPath}/storage/materials/${originalId}/preview`,404,{actor})
+    await expect(fixture.projectPath,404,{actor,method:'DELETE'})
+    assert.equal(await (await fetch(signed.url)).text(),'abc')
+    const refreshed=await expect(sharedPreviewPath,200,{actor})
+    assert.equal(await (await fetch(refreshed.url)).text(),'abc')
+    const audit=(await pool.query(
+      'SELECT result FROM security_audit_events WHERE project_id=$1 AND action LIKE $2 ORDER BY id',
+      [fixture.projectId,'project.delete.%'])).rows.map(row=>row.result)
+    assert.deepEqual(audit,['allowed','failure','failure','failure','allowed','success'])
   })
 
 })

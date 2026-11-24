@@ -84,7 +84,7 @@ test('D4 provisions one ordinary default project, protects scope, and replaces a
   const { data: pageOne } = await request(assetsRoute, owner)
   assert.equal(pageOne.assets.length, 50)
   const { data: pageTwo } = await request(assetsRoute + '&cursor=' + encodeURIComponent(pageOne.nextCursor), owner)
-  assert.deepEqual(pageTwo.assets.map(asset => asset.id), [seededAssets[51].id])
+  assert.deepEqual(pageTwo.assets.map(asset => asset.id), [seededAssets[1].id])
   assert.equal(pageTwo.nextCursor, null)
   assert.deepEqual((await request(route + '/assets?paged=true', owner)).data.assets, [])
   assert.equal((await request(assetsRoute, other)).response.status, 404)
@@ -92,7 +92,9 @@ test('D4 provisions one ordinary default project, protects scope, and replaces a
   assert.equal((await request(route, owner, 'PATCH', {
     expectedRevision: first.revision, name: 'Renamed default', description: '', visualStyle: '', constraints: [],
   })).response.status, 200)
-  assert.equal((await request(route, owner, 'DELETE')).response.status, 200)
+  assert.equal((await request(route, owner, 'DELETE')).response.status, 202)
+  for(let attempt=0;attempt<40&&(await pool.query('SELECT 1 FROM projects WHERE id=$1',[first.id])).rowCount;attempt++)
+    await new Promise(resolve=>setTimeout(resolve,200))
   const { data: { projects } } = await request('/projects', owner)
   assert.equal(projects.length, 2)
   const replacement = projects.find(project => project.id !== second.id)

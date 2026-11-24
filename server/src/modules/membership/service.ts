@@ -4,6 +4,7 @@ import { createPostgresRepositories } from '../../persistence/postgres.ts'
 import { ServerModeService } from '../server-mode/service.ts'
 import { deleteProjectObjects, deleteProjectRows, projectObjectKeys } from './project-purge.ts'
 import type { ObjectStorageProvider } from '../storage/provider.ts'
+import { SecurityAuditService } from '../authorization/security-audit.ts'
 import { IdentityError } from '../identity/service.ts'
 
 type Role = 'owner' | 'admin' | 'editor' | 'viewer'
@@ -70,7 +71,12 @@ export class MembershipService {
       )
       if (previous.rowCount) {
         if (previous.rows[0]!.payload_hash !== inputHash) fail('EMAIL_UNAVAILABLE','Idempotency key was reused with different project data.',409)
-        return previous.rows[0]!.result_snapshot as typeof result
+        const replay=previous.rows[0]!.result_snapshot as typeof result
+        // Keep the receipt as a replay fence, but do not expose a retired project.
+        const existing=await client.query("SELECT payload ? 'deletion' AS deleting FROM projects WHERE id=$1 FOR SHARE",[replay.project.id])
+        if(!existing.rowCount)fail('NOT_FOUND','项目不存在或没有访问权限。',404)
+        if(existing.rows[0]!.deleting)fail('PROJECT_DELETION_PENDING','项目正在删除或等待重试。',409)
+        return replay
       }
     }
     await client.query('INSERT INTO projects(id,name,current_context_id,current_game_spec_id,revision,created_at,updated_at,payload) VALUES($1,$2,$3,NULL,1,$4,$4,$5)',[projectId,project.name,contextId,now,project])
@@ -106,7 +112,7 @@ export class MembershipService {
     }))
   }
 
-  async deleteProject(actor: Actor, projectId: string) {
+  async deleteProject(actor: Actor, projectId: string, requestId: string = randomUUID()) {
     return this.transaction(async c => {
       await this.lockProjectCreation(c, actor)
       const project = await c.query<{state: string | null}>(`SELECT p.payload#>>'{deletion,state}' AS state
@@ -118,7 +124,9 @@ export class MembershipService {
       if (history.rowCount) fail('PROJECT_DELETE_RESTRICTED', '项目有所有权转移记录，无法永久删除。', 409)
       if (project.rows[0]?.state !== 'pending') {
         await c.query("UPDATE projects SET payload=jsonb_set(payload,'{deletion}',$2::jsonb) WHERE id=$1",
-          [projectId, {state:'pending', actorId:actor.userId, attempts:0, nextAttemptAt:new Date().toISOString()}])
+          [projectId, {state:'pending', actorId:actor.userId, requestId, attempts:0, nextAttemptAt:new Date().toISOString()}])
+        await new SecurityAuditService(c).record({actorId:actor.userId,projectId,action:'project.delete.request',
+          resourceType:'project',resourceId:projectId,result:'allowed',requestId})
       }
       return {projectId, state:'pending' as const}
     })
@@ -131,7 +139,7 @@ export class MembershipService {
         "SELECT pg_try_advisory_xact_lock(hashtext('forge.project-deletion')) AS acquired",
       )
       if (!lock.rows[0]?.acquired) return false
-      const {rows:[job]} = await c.query<{id:string; deletion:{actorId:string; attempts:number}}>(`
+      const {rows:[job]} = await c.query<{id:string; deletion:{actorId:string; requestId?:string; attempts:number}}>(`
         SELECT p.id,p.payload->'deletion' AS deletion FROM projects p
         WHERE p.payload#>>'{deletion,state}'='pending'
           AND p.payload#>>'{deletion,nextAttemptAt}' <= $1
@@ -146,14 +154,18 @@ export class MembershipService {
         UNION ALL SELECT 1 FROM server_workflow_jobs WHERE project_id=$1 AND state='running' LIMIT 1`, [job.id])
       if (running.rowCount) return false
       const {id, deletion} = job
+      const audit=new SecurityAuditService(c)
+      const event={actorId:deletion.actorId,projectId:id,action:'project.delete.execute',
+        resourceType:'project',resourceId:id,requestId:deletion.requestId??randomUUID()}
       await c.query('SAVEPOINT project_purge')
       try {
         const keys = await projectObjectKeys(c, id)
         const provisioned = await createPostgresRepositories(this.pool, {client:c}).journal.findReceipt(
           id, 'MembershipService', 'project.default', id,
         )
-        await deleteProjectRows(c, id)
+        await deleteProjectRows(c, id, deletion.actorId)
         if (provisioned) await this.insertDefaultProject(c, {userId:deletion.actorId})
+        await audit.record({...event,result:'success'})
         await deleteProjectObjects(provider, keys)
       } catch (error) {
         await c.query('ROLLBACK TO SAVEPOINT project_purge')
@@ -161,6 +173,7 @@ export class MembershipService {
         const state = attempts < 3 ? 'pending' : 'failed'
         await c.query("UPDATE projects SET payload=jsonb_set(payload,'{deletion}',$2::jsonb) WHERE id=$1",
           [id, {...deletion, state, attempts, nextAttemptAt:new Date(Date.now()+5000*attempts).toISOString()}])
+        await audit.record({...event,result:'failure'})
         console.error(JSON.stringify({event:'project.deletion.failed', projectId:id, attempts,
           errorType:error instanceof Error?error.name:'UnknownError', code:typeof error==='object'&&error&&'code' in error?error.code:undefined}))
       }
