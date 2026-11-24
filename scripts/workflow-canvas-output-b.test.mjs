@@ -1220,6 +1220,7 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
     const submitted=await expect(fixture.projectPath,202,{actor,method:'DELETE'})
     assert.equal(submitted.state,'pending')
     assert.deepEqual(await expect(fixture.projectPath,202,{actor,method:'DELETE'}),submitted)
+    await expect(fixture.projectPath+'/members/me',409,{actor:outsider,method:'DELETE'})
     assert.equal((await request(fixture.projectPath,{actor})).error.code,'PROJECT_DELETION_PENDING')
     const {MaterialDerivativeRunner}=await import('../server/src/modules/storage/derivative-runner.ts')
     await pool.query("UPDATE material_derivative_jobs SET next_attempt_at='infinity' WHERE project_id<>$1 AND state IN ('queued','retry')",[fixture.projectId])

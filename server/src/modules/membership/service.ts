@@ -265,11 +265,16 @@ export class MembershipService {
   }
 
   async leave(actor: Actor, projectId: string) {
-    const row=(await this.pool.query<{id:string;role:Role}>("SELECT id,role FROM project_memberships WHERE project_id=$1 AND user_id=$2 AND status='active'",[projectId,actor.userId])).rows[0]
-    if(!row)fail('NOT_FOUND','Project not found.',404)
-    if(row.role==='owner')fail('EMAIL_UNAVAILABLE','Transfer ownership before leaving the project.',409)
-    await this.pool.query("UPDATE project_memberships SET status='left',updated_at=now() WHERE id=$1 AND project_id=$2 AND user_id=$3 AND status='active' AND role<>'owner'",[row.id,projectId,actor.userId])
-    return {left:true}
+    return this.transaction(async c=>{
+      const {rows:[project]}=await c.query<{deleting:boolean}>(
+        "SELECT payload ? 'deletion' AS deleting FROM projects WHERE id=$1 FOR SHARE",[projectId])
+      const row=(await c.query<{id:string;role:Role}>("SELECT id,role FROM project_memberships WHERE project_id=$1 AND user_id=$2 AND status='active'",[projectId,actor.userId])).rows[0]
+      if(!project||!row)fail('NOT_FOUND','Project not found.',404)
+      if(project?.deleting)fail('PROJECT_DELETION_PENDING','项目正在删除或等待重试。',409)
+      if(row.role==='owner')fail('EMAIL_UNAVAILABLE','Transfer ownership before leaving the project.',409)
+      await c.query("UPDATE project_memberships SET status='left',updated_at=now() WHERE id=$1 AND project_id=$2 AND user_id=$3 AND status='active' AND role<>'owner'",[row.id,projectId,actor.userId])
+      return {left:true}
+    })
   }
 
   async transfer(actor: Actor, projectId: string, targetMembershipId: string) {
