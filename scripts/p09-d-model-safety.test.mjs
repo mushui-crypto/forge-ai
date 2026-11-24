@@ -74,6 +74,7 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
   let inFlight=0,peak=0, canvasId, block, failure, workflowFailure, generationBlock, generationFailure, directorCreatesImage=false, agentCreatesImage=false, losePlanStream=false
   const calls=[],logs=[]
   let lastImagePrompt
+  const blankContextUpdate={description:null,visualStyle:null,constraints:null}
   const info=console.info
   console.info=value=>{const row=JSON.parse(value);if(row.event==='model.invocation') logs.push(row);else info(value)}
   t.after(()=>{console.info=info})
@@ -104,9 +105,9 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
       if(losePlanStream)return new Response('data: {"choices":[]}\n\n',{headers:{'x-request-id':'fixture-truncated'}})
       const prompt=body.messages.at(-1).content
       const reply=prompt.includes('Summarize the completed work')?{message:'Fixture finished'}:
-        prompt.includes('Latest user request:')?(directorCreatesImage?{mode:'execute',message:'Fixture image',steps:[
+        prompt.includes('Latest user request:')?(directorCreatesImage?{answerMode:'execute',answerText:'Fixture image',contextUpdate:blankContextUpdate,steps:[
           step('Read context','project_context.get',{},[]),step('Generate','canvas_object.generate_image',{documentId:canvasId,name:'Fixture',prompt:'Fixture image'},[0]),
-        ]}:{mode:'reply',message:'Fixture reply',steps:[]}):
+        ]}:{answerMode:'reply',answerText:'Fixture reply',contextUpdate:blankContextUpdate,steps:[]}):
         prompt.includes('nextStepIndex')?{nextStepIndex:1,input:agentCreatesImage?assetInput:{},reason:'Fixture next step'}:agentCreatesImage?imagePlan:plan
       return new Response(`data: ${JSON.stringify({choices:[{delta:{content:JSON.stringify(reply)}}],usage})}\n\ndata: [DONE]\n\n`,{headers:{'x-request-id':'fixture-stream-request'}})
     }finally{inFlight--}

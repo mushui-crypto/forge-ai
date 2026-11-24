@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { decodeDirectorPlanResponse, directorDecision, directorSchema } from '../server/src/modules/agent-runtime/director-plan.ts'
 import { directorReplyPreview } from '../server/src/modules/agent-runtime/director-reply-preview.ts'
 import { TokenBoxAdapter } from '../server/src/modules/agent-runtime/tokenbox-adapter.ts'
 import { ServerAgentRunner } from '../server/src/modules/agent-runtime/runner.ts'
@@ -8,7 +9,7 @@ import { IdentityService } from '../server/src/modules/identity/service.ts'
 import { executionFixture, until } from './lib/p09-c02-03-fixture.mjs'
 
 const update = {description:null,visualStyle:null,constraints:null}
-const decision = (mode,message,steps=[]) => ({mode,message,steps,contextUpdate:update})
+const decision = (answerMode,answerText,steps=[]) => ({answerMode,answerText,contextUpdate:update,steps})
 const env = {FORGE_AI_ENABLED:'true',TOKENBOX_BASE_URL:'https://fixture.invalid',TOKENBOX_LLM_API_KEY:'fixture-key',TOKENBOX_LLM_MODEL_ID:'fixture-model'}
 const encoder = new TextEncoder()
 const frame = content => 'data: '+JSON.stringify({choices:[{delta:{content,reasoning_content:'private'}}]})+'\r\n\r\n'
@@ -29,10 +30,25 @@ test('public projection extracts partial text, preserving escape and Unicode bou
   }
   for(const mode of ['execute','context_proposal'])
     assert.equal(directorReplyPreview(JSON.stringify(decision(mode,'不应预览')),true),'')
-  assert.equal(directorReplyPreview('{"message":"先发文字","mode":"reply"}',true),'')
+  assert.equal(directorReplyPreview('{"answerText":"先发文字","answerMode":"reply"}',true),'')
+  assert.equal(directorReplyPreview('{"mode":"reply","message":"旧协议"}',true),'')
+  assert.equal(directorReplyPreview('{"steps":[{"answerMode":"reply","answerText":"伪公开"}]}',true),'')
   assert.equal(directorReplyPreview('{"message":"结果 **加粗**',false),'结果 **加粗**')
   assert.equal(directorReplyPreview('{"message":"片段\\uD83D',false),'片段')
   assert.equal(directorReplyPreview('{"message":"片段\\uD83D\\uDEE1',false),'片段🛡')
+})
+
+test('director.plan transport fields retain their public prefix when alphabetized',()=>{
+  const keys=['answerMode','answerText','contextUpdate','steps']
+  assert.deepEqual(Object.keys(directorSchema.properties),keys)
+  assert.deepEqual(directorSchema.required,keys)
+  assert.deepEqual([...keys].sort(),keys)
+  const wire=decision('reply','最终回答')
+  const reordered={contextUpdate:wire.contextUpdate,steps:wire.steps,answerMode:wire.answerMode,answerText:wire.answerText}
+  assert.equal(directorReplyPreview(JSON.stringify(reordered),true),'')
+  assert.deepEqual(directorDecision(decodeDirectorPlanResponse(reordered),'canvas'),{mode:'reply',message:'最终回答',steps:[]})
+  assert.throws(()=>decodeDirectorPlanResponse({mode:'reply',message:'旧协议',contextUpdate:update,steps:[]}),/DIRECTOR_RESPONSE_INVALID/)
+  assert.throws(()=>decodeDirectorPlanResponse({...wire,mode:'execute'}),/DIRECTOR_RESPONSE_INVALID/)
 })
 
 test('TokenBox adapter forwards fragmented JSON before DONE with a single request',async()=>{
@@ -44,16 +60,17 @@ test('TokenBox adapter forwards fragmented JSON before DONE with a single reques
     const body=JSON.parse(options.body)
     assert.equal(body.stream,true)
     assert.equal(body.response_format.type,'json_schema')
+    assert.deepEqual(Object.keys(body.response_format.json_schema.schema.properties),['answerMode','answerText','contextUpdate','steps'])
     return new Response(stream,{headers:{'content-type':'text/event-stream'}})
   })
-  const result=provider.structuredStreaming({projectId:'p',taskId:'t',prompt:'战士',context:'',schema:{type:'object'},onContent:async json=>{last=directorReplyPreview(json,true)}})
-  const bytes=encoder.encode(frame('{"mode":"reply","message":"战士'))
+  const result=provider.structuredStreaming({projectId:'p',taskId:'t',prompt:'战士',context:'',schema:directorSchema,onContent:async json=>{last=directorReplyPreview(json,true)}})
+  const bytes=encoder.encode(frame('{"answerMode":"reply","answerText":"战士'))
   for(const byte of bytes)controller.enqueue(Uint8Array.of(byte))
   await until(()=>last==='战士','first public delta')
   assert.equal(calls,1)
-  controller.enqueue(encoder.encode(frame('设计","steps":[],"contextUpdate":'+JSON.stringify(update)+'}')+done))
+  controller.enqueue(encoder.encode(frame('设计","contextUpdate":'+JSON.stringify(update)+',"steps":[]}')+done))
   controller.close()
-  assert.equal((await result).result.message,'战士设计')
+  assert.equal((await result).result.answerText,'战士设计')
   assert.equal(last,'战士设计')
   assert.equal(calls,1)
 })
@@ -67,27 +84,39 @@ test('Director streams through the worker, durable conversation API and existing
   const identity=new IdentityService(pool,config)
   const canvas=(await call(owner,root+'/canvases','POST',{})).data
   let requests=0
-  const turn=async (prompt,output,{expectedPreview='',cancel=false,tools,finalReply,knowledge,linkWorkflow,expectFailure=false}={})=>{
+  const turn=async (prompt,output,{expectedPreview='',cancel=false,tools,finalReply,knowledge,linkWorkflow,expectFailure=false,pause=finalReply?'reply':'plan',truncated=false,blockedPreview='',submission}={})=>{
     const key=randomUUID()
-    const submitted=await call(owner,root+'/conversations','POST',{canvasId:canvas.id,prompt},key)
+    const body={canvasId:canvas.id,prompt,...submission}
+    const submitted=await call(owner,root+'/conversations','POST',body,key)
     assert.equal(submitted.status,202,JSON.stringify(submitted.error))
     const {conversationId,runId}=submitted.data
     const route=root+'/conversations/'+conversationId
     if(linkWorkflow)await pool.query("UPDATE task_runs SET payload=jsonb_set(payload,'{workflowExecutionIds}',to_jsonb(ARRAY[$2::text])) WHERE id=$1",[runId,linkWorkflow])
     const before=requests
-    const provider=new TokenBoxAdapter(env,async(_url,{signal,body})=>{
+    let staged=false
+    class ProbeAdapter extends TokenBoxAdapter {
+      structuredStreaming(input){
+        return super.structuredStreaming({...input,onContent:async (content,done)=>{
+          await input.onContent?.(content,done)
+          if(blockedPreview&&content.includes(blockedPreview))staged=true
+        }})
+      }
+    }
+    const provider=new ProbeAdapter(env,async(_url,{signal,body})=>{
       requests++
       const payload=JSON.parse(body)
       const isReply=payload.response_format.json_schema.schema.required?.length===1
-      const data=JSON.stringify(isReply?{message:finalReply}:output)
-      const split=data.indexOf(expectedPreview)+expectedPreview.length
+      const data=isReply?JSON.stringify({message:finalReply}):typeof output==='string'?output:JSON.stringify(output)
+      const stagedText=expectedPreview||blockedPreview
+      const split=stagedText?data.indexOf(stagedText)+stagedText.length:0
+      const held=Boolean(stagedText&&(isReply?'reply':'plan')===pause)
       return new Response(new ReadableStream({start(controller){
         controller.enqueue(encoder.encode(frame(data.slice(0,split))))
-        if(!expectedPreview||!isReply&&finalReply){controller.enqueue(encoder.encode(frame(data.slice(split))+done));controller.close();return}
+        if(!held){controller.enqueue(encoder.encode(frame(data.slice(split))+done));controller.close();return}
         signal?.addEventListener('abort',()=>controller.error(signal.reason),{once:true})
         void (async()=>{
           try{await until(()=>release||signal?.aborted,'test releases provider')
-            if(!signal?.aborted){controller.enqueue(encoder.encode(frame(data.slice(split))+done));controller.close()}
+            if(!signal?.aborted){if(!truncated)controller.enqueue(encoder.encode(frame(data.slice(split))+done));controller.close()}
           }catch(error){if(!signal?.aborted)controller.error(error)}
         })()
       }}))
@@ -104,7 +133,7 @@ test('Director streams through the worker, durable conversation API and existing
         },'durable reply preview')
         assert.equal(partial.messages.length,1)
         assert.ok(partial.progress.runs[0].events.some(item=>item.type==='director_context_read'))
-        const replay=await call(owner,root+'/conversations','POST',{canvasId:canvas.id,prompt},key)
+        const replay=await call(owner,root+'/conversations','POST',body,key)
         assert.equal(replay.data.runId,runId)
         const reopened=(await call(owner,route)).data
         assert.equal(reopened.progress.runs[0].preview,expectedPreview)
@@ -113,13 +142,19 @@ test('Director streams through the worker, durable conversation API and existing
           assert.equal(stopped.status,202)
         }
       }
+      if(blockedPreview){
+        await until(()=>staged,'upstream non-public prefix processed')
+        const partial=(await call(owner,route)).data
+        assert.equal(partial.progress.runs[0].preview,null)
+        assert.equal(partial.messages.length,1)
+      }
     }finally{
       if(!cancel)release=true
       await running
     }
     const result=(await call(owner,route)).data
     assert.equal(requests-before,finalReply?2:1)
-    if(cancel){
+    if(cancel||truncated){
       assert.equal(result.runs[0].jobState,'outcome_unknown')
       assert.equal(result.progress.runs[0].preview,expectedPreview)
       assert.equal(result.messages.length,1)
@@ -139,7 +174,7 @@ test('Director streams through the worker, durable conversation API and existing
   await turn('如何设计游戏的核心循环？',decision('reply','## 设计\n反馈循环'),{expectedPreview:'## 设计'})
   await turn('设计战士角色方案',decision('reply','战士方案\n- 盾牌'),{expectedPreview:'战士方案'})
   await turn('照这个做',decision('clarify','需要哪套参考？'),{expectedPreview:'需要哪套'})
-  const proposal=await turn('更新项目描述',{...decision('context_proposal','建议更新'),contextUpdate:{...update,description:'新的游戏描述'}})
+  const proposal=await turn('更新项目描述',{...decision('context_proposal','建议更新'),contextUpdate:{...update,description:'新的游戏描述'}},{blockedPreview:'建议更新'})
   assert.match(proposal.messages[1].content,/新的游戏描述/)
   assert.equal((await call(owner,root+'/conversations/'+proposal.conversation.id+'/context-proposals/'+proposal.runs[0].id,'POST',{action:'confirm'})).data.status,'applied')
   const originalKnowledge=process.env.FORGE_KNOWLEDGE_ENABLED, originalActor=process.env.FORGE_KNOWLEDGE_ALLOWED_ACTOR_ID
@@ -158,6 +193,12 @@ test('Director streams through the worker, durable conversation API and existing
     else process.env.FORGE_KNOWLEDGE_ALLOWED_ACTOR_ID=originalActor
   }
   await turn('停止这条长回复',decision('reply','已收到的内容，其余稍后生成'),{expectedPreview:'已收到的内容',cancel:true})
+  await turn('模拟流中断',decision('reply','已收到的内容，其余稍后生成'),{expectedPreview:'已收到的内容',truncated:true})
+  const invalidWire={...decision('reply','无效响应片段'),message:'混有旧协议字段'}
+  await turn('拒绝最终验证失败的预览',invalidWire,{expectedPreview:'无效响应片段',expectFailure:true})
+  await turn('拒绝以 DONE 结束的无效 JSON','{"answerMode":"reply","answerText":"无效 JSON 片段',{expectedPreview:'无效 JSON 片段',expectFailure:true})
+  const legacyResult={mode:'reply',message:'旧协议仅用于进程内夹具',contextUpdate:update,steps:[]}
+  await turn('拒绝 SSE 返回的旧协议',legacyResult,{expectFailure:true})
   const steps=['project_context.get','workflow.query'].map((tool,index)=>({title:tool,tool,input:index?'{"resource":"definitions","id":null}':'{}',dependsOn:index?[0]:[],expectedOutput:'result',completionCriteria:'done'}))
   const workflowDefinition=await f.graph()
   const workflowCanvas=await f.canvas(workflowDefinition)
@@ -170,6 +211,24 @@ test('Director streams through the worker, durable conversation API and existing
   })
   assert.ok(toolResult.progress.runs[0].events.some(item=>item.type==='workflow.query'&&item.status==='succeeded'))
   assert.ok(toolResult.progress.runs[0].events.some(item=>item.type==='workflow.completed'))
+  // A malformed upstream stream can contradict its initial public discriminator.
+  // Its preview must disappear in the Invocation transaction before any tool starts.
+  const contradicted='{"answerMode":"reply","answerText":"临时回答","contextUpdate":'+JSON.stringify(update)
+    +',"steps":'+JSON.stringify(steps)+',"answerMode":"execute"}'
+  await turn('从选定来源生成画布文本',decision('reply','错误回答不应预览'),{
+    blockedPreview:'错误回答不应预览',expectFailure:true,
+    submission:{canvasId:workflowCanvas.document.id,generationType:'text',output:{sourceId:workflowCanvas.objects[0].id,x:10,y:10}},
+  })
+  let observedTools=0
+  await turn('清理与最终分支不一致的预览',contradicted,{
+    expectedPreview:'临时回答',finalReply:'工具已完成',pause:'plan',
+    tools:{execute:async ({scope})=>{
+      assert.equal((await pool.query('SELECT content FROM agent_director_reply_previews WHERE task_run_id=$1',[scope.taskRunId])).rowCount,0)
+      observedTools++
+      return {}
+    }},
+  })
+  assert.equal(observedTools,2)
   const skill={...steps[1],tool:'asset_skill.execute',input:JSON.stringify({
     skill:'character-layer-separation',source_asset_id:'fixture-asset',canvas_id:canvas.id,intent:'test source boundary',
   })}

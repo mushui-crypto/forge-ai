@@ -1,7 +1,7 @@
 /** Read only the first public field of the expected response. Unknown order falls back to the validated reply. */
 export function directorReplyPreview(json: string, planned: boolean): string {
   const prefix = planned
-    ? /^\s*\{\s*"mode"\s*:\s*"(?:reply|clarify)"\s*,\s*"message"\s*:\s*"/
+    ? /^\s*\{\s*"answerMode"\s*:\s*"(?:reply|clarify)"\s*,\s*"answerText"\s*:\s*"/
     : /^\s*\{\s*"message"\s*:\s*"/
   const match = prefix.exec(json)
   if (!match) return ''

@@ -1072,14 +1072,9 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           if(before!==undefined&&(!before||before.length>160))throw new BusinessApiError(400,'INVALID_CURSOR','Invalid conversation cursor.')
           result=await conversations.list(projectId,before)
         }else{
-          const conversation=await conversations.get(projectId,tail[1]!)
-          if(!conversation)throw new BusinessApiError(404,'NOT_FOUND','Conversation not found.')
-          // Read previews before messages so a concurrently committed reply can supersede its preview.
-          const progress=await conversations.progress(projectId,conversation.id)
-          const runs=await conversations.runs(projectId,conversation.id)
-          const messages=await conversations.messages(projectId,conversation.id)
-          const invocations=await conversations.modelUsage(projectId,conversation.id)
-          result={conversation,messages,runs,invocations,progress}
+          const detail=await conversations.detail(projectId,tail[1]!)
+          if(!detail)throw new BusinessApiError(404,'NOT_FOUND','Conversation not found.')
+          result=detail
         }
       }
       else if(tail[0]==='conversations'&&tail[2]==='context-proposals'&&tail.length===4&&method==='POST'){

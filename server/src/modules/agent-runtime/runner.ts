@@ -7,7 +7,7 @@ import { isProjectContextProposal, serializeProjectContextProposal, type Project
 import type { CanvasGeneration, CanvasGenerationCandidate } from '../../../../src/infrastructure/repository/canvas-generation.ts'
 import { getTokenBoxConfig } from '../../../tokenbox-gateway.mjs'
 import { ConversationRepository } from './conversation-repository.ts'
-import { directorDecision, directorPrompt, directorSchema } from './director-plan.ts'
+import { decodeDirectorPlanResponse, directorDecision, directorPrompt, directorSchema } from './director-plan.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { createPostgresRepositories, PersistenceError, withTransaction } from '../../persistence/postgres.ts'
@@ -276,7 +276,10 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
       :JSON.stringify(detail.run.contextSnapshot).slice(0,6500)
     const decision=await this.directorModel(job,'director.plan',prompt,context,directorSchema,
       result=>{
-        const decision=directorDecision(result,canvasId,detail.director.generationType)
+        // In-process provider fixtures can still return the internal decision format.
+        const decoded=this.provider instanceof TokenBoxAdapter||Object.hasOwn(result,'answerMode')||Object.hasOwn(result,'answerText')
+          ?decodeDirectorPlanResponse(result):result
+        const decision=directorDecision(decoded,canvasId,detail.director.generationType)
         if(explicitOutput){
           const expected=detail.director.generationType==='image'?'canvas_object.generate_image':'canvas_object.create_text'
           const writes=decision.steps.filter(step=>step.tool==='canvas_object.generate_image'||step.tool==='canvas_object.create_text')
@@ -345,7 +348,7 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
     })
   }
 
-  private async directorModel<T extends Record<string,unknown>>(job:AgentJob,name:string,prompt:string,context:string,schema:Record<string,unknown>,validate:(result:Record<string,unknown>)=>T,signal:AbortSignal,auditInput:Record<string,unknown>={},preview=name==='director.reply'):Promise<T>{
+  private async directorModel<T extends {message:string;mode?:string}>(job:AgentJob,name:'director.plan'|'director.reply',prompt:string,context:string,schema:Record<string,unknown>,validate:(result:Record<string,unknown>)=>T,signal:AbortSignal,auditInput:Record<string,unknown>={},preview=name==='director.reply'):Promise<T>{
     if(signal.aborted||await this.queue.controlRequested(job.id,this.workerId))throw new Error('CONTROL_REQUESTED')
     const invocation:AgentInvocation={id:randomUUID(),projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,
       kind:'model',name,status:'pending',startedAt:new Date().toISOString(),completedAt:null,provider:'tokenbox',input:auditInput}
@@ -391,6 +394,10 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
       const providerError=error instanceof ModelProviderError?error:undefined
       const unknown=signal.aborted||Boolean(providerError&&['timeout','unavailable'].includes(providerError.kind))
       await withTransaction(this.pool,async({client})=>{
+        if(savedPreview&&(response||!unknown&&providerError?.kind==='invalid_response')){
+          await this.assertCurrent(client,job)
+          await new ConversationRepository(client).discardReplyPreview(job.project_id,job.task_run_id)
+        }
         const repos=createPostgresRepositories(this.pool,{client})
         await repos.invocations.save(job.project_id,{...invocation,status:unknown?'outcome_unknown':'failed',completedAt:new Date().toISOString(),
           error:providerError?.kind??'invalid_response',requestId:response?.requestId??providerError?.requestId,
@@ -399,9 +406,12 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
       if(unknown)throw Object.assign(new Error('DIRECTOR_MODEL_OUTCOME_UNKNOWN'),{outcomeUnknown:true})
       throw error
     }
+    const publicReply=name==='director.reply'||output.mode==='reply'||output.mode==='clarify'
     try{
       await withTransaction(this.pool,async({client})=>{
         await this.assertCurrent(client,job)
+        if(savedPreview&&(!publicReply||!output.message.startsWith(savedPreview)))
+          await new ConversationRepository(client).discardReplyPreview(job.project_id,job.task_run_id)
         await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...invocation,status:'succeeded',
           completedAt:new Date().toISOString(),requestId:response.requestId,model:response.usage.modelId,usage:response.usage,output})
       })

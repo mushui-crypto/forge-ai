@@ -46,9 +46,9 @@ try{
         const messages=[{id:'prompt',role:'user',kind:'prompt',content:prompt}]
         if(complete)messages.push({id:'final',runId:'run',role:'assistant',kind:'reply',content:partial+'- 最终建议：强化盾反。'})
         const events=[
+          {id:'plan',type:'director.plan',at:past,status:fixture.mode==='plan'?'pending':'succeeded'},
           {id:'claim',type:'claimed',at:past,status:null},
           {id:'ctx',type:'director_context_read',at:past,status:null},
-          {id:'plan',type:'director.plan',at:past,status:fixture.mode==='plan'?'pending':'succeeded'},
           ...(fixture.mode==='plan'?[]:[{id:'reply',type:'director.reply',at:now,status:complete?'succeeded':cancelled?'outcome_unknown':'pending'}]),
         ]
         data={conversation,messages,runs:[{id:'run',messageId:'prompt',jobState:complete?'completed':cancelled?'outcome_unknown':'running',steps:[],startedAt:past,completedAt:complete||cancelled?now:null}],invocations:[],progress:{version:1,runs:[{runId:'run',preview,events}]}}
@@ -70,7 +70,7 @@ try{
     await browser.capture(name,evidence,'.server-director-thread.is-compact')
   }
   await browser.wait(`${progress}?.open === true`,'execution process is initially open')
-  assert.equal(await browser.evaluate(`${runNode}.querySelector('[role=status]').textContent`),'正在制定回复或执行方案')
+  assert.equal(await browser.evaluate(`${runNode}.querySelector('[role=status]').textContent`),'正在分析任务')
   assert.equal(await browser.evaluate("document.querySelectorAll('.server-director-thread.is-compact > h3, .server-director-messages .is-user').length"),1)
   assert.ok(await browser.evaluate(`Boolean(${runNode}.querySelector('.director-elapsed'))`))
   await browser.wait(`${runNode}.textContent.includes('等待新的执行更新')`,'idle status retains real phase')
