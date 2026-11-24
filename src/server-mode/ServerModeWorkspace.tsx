@@ -1233,7 +1233,7 @@ export default function ServerModeWorkspace() {
     </DropdownMenu.Root>
     const composerActions=<>{history}{assetSkillMenu}</>
     const director=<div className="server-director-panel" aria-label="Game Director">
-          {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} compact modelId={selectedModel} generationType={generationType} onGenerationTypeChange={setGenerationType} imageCount={imageCount} onImageCountChange={setImageCount} composerActions={composerActions} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect}
+          {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} compact modelId={selectedModel} generationType={generationType} onGenerationTypeChange={setGenerationType} imageCount={imageCount} onImageCountChange={setImageCount} composerActions={composerActions} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect} canManageProject={canManageProject}
             onSubmitted={()=>{setReferenceImage(null);setDirectorRevision(value=>value+1)}} onCompleted={refreshDirectorCanvas}/>
             :<div className="canvas-agent-new">
               <p>{canDirect?'想在这个项目里做什么？':'当前项目为只读。'}</p>

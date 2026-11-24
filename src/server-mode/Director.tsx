@@ -9,6 +9,7 @@ import { apiClient, ApiClientError } from '@/api/client'
 import {AgentOptionButton} from '@/components/canvas/AgentOptionButton'
 import { Button } from '@/components/ui/button'
 import type { WorkspaceProject } from './CreationHome'
+import { parseProjectContextProposal, parseProjectContextProposalResolution, requestedProjectContextProposalAction, type ProjectContextChange, type ProjectContextProposalResolution } from '@/agent/project-context-proposal'
 
 export type DirectorTarget={projectId:string;conversationId:string;canvasId:string}
 type Conversation=Omit<DirectorTarget,'conversationId'>&{id:string;title:string;lastMessageAt:string}
@@ -153,11 +154,15 @@ function statusLabel(run:Run){
     outcome_unknown:'结果待核对'} as Record<string,string>)[run.jobState]??run.status
 }
 
-export function DirectorThread({active,userId,scope,canWrite,onSubmitted,onCompleted,compact=false,composerActions,imageCount,onImageCountChange,generationType,onGenerationTypeChange,modelId,...composerOptions}:ComposerOptions&{
-  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;compact?:boolean;composerActions?:ReactNode;modelId?:string;generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number)=>void;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
+const contextFieldLabel:Record<ProjectContextChange['field'],string>={description:'项目描述',visualStyle:'视觉风格',constraints:'创作约束'}
+const contextValueText=(value:string|string[])=>Array.isArray(value)?value.join('\n'):value
+
+export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,compact=false,composerActions,imageCount,onImageCountChange,generationType,onGenerationTypeChange,modelId,...composerOptions}:ComposerOptions&{
+  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;compact?:boolean;composerActions?:ReactNode;modelId?:string;generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number)=>void;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
 }){
   const saved=()=>{const pending=readDirectorSubmission(userId,scope);return pending?.conversationId===active.conversationId?pending.prompt:''}
   const [draft,setDraft]=useState(saved),[detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[busy,setBusy]=useState(false)
+  const [proposalBusy,setProposalBusy]=useState(''),[proposalErrors,setProposalErrors]=useState<Record<string,string>>({}),[proposalStates,setProposalStates]=useState<Record<string,ProjectContextProposalResolution>>({})
   const writing=useRef(false),completed=useRef(new Set<string>())
   useEffect(()=>{
     const controller=new AbortController()
@@ -190,6 +195,21 @@ export function DirectorThread({active,userId,scope,canWrite,onSubmitted,onCompl
   const working=detail?.runs.some(run=>['queued','running','paused'].includes(run.jobState))
   async function send(){
     if(writing.current||busy||!draft.trim()||working&&!retrying)return
+    const pendingContextProposalId=(detail?.messages??[]).reduce((pending,message)=>{
+      if(message.role!=='assistant')return pending
+      const proposal=parseProjectContextProposal(message.content)?.proposal
+      if(!proposal)return pending
+      return proposalStates[proposal.proposalRunId]||conversationResolutions.get(proposal.proposalRunId)?pending:proposal.proposalRunId
+    },'')
+    const requestedProposalAction=requestedProjectContextProposalAction(draft)
+    if(pendingContextProposalId&&requestedProposalAction){
+      if(requestedProposalAction==='confirm'&&!canManageProject){setError('只有项目所有者或管理员可以确认替换。');return}
+      if(requestedProposalAction==='cancel'&&!canWrite){setError('当前账号没有取消此草稿的权限。');return}
+      writing.current=true;setBusy(true);setError('')
+      try{if(await resolveContextProposal(pendingContextProposalId,requestedProposalAction))setDraft('')}
+      finally{writing.current=false;setBusy(false)}
+      return
+    }
     writing.current=true
     setBusy(true);setError('')
     try{
@@ -204,11 +224,28 @@ export function DirectorThread({active,userId,scope,canWrite,onSubmitted,onCompl
     catch(reason){setError(reason instanceof Error?reason.message:'更新任务失败。')}
     finally{setBusy(false)}
   }
+  async function resolveContextProposal(proposalRunId:string,action:'confirm'|'cancel'){
+    if(proposalBusy)return false
+    setProposalBusy(proposalRunId);setProposalErrors(current=>({...current,[proposalRunId]:''}))
+    try{
+      const result=await apiClient.post<{status:'applied'|'cancelled'|'stale';projectRevision?:number}>(
+        `${path(active.projectId)}/conversations/${encodeURIComponent(active.conversationId)}/context-proposals/${encodeURIComponent(proposalRunId)}` as `/api/v1/${string}`,
+        {action},`context-proposal:${active.projectId}:${proposalRunId}:${action}`)
+      setProposalStates(current=>({...current,[proposalRunId]:{version:1,proposalRunId,status:result.status,...(result.projectRevision?{projectRevision:result.projectRevision}:{})}}))
+      onSubmitted(active)
+      return true
+    }catch(reason){setProposalErrors(current=>({...current,[proposalRunId]:reason instanceof Error?reason.message:'处理上下文草稿失败，请重试。'}));return false}
+    finally{setProposalBusy('')}
+  }
   const messagesRef=useRef<HTMLDivElement>(null)
   const followMessages=useRef(true)
   const lastMessage=detail?.messages.at(-1)?.id
   useEffect(()=>{const list=messagesRef.current;if(compact&&list&&followMessages.current)list.scrollTop=list.scrollHeight},[compact,lastMessage])
   const invocations=detail?.invocations??[]
+  const conversationResolutions=new Map((detail?.messages??[]).flatMap(message=>{
+    const resolution=message.role==='assistant'?parseProjectContextProposalResolution(message.content)?.resolution:null
+    return resolution?[[resolution.proposalRunId,resolution] as const]:[]
+  }))
   return <section className={`server-director-thread ${compact?'is-compact':''}`} aria-label="当前对话">
     {readError&&<p className="server-error" role="alert">{readError}</p>}
     {!detail&&!readError&&<p role="status">正在读取对话…</p>}
@@ -222,8 +259,33 @@ export function DirectorThread({active,userId,scope,canWrite,onSubmitted,onCompl
         {detail.messages.map(message=>{
           const run=detail.runs.find(row=>row.messageId===message.id)
           const controllable=canWrite&&run&&!run.controlRequested&&['queued','running','paused'].includes(run.jobState)
+          const contextProposal=message.role==='assistant'?parseProjectContextProposal(message.content):null
+          const contextResolution=message.role==='assistant'?parseProjectContextProposalResolution(message.content):null
+          if(contextResolution)return null
+          const proposalRunId=contextProposal?.proposal.proposalRunId
+          const savedResolution=proposalRunId?conversationResolutions.get(proposalRunId):undefined
+          const proposalResolution=proposalRunId?proposalStates[proposalRunId]??savedResolution:undefined
+          const visibleMessage=contextProposal?.message??message.content
           return <Fragment key={message.id}>
-            <article className={message.role==='user'?'is-user':undefined}><strong>{message.role==='user'?'你':'Game Director'}</strong><p>{message.content}</p></article>
+            <article className={message.role==='user'?'is-user':undefined}><strong>{message.role==='user'?'你':'Game Director'}</strong><p>{visibleMessage}</p>
+              {contextProposal&&proposalRunId&&<section className="director-context-proposal" aria-label="项目上下文替换草稿">
+                <h4>项目上下文替换草稿</h4>
+                {contextProposal.proposal.changes.map(change=><div className="director-context-change" key={change.field}>
+                  <strong>{contextFieldLabel[change.field]}</strong>
+                  <div><span>当前</span><p>{contextValueText(change.before)||'（空）'}</p></div>
+                  <div><span>替换为</span><p>{contextValueText(change.after)||'（空）'}</p></div>
+                </div>)}
+                {proposalResolution?.status==='applied'?<p className="director-context-resolution" role="status">已写回项目上下文{proposalResolution.projectRevision?` · Revision ${proposalResolution.projectRevision}`:''}</p>
+                  :proposalResolution?.status==='cancelled'?<p className="director-context-resolution" role="status">已取消</p>
+                  :proposalResolution?.status==='stale'?<p className="director-context-resolution" role="status">项目上下文已变化，请重新生成草稿。</p>
+                  :<div className="director-context-proposal-actions">
+                    {canManageProject&&<Button className="ui-button primary" disabled={Boolean(proposalBusy)} onClick={()=>void resolveContextProposal(proposalRunId,'confirm')}>{proposalBusy===proposalRunId?'正在写回…':'确认并替换'}</Button>}
+                    {canWrite&&<Button variant="outline" className="ui-button" disabled={Boolean(proposalBusy)} onClick={()=>void resolveContextProposal(proposalRunId,'cancel')}>取消</Button>}
+                    {!canManageProject&&<span role="note">需项目所有者或管理员确认替换。</span>}
+                  </div>}
+                {proposalErrors[proposalRunId]&&<p className="director-context-proposal-error" role="alert">{proposalErrors[proposalRunId]}</p>}
+              </section>}
+            </article>
             {run&&<article className="director-run-status">
              <strong>Game Director</strong>
              <div className="director-run-row">
