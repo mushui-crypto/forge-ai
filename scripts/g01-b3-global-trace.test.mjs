@@ -60,9 +60,9 @@ test('Global Agent Trace reauthorizes detail, isolates project access and fails 
   const badScope = await request(path+'?project=sk-fixture-secret',ordinary.cookie,undefined,badScopeId)
   assert.equal(badScope.status,403)
   assert.deepEqual(await audit(badScopeId),[{actor_id:ordinary.user.id,project_id:null,action:'site.agent-trace.list',resource_id:null,result:'denied'}])
-  delete process.env.FORGE_AGENT_TRACE_ENABLED
+  process.env.FORGE_AGENT_TRACE_ENABLED = 'false'
   await get(path,site.cookie,404,site.user.id,'denied')
-  process.env.FORGE_AGENT_TRACE_ENABLED = 'true'
+  delete process.env.FORGE_AGENT_TRACE_ENABLED
   await get(path,'',401,null,'denied')
   for(const actor of [owner,admin,ordinary]){
     await get(path,actor.cookie,403,actor.user.id,'denied')

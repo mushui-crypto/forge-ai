@@ -1,3 +1,4 @@
+import { isAgentTraceEnabled } from '../config/env.ts'
 import { currentReviewValidation, isTaskCreator } from '../modules/agent-runtime/plan-review.ts'
 import type { ServerPlanDetail } from '../modules/agent-runtime/server-tool-contract.ts'
 import { listTraces, readTrace, traceFilters } from '../modules/agent-runtime/trace-read.ts'
@@ -243,7 +244,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       let result:unknown, status=200
       const route=parts.slice(4)
       if(route[0]==='agent-traces'){
-        if(method!=='GET'||process.env.FORGE_AGENT_TRACE_ENABLED!=='true')
+        if(method!=='GET'||!isAgentTraceEnabled())
           throw new BusinessApiError(404,'NOT_FOUND','执行追踪不可用。')
         try { await read('agent.trace.read') }
         catch (error) {
