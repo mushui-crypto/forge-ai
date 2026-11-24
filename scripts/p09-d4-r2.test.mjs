@@ -7,6 +7,7 @@ import { ServerAgentRunner } from '../server/src/modules/agent-runtime/runner.ts
 import { IdentityService } from '../server/src/modules/identity/service.ts'
 import { ConversationRepository } from '../server/src/modules/agent-runtime/conversation-repository.ts'
 import { TokenBoxAdapter } from '../server/src/modules/agent-runtime/tokenbox-adapter.ts'
+import { parseProjectContextProposalResolution } from '../src/agent/project-context-proposal.ts'
 
 try { process.loadEnvFile('.env.postgres') } catch {}
 const url=process.env.DATABASE_URL_TEST
@@ -23,8 +24,8 @@ test('D4-R2 HTTP, PostgreSQL, real worker and Invocation persistence', {skip:!ur
   await new Promise(resolve=>server.listen(0,config.host,resolve))
   t.after(()=>new Promise(resolve=>server.close(resolve)))
   const base=`http://${config.host}:${server.address().port}/api/v1`
-  async function request(path,actor,body,key=randomUUID()) {
-    const response=await fetch(base+path,{method:body===undefined?'GET':'POST',
+  async function request(path,actor,body,key=randomUUID(),method=body===undefined?'GET':'POST') {
+    const response=await fetch(base+path,{method,
       headers:{origin,'content-type':'application/json','idempotency-key':key,...(actor?{cookie:actor.cookie,'x-csrf-token':actor.csrf}:{})},
       body:body===undefined?undefined:JSON.stringify(body)})
     return {status:response.status,response,...await response.json()}
@@ -89,6 +90,7 @@ test('D4-R2 HTTP, PostgreSQL, real worker and Invocation persistence', {skip:!ur
       step('Add note','canvas_object.create_text',{documentId:first.canvasId,text:'Moon Forge',x:30,y:30,width:220,height:100},[0]),
     ]},usage:{prompt_tokens:20,completion_tokens:6,total_tokens:26}},
     {result:{message:'Added Moon Forge.'},usage:null},
+    {result:{mode:'context_proposal',message:'我草拟了一版项目简介，请确认是否替换。',steps:[],contextUpdate:{description:'一座围绕月炉建立的边境城镇。',visualStyle:null,constraints:null}},usage:{prompt_tokens:18,completion_tokens:12,total_tokens:30}},
     {result:{mode:'execute',message:'Unsafe write',steps:[
       step('Read context','project_context.get',{},[]),
       step('Wrong Canvas','canvas_object.create_text',{documentId:'foreign',text:'unsafe',x:0,y:0,width:20,height:20},[0]),
@@ -122,6 +124,94 @@ test('D4-R2 HTTP, PostgreSQL, real worker and Invocation persistence', {skip:!ur
   assert.equal(await worker.drain(10,defaultProject.id),0)
   assert.equal(calls.length,3)
 
+  const proposalTurn=await request(thread+'/messages',owner,{prompt:'根据当前项目设定生成项目简介，并提出替换建议。'})
+  assert.equal(proposalTurn.status,202)
+  assert.equal(await worker.drain(10,defaultProject.id),1)
+  detail=(await request(thread,owner)).data
+  const proposalMessage=detail.messages.find(message=>message.content.includes('[[FORGE_PROJECT_CONTEXT_PROPOSAL_V1]]'))
+  assert.ok(proposalMessage)
+  assert.equal((await request(thread+'/context-proposals/'+proposalTurn.data.runId,viewer,{action:'confirm'})).status,404)
+  const confirmPath=thread+'/context-proposals/'+proposalTurn.data.runId
+  const contextBeforeConfirm=(await request(route,owner)).data.context
+  const applied=await request(confirmPath,owner,{action:'confirm'})
+  assert.equal(applied.status,200,JSON.stringify(applied.error))
+  assert.equal(applied.data.status,'applied')
+  const savedProject=(await request(route,owner)).data
+  assert.equal(savedProject.context.description,'一座围绕月炉建立的边境城镇。')
+  assert.equal(savedProject.context.visualStyle,contextBeforeConfirm.visualStyle)
+  assert.deepEqual(savedProject.context.constraints,contextBeforeConfirm.constraints)
+  const revisionAfterConfirm=savedProject.project.revision
+  const replayed=await request(confirmPath,owner,{action:'confirm'})
+  assert.equal(replayed.status,200)
+  assert.equal(replayed.data.projectRevision,revisionAfterConfirm)
+  assert.equal((await request(route,owner)).data.project.revision,revisionAfterConfirm)
+  detail=(await request(thread,owner)).data
+  assert.ok(detail.messages.some(message=>message.role==='user'&&message.content==='确认替换这份项目上下文草稿。'))
+  assert.equal(detail.messages.map(message=>parseProjectContextProposalResolution(message.content)?.resolution)
+    .find(resolution=>resolution?.proposalRunId===proposalTurn.data.runId)?.status,'applied')
+  assert.equal(calls.length,4)
+
+  async function createContextProposal(prompt,contextUpdate) {
+    responsesFromProvider.unshift({result:{mode:'context_proposal',message:'上下文修改草稿。',steps:[],contextUpdate},usage:{prompt_tokens:7,completion_tokens:5,total_tokens:12}})
+    const turn=await request(thread+'/messages',owner,{prompt})
+    assert.equal(turn.status,202,JSON.stringify(turn.error))
+    assert.equal(await worker.drain(10,defaultProject.id),1)
+    const current=(await request(thread,owner)).data
+    assert.ok(current.messages.some(message=>message.content.includes(turn.data.runId)))
+    return turn.data.runId
+  }
+
+  // Two proposals share one project revision. Confirming either proposal must resolve only
+  // that proposal, and the other proposal must not write its unrelated field afterward.
+  const multiProposalBase=(await request(route,owner)).data
+  const descriptionProposal=await createContextProposal('提议更新项目简介。',{description:'不会与另一份提案串写的简介。',visualStyle:null,constraints:null})
+  const visualProposal=await createContextProposal('提议更新视觉风格。',{description:null,visualStyle:'月炉铜版蚀刻风格。',constraints:null})
+  const firstProposalResult=await request(`${thread}/context-proposals/${descriptionProposal}`,owner,{action:'confirm'})
+  assert.equal(firstProposalResult.status,200,JSON.stringify(firstProposalResult.error))
+  assert.equal(firstProposalResult.data.status,'applied')
+  const secondProposalResult=await request(`${thread}/context-proposals/${visualProposal}`,owner,{action:'confirm'})
+  assert.equal(secondProposalResult.status,200,JSON.stringify(secondProposalResult.error))
+  assert.equal(secondProposalResult.data.status,'stale')
+  const afterMulti=(await request(route,owner)).data
+  assert.equal(afterMulti.project.revision,multiProposalBase.project.revision+1)
+  assert.equal(afterMulti.context.description,'不会与另一份提案串写的简介。')
+  assert.equal(afterMulti.context.visualStyle,multiProposalBase.context.visualStyle)
+  assert.deepEqual(afterMulti.context.constraints,multiProposalBase.context.constraints)
+
+  // A project update outside the proposal invalidates its captured revision.
+  const staleProposal=await createContextProposal('再提议一版简介。',{description:'不应覆盖外部更新。',visualStyle:null,constraints:null})
+  const beforeExternalUpdate=(await request(route,owner)).data
+  const externalUpdate=await request(route,owner,{
+    expectedRevision:beforeExternalUpdate.project.revision,
+    name:beforeExternalUpdate.project.name,
+    description:'由项目设置更新的简介。',
+    visualStyle:beforeExternalUpdate.context.visualStyle,
+    constraints:beforeExternalUpdate.context.constraints,
+  },randomUUID(),'PATCH')
+  assert.equal(externalUpdate.status,200,JSON.stringify(externalUpdate.error))
+  const staleResult=await request(`${thread}/context-proposals/${staleProposal}`,owner,{action:'confirm'})
+  assert.equal(staleResult.status,200)
+  assert.equal(staleResult.data.status,'stale')
+  const afterStale=(await request(route,owner)).data
+  assert.equal(afterStale.context.description,'由项目设置更新的简介。')
+  assert.equal(afterStale.project.revision,externalUpdate.data.project.revision)
+
+  const cancelledProposal=await createContextProposal('草拟后取消简介替换。',{description:'取消后不得写入。',visualStyle:null,constraints:null})
+  const cancelledPath=`${thread}/context-proposals/${cancelledProposal}`
+  const beforeCancel=(await request(route,owner)).data
+  const cancelResult=await request(cancelledPath,owner,{action:'cancel'})
+  assert.equal(cancelResult.status,200,JSON.stringify(cancelResult.error))
+  assert.equal(cancelResult.data.status,'cancelled')
+  detail=(await request(thread,owner)).data
+  assert.ok(detail.messages.some(message=>message.role==='user'&&message.content==='取消这份项目上下文草稿。'))
+  assert.equal(detail.messages.map(message=>parseProjectContextProposalResolution(message.content)?.resolution)
+    .find(resolution=>resolution?.proposalRunId===cancelledProposal)?.status,'cancelled')
+  const confirmCancelled=await request(cancelledPath,owner,{action:'confirm'})
+  assert.equal(confirmCancelled.status,409)
+  assert.equal((await request(route,owner)).data.project.revision,beforeCancel.project.revision)
+  assert.equal((await request(route,owner)).data.context.description,beforeCancel.context.description)
+  const expectedCallsAfterContextProposalTests=calls.length
+
   const rejected=await request(thread+'/messages',owner,{prompt:'Unsafe proposal'})
   assert.equal(rejected.status,202)
   await worker.drain(10,defaultProject.id)
@@ -152,7 +242,20 @@ test('D4-R2 HTTP, PostgreSQL, real worker and Invocation persistence', {skip:!ur
   detail=(await request(thread,owner)).data
   assert.equal(detail.messages.filter(message=>message.content==='Recovered reply').length,1)
   assert.equal(detail.invocations.filter(call=>call.runId===recovery.data.runId).length,1)
-  assert.equal(calls.length,4)
+  assert.equal(calls.length,expectedCallsAfterContextProposalTests+1)
+
+  // Competing project updates use the database revision predicate, so only one writer can commit.
+  const atomicBefore=(await request(otherRoute,owner)).data
+  const concurrentUpdates=await Promise.all([
+    request(otherRoute,owner,{expectedRevision:atomicBefore.project.revision,name:atomicBefore.project.name,
+      description:'并发写入 A。',visualStyle:atomicBefore.context.visualStyle,constraints:atomicBefore.context.constraints},randomUUID(),'PATCH'),
+    request(otherRoute,owner,{expectedRevision:atomicBefore.project.revision,name:atomicBefore.project.name,
+      description:'并发写入 B。',visualStyle:atomicBefore.context.visualStyle,constraints:atomicBefore.context.constraints},randomUUID(),'PATCH'),
+  ])
+  assert.deepEqual(concurrentUpdates.map(result=>result.status).sort(),[200,409])
+  const atomicAfter=(await request(otherRoute,owner)).data
+  assert.equal(atomicAfter.project.revision,atomicBefore.project.revision+1)
+  assert.ok(['并发写入 A。','并发写入 B。'].includes(atomicAfter.context.description))
 
   const interruption=await request(thread+'/messages',owner,{prompt:'Uncertain remote execution'})
   const interrupted=await worker.queue.claim('expired-director-worker',defaultProject.id)
@@ -164,5 +267,5 @@ test('D4-R2 HTTP, PostgreSQL, real worker and Invocation persistence', {skip:!ur
   detail=(await request(thread,owner)).data
   assert.equal(detail.runs.at(-1).jobState,'outcome_unknown')
   assert.equal(detail.invocations.at(-1).status,'outcome_unknown')
-  assert.equal(calls.length,4)
+  assert.equal(calls.length,expectedCallsAfterContextProposalTests+1)
 })
