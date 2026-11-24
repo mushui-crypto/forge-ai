@@ -13,6 +13,8 @@ import { startWorkerLoop } from './modules/worker/poll-loop.ts'
 import { WorkflowScheduler } from './modules/workflow-runtime/scheduler.ts'
 import { ServerAgentRunner } from './modules/agent-runtime/runner.ts'
 import { TokenBoxAdapter } from './modules/agent-runtime/tokenbox-adapter.ts'
+import { createStorageProviderFromEnvironment } from './modules/storage/provider.ts'
+import { MaterialDerivativeRunner } from './modules/storage/derivative-runner.ts'
 import { getTokenBoxConfig, imageRequestTimeout } from '../tokenbox-gateway.mjs'
 import { createD2TextRuntime, type WorkflowTextProvider, type WorkflowImagePolicy } from './modules/workflow-runtime/d2-text.ts'
 import type { Pool } from 'pg'
@@ -91,10 +93,12 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
     generate:input=>adapter.image({...input,source:'workflow.image',invocationId:input.taskId})}:undefined)):undefined
   const ownsPool = !injectedPool
   const pool: Pool | undefined = injectedPool || (config.databaseUrl ? createPostgresPool(config.databaseUrl) : undefined)
-  const api = createForgeApi(config,pool,undefined,d2?{registry:d2.registry,projectId,model:textModel,imageModel:testImage?.model??imageModel?.modelId,maxPromptBytes:textMaxPromptBytes,dispatchLimits:{text:dispatchLimit,image:testImage?.dispatchLimit??(imageModel?imageLimit:null)},simulation:Boolean(testText),multiImageFixture:testText?.multiImageFixture}:undefined,adapter,Boolean(testAdapter))
+  const derivativeProvider=ownsPool&&pool&&config.environment!=='test'?createStorageProviderFromEnvironment():null
+  const api = createForgeApi(config,pool,undefined,d2?{registry:d2.registry,projectId,model:textModel,imageModel:testImage?.model??imageModel?.modelId,maxPromptBytes:textMaxPromptBytes,dispatchLimits:{text:dispatchLimit,image:testImage?.dispatchLimit??(imageModel?imageLimit:null)},simulation:Boolean(testText),multiImageFixture:testText?.multiImageFixture}:undefined,adapter,Boolean(testAdapter),derivativeProvider??undefined)
   const runtimeEnabled = ownsPool && Boolean(pool) && workerEnabled
   const runner = runtimeEnabled && pool ? new ServerAgentRunner(pool, new IdentityService(pool, config),{provider:adapter,environment:config.environment}) : undefined
   const workflowRunner = (runtimeEnabled||Boolean(d2&&testText)) && pool ? new WorkflowScheduler(pool,{executors:d2?.executors,concurrency:Number(process.env.FORGE_WORKFLOW_CONCURRENCY??4)}) : undefined
+  const derivativeRunner=derivativeProvider&&pool?new MaterialDerivativeRunner(pool,derivativeProvider):undefined
   let workerTimer: ReturnType<typeof setTimeout> | undefined
   const pump = () => {
     if (!runner || runner.isStopped) return
@@ -103,6 +107,7 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
     })
   }
   const workflowLoop = workflowRunner ? startWorkerLoop(workflowRunner, { onError: error => console.error(JSON.stringify({ event: 'workflow.worker.error', errorType: error instanceof Error ? error.name : 'UnknownError' })) }) : undefined
+  const derivativeLoop=derivativeRunner?startWorkerLoop(derivativeRunner,{onError:error=>console.error(JSON.stringify({event:'storage.derivative-worker.error',errorType:error instanceof Error?error.name:'UnknownError'}))}):undefined
   const publicDir = path.join(root, 'dist')
   const serveStatic = staticHandler(publicDir)
   const server: Server = createServer(async (request, response) => {
@@ -126,10 +131,10 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
   server.keepAliveTimeout = 5_000
   server.maxHeadersCount = 100
   if (runner) { workerTimer=setTimeout(pump, 500);workerTimer.unref() }
-  if (ownsPool||workflowLoop) server.on('close', () => {
+  if (ownsPool||workflowLoop||derivativeLoop) server.on('close', () => {
     if(workerTimer)clearTimeout(workerTimer)
     runner?.stop()
-    void Promise.all([runner?.waitForIdle(),workflowLoop?.stop()]).then(()=>ownsPool?pool?.end():undefined).catch(error=>console.error(JSON.stringify({event:'server.shutdown.worker-error',errorType:error instanceof Error?error.name:'UnknownError'})))
+    void Promise.all([runner?.waitForIdle(),workflowLoop?.stop(),derivativeLoop?.stop()]).then(()=>{derivativeProvider?.close?.();return ownsPool?pool?.end():undefined}).catch(error=>console.error(JSON.stringify({event:'server.shutdown.worker-error',errorType:error instanceof Error?error.name:'UnknownError'})))
   })
   return server
 }

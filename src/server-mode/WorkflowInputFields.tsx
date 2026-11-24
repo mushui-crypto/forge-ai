@@ -2,6 +2,7 @@ import {useRef,useState} from 'react'
 import {File,Image,Trash2,Type,Upload,Video} from 'lucide-react'
 import {ApiClientError} from '@/api/client'
 import {uploadWorkflowInputImage,workflowInputImageTypes,type WorkflowInputImageUpload} from '@/app/service-access/workflow-input-image'
+import {useMaterialResource} from '@/app/service-access/material-preview'
 import {Button} from '@/components/ui/button'
 import {Select} from '@/components/ui/select'
 import type {MaterialMetadata} from '@/infrastructure/material/material-storage'
@@ -30,9 +31,10 @@ function AttachedImage({project,value,disabled,onRemove}:{
   const ref=version.data?.version.material
   const path=ref&&!ref.mock?`${project}/storage/materials/${encodeURIComponent(ref.id)}` as const:null
   const image=useWorkflowRead<{material:MaterialMetadata}>(path)
-  const preview=useWorkflowRead<{url:string}>(path?`${path}/preview`:null)
+  const projectId=decodeURIComponent(project.split('/')[4]??'')
+  const preview=useMaterialResource(projectId,ref?.id,'thumbnail',Boolean(ref&&!ref.mock))
   const [failedUrl,setFailedUrl]=useState('')
-  const url=preview.data?.url
+  const url=preview.status==='ready'?preview.url:undefined
   const material=image.data?.material
   const name=material?.originalFileName
   const bytes=material?.sizeBytes??version.data?.version.actualMetadata.sizeBytes

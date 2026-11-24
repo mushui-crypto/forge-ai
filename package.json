@@ -41,6 +41,8 @@
     "test:browser:p085-c4": "node scripts/p085-c4-browser.mjs",
     "storage:test:up": "node scripts/storage.mjs up",
     "storage:test:down": "node scripts/storage.mjs down",
+    "storage:derivatives:backfill": "node --experimental-strip-types scripts/material-derivatives-backfill.mjs",
+    "test:pr03:derivatives": "node --experimental-strip-types --test scripts/pr03-material-derivatives.integration.mjs",
     "test:browser:p085-e": "node scripts/p085-e-browser.mjs",
     "test:browser:p085-d": "node --experimental-strip-types scripts/p085-d-browser.mjs",
     "test:p09-b05-r1": "node --experimental-strip-types --test scripts/p09-b05-r1-http-e2e.test.mjs",

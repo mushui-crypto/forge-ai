@@ -46,7 +46,7 @@ import { IdentityError, IdentityService } from '../modules/identity/service.ts'
 import { ServerModeService } from '../modules/server-mode/service.ts'
 import { createPostgresRepositories, PersistenceError, withTransaction } from '../persistence/postgres.ts'
 import { resolveAuthContext } from '../middleware/auth.ts'
-import { createStorageProviderFromEnvironment } from '../modules/storage/provider.ts'
+import { createStorageProviderFromEnvironment, type ObjectStorageProvider } from '../modules/storage/provider.ts'
 import { StorageError, StorageService } from '../modules/storage/service.ts'
 import { ServerAgentOrchestrator, AgentRuntimeError } from '../modules/agent-runtime/orchestrator.ts'
 import { AgentJobQueue } from '../modules/agent-runtime/job-queue.ts'
@@ -117,7 +117,7 @@ function idempotency(request:IncomingMessage):string { const value=request.heade
 function storageRequired(service:StorageService|undefined):StorageService { if(!service)throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','Object storage is not configured on this server.',true);return service }
 
 /** Authenticated, scoped business APIs. Every write locks the active membership row through commit. */
-export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityService|undefined, config:AuthConfig,workflowOptions?:ConstructorParameters<typeof WorkflowExecutionApi>[2],d2?:WorkflowTextIntegration,suppliedAdapter?:TokenBoxAdapter,proposalFixture=false) {
+export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityService|undefined, config:AuthConfig,workflowOptions?:ConstructorParameters<typeof WorkflowExecutionApi>[2],d2?:WorkflowTextIntegration,suppliedAdapter?:TokenBoxAdapter,proposalFixture=false,providedStorageProvider?:ObjectStorageProvider) {
   if (workflowOptions && config.environment !== 'test') throw new Error('Workflow test injection requires environment=test.')
   if(proposalFixture&&(config.environment!=='test'||!suppliedAdapter))throw new Error('Proposal preview requires an isolated Fixture adapter.')
   const adapter=suppliedAdapter??new TokenBoxAdapter()
@@ -126,7 +126,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
   const agentRuntime=pool&&identity?new ServerAgentOrchestrator(pool,identity,adapter):undefined
   const textForProject=(projectId:string)=>d2&&(d2.projectId===null||d2.projectId===projectId)?d2:undefined
   const workflowRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,d2?{registry:d2.registry,d2ProjectId:d2.projectId,d2ImageModel:d2.imageModel,d2TextModel:d2.model,maxPromptBytes:d2.maxPromptBytes,dispatchLimits:d2.dispatchLimits,simulation:d2.simulation,multiImageFixture:d2.multiImageFixture}:workflowOptions):undefined
-  const storageProvider=createStorageProviderFromEnvironment()
+  const storageProvider=providedStorageProvider??createStorageProviderFromEnvironment()
   const storage=storageProvider?new StorageService(storageProvider,pool):undefined
   const agentModels=()=>{
     const {llm,image}=getTokenBoxConfig()
@@ -1006,11 +1006,19 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         await read('asset.read');result={material:(await storageRequired(storage).get(readTransaction!,projectId,tail[2]!)).material}
       }
       else if(tail[0]==='storage'&&tail[1]==='materials'&&tail.length===4&&['download','preview'].includes(tail[3]!)&&method==='GET'){
-        await read('asset.read');const link=await storageRequired(storage).signedUrl(readTransaction!,projectId,tail[2]!,tail[3]==='preview');result={...link,expiresAt:new Date(Date.now()+link.expiresIn*1000).toISOString()}
+        await read('asset.read')
+        const params=new URL(request.url||path,'http://localhost').searchParams,requested=params.get('variant')
+        if(tail[3]==='preview'&&requested!==null){
+          if(!['thumbnail','preview','original'].includes(requested))throw new BusinessApiError(422,'VALIDATION','图片资源规格无效。')
+          result=await storageRequired(storage).imageResource(readTransaction!,projectId,tail[2]!,requested as 'thumbnail'|'preview'|'original')
+        }else{
+          const link=await storageRequired(storage).signedUrl(readTransaction!,projectId,tail[2]!,tail[3]==='preview')
+          result={...link,expiresAt:new Date(Date.now()+link.expiresIn*1000).toISOString()}
+        }
       }
       else if(tail[0]==='storage'&&tail[1]==='materials'&&tail.length===3&&method==='DELETE'){
         const job=await write('asset.delete','storage-material-delete',tail[2]!,async(_service,_repositories,_audit,client)=>storageRequired(storage).beginDelete(client,projectId,tail[2]!))
-        try{await storageProvider!.delete(job.storageKey);await write('asset.delete','storage-material-delete',tail[2]!,async(_service,_repositories,_audit,client)=>storageRequired(storage).finishDelete(client,projectId,tail[2]!,job.jobId));result={deleted:true}}
+        try{await storageProvider!.delete(job.storageKey);for(const key of job.derivativeStorageKeys)await storageProvider!.delete(key);await write('asset.delete','storage-material-delete',tail[2]!,async(_service,_repositories,_audit,client)=>storageRequired(storage).finishDelete(client,projectId,tail[2]!,job.jobId));result={deleted:true}}
         catch{try{await write('asset.delete','storage-material-delete',tail[2]!,async(_service,_repositories,_audit,client)=>storageRequired(storage).failDelete(client,projectId,tail[2]!,job.jobId))}catch{/* pending job remains recoverable */}throw new BusinessApiError(503,'DELETE_PENDING','Object deletion is pending and can be retried.',true)}
       }
       else if(tail[0]==='agent-models'&&tail.length===1&&method==='GET'){

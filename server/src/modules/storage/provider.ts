@@ -12,6 +12,7 @@ export interface ObjectStorageProvider {
   putObject(key: string, bytes: Uint8Array, mediaType: string): Promise<void>
   promote(sourceKey: string, targetKey: string): Promise<void>
   delete(key: string): Promise<void>
+  close?(): void
 }
 
 export type S3StorageConfig = { endpoint: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string; forcePathStyle: boolean; allowedOrigins: string[] }

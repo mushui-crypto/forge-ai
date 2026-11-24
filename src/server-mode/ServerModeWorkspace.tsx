@@ -17,7 +17,7 @@ import { OutputPreview, WorkflowOutputCards } from './WorkflowOutputCards'
 import { WorkflowOutputNode, workflowOutputKind } from './WorkflowOutputNode'
 import { declaredWorkflowOutputs, workflowOutputStatus } from '@/presentation/workflow-outputs'
 import { MaterialThumbnail } from './MaterialThumbnail'
-import { getMaterialPreview, invalidateMaterialPreview } from '@/app/service-access/material-preview'
+import { getMaterialPreview, getMaterialResource, invalidateMaterialPreview, setMaterialPreviewAccessScope } from '@/app/service-access/material-preview'
 import { invalidateCanvasResourceCache } from '@/app/service-access/canvas-resources'
 import { AgentOptionButton } from '@/components/canvas/AgentOptionButton'
 import { AgentComposer, type GenerationType } from '@/components/canvas/AgentComposer'
@@ -364,6 +364,7 @@ export default function ServerModeWorkspace() {
   const [routeWorkflowId,setRouteWorkflowId]=useState('')
   const [navigationRevision,setNavigationRevision]=useState(0)
   const requestEpoch=useRef(0),[authEpoch,setAuthEpoch]=useState(0)
+  useEffect(()=>{setMaterialPreviewAccessScope(user?`${user.id}:${authEpoch}`:'signed-out')},[user?.id,authEpoch])
   const [drafts,setDrafts]=useState<Project[]>([])
   const [directCanvas,setDirectCanvas]=useState<ConnectionCanvas|null>(null)
   const activeDraftRef=useRef<string|null>(null)
@@ -910,7 +911,14 @@ export default function ServerModeWorkspace() {
     }
   }
   const cleanupUpload=(id:string)=>void mutate(()=>apiClient.post(`${path}/storage/uploads/${encodeURIComponent(id)}/cleanup` as `/api/v1/${string}`,{}))
-  const openMaterial=(material:ServerMaterial)=>{void (async()=>{setError('');try{const result=await getMaterialPreview(material.projectId,material.materialId);setPreview({url:result.url,material})}catch(reason){setError(reason instanceof Error?reason.message:'无法预览此文件。')}})()}
+  const openMaterial=(material:ServerMaterial)=>{void (async()=>{setError('');try{
+    let url:string
+    if(material.mediaType.startsWith('image/')&&material.mediaType!=='image/svg+xml'){
+      const display=await getMaterialResource(material.projectId,material.materialId,'preview')
+      url=display.state==='ready'&&display.url?display.url:(await getMaterialPreview(material.projectId,material.materialId)).url
+    }else url=(await getMaterialPreview(material.projectId,material.materialId)).url
+    setPreview({url,material})
+  }catch(reason){setError(reason instanceof Error?reason.message:'无法预览此文件。')}})()}
   const downloadMaterial=(material:ServerMaterial)=>{void (async()=>{setError('');try{const result=await apiClient.get<{url:string}>(`${path}/storage/materials/${encodeURIComponent(material.materialId)}/download` as `/api/v1/${string}`);window.open(result.url,'_blank','noopener,noreferrer')}catch(reason){setError(reason instanceof Error?reason.message:'下载链接获取失败。')}})()}
   const deleteMaterial=(material:ServerMaterial)=>{
     materialDangerMenu.current=material.materialId
@@ -1026,7 +1034,11 @@ export default function ServerModeWorkspace() {
     }
     setLinkedPreview(pending)
     try{
-      const {url}=await getMaterialPreview(material.projectId,material.materialId)
+      let url:string
+      if(material.mediaType.startsWith('image/')&&material.mediaType!=='image/svg+xml'){
+        const display=await getMaterialResource(material.projectId,material.materialId,'preview')
+        url=display.state==='ready'&&display.url?display.url:(await getMaterialPreview(material.projectId,material.materialId)).url
+      }else url=(await getMaterialPreview(material.projectId,material.materialId)).url
       let text:string|undefined
       if(material.mediaType==='text/plain'&&material.sizeBytes<=1024*1024){
         const response=await fetch(url)

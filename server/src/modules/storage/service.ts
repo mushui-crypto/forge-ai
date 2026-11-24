@@ -12,6 +12,7 @@ export class StorageError extends Error {
 }
 export type ServerMaterial = { projectId:string; materialId:string; uri:string; originalFileName:string; mediaType:string; sizeBytes:number; sha256:string; actual:{width:number|null;height:number|null;format:string|null;sizeBytes:number}; mock:boolean; state:'pinned'; storageState:'verified'|'referenced'|'deletion_pending'|'deleted'; createdAt:string }
 export type UploadInput = { fileName:unknown; mediaType:unknown; sizeBytes:unknown }
+export type MaterialImageVariant='thumbnail'|'preview'|'original'
 const allowed:Record<string,{mime:string;extensions:string[]}>={
   'image/png':{mime:'image/png',extensions:['png']},'image/jpeg':{mime:'image/jpeg',extensions:['jpg','jpeg']},'image/webp':{mime:'image/webp',extensions:['webp']},'image/svg+xml':{mime:'image/svg+xml',extensions:['svg']},
   'image/vnd.adobe.photoshop':{mime:'image/vnd.adobe.photoshop',extensions:['psd']},'model/gltf-binary':{mime:'model/gltf-binary',extensions:['glb']},'model/gltf+json':{mime:'model/gltf+json',extensions:['gltf']},'application/octet-stream':{mime:'application/octet-stream',extensions:['fbx','obj']},
@@ -157,11 +158,35 @@ export class StorageService {
     return {bytes:await this.provider.readObject(storageKey,maxUploadBytes()),mediaType:material.mediaType}
   }
   async signedUrl(client:PoolClient,projectId:string,materialId:string,inline:boolean):Promise<{material:ServerMaterial;url:string;expiresIn:number}>{const {material,storageKey}=await this.get(client,projectId,materialId),safeInline=inline&&material.mediaType!=='image/svg+xml'&&material.mediaType!=='application/octet-stream';return {material,url:await this.provider.createDownloadUrl(storageKey,material.mediaType,material.originalFileName,safeInline,downloadTtlSeconds()),expiresIn:downloadTtlSeconds()}}
-  async beginDelete(client:PoolClient,projectId:string,materialId:string):Promise<{jobId:string;storageKey:string}>{
+  async imageResource(client:PoolClient,projectId:string,materialId:string,variant:MaterialImageVariant):Promise<{material:ServerMaterial;variant:MaterialImageVariant;state:'ready'|'pending'|'failed'|'unsupported';url?:string;expiresIn?:number;expiresAt?:string;resourceVersion?:string}>{
+    if(variant==='original'){
+      const link=await this.signedUrl(client,projectId,materialId,true)
+      return {...link,variant,state:'ready',expiresAt:new Date(Date.now()+link.expiresIn*1000).toISOString(),resourceVersion:link.material.sha256}
+    }
+    const {material}=await this.get(client,projectId,materialId)
+    if(!material.mediaType.startsWith('image/'))return {material,variant,state:'unsupported',resourceVersion:material.sha256}
+    if(material.mock||!material.sha256)return {material,variant,state:'failed',resourceVersion:material.sha256}
+    const findDerivative=()=>client.query<{state:'ready'|'pending'|'failed'|'unsupported'|'delete_pending'|'deleted';storage_key:string;media_type:string;processor_version:string}>(
+      `SELECT state,storage_key,media_type,processor_version FROM material_derivatives
+        WHERE project_id=$1 AND material_id=$2 AND source_sha256=$3 AND variant=$4
+        ORDER BY created_at DESC LIMIT 1`,[projectId,materialId,material.sha256,variant])
+    let row=(await findDerivative()).rows[0]
+    // Uploads/AI writes enqueue in the Material trigger. Only older Materials
+    // without a derivative record need the extra idempotent queue write here.
+    if(!row){
+      await client.query('SELECT enqueue_material_derivatives($1,$2,false)',[projectId,materialId])
+      row=(await findDerivative()).rows[0]
+    }
+    if(!row)return {material,variant,state:'pending',resourceVersion:`${material.sha256}:image-v1`}
+    if(row.state!=='ready')return {material,variant,state:row.state==='failed'?'failed':row.state==='unsupported'?'unsupported':'pending',resourceVersion:`${material.sha256}:${row.processor_version}`}
+    const expiresIn=downloadTtlSeconds(),url=await this.provider.createDownloadUrl(row.storage_key,row.media_type,`${material.originalFileName}.webp`,true,expiresIn)
+    return {material,variant,state:'ready',url,expiresIn,expiresAt:new Date(Date.now()+expiresIn*1000).toISOString(),resourceVersion:`${material.sha256}:${row.processor_version}`}
+  }
+  async beginDelete(client:PoolClient,projectId:string,materialId:string):Promise<{jobId:string;storageKey:string;derivativeStorageKeys:string[]}>{
     const found=await client.query<{payload:ServerMaterial;storage_key:string}>('SELECT payload,storage_key FROM material_metadata WHERE project_id=$1 AND material_id=$2 FOR UPDATE',[projectId,materialId]),row=found.rows[0]
     if(!row||!row.storage_key)throw new StorageError(404,'NOT_FOUND','Material not found.')
-    const oldJob=await client.query<{id:string}>('SELECT id FROM storage_deletion_jobs WHERE project_id=$1 AND material_id=$2 AND state IN (\'pending\',\'retry\') FOR UPDATE',[projectId,materialId])
-    if(row.payload.storageState==='deleted')return {jobId:oldJob.rows[0]?.id??'',storageKey:row.storage_key}
+    const oldJob=await client.query<{id:string;derivative_storage_keys:string[]}>('SELECT id,derivative_storage_keys FROM storage_deletion_jobs WHERE project_id=$1 AND material_id=$2 AND state IN (\'pending\',\'retry\') FOR UPDATE',[projectId,materialId])
+    if(row.payload.storageState==='deleted')return {jobId:oldJob.rows[0]?.id??'',storageKey:row.storage_key,derivativeStorageKeys:oldJob.rows[0]?.derivative_storage_keys??[]}
     if(!oldJob.rowCount){const refs=await client.query<{count:string}>(`SELECT (
       (SELECT count(*) FROM asset_version_materials WHERE project_id=$1 AND material_id=$2) +
       (SELECT count(*) FROM asset_versions WHERE project_id=$1 AND material_ref->>'id'=$2) +
@@ -173,9 +198,15 @@ export class StorageService {
     if(!oldJob.rowCount)await client.query("INSERT INTO storage_deletion_jobs(id,project_id,material_id,storage_key,state) VALUES($1,$2,$3,$4,'pending')",[jobId,projectId,materialId,row.storage_key])
     const payload={...row.payload,storageState:'deletion_pending' as const}
     await client.query("UPDATE material_metadata SET payload=$3 WHERE project_id=$1 AND material_id=$2",[projectId,materialId,payload])
-    return {jobId,storageKey:row.storage_key}
+    await client.query(`UPDATE material_derivative_jobs SET state='cancelled',fencing_token=fencing_token+1,lease_owner=NULL,lease_expires_at=NULL,updated_at=now()
+      WHERE project_id=$1 AND material_id=$2 AND state<>'cancelled'`,[projectId,materialId])
+    await client.query("UPDATE material_derivatives SET state='delete_pending',updated_at=now() WHERE project_id=$1 AND material_id=$2 AND state<>'deleted'",[projectId,materialId])
+    const keys=(await client.query<{storage_key:string}>(`SELECT storage_key FROM material_derivatives
+      WHERE project_id=$1 AND material_id=$2 AND state='delete_pending' ORDER BY storage_key`,[projectId,materialId])).rows.map(item=>item.storage_key)
+    await client.query('UPDATE storage_deletion_jobs SET derivative_storage_keys=$2 WHERE id=$1',[jobId,keys])
+    return {jobId,storageKey:row.storage_key,derivativeStorageKeys:keys}
   }
-  async finishDelete(client:PoolClient,projectId:string,materialId:string,jobId:string):Promise<void>{const data=await client.query<{payload:ServerMaterial}>('SELECT payload FROM material_metadata WHERE project_id=$1 AND material_id=$2 FOR UPDATE',[projectId,materialId]);if(!data.rowCount)return;await client.query("UPDATE material_metadata SET payload=$3 WHERE project_id=$1 AND material_id=$2",[projectId,materialId,{...data.rows[0]!.payload,storageState:'deleted'}]);await client.query("UPDATE storage_deletion_jobs SET state='completed',attempts=attempts+1,last_error=NULL,updated_at=now() WHERE project_id=$1 AND material_id=$2 AND ($3='' OR id=$3)",[projectId,materialId,jobId])}
+  async finishDelete(client:PoolClient,projectId:string,materialId:string,jobId:string):Promise<void>{const data=await client.query<{payload:ServerMaterial}>('SELECT payload FROM material_metadata WHERE project_id=$1 AND material_id=$2 FOR UPDATE',[projectId,materialId]);if(!data.rowCount)return;await client.query("UPDATE material_metadata SET payload=$3 WHERE project_id=$1 AND material_id=$2",[projectId,materialId,{...data.rows[0]!.payload,storageState:'deleted'}]);await client.query('DELETE FROM material_derivative_jobs WHERE project_id=$1 AND material_id=$2',[projectId,materialId]);await client.query("UPDATE storage_deletion_jobs SET state='completed',attempts=attempts+1,last_error=NULL,updated_at=now() WHERE project_id=$1 AND material_id=$2 AND ($3='' OR id=$3)",[projectId,materialId,jobId])}
   async failDelete(client:PoolClient,projectId:string,materialId:string,jobId:string):Promise<void>{await client.query("UPDATE storage_deletion_jobs SET state='retry',attempts=attempts+1,last_error='Object provider did not confirm deletion.',updated_at=now() WHERE project_id=$1 AND material_id=$2 AND id=$3",[projectId,materialId,jobId])}
   async linkVersion(client:PoolClient,projectId:string,assetId:string,versionId:string,materialId:string):Promise<{id:string;versionId:string;material:ServerMaterial;createdAt:string}>{
     const version=await client.query('SELECT id FROM asset_versions WHERE project_id=$1 AND asset_id=$2 AND id=$3 FOR SHARE',[projectId,assetId,versionId]);if(!version.rowCount)throw new StorageError(404,'NOT_FOUND','AssetVersion not found in this project.')

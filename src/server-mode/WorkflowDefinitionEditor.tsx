@@ -18,7 +18,7 @@ import {WorkflowPortOutputSettings} from './WorkflowPortOutputSettings'
 import {incompatibleInputConnections,inputSourceMode,switchInputOutput,switchInputSource,workflowInputMode,
   workflowInputValues,type WorkflowDraftNode,type WorkflowInputMode} from './workflow-input-draft'
 import {useWorkflowRead,workflowReadError} from './workflow-read'
-import {useMaterialPreview} from '@/app/service-access/material-preview'
+import {useMaterialResource} from '@/app/service-access/material-preview'
 import {workflowConnectionIssue,workflowCreatesCycle} from './workflow-editor-connections'
 
 const manifestKey=(type:string,schema:number,registry:string)=>`${type} · ${schema} · ${registry}`
@@ -98,10 +98,11 @@ function AssetImageFields({root,parameters,onChange,disabled}:{
     ['image/png','image/jpeg','image/webp'].includes(item.material.mediaType??''))??[]
   const selected=images.find(item=>item.id===versionId)
   const projectId=decodeURIComponent(project.split('/')[4]??'')
-  const preview=useMaterialPreview(projectId,selected?.material.id,Boolean(selected))
+  const preview=useMaterialResource(projectId,selected?.material.id,'preview',Boolean(selected))
+  const fallback=useMaterialResource(projectId,selected?.material.id,'original',Boolean(selected)&&(preview.status!==undefined&&preview.status!=='ready'||Boolean(preview.error)))
   const [failedUrl,setFailedUrl]=useState<string>()
-  const url=preview.url
-  const previewFailed=Boolean(preview.error||(url&&failedUrl===url))
+  const url=preview.status==='ready'?preview.url:fallback.url
+  const previewFailed=Boolean(fallback.error||(url&&failedUrl===url))
   const assetOptions=resolvedAsset&&resolvedAsset.id===assetId&&!assetChoices.some(item=>item.id===assetId)?[resolvedAsset,...assetChoices]:assetChoices
   return <div className="workflow-image-input">
     <div className="workflow-image-input-selectors">
@@ -119,7 +120,7 @@ function AssetImageFields({root,parameters,onChange,disabled}:{
     </div>
     {assetsError&&<p role="alert">{assetsError} <Button size="sm" onClick={()=>setAssetListRevision(value=>value+1)}>重试</Button></p>}
     {versions.error&&<p role="alert">{versions.error} <Button size="sm" onClick={versions.retry}>重试</Button></p>}
-    <div className="workflow-image-preview" aria-label="图片预览" aria-busy={versions.loading||preview.loading}>
+    <div className="workflow-image-preview" aria-label="图片预览" aria-busy={versions.loading||preview.loading||fallback.loading}>
       {url&&!previewFailed?<img src={url} alt={`${assetName||'图片资产'} · v${selected?.versionNumber}`} onError={()=>setFailedUrl(url)}/>:
         previewFailed?<div role="alert">无法加载图片预览。 <Button type="button" size="sm" variant="outline" onClick={()=>{
           setFailedUrl(undefined)

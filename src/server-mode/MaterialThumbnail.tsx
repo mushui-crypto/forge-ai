@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { File } from 'lucide-react'
-import { useMaterialPreview } from '@/app/service-access/material-preview'
+import { useMaterialResource } from '@/app/service-access/material-preview'
 
 export function MaterialThumbnail({projectId,materialId}:{projectId:string;materialId:string}){
  const thumbnail=useRef<HTMLSpanElement>(null)
  const [visible,setVisible]=useState(false)
- const preview=useMaterialPreview(projectId,materialId,visible)
+ const preview=useMaterialResource(projectId,materialId,'thumbnail',visible)
  useEffect(()=>{
   const element=thumbnail.current
   if(!element)return

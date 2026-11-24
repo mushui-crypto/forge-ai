@@ -2,25 +2,25 @@ import {EmptyState} from '@/components/ui/empty-state'
 import { useEffect, useRef, useState } from 'react'
 import { Check, ImagePlus, Layers3, Search, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { resolveCanvasResource, type CanvasResource } from '@/app/service-access/canvas-resources'
+import { type CanvasResource } from '@/app/service-access/canvas-resources'
+import { useMaterialResource } from '@/app/service-access/material-preview'
 
 function ResourceThumbnail({item,projectId}:{item:CanvasResource;projectId?:string}){
  const container=useRef<HTMLSpanElement>(null)
- const [image,setImage]=useState(item.image)
+ const [visible,setVisible]=useState(false)
+ const materialId=item.materialId??item.ref?.id
+ const preview=useMaterialResource(projectId,materialId,'thumbnail',visible&&Boolean(projectId&&materialId))
  useEffect(()=>{
   if(!projectId||!container.current)return
-  const controller=new AbortController()
   const observer=new IntersectionObserver(entries=>{
    if(!entries.some(entry=>entry.isIntersecting))return
    observer.disconnect()
-   void resolveCanvasResource(projectId,item,controller.signal).then(result=>{
-    if(!controller.signal.aborted)setImage(result.image)
-   }).catch(()=>{})
+   setVisible(true)
   })
   observer.observe(container.current)
-  return ()=>{observer.disconnect();controller.abort()}
- },[projectId,item])
- return <span ref={container} className="canvas-resource-preview">{item.image||image?<img src={item.image||image} alt="" draggable={false}/>:<Layers3 size={24}/>}</span>
+  return ()=>observer.disconnect()
+ },[projectId,item.versionId])
+ return <span ref={container} className="canvas-resource-preview">{preview.url?<img src={preview.url} alt="" draggable={false} loading="lazy" decoding="async" onError={preview.retry}/>:<Layers3 size={24}/>}</span>
 }
 
 export function CanvasResourceLibrary({projectId,items,selected,query,onQuery,onToggle,onAdd,onClose,onDragStart,onDragEnd,loading,error,disabled,onDelete,hasMore,loadingMore,onLoadMore}:{

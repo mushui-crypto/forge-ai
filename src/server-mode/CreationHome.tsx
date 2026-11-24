@@ -3,7 +3,7 @@ import homeAgentsSelectedIcon from '@/assets/home-agents-selected.svg'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { demoCover } from './demo-covers'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useMaterialPreview } from '@/app/service-access/material-preview'
+import { useMaterialResource } from '@/app/service-access/material-preview'
 import { Dialog, Popover } from 'radix-ui'
 import { ArrowRight, Box, ClipboardCheck, ArrowDownToLine, Grid2X2, Layers3, Sparkles, Workflow, Check, ChevronDown, FolderKanban, Image, FileText, AudioLines, Film, PenLine, Plus, X } from 'lucide-react'
 import { classifyProjectAsset, type ProjectAssetCategory } from '@/presentation/project-asset-categories'
@@ -71,8 +71,8 @@ function AssetCover({asset,className}:{asset:LibraryAsset;className:string}){
   },[visible])
   const material=asset.currentMaterial??(asset.materialId?{id:asset.materialId,mediaType:asset.materialMediaType??null,mock:asset.materialMock===true}:null)
   const supported=Boolean(material&&!material.mock&&['image/png','image/jpeg','image/webp'].includes(material.mediaType??''))
-  const preview=useMaterialPreview(asset.projectId,supported?material!.id:undefined,visible&&supported)
-  const cover=[preview.url,demoCover(asset.id)].find(url=>url&&!failedUrls.includes(url))
+  const preview=useMaterialResource(asset.projectId,supported?material!.id:undefined,'thumbnail',visible&&supported)
+  const cover=preview.url&&!failedUrls.includes(preview.url)?preview.url:undefined
   const Icon=assetPreviewIcons[classifyProjectAsset(asset)]??Image
   return <div ref={previewRef} className={className+' home-card-preview'} aria-hidden="true">
     {cover?<img className="concept-image" src={cover} alt="" loading="lazy" decoding="async" onError={()=>{if(cover===preview.url)preview.retry();setFailedUrls(urls=>[...urls,cover])}}/>:
