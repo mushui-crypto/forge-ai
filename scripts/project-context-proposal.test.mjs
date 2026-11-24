@@ -53,3 +53,18 @@ test('director accepts context proposals without executing project tools', () =>
     contextUpdate: { description: null, visualStyle: null, constraints: null },
   }, 'canvas-001'))
 })
+
+test('Director keeps the current Asset Skills tool contract', () => {
+  const decision = directorDecision({
+    mode: 'execute',
+    message: 'Apply the selected asset skill.',
+    steps: [
+      { title: 'Read project context', tool: 'project_context.get', input: '{}', dependsOn: [], expectedOutput: 'Context', completionCriteria: 'Loaded' },
+      { title: 'Process the source asset', tool: 'asset_skill.execute', input: JSON.stringify({
+        skill: 'character-multiview', source_asset_id: 'asset-001', intent: 'Make a clean turntable sheet.', canvas_id: 'canvas-001',
+      }), dependsOn: [0], expectedOutput: 'Processed asset', completionCriteria: 'Skill completed' },
+    ],
+  }, 'canvas-001')
+  assert.equal(decision.mode, 'execute')
+  assert.equal(decision.steps[1].tool, 'asset_skill.execute')
+})
