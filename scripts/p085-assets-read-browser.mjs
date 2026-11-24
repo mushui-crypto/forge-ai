@@ -135,7 +135,7 @@ try {
   const selectorOpenAt = Date.now()
   await evaluate("document.querySelector('.canvas-topbar-group button[aria-controls=canvas-resources]').click()")
   try { await wait(() => evaluate("document.querySelectorAll('.canvas-resources .canvas-resource-card').length===1"), 'canvas resources first load') }
-  catch (error) { console.error('Canvas resource snapshot:', await evaluate(`fetch('/api/v1/projects/${projectId}/assets?limit=50').then(r=>r.json()).then(page=>JSON.stringify({body:document.body.innerText.slice(0,900),panel:!!document.querySelector('.canvas-resources'),cards:document.querySelectorAll('.canvas-resources .canvas-resource-card').length,assets:page.data.items.map(item=>({id:item.id,projectId:item.projectId,currentVersionId:item.currentVersionId,name:item.name})),requests:${JSON.stringify(requests.slice(canvasAssetRequestStart))}})`)); throw error }
+  catch (error) { console.error('Canvas resource snapshot:', await evaluate(`fetch('/api/v1/projects/${projectId}/assets?limit=50').then(r=>r.json()).then(page=>JSON.stringify({body:document.body.innerText.slice(0,900),panel:!!document.querySelector('.canvas-resources'),cards:document.querySelectorAll('.canvas-resources .canvas-resource-card').length,assets:page.data.items.map(item=>({id:item.id,projectId:item.projectId,currentVersionId:item.currentVersionId,name:item.name})),requests:${JSON.stringify(requests.slice(canvasAssetRequestStart))}}))`)); throw error }
   const selectorOpenMs = Date.now() - selectorOpenAt
   assert.equal(canvasResourceRequests(), 1)
   await evaluate("document.querySelector('.canvas-panel-close').click()")
