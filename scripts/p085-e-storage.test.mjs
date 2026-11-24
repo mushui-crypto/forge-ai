@@ -111,7 +111,6 @@ test('P08.5-E storage routes use PostgreSQL and real S3-compatible object bytes'
   assert.equal((await call(owner,`${projectPath}/storage/materials/${material.materialId}`,'DELETE',{})).status,409)
   assert.equal((await call(owner,`${otherPath}/assets/${assetId}/versions/${versionA}/materials`,'POST',{materialId:material.materialId})).status,404)
   const storedRefs=await pool.query('SELECT count(*)::int count FROM asset_version_materials WHERE project_id=$1 AND material_id=$2',[project.id,material.materialId]);assert.equal(storedRefs.rows[0].count,2)
-  assert.equal((await call(owner,projectPath,'DELETE',{})).status,409)
 
   const specification={usage:'UI',visualStyle:'',target:{width:null,height:null,format:null,engine:null},constraints:[],referenceAssetIds:[]}
   const originalAsset=await call(owner,`${projectPath}/assets`,'POST',{name:'Material set fixture',materialId:material.materialId,specification})
@@ -173,7 +172,17 @@ test('P08.5-E storage routes use PostgreSQL and real S3-compatible object bytes'
     assert.equal((await call(owner,`${projectPath}/storage/materials/${recoveryMaterial.materialId}`,'DELETE',{})).status,200)
     const completeDelete=await pool.query("SELECT state FROM storage_deletion_jobs WHERE project_id=$1 AND material_id=$2 ORDER BY created_at DESC LIMIT 1",[project.id,recoveryMaterial.materialId]);assert.equal(completeDelete.rows[0].state,'completed')
   }
-  assert.equal((await call(other,otherPath,'DELETE',{})).status,200)
+  const ownKey=(await pool.query('SELECT storage_key FROM material_metadata WHERE project_id=$1 AND material_id=$2',[project.id,material.materialId])).rows[0].storage_key
+  await pool.query("UPDATE storage_upload_sessions SET expires_at=now()-interval '2 minutes' WHERE project_id=$1",[project.id])
+  assert.equal((await call(other,projectPath,'DELETE',{})).status,404)
+  assert.equal((await call(owner,projectPath,'DELETE',{})).status,202)
+  const blocked=await call(owner,`${projectPath}/storage/uploads`,'POST',{fileName:'blocked.txt',mediaType:'text/plain',sizeBytes:1})
+  assert.ok([404,409].includes(blocked.status))
+  for(let attempt=0;attempt<35&&(await pool.query('SELECT 1 FROM projects WHERE id=$1',[project.id])).rowCount;attempt++)await wait(200)
+  assert.equal((await pool.query('SELECT 1 FROM projects WHERE id=$1',[project.id])).rowCount,0)
+  assert.equal((await pool.query('SELECT 1 FROM projects WHERE id=$1',[otherProject.id])).rowCount,1)
+  await assert.rejects(s3.send(new GetObjectCommand({Bucket:bucket,Key:ownKey})),error=>error.$metadata?.httpStatusCode===404)
+  assert.equal((await call(other,otherPath,'DELETE',{})).status,202)
 
   await s3.send(new HeadBucketCommand({Bucket:bucket}))
   const expiredUrl=await getSignedUrl(s3,new GetObjectCommand({Bucket:bucket,Key:'projects/nope/objects/nope'}),{expiresIn:1});await wait(2100)

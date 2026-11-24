@@ -199,7 +199,7 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
         } else if (method === 'POST' && pathname === `${AUTH_PREFIX}/register`) {
           if (!config.registrationEnabled) throw new IdentityError('REGISTRATION_DISABLED', 'Registration is currently unavailable.', 403)
           const issued = await identity.register(body.email, body.password, body.displayName, (client, user) =>
-            memberships!.insertDefaultProject(client, { userId: user.id, email: user.email }))
+            memberships!.insertDefaultProject(client, { userId: user.id }))
           setIssuedCookies(response, issued, config.environment)
           send(response, 201, apiSuccess({ user: issued.user, csrfToken: issued.csrfToken, expiresAt: issued.expiresAt }, requestId), requestId)
         } else if (method === 'POST' && pathname === `${AUTH_PREFIX}/login`) {
@@ -310,7 +310,7 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
         if(pathname===PROJECTS_PREFIX&&method==='GET')result={projects:await memberships.listProjects(actor)}
         else if(pathname===`${PROJECTS_PREFIX}/default`&&method==='POST')result=await memberships.ensureDefaultProject(actor)
         else if(pathname===PROJECTS_PREFIX&&method==='POST'){const key=request.headers['idempotency-key'];if(key!==undefined&&(typeof key!=='string'||key.length<8||key.length>160))throw new IdentityError('VALIDATION','A valid Idempotency-Key header is required.',422);result=await memberships.createProject(actor,body.name,typeof key==='string'?key:undefined);status=201}
-        else if(parts[2]==='projects'&&parts.length===4&&method==='DELETE')result=await memberships.deleteProject(actor,parts[3]!)
+        else if(parts[2]==='projects'&&parts.length===4&&method==='DELETE'){result=await memberships.deleteProject(actor,parts[3]!,requestId);status=202}
         else if(parts[2]==='projects'&&parts[4]==='members'&&parts.length===5&&method==='GET')result={members:await memberships.listMembers(actor,parts[3]!)}
         else if(parts[2]==='projects'&&parts[4]==='members'&&parts[5]==='invitations'&&parts.length===6&&method==='GET')result={invitations:await memberships.listInvitations(actor,parts[3]!)}
         else if(parts[2]==='projects'&&parts[4]==='members'&&parts[5]==='invitations'&&parts.length===6&&method==='POST'){result=await memberships.invite(actor,parts[3]!,body.email,body.role);status=201}

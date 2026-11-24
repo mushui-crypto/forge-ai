@@ -24,15 +24,16 @@ export function can(role: ProjectRole, action: ProjectAction): boolean {
 
 /** Server-derived project scope. Unknown projects and non-members share a 404 response. */
 export async function authorizeProject(pool: Pick<Pool, 'query'>, userId: string, projectId: string, action: ProjectAction, holdForWrite = false): Promise<ProjectRole> {
-  const result = await pool.query<{ role: ProjectRole }>(
-    `SELECT m.role FROM project_memberships m JOIN projects p ON p.id=m.project_id
+  const result = await pool.query<{ role: ProjectRole; deleting: boolean }>(
+    `SELECT m.role, p.payload ? 'deletion' AS deleting FROM project_memberships m JOIN projects p ON p.id=m.project_id
      WHERE m.project_id=$1 AND m.user_id=$2 AND m.status='active'
-       AND (NOT (p.payload ? 'canvasDraftOwnerId') OR p.payload->>'canvasDraftOwnerId'=$2)${holdForWrite ? ' FOR SHARE OF m' : ''}`,
+       AND (NOT (p.payload ? 'canvasDraftOwnerId') OR p.payload->>'canvasDraftOwnerId'=$2)${holdForWrite ? ' FOR SHARE OF m,p' : ''}`,
     [projectId, userId],
   )
   const role = result.rows[0]?.role
   if (!role) throw new IdentityError('NOT_FOUND', 'Project not found.', 404)
   if (!can(role, action)) throw new IdentityError('NOT_FOUND', 'This project action is unavailable.', 404)
+  if (result.rows[0]?.deleting) throw new IdentityError('PROJECT_DELETION_PENDING', '项目正在删除或等待重试。', 409)
   return role
 }
 

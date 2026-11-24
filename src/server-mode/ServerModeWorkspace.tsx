@@ -414,7 +414,7 @@ export default function ServerModeWorkspace() {
   const directorProjectScope=useMemo(()=>projects.filter(item=>item.id===projectId),[projects,projectId])
   const pendingDirector=user?readDirectorSubmission(user.id):null
   const pendingHome=pendingDirector&&!pendingDirector.conversationId&&!pendingDirector.output?.targetId?pendingDirector:null
-  const canDirect=project?.role==='owner'||project?.role==='editor'
+  const canDirect=!project?.deletionState&&(project?.role==='owner'||project?.role==='editor')
   const globalView=['home','library','projects','community'].includes(tab)
   const projectTabs=tabs.filter(item=>draftAssetScope?item.id==='assets':item.id!=='output'||canDirect)
   const hasActiveProjectTab=projectTabs.some(item=>item.id===tab)
@@ -578,7 +578,7 @@ export default function ServerModeWorkspace() {
     }
   },[path,tab])
   const loadTab=useCallback(async()=>{
-    if(!path||tab==='trace'||tab==='home'||tab==='members'||tab==='output'||tab==='library'||tab==='projects'||tab==='community')return
+    if(project?.deletionState||!path||tab==='trace'||tab==='home'||tab==='members'||tab==='output'||tab==='library'||tab==='projects'||tab==='community')return
     const epoch=++requestEpoch.current
     const acceptData=(value:unknown)=>{if(epoch===requestEpoch.current)setData(value)}
     setData(null);setTaskDetails({});setWorkflowNames({});setCanvas(null)
@@ -656,6 +656,40 @@ export default function ServerModeWorkspace() {
     finally{if(epoch===requestEpoch.current)setLoadingMaterialPage(false)}
   },[materialNextCursor,path,loadingMaterialPage])
   useEffect(()=>{void loadTab()},[loadTab])
+  const [projectDeletionNotice,setProjectDeletionNotice]=useState(false)
+  const projectListHeading=useRef<HTMLHeadingElement>(null)
+  const hasPendingDeletion=projects.some(item=>item.deletionState==='pending')
+  const activeDeletion=project?.deletionState
+  useEffect(()=>{
+    if(!user||(!hasPendingDeletion&&tab!=='projects'))return
+    let active=true
+    let timer:ReturnType<typeof setTimeout>
+    const abort=new AbortController()
+    const interval=hasPendingDeletion?2500:10000
+    const poll=async()=>{
+      const epoch=requestEpoch.current
+      try{
+        const {projects:next}=await apiClient.get<{projects:Project[]}>('/api/v1/projects',abort.signal)
+        if(!active||epoch!==requestEpoch.current)return
+        setProjects(next)
+        if(activeDeletion&&projectId&&!next.some(item=>item.id===projectId)){
+          setProjectId('')
+          if(!globalView||tab==='projects'){
+            setProjectDeletionNotice(true)
+            setTab('projects')
+            writeWorkspaceLocation({tab:'projects',projectId:''},true)
+          }
+        }
+      }catch{/* A transient list error keeps the last known deletion state. */}
+      finally{if(active)timer=setTimeout(poll,interval)}
+    }
+    timer=setTimeout(poll,interval)
+    return ()=>{active=false;clearTimeout(timer);abort.abort()}
+  },[user,hasPendingDeletion,activeDeletion,projectId,tab,globalView])
+  useEffect(()=>{
+    if(projectDeletionNotice&&tab==='projects')projectListHeading.current?.focus({preventScroll:true})
+  },[projectDeletionNotice,tab])
+
   const mutate=async(operation:()=>Promise<unknown>)=>{
     let epoch=requestEpoch.current
     setBusy(true);setError('')
@@ -851,16 +885,31 @@ export default function ServerModeWorkspace() {
       {expectedRevision:asset.revision,canvasId:input.canvasId,groupId:input.groupId,direction:input.direction},`character-direction-select:${input.groupId}:${input.direction}:${input.versionId}`)
     await openCanvas(input.canvasId)
   }
+  const requestProjectDeletion=async(id:string)=>{
+    try{await apiClient.delete(`/api/v1/projects/${encodeURIComponent(id)}`)}
+    catch(reason){
+      if(reason instanceof ApiClientError&&reason.code==='PROJECT_DELETE_RESTRICTED')throw reason
+      throw Error('无法提交删除请求。请刷新项目列表后重试。',{cause:reason})
+    }
+    requestEpoch.current++
+    setBusy(false)
+    setError('')
+    setEditingProject(false)
+    setProjects(current=>current.map(item=>item.id===id?{...item,deletionState:'pending'}:item))
+  }
+
   const deleteProject=(opener:HTMLElement)=>{
     if(!project||project.role!=='owner')return
-    setDanger({title:'永久删除项目？',description:`「${project.name}」及其项目数据将被永久删除。此操作不可撤销。`,confirmLabel:'删除项目',opener,
-      run:async()=>{
-        await apiClient.delete(`/api/v1/projects/${encodeURIComponent(project.id)}`)
-        setProjects(current=>current.filter(item=>item.id!==project.id))
-        selectProject('')
-        showTab('home')
-        await refresh()
-      }})
+    setDanger({title:'永久删除项目？',
+      description:`「${project.name}」及其画布、工作流和专属云端文件将被永久删除。其他项目使用的文件将保留。此操作不可撤销。`,
+      confirmLabel:'删除项目',busyLabel:'正在提交…',retryLabel:'重试',opener,
+      run:()=>requestProjectDeletion(project.id)})
+  }
+
+  const retryProjectDeletion=()=>{
+    if(!project||busy)return
+    setBusy(true)
+    void requestProjectDeletion(project.id).catch(reason=>{setError(reason.message);setBusy(false)})
   }
 
   const controlAgentRun=(taskId:string,runId:string,action:'pause'|'resume'|'cancel')=>void mutate(async()=>{await apiClient.post(`${path}/runs/${encodeURIComponent(runId)}/control` as `/api/v1/${string}`,{action});await loadAgentTask(taskId)})
@@ -1242,11 +1291,11 @@ export default function ServerModeWorkspace() {
       if(activeDraftRef.current!==next.document.id)return
       setDirectCanvas(current=>current&&current.document.id===next.document.id&&current.document.revision<=next.document.revision?next:current)
     }}/></Suspense>
-  if(tab==='canvas'&&project&&canvas?.document.projectId!==project.id&&!error&&
+  if(tab==='canvas'&&project&&!activeDeletion&&canvas?.document.projectId!==project.id&&!error&&
     (!availableCanvases||firstCanvasId||canDirect||directorCanvas||workflowCanvasTarget.current)){
     return <CanvasLoading/>
   }
-  if(tab==='canvas'&&canvas&&project&&canvas.document.projectId===project.id){
+  if(tab==='canvas'&&canvas&&project&&!activeDeletion&&canvas.document.projectId===project.id){
     const retryCanvasChat=pendingHome?.projectId===projectId
     const history=<DirectorHistory compact projects={directorProjectScope} activeId={directorTarget?.conversationId}
       onOpen={openDirector} refreshKey={directorRevision+authEpoch}/>
@@ -1366,6 +1415,7 @@ export default function ServerModeWorkspace() {
   ].sort((a,b)=>Date.parse(b.lastActivityAt??b.updatedAt)-Date.parse(a.lastActivityAt??a.updatedAt))
   function openWorkspaceEntry(entry:WorkspaceEntry){
     if(entry.kind==='draft')void openDraft(entry.id)
+    else if(entry.deletionState){selectProject(entry.id);showTab('overview',false,{projectId:entry.id})}
     else enterProject(entry.id)
   }
   return <div className="app-shell">
@@ -1404,12 +1454,13 @@ export default function ServerModeWorkspace() {
       {tab==='library'&&<GlobalAssetLibrary assets={library.assets} projects={projects} loaded={library.loaded} hasMore={Boolean(library.nextCursor)} loadingMore={library.loadingMore} onLoadMore={()=>void library.loadMore()} onAsset={enterAsset}/>}
       {tab==='projects'&&<section aria-labelledby="workspace-projects-title">
         <div className="workspace-page-heading">
-          <h1 id="workspace-projects-title">项目</h1>
+          <h1 id="workspace-projects-title" ref={projectListHeading} tabIndex={-1}>项目</h1>
           <div className="button-row">
             <Button type="button" variant="outline" className="ui-button" disabled={busy} onClick={startDraft}><PenLine size={16} aria-hidden="true"/>即兴创作</Button>
             <Button type="button" className="ui-button primary" onClick={event=>{newProjectOpener.current=event.currentTarget;setNewProjectOpen(true)}}><Plus size={16} aria-hidden="true"/>新建项目</Button>
           </div>
         </div>
+        {projectDeletionNotice&&<p role="status" className="server-note">项目已删除。</p>}
         <div className="workspace-project-grid">
           {!busy&&!error&&!workspaceEntries.length&&<EmptyState title="暂无项目或草稿"/>}
           {workspaceEntries.map(item=>{
@@ -1423,7 +1474,7 @@ export default function ServerModeWorkspace() {
                 <Icon size={16} aria-hidden="true"/>
                 <div>
                   <strong>{item.name}</strong>
-                  <time dateTime={updatedAt}>更新于 {new Date(updatedAt).toLocaleDateString('zh-CN')}</time>
+                  {item.deletionState?<small>{item.deletionState==='pending'?'删除中':'删除失败'}</small>:<time dateTime={updatedAt}>更新于 {new Date(updatedAt).toLocaleDateString('zh-CN')}</time>}
                 </div>
               </div>
             </button>
@@ -1439,6 +1490,10 @@ export default function ServerModeWorkspace() {
           <h1>{draftAssetScope?'草稿资产':project?.name??'成员'}</h1>
           {draftAssetScope&&<Button className="ui-button" onClick={()=>{showTab('projects');void openDraft(draftAssetScope.id)}}><ArrowLeft size={16}/>返回画布</Button>}
         </div>
+        {activeDeletion?<div className="server-card">
+          <p role="status">{activeDeletion==='pending'?'正在删除项目及云端文件。离开页面后会继续处理。':'部分删除操作未完成。'}</p>
+          {activeDeletion==='failed'&&project?.role==='owner'&&<Button variant="outline" className="ui-button" disabled={busy} onClick={retryProjectDeletion}>重试删除</Button>}
+        </div>:<>
         <div className="server-tabbar" role="tablist" aria-label="项目导航" onKeyDown={event=>{
           const buttons=Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
           const index=buttons.indexOf(document.activeElement as HTMLButtonElement)
@@ -1490,7 +1545,7 @@ export default function ServerModeWorkspace() {
           {renderAgentTasks()}
         </section>:tab==='overview'?<div className="server-project-management">
           <Dialog.Root open={editingProject} onOpenChange={open=>{
-            if(busy)return
+            if(busy||danger)return
             setEditingProject(open)
             if(!open){setNewName('');setContextDraft(null)}
           }}>
@@ -1513,7 +1568,8 @@ export default function ServerModeWorkspace() {
               </Dialog.Trigger>}/>
             <Dialog.Portal>
               <Dialog.Overlay className="server-project-overlay"/>
-              <Dialog.Content className="server-card server-project-dialog server-project-editor" aria-describedby={undefined}>
+              <Dialog.Content className="server-card server-project-dialog server-project-editor" aria-describedby={undefined}
+                onEscapeKeyDown={event=>{if(danger)event.preventDefault()}}>
                 <Dialog.Title>编辑项目信息</Dialog.Title>
                 <form className="server-context-form" onSubmit={event=>{event.preventDefault();updateProject()}}>
                   <label>项目名称<input value={newName||project.name} maxLength={120} onChange={event=>setNewName(event.target.value)} disabled={busy}/></label>
@@ -1714,8 +1770,8 @@ export default function ServerModeWorkspace() {
               </Dialog.Content>
             </Dialog.Portal>
           </Dialog.Root>}{tab==='exports'&&canDirect&&<CloudExportWorkspace key={projectId} projectId={projectId}/>}{tab==='exports'&&!canDirect&&<TextExportPanel key={`${user.id}:${projectId}:${authEpoch}`} path={path} canExport={['owner','editor'].includes(project?.role??'')} records={(data as {exports?:TextExportRecord[]}|null)?.exports??[]} onSaved={loadTab}/>}</div>
-        </>)}</Suspense></div></section>}</div></main>
-    {danger&&<DangerConfirmation action={danger} onClose={()=>setDanger(null)} fallbackFocus={()=>document.querySelector<HTMLElement>('.server-tabbar [aria-selected="true"]')??document.querySelector<HTMLElement>('.server-global-nav button')}/>}
+        </>)}</Suspense></div></>}</section>}</div></main>
+    {danger&&<DangerConfirmation action={danger} onClose={()=>setDanger(null)} fallbackFocus={()=>document.querySelector<HTMLElement>('[aria-label="返回项目列表"]')??document.querySelector<HTMLElement>('.server-tabbar [aria-selected="true"]')??document.querySelector<HTMLElement>('.server-global-nav button')}/>}
   </div>
 }
 

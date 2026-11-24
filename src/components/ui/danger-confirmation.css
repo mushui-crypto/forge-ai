@@ -1,3 +1,7 @@
+.danger-confirmation .modal-actions {
+  margin-block-start: var(--space-5);
+}
+
 .danger-confirmation[data-appearance="glass"] {
   width: min(40rem, calc(100% - 2 * var(--space-4)));
   padding: var(--space-6);

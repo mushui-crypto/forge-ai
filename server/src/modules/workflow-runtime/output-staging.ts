@@ -64,10 +64,12 @@ export async function stageMedia(pool:Pool,provider:ObjectStorageProvider|undefi
     const updated=await client.query("UPDATE workflow_output_operations SET staging_payload=$4,state='frozen',manifest_state='frozen',manifest=$5,manifest_digest=$6,updated_at=now() WHERE project_id=$1 AND node_run_id=$2 AND original_attempt_token=$3 AND state='intended' RETURNING operation_id",[job.project_id,nodeRunId,job.fencing_token,{outputs:transformed,media:entries,digest:outputDigest(transformed)},manifest,outputDigest(manifest)]);if(updated.rowCount!==1)throw new NodeExecutionError('graph_contract')
   })
   for(const [index,entry] of entries.entries()){
-    try{await provider.putObject(entry.key,media[index]!.bytes,entry.mediaType)}
-    catch{
-      // A lost PUT acknowledgement is safe to reconcile against the frozen digest.
-    }
+    await withTransaction(pool,async({client})=>{
+      const active=await client.query("SELECT 1 FROM projects WHERE id=$1 AND NOT (payload ? 'deletion') FOR SHARE",[job.project_id])
+      if(!active.rowCount||signal?.aborted)throw new NodeExecutionError('cancelled')
+      try{await provider.putObject(entry.key,media[index]!.bytes,entry.mediaType)}
+      catch{/* Reconcile a lost PUT acknowledgement against the frozen digest. */}
+    })
     await verifyStoredOutput({readObject:provider.readObject.bind(provider)},entry,signal)
   }
   await withTransaction(pool,async({client})=>{const result=await client.query("UPDATE workflow_output_operations o SET state='staged',staging_payload=$6,updated_at=now() FROM server_workflow_jobs j WHERE o.project_id=$1 AND o.node_run_id=$2 AND j.id=$3 AND j.project_id=o.project_id AND j.state='running' AND j.lease_owner=$4 AND j.fencing_token=$5 AND j.lease_expires_at>now() AND o.original_attempt_token=$5 AND o.state='frozen'",[job.project_id,nodeRunId,job.id,worker,job.fencing_token,{outputs:transformed,media:entries,digest:outputDigest(transformed)}]);if(result.rowCount!==1)throw new NodeExecutionError('outcome_unknown')})

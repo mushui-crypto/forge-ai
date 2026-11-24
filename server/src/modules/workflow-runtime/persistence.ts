@@ -13,6 +13,7 @@ import type { Pool, PoolClient } from 'pg'
 import type { WorkflowExecution, WorkflowDefinition } from '../../../../src/infrastructure/repository/domain.ts'
 import { readWorkflowDefinition } from '../../../../src/infrastructure/repository/workflow-graph.ts'
 import { createPostgresRepositories, withTransaction, PersistenceError, type DbExecutor } from '../../persistence/postgres.ts'
+import { IdentityError } from '../identity/service.ts'
 import { claimNextLease, hasCurrentLease, renewLease } from '../worker/lease.ts'
 
 export type WorkflowJobState='queued'|'running'|'waiting_approval'|'completed'|'failed'|'cancelled'|'outcome_unknown'
@@ -58,8 +59,11 @@ export class WorkflowPersistence {
         const active=await client.query(`SELECT s.id FROM identity_sessions s JOIN identity_users u ON u.id=s.user_id AND u.status='active' WHERE s.id=$1 AND s.user_id=$2 AND s.token_hash=$3 AND s.revoked_at IS NULL AND s.idle_expires_at>now() AND s.expires_at>now() FOR SHARE OF s,u`,[session.id,session.userId,session.tokenHash])
         if(!active.rowCount)throw new PersistenceError('VALIDATION','The authenticated session is no longer active.')
       }
-      const membership=await client.query<{role:string}>("SELECT role FROM project_memberships WHERE project_id=$1 AND user_id=$2 AND status='active' FOR SHARE",[projectId,actorId])
+      const membership=await client.query<{role:string;deleting:boolean}>(
+        `SELECT m.role,p.payload ? 'deletion' AS deleting FROM project_memberships m JOIN projects p ON p.id=m.project_id
+         WHERE m.project_id=$1 AND m.user_id=$2 AND m.status='active' FOR SHARE OF m,p`,[projectId,actorId])
       if(!membership.rowCount||!['owner','editor'].includes(membership.rows[0]!.role))throw new PersistenceError('NOT_FOUND','Workflow execution is not available in this project.')
+      if(membership.rows[0]!.deleting)throw new IdentityError('PROJECT_DELETION_PENDING','项目正在删除或等待重试。',409)
       const prior=await client.query<WorkflowJob>('SELECT * FROM server_workflow_jobs WHERE project_id=$1 AND actor_id=$2 AND idempotency_key=$3',[projectId,actorId,idempotencyKey])
       if(!prior.rowCount)return null
       const expected=sha({projectId,actorId,fingerprint})
@@ -104,9 +108,12 @@ export class WorkflowPersistence {
           AND s.idle_expires_at>now() AND s.expires_at>now() FOR SHARE OF s,u`,[session.id,session.userId,session.tokenHash])
         if(!active.rowCount)throw new PersistenceError('VALIDATION','The authenticated session is no longer active.')
       }
-      const membership=await client.query<{role:string}>("SELECT role FROM project_memberships WHERE project_id=$1 AND user_id=$2 AND status='active' FOR SHARE",[projectId,actorId])
+      const membership=await client.query<{role:string;deleting:boolean}>(
+        `SELECT m.role,p.payload ? 'deletion' AS deleting FROM project_memberships m JOIN projects p ON p.id=m.project_id
+         WHERE m.project_id=$1 AND m.user_id=$2 AND m.status='active' FOR SHARE OF m,p`,[projectId,actorId])
       if(!membership.rowCount||!['owner','editor'].includes(membership.rows[0]!.role))
         throw new PersistenceError('NOT_FOUND','Workflow execution is not available in this project.')
+      if(membership.rows[0]!.deleting)throw new IdentityError('PROJECT_DELETION_PENDING','项目正在删除或等待重试。',409)
       const prior=await client.query<WorkflowJob>('SELECT * FROM server_workflow_jobs WHERE project_id=$1 AND actor_id=$2 AND idempotency_key=$3',[projectId,actorId,idempotencyKey])
       if(prior.rows[0]){
         if(prior.rows[0].request_hash!==hash)throw new PersistenceError('CONFLICT','Idempotency key conflicts with a different request.')
