@@ -1,0 +1,350 @@
+{
+  "profile": {
+    "chrome": "Chrome/158.0.8127.88",
+    "conditions": {
+      "viewport": "1440x900@1",
+      "cpuSlowdown": 4,
+      "network": "100ms RTT / 1.6Mbps down / 750kbps up"
+    }
+  },
+  "home": {
+    "main": [
+      {
+        "kind": "cold-1",
+        "uiReadyMs": 9895.399999976158,
+        "fcpMs": 7140,
+        "lcpMs": 9876,
+        "scriptMs": 281.151,
+        "longTasks": [
+          {
+            "startTime": 7025.600000023842,
+            "duration": 50
+          },
+          {
+            "startTime": 9135,
+            "duration": 95
+          },
+          {
+            "startTime": 9232.199999988079,
+            "duration": 71
+          }
+        ],
+        "tbtMs": 66,
+        "cls": 0.00008766168874314131,
+        "requestCount": 25,
+        "js": 349232,
+        "css": 55321
+      },
+      {
+        "kind": "warm-1",
+        "uiReadyMs": 865.6999999880791,
+        "fcpMs": 308,
+        "lcpMs": 864,
+        "scriptMs": 87.478,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.00007036648555384089,
+        "requestCount": 24,
+        "js": 349232,
+        "css": 55321
+      },
+      {
+        "kind": "cold-2",
+        "uiReadyMs": 8351.199999988079,
+        "fcpMs": 6012,
+        "lcpMs": 8312,
+        "scriptMs": 111.396,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.00007036648555384089,
+        "requestCount": 25,
+        "js": 349232,
+        "css": 55321
+      },
+      {
+        "kind": "warm-2",
+        "uiReadyMs": 908.5,
+        "fcpMs": 348,
+        "lcpMs": 900,
+        "scriptMs": 75.196,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.00007036648555384089,
+        "requestCount": 24,
+        "js": 349232,
+        "css": 55321
+      },
+      {
+        "kind": "cold-3",
+        "uiReadyMs": 10639.899999976158,
+        "fcpMs": 8612,
+        "lcpMs": 10620,
+        "scriptMs": 83.968,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.000073612333488726,
+        "requestCount": 25,
+        "js": 349232,
+        "css": 55321
+      },
+      {
+        "kind": "warm-3",
+        "uiReadyMs": 840.6999999880791,
+        "fcpMs": 320,
+        "lcpMs": 784,
+        "scriptMs": 81.79,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.000073612333488726,
+        "requestCount": 24,
+        "js": 349232,
+        "css": 55321
+      },
+      {
+        "kind": "cold-4",
+        "uiReadyMs": 10136.199999988079,
+        "fcpMs": 8028,
+        "lcpMs": 10092,
+        "scriptMs": 150.36599999999999,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.000073612333488726,
+        "requestCount": 25,
+        "js": 349232,
+        "css": 55321
+      },
+      {
+        "kind": "warm-4",
+        "uiReadyMs": 858.5,
+        "fcpMs": 320,
+        "lcpMs": 808,
+        "scriptMs": 60.594,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.000073612333488726,
+        "requestCount": 24,
+        "js": 349232,
+        "css": 55321
+      },
+      {
+        "kind": "cold-5",
+        "uiReadyMs": 8021.5,
+        "fcpMs": 6044,
+        "lcpMs": 7956,
+        "scriptMs": 106.71799999999999,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.000073612333488726,
+        "requestCount": 25,
+        "js": 349232,
+        "css": 55321
+      },
+      {
+        "kind": "warm-5",
+        "uiReadyMs": 911.1999999880791,
+        "fcpMs": 356,
+        "lcpMs": 868,
+        "scriptMs": 82.74,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.000073612333488726,
+        "requestCount": 24,
+        "js": 349232,
+        "css": 55321
+      }
+    ],
+    "optimized": [
+      {
+        "kind": "cold-1",
+        "uiReadyMs": 7661.300000011921,
+        "fcpMs": 6604,
+        "lcpMs": 7596,
+        "scriptMs": 162.359,
+        "longTasks": [
+          {
+            "startTime": 6510.300000011921,
+            "duration": 52
+          }
+        ],
+        "tbtMs": 0,
+        "cls": 0.000073612333488726,
+        "requestCount": 25,
+        "js": 193555,
+        "css": 25147
+      },
+      {
+        "kind": "warm-1",
+        "uiReadyMs": 849.1000000238419,
+        "fcpMs": 304,
+        "lcpMs": 776,
+        "scriptMs": 58.097,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.000073612333488726,
+        "requestCount": 24,
+        "js": 193555,
+        "css": 25147
+      },
+      {
+        "kind": "cold-2",
+        "uiReadyMs": 6499.5,
+        "fcpMs": 5116,
+        "lcpMs": 6492,
+        "scriptMs": 117.802,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.000073612333488726,
+        "requestCount": 25,
+        "js": 193555,
+        "css": 25147
+      },
+      {
+        "kind": "warm-2",
+        "uiReadyMs": 860,
+        "fcpMs": 308,
+        "lcpMs": 796,
+        "scriptMs": 76.197,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.000073612333488726,
+        "requestCount": 24,
+        "js": 193555,
+        "css": 25147
+      },
+      {
+        "kind": "cold-3",
+        "uiReadyMs": 4661.099999964237,
+        "fcpMs": 3628,
+        "lcpMs": 4632,
+        "scriptMs": 59.606,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.000073612333488726,
+        "requestCount": 25,
+        "js": 193555,
+        "css": 25147
+      },
+      {
+        "kind": "warm-3",
+        "uiReadyMs": 842.1999999880791,
+        "fcpMs": 308,
+        "lcpMs": 760,
+        "scriptMs": 53.513,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.000073612333488726,
+        "requestCount": 24,
+        "js": 193555,
+        "css": 25147
+      },
+      {
+        "kind": "cold-4",
+        "uiReadyMs": 7549.699999988079,
+        "fcpMs": 6508,
+        "lcpMs": 7488,
+        "scriptMs": 73.90299999999999,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.000073612333488726,
+        "requestCount": 25,
+        "js": 193555,
+        "css": 25147
+      },
+      {
+        "kind": "warm-4",
+        "uiReadyMs": 847.8999999761581,
+        "fcpMs": 300,
+        "lcpMs": 768,
+        "scriptMs": 50.749,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.000073612333488726,
+        "requestCount": 24,
+        "js": 84774,
+        "css": 25147
+      },
+      {
+        "kind": "cold-5",
+        "uiReadyMs": 7701.800000011921,
+        "fcpMs": 6664,
+        "lcpMs": 7632,
+        "scriptMs": 55.395,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.000073612333488726,
+        "requestCount": 25,
+        "js": 193555,
+        "css": 25147
+      },
+      {
+        "kind": "warm-5",
+        "uiReadyMs": 840.8999999761581,
+        "fcpMs": 292,
+        "lcpMs": 760,
+        "scriptMs": 51.692,
+        "longTasks": [],
+        "tbtMs": 0,
+        "cls": 0.000073612333488726,
+        "requestCount": 24,
+        "js": 71335,
+        "css": 25147
+      }
+    ]
+  },
+  "moduleSwitch": {
+    "main": [
+      {
+        "canvasFirstSwitchMs": 549,
+        "canvasWarmSwitchMs": 357,
+        "workflowFirstSwitchMs": 80,
+        "workflowWarmSwitchMs": 61
+      },
+      {
+        "canvasFirstSwitchMs": 428,
+        "canvasWarmSwitchMs": 334,
+        "workflowFirstSwitchMs": 84,
+        "workflowWarmSwitchMs": 65
+      },
+      {
+        "canvasFirstSwitchMs": 421,
+        "canvasWarmSwitchMs": 373,
+        "workflowFirstSwitchMs": 58,
+        "workflowWarmSwitchMs": 58
+      }
+    ],
+    "optimized": [
+      {
+        "canvasFirstSwitchMs": 1344,
+        "canvasWarmSwitchMs": 506,
+        "workflowFirstSwitchMs": 617,
+        "workflowWarmSwitchMs": 64
+      },
+      {
+        "canvasFirstSwitchMs": 1217,
+        "canvasWarmSwitchMs": 358,
+        "workflowFirstSwitchMs": 384,
+        "workflowWarmSwitchMs": 60
+      },
+      {
+        "canvasFirstSwitchMs": 1098,
+        "canvasWarmSwitchMs": 346,
+        "workflowFirstSwitchMs": 350,
+        "workflowWarmSwitchMs": 116
+      }
+    ]
+  },
+  "recovery": {
+    "transient": {
+      "workflowRendered": true,
+      "manualReloadShown": false,
+      "automaticReloads": 1,
+      "retryMarkerCleared": true
+    },
+    "persistent": {
+      "workflowRendered": false,
+      "manualReloadShown": true,
+      "automaticReloads": 1,
+      "retryMarkerCleared": true
+    }
+  }
+}

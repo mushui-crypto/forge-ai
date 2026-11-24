@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "7cbe8e328d69860b95e7ceac102b302fe2915b2b",
+  "generatedAt": "2026-11-24T12:23:13.602Z",
+  "largestChunk": {
+    "file": "assets/ServerModeWorkspace-Dm9RAAkA.js",
+    "raw": 345853,
+    "gzip": 108781,
+    "brotli": 91865
+  },
+  "groups": {
+    "home": {
+      "root": "assets/ServerModeWorkspace-Dm9RAAkA.js",
+      "js": {
+        "raw": 613579,
+        "gzip": 193555,
+        "brotli": 164997
+      },
+      "css": {
+        "raw": 123127,
+        "gzip": 25147,
+        "brotli": 22165
+      }
+    },
+    "canvas": {
+      "root": "assets/CanvasWorkspace-Cq8n6cwx.js",
+      "js": {
+        "raw": 945824,
+        "gzip": 299938,
+        "brotli": 254007
+      },
+      "css": {
+        "raw": 240169,
+        "gzip": 47228,
+        "brotli": 41059
+      }
+    },
+    "workflow": {
+      "root": "assets/WorkflowManagement-mXfs_pqA.js",
+      "js": {
+        "raw": 718743,
+        "gzip": 231686,
+        "brotli": 198278
+      },
+      "css": {
+        "raw": 171427,
+        "gzip": 34773,
+        "brotli": 30502
+      }
+    },
+    "trace": {
+      "root": "assets/AgentTraceViewer-C6pNcegb.js",
+      "js": {
+        "raw": 280019,
+        "gzip": 89452,
+        "brotli": 77024
+      },
+      "css": {
+        "raw": 92261,
+        "gzip": 18934,
+        "brotli": 16648
+      }
+    }
+  }
+}
