@@ -2,6 +2,7 @@ import {runAssetWorker, AssetWorkerError} from '../asset-skills/worker-client.ts
 import { isWorkflowImageSize, workflowImageSizes, type WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import sharp from 'sharp'
 import { parseCanvasRatio } from '../../../../src/infrastructure/repository/canvas-generation.ts'
+import { isProjectContextProposal, serializeProjectContextProposal, type ProjectContextChange } from '../../../../src/agent/project-context-proposal.ts'
 import type { CanvasGeneration, CanvasGenerationCandidate } from '../../../../src/infrastructure/repository/canvas-generation.ts'
 import { getTokenBoxConfig } from '../../../tokenbox-gateway.mjs'
 import { ConversationRepository } from './conversation-repository.ts'
@@ -276,7 +277,32 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
       await this.assertCurrent(client,job)
       const repos=createPostgresRepositories(this.pool,{client}),conversations=new ConversationRepository(client)
       if(decision.mode!=='execute'){
-        await conversations.appendReply(job.project_id,conversationId,job.task_run_id,decision.mode==='clarify'?'clarification':'reply',decision.message)
+        if(decision.mode==='context_proposal'){
+          const snapshot=detail.run.contextSnapshot as unknown as {
+            project?:{revision?:unknown}
+            context?:{description?:unknown;visualStyle?:unknown;constraints?:unknown}
+          }
+          const projectRevision=snapshot.project?.revision
+          const current=snapshot.context
+          if(!Number.isSafeInteger(projectRevision)||!current||typeof current.description!=='string'||typeof current.visualStyle!=='string'||!Array.isArray(current.constraints)||!current.constraints.every(item=>typeof item==='string'))
+            throw new Error('DIRECTOR_CONTEXT_SNAPSHOT_INVALID')
+          const changes:ProjectContextChange[]=[]
+          for(const field of ['description','visualStyle','constraints'] as const){
+            const next=decision.contextUpdate?.[field]
+            if(next===null||next===undefined)continue
+            const before=current[field] as string|string[]
+            if(JSON.stringify(before)!==JSON.stringify(next))changes.push({field,before,after:next})
+          }
+          if(!changes.length){
+            await conversations.appendReply(job.project_id,conversationId,job.task_run_id,'reply',`${decision.message}\n当前项目内容没有变化，无需写回。`)
+            return null
+          }
+          const proposal={version:1 as const,proposalRunId:job.task_run_id,baseProjectRevision:Number(projectRevision),changes}
+          if(!isProjectContextProposal(proposal))throw new Error('DIRECTOR_CONTEXT_PROPOSAL_INVALID')
+          await conversations.appendReply(job.project_id,conversationId,job.task_run_id,'reply',serializeProjectContextProposal(decision.message,proposal))
+        }else{
+          await conversations.appendReply(job.project_id,conversationId,job.task_run_id,decision.mode==='clarify'?'clarification':'reply',decision.message)
+        }
         return null
       }
       const createdAt=new Date().toISOString()

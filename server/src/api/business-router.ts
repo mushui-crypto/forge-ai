@@ -2,6 +2,7 @@ import { currentReviewValidation, isTaskCreator } from '../modules/agent-runtime
 import type { ServerPlanDetail } from '../modules/agent-runtime/server-tool-contract.ts'
 import { listTraces, readTrace, traceFilters } from '../modules/agent-runtime/trace-read.ts'
 import { parseCanvasRatio } from '../../../src/infrastructure/repository/canvas-generation.ts'
+import { parseProjectContextProposal, parseProjectContextProposalResolution, serializeProjectContextProposalResolution } from '../../../src/agent/project-context-proposal.ts'
 import { isWorkflowImageSize } from '../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { isCanvasGenerationNode } from '../../../src/infrastructure/repository/canvas-generation.ts'
@@ -1074,6 +1075,53 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           const invocations=await conversations.modelUsage(projectId,conversation.id)
           result={conversation,messages,runs,invocations}
         }
+      }
+      else if(tail[0]==='conversations'&&tail[2]==='context-proposals'&&tail.length===4&&method==='POST'){
+        const conversationId=tail[1]!,proposalRunId=tail[3]!,action=body.action
+        if(!conversationId||!proposalRunId||action!=='confirm'&&action!=='cancel')throw new BusinessApiError(422,'VALIDATION','上下文草稿操作无效。')
+        const authorizationAction=action==='confirm'?'project.settings.write':'agent.execute'
+        result=await write(authorizationAction,'project-context-proposal',proposalRunId,async(service,_repositories,_audit,client)=>{
+          const conversations=new ConversationRepository(client),conversation=await conversations.get(projectId,conversationId,true)
+          if(!conversation)throw new BusinessApiError(404,'NOT_FOUND','对话不存在。')
+          const linked=await client.query('SELECT 1 FROM agent_conversation_runs WHERE project_id=$1 AND conversation_id=$2 AND task_run_id=$3',[projectId,conversationId,proposalRunId])
+          if(!linked.rowCount)throw new BusinessApiError(404,'NOT_FOUND','上下文草稿不存在。')
+          const messages=await conversations.messages(projectId,conversationId)
+          const proposalMessage=messages.find(message=>message.role==='assistant'&&parseProjectContextProposal(message.content)?.proposal.proposalRunId===proposalRunId)
+          const parsedProposal=proposalMessage?parseProjectContextProposal(proposalMessage.content):null
+          if(!parsedProposal)throw new BusinessApiError(404,'NOT_FOUND','上下文草稿不存在。')
+          const existingResolution=messages.map(message=>parseProjectContextProposalResolution(message.content)?.resolution)
+            .find(resolution=>resolution?.proposalRunId===proposalRunId)
+          if(existingResolution){
+            if(existingResolution.status==='stale'&&action==='confirm')return {status:existingResolution.status,projectRevision:existingResolution.projectRevision}
+            if(existingResolution.status!==(action==='confirm'?'applied':'cancelled'))
+              throw new BusinessApiError(409,'CONTEXT_PROPOSAL_RESOLVED','这份上下文草稿已处理。')
+            return {status:existingResolution.status,projectRevision:existingResolution.projectRevision}
+          }
+          await conversations.append(projectId,conversationId,'user','prompt',action==='confirm'?'确认替换这份项目上下文草稿。':'取消这份项目上下文草稿。')
+          let projectRevision:number|undefined
+          if(action==='confirm'){
+            const current=await service.project(projectId)
+            const markStale=async()=>{
+              const resolution={version:1 as const,proposalRunId,status:'stale' as const,projectRevision:current.project.revision}
+              const message='项目上下文已变化，这份草稿已失效。请重新生成后再确认。'
+              await conversations.append(projectId,conversationId,'assistant','reply',serializeProjectContextProposalResolution(message,resolution))
+              return {status:resolution.status,projectRevision:resolution.projectRevision}
+            }
+            if(current.project.revision!==parsedProposal.proposal.baseProjectRevision)return markStale()
+            const next={description:current.context.description,visualStyle:current.context.visualStyle,constraints:[...current.context.constraints]}
+            for(const change of parsedProposal.proposal.changes){
+              if(!isDeepStrictEqual(current.context[change.field],change.before))return markStale()
+              if(change.field==='constraints')next.constraints=[...change.after as string[]]
+              else next[change.field]=change.after as string
+            }
+            const saved=await service.updateProject(projectId,parsedProposal.proposal.baseProjectRevision,{name:current.project.name,...next})
+            projectRevision=saved.project.revision
+          }
+          const resolution={version:1 as const,proposalRunId,status:action==='confirm'?'applied' as const:'cancelled' as const,...(projectRevision?{projectRevision}:{})}
+          const message=action==='confirm'?'已将草稿写回项目上下文。':'已取消这次上下文替换。'
+          await conversations.append(projectId,conversationId,'assistant','reply',serializeProjectContextProposalResolution(message,resolution))
+          return {status:resolution.status,projectRevision}
+        })
       }
       else if(tail[0]==='conversations'&&method==='POST'&&(tail.length===1||tail.length===3&&tail[2]==='messages')){
         if(process.env.FORGE_AGENT_RUNTIME_ENABLED==='false'&&config.environment!=='test')throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true)

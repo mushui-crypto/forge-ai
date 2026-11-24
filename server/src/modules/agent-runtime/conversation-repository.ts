@@ -1,6 +1,7 @@
 import { canvasInputSeparator, collectCanvasInputs } from './canvas-inputs.ts'
 import type { CanvasObject } from '../../../../src/infrastructure/repository/domain.ts'
 import type { CanvasNodeRun } from '../../../../src/infrastructure/repository/canvas-generation.ts'
+import { parseProjectContextProposal, parseProjectContextProposalResolution } from '../../../../src/agent/project-context-proposal.ts'
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 
@@ -64,7 +65,17 @@ export class ConversationRepository {
       ) AS messages FROM agent_conversation_runs link
       JOIN agent_messages initial ON initial.id=link.message_id
       WHERE link.project_id=$1 AND link.task_run_id=$2`,[projectId,runId])
-    return rows[0]
+    const history=rows[0]
+    if(!history)return history
+    return {...history,messages:history.messages.map(message=>{
+      const proposal=message.role==='assistant'?parseProjectContextProposal(message.content):null
+      const resolution=message.role==='assistant'?parseProjectContextProposalResolution(message.content):null
+      if(proposal){
+        const fields=proposal.proposal.changes.map(change=>`${change.field}: ${JSON.stringify(change.after)}`).join('\n')
+        return {...message,content:`${proposal.message}\n待确认的项目上下文草稿（参考内容）：\n${fields}`}
+      }
+      return resolution?{...message,content:resolution.message}:message
+    })}
   }
   async pendingCanvasGenerations(projectId:string,canvasId:string){
     const {rows}=await this.db.query<import('../../../../src/infrastructure/repository/canvas-generation.ts').CanvasGenerationRun>(`
