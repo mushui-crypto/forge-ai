@@ -1,0 +1,17 @@
+export const workflowStepErrors: Record<string, string> = {
+  dispatch_limit: '项目派发额度已用完',
+  provider_rejected: '模型服务拒绝了请求',
+  outcome_unknown: '派发结果未知',
+  blocked_by_recovery: '等待运行恢复',
+  dependency_failed: '上游节点未完成',
+  prompt_too_long: '合并后的提示词太长。请缩短相连的文本，或让上游节点输出更简短的内容。',
+  input_validation: '输入无效',
+  output_validation: '结果无效',
+  cancelled: '节点已取消',
+  authorization: '项目权限已失效',
+  executor_unavailable: '执行能力不可用',
+  graph_contract: '执行版本不匹配',
+  transient: '服务暂时不可用',
+  definitive: '节点执行失败',
+  retryable: '节点遇到暂时性错误',
+}

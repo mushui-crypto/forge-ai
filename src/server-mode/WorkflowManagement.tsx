@@ -16,7 +16,9 @@ import {WorkflowDefinitionEditor} from './WorkflowDefinitionEditor'
 import {isManagedOutputVersion} from './workflow-editor-manifests'
 import {apiClient} from '@/api/client'
 import type {ExecutionCheck} from '@/services/workflow/canvas-execution'
+import { workflowStepErrors } from './workflow-errors'
 import './workflow-management.css'
+export { workflowStepErrors } from './workflow-errors'
 
 type WorkflowSelection={q:string;id:string;runId:string}
 export type DefinitionView=({kind:'detail'}&PersistedWorkflowDefinition)|{kind:'summary';id:string;projectId:string;revision:number;name:string;createdAt:string}
@@ -30,10 +32,6 @@ export const workflowStatusLabels:Record<string,string>={
   pending:'等待',running:'运行中',paused:'已暂停',awaiting_review:'等待审核',needs_revision:'待修订',
   succeeded:'成功',failed:'失败',cancelled:'已取消',never:'尚未运行',
 }
-export const workflowStepErrors:Record<string,string>={dispatch_limit:'项目派发额度已用完',provider_rejected:'模型服务拒绝了请求',
-  outcome_unknown:'派发结果未知',blocked_by_recovery:'等待运行恢复',dependency_failed:'上游节点未完成',
-  prompt_too_long:'合并后的提示词太长。请缩短相连的文本，或让上游节点输出更简短的内容。',input_validation:'输入无效',output_validation:'结果无效',cancelled:'节点已取消',authorization:'项目权限已失效',
-  executor_unavailable:'执行能力不可用',graph_contract:'执行版本不匹配',transient:'服务暂时不可用',definitive:'节点执行失败',retryable:'节点遇到暂时性错误'}
 const statusText=(value:string|null)=>value?workflowStatusLabels[value]??value:workflowStatusLabels.never
 const dateText=(value:string|null)=>value?new Date(value).toLocaleString():'—'
 function ReadStatus({loading,error,retry}:{loading:boolean;error:string;retry:()=>void}){

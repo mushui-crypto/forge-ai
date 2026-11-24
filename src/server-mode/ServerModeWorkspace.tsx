@@ -1,38 +1,27 @@
-import { TaskPlanReview } from './TaskPlanReview'
 import type { ReviewPlanDetail, ReviewValidation } from '@/agent/plan-review-contract'
-import { AgentTraceViewer, TraceEntry } from './AgentTraceViewer'
 import { supportsImageSizeSelection, type WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import {EmptyState} from '@/components/ui/empty-state'
 import { imagePromotionFailure } from './image-promotion-feedback'
-import {DirectCanvas,emptyDirectCanvas} from './DirectCanvas'
+import {emptyDirectCanvas} from './direct-canvas-model'
 import {planWorkflowRemoval,readWorkflowBinding} from "@/infrastructure/repository/workflow-binding"
 
-import {CanvasWorkflowAuthoring} from './CanvasWorkflowAuthoring'
-import {CanvasWorkflowEditorButton} from './CanvasWorkflowEditorButton'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { DangerConfirmation, type DangerAction } from '@/components/ui/danger-confirmation'
 import { canvasObjectView } from '@/presentation/canvas-mapper'
-import { CanvasOutputCardDialog } from './CanvasOutputCardDialog'
-import { OutputPreview, WorkflowOutputCards } from './WorkflowOutputCards'
-import { WorkflowOutputNode, workflowOutputKind } from './WorkflowOutputNode'
+import { workflowOutputKind } from './workflow-output-kind'
 import { declaredWorkflowOutputs, workflowOutputStatus } from '@/presentation/workflow-outputs'
-import { MaterialThumbnail } from './MaterialThumbnail'
 import { getMaterialPreview, getMaterialResource, invalidateMaterialPreview, setMaterialPreviewAccessScope } from '@/app/service-access/material-preview'
 import { invalidateCanvasResourceCache } from '@/app/service-access/canvas-resources'
 import { AgentOptionButton } from '@/components/canvas/AgentOptionButton'
 import { AgentComposer, type GenerationType } from '@/components/canvas/AgentComposer'
-import { ProjectDashboard } from './ProjectDashboard'
 import { Dialog, DropdownMenu } from 'radix-ui'
-import { ProjectGameOverview } from './ProjectGameOverview'
+import { MaterialThumbnail } from './MaterialThumbnail'
 import { displayedWorkflowNodeStatus,runStatusLabels,type RunDetail } from '@/services/workflow/canvas-execution'
-import { WorkflowManagement,workflowStepErrors } from './WorkflowManagement'
-import { CloudExportWorkspace } from './CloudExportWorkspace'
+import { workflowStepErrors } from './workflow-errors'
 import { DirectorHistory, DirectorModelControl, DirectorThread, submitDirector, readDirectorSubmission, resumeDirectorTarget, clearDirectorTarget, clearDirectorSubmission, type DirectorTarget } from './Director'
 import { CreationHome, GlobalAssetLibrary, NewProjectDialog, ProjectCover, ProjectPicker, useLibraryAssets, useRecentAssets, type LibraryAsset, type WorkspaceEntry, type WorkspaceProject } from './CreationHome'
 import { readTextPromotionIntent, submitTextPromotion, textPromotionStorageKey, writeTextPromotionIntent, type PromotedAsset } from './promotion-intent'
-import { TextExportPanel, type TextExportRecord } from './TextExportPanel'
-import { CanvasWorkspaceView } from '@/components/canvas/CanvasWorkspace'
-import { CanvasExecutionPanel } from '@/components/canvas/CanvasExecutionPanel'
+import type { TextExportRecord } from './TextExportPanel'
 import { requestCanvasTextImage, useServerCanvasController } from './useServerCanvasController'
 import { useProjectWorkflowNodes } from './useProjectWorkflowNodes'
 import type { CanvasOutputType } from '@/services/workflow/canvas-output'
@@ -48,8 +37,40 @@ import { classifyProjectAsset, projectAssetCategories, type ProjectAssetCategory
 import './server-mode.css'
 import './project-modules.css'
 import './storage.css'
+
 const Community=lazy(()=>import('@/community/Community'))
 const MembershipWorkspace=lazy(()=>import('@/membership/MembershipWorkspace'))
+const TaskPlanReview=lazy(()=>import('./TaskPlanReview').then(module=>({default:module.TaskPlanReview})))
+const AgentTraceViewer=lazy(()=>import('./AgentTraceViewer').then(module=>({default:module.AgentTraceViewer})))
+const TraceEntry=lazy(()=>import('./AgentTraceViewer').then(module=>({default:module.TraceEntry})))
+const DirectCanvas=lazy(()=>import('./DirectCanvas').then(module=>({default:module.DirectCanvas})))
+const CanvasWorkflowAuthoring=lazy(()=>import('./CanvasWorkflowAuthoring').then(module=>({default:module.CanvasWorkflowAuthoring})))
+const CanvasWorkflowEditorButton=lazy(()=>import('./CanvasWorkflowEditorButton').then(module=>({default:module.CanvasWorkflowEditorButton})))
+const CanvasOutputCardDialog=lazy(()=>import('./CanvasOutputCardDialog').then(module=>({default:module.CanvasOutputCardDialog})))
+const OutputPreview=lazy(()=>import('./WorkflowOutputCards').then(module=>({default:module.OutputPreview})))
+const WorkflowOutputCards=lazy(()=>import('./WorkflowOutputCards').then(module=>({default:module.WorkflowOutputCards})))
+const WorkflowOutputNode=lazy(()=>import('./WorkflowOutputNode').then(module=>({default:module.WorkflowOutputNode})))
+const ProjectDashboard=lazy(()=>import('./ProjectDashboard').then(module=>({default:module.ProjectDashboard})))
+const ProjectGameOverview=lazy(()=>import('./ProjectGameOverview').then(module=>({default:module.ProjectGameOverview})))
+const WorkflowManagement=lazy(()=>import('./WorkflowManagement').then(module=>({default:module.WorkflowManagement})))
+const CloudExportWorkspace=lazy(()=>import('./CloudExportWorkspace').then(module=>({default:module.CloudExportWorkspace})))
+const TextExportPanel=lazy(()=>import('./TextExportPanel').then(module=>({default:module.TextExportPanel})))
+const CanvasWorkspaceView=lazy(()=>import('@/components/canvas/CanvasWorkspace').then(module=>({default:module.CanvasWorkspaceView})))
+const CanvasExecutionPanel=lazy(()=>import('@/components/canvas/CanvasExecutionPanel').then(module=>({default:module.CanvasExecutionPanel})))
+
+function CanvasLoading(){
+  return <main className="server-canvas-loading">
+    <div className="server-canvas-loading-indicator" role="status">
+      <img src="/assets/forge-mark.svg?v=d578c96" alt=""/>
+      <span className="server-canvas-loading-track" aria-hidden="true"/>
+      <span>正在加载画布…</span>
+    </div>
+  </main>
+}
+
+function ModuleLoading({label}:{label:string}){
+  return <div className="server-empty" role="status" aria-live="polite">{label}</div>
+}
 
 type User = { id: string; email: string; displayName: string }
 type Project = WorkspaceProject
@@ -590,6 +611,7 @@ export default function ServerModeWorkspace() {
     catch(reason){if(epoch===requestEpoch.current){setData(null);setError(reason instanceof Error?reason.message:'请求失败。')}}
     finally{if(epoch===requestEpoch.current)setBusy(false)}
   },[path,tab,project?.role,project?.deletionState,authEpoch,draftAssetScope])
+
   const loadMoreAssets=useCallback(async()=>{
     if(!assetNextCursor||!path||loadingAssetPage)return
     const epoch=requestEpoch.current
@@ -1196,20 +1218,14 @@ export default function ServerModeWorkspace() {
     </div>
   }
   if(!user)return <main className="server-auth-shell"><section className="server-auth-card"><a className="server-brand" href="/"><img src="/assets/forge-mark.svg?v=d578c96" alt=""/>FORGE AI</a><h1>{authMode==='login'?'登录工作区':'创建账号'}</h1><form onSubmit={submitAuth} className="server-form"><label>{localLogin?'账号或邮箱':'邮箱'}<input type={localLogin?'text':'email'} autoComplete={localLogin?'username':'email'} value={email} onChange={event=>setEmail(event.target.value)} required/></label>{authMode==='register'&&<label>显示名称<input autoComplete="name" value={displayName} onChange={event=>setDisplayName(event.target.value)} required/></label>}<label>密码<input type="password" autoComplete={authMode==='login'?'current-password':'new-password'} value={password} onChange={event=>setPassword(event.target.value)} minLength={authMode==='register'?6:1} required/></label>{error&&<p className="server-error" role="alert">{error}</p>}<Button disabled={busy} className="ui-button primary">{busy?'请稍候…':authMode==='login'?'登录':'注册'}</Button></form><button className="server-text-button" onClick={()=>{setError('');setAuthMode(authMode==='login'?'register':'login')}}>{authMode==='login'?'创建新账号':'已有账号？登录'}</button></section></main>
-  if(directCanvas)return <DirectCanvas key={directCanvas.document.id} data={directCanvas} actorId={user.id} authEpoch={authEpoch}
+  if(directCanvas)return <Suspense fallback={<CanvasLoading/>}><DirectCanvas key={directCanvas.document.id} data={directCanvas} actorId={user.id} authEpoch={authEpoch}
     onBack={leaveDraft} onOpenAsset={target=>openCanvasPromotionAsset(directCanvas.document.projectId,target)} onSaved={async next=>{
       if(activeDraftRef.current!==next.document.id)return
       setDirectCanvas(current=>current&&current.document.id===next.document.id&&current.document.revision<=next.document.revision?next:current)
-    }}/>
+    }}/></Suspense>
   if(tab==='canvas'&&project&&canvas?.document.projectId!==project.id&&!error&&
     (!availableCanvases||firstCanvasId||canDirect||directorCanvas||workflowCanvasTarget.current)){
-    return <main className="server-canvas-loading">
-      <div className="server-canvas-loading-indicator" role="status">
-        <img src="/assets/forge-mark.svg?v=d578c96" alt=""/>
-        <span className="server-canvas-loading-track" aria-hidden="true"/>
-        <span>正在加载画布…</span>
-      </div>
-    </main>
+    return <CanvasLoading/>
   }
   if(tab==='canvas'&&canvas&&project&&canvas.document.projectId===project.id){
     const retryCanvasChat=pendingHome?.projectId===projectId
@@ -1306,7 +1322,7 @@ export default function ServerModeWorkspace() {
       const routes={dashboard:'home',projects:'projects',context:'overview',creative:'home',assets:'assets',workflow:'workflows',export:'exports',review:'reviews'} as const
       showTab(routes[page])
     }
-    return <CloudCanvas key={canvas.document.id} data={canvas} project={project} actorId={user.id} authEpoch={authEpoch}
+    return <Suspense fallback={<CanvasLoading/>}><CloudCanvas key={canvas.document.id} data={canvas} project={project} actorId={user.id} authEpoch={authEpoch}
       canEdit={canDirect} onAssetSkillSelection={onAssetSkillSelection} onSaved={updateCanvas} onOpenAsset={target=>openCanvasPromotionAsset(project.id,target)} onRefreshGenerationSources={async()=>{
         const fresh=await apiClient.get<ConnectionCanvas>(`/api/v1/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.document.id)}`)
         await updateCanvas(fresh)
@@ -1314,7 +1330,7 @@ export default function ServerModeWorkspace() {
       onRegenerateCharacterDirection={regenerateCharacterDirection} onAdoptCharacterDirection={adoptCharacterDirection}
       onTextToImage={(objectId,revision)=>requestCanvasTextImage(projectId,canvas.document.id,objectId,revision)}
       onImageAction={onImageAction} onRemoveBackground={(objectId,expectedRevision)=>apiClient.post<ConnectionCanvas>(
-        `/api/v1/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.document.id)}/objects/${encodeURIComponent(objectId)}/remove-background`,{expectedRevision},undefined,{timeoutMs:195_000})} onGenerateImage={onGenerateImage} onGenerateOutput={onGenerateOutput} pendingGeneration={pendingGeneration} onRecoverGeneration={recoverGeneration} imageModelControl={imageModelControl} openDirector={directorOpen} directorKey={directorTarget?.conversationId} onDirectorToggle={setDirectorOpen}/>
+        `/api/v1/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.document.id)}/objects/${encodeURIComponent(objectId)}/remove-background`,{expectedRevision},undefined,{timeoutMs:195_000})} onGenerateImage={onGenerateImage} onGenerateOutput={onGenerateOutput} pendingGeneration={pendingGeneration} onRecoverGeneration={recoverGeneration} imageModelControl={imageModelControl} openDirector={directorOpen} directorKey={directorTarget?.conversationId} onDirectorToggle={setDirectorOpen}/></Suspense>
   }
   async function signOut(){
     setSigningOut(true)
@@ -1428,6 +1444,7 @@ export default function ServerModeWorkspace() {
           }} onClick={()=>{if(tab!==item.id||sidebarExport)showTab(item.id)}}>{item.label}</button>)}</div>
         <div id="project-tab-panel" role={hasActiveProjectTab?'tabpanel':undefined} aria-labelledby={hasActiveProjectTab?`project-tab-${tab}`:undefined}
           tabIndex={hasActiveProjectTab?0:undefined}>
+        <Suspense fallback={<ModuleLoading label="正在载入此工作区…"/>}>
         {tab==='members'?<Suspense fallback={<p role="status">正在载入成员…</p>}><MembershipWorkspace key={projectId} embedded initialProjectId={projectId}/></Suspense>:project&&(tab==='trace'?<AgentTraceViewer key={JSON.stringify([user.id,project.id,project.role,authEpoch])}
           projectId={project.id} onBack={()=>showTab('overview')}/>:tab==='agent'?<section className="server-director-view" aria-labelledby="server-task-records-title">
           <div className="server-section-head"><h2 id="server-task-records-title">任务记录</h2>
@@ -1678,7 +1695,7 @@ export default function ServerModeWorkspace() {
               </Dialog.Content>
             </Dialog.Portal>
           </Dialog.Root>}{tab==='exports'&&canDirect&&<CloudExportWorkspace key={projectId} projectId={projectId}/>}{tab==='exports'&&!canDirect&&<TextExportPanel key={`${user.id}:${projectId}:${authEpoch}`} path={path} canExport={['owner','editor'].includes(project?.role??'')} records={(data as {exports?:TextExportRecord[]}|null)?.exports??[]} onSaved={loadTab}/>}</div>
-        </>)}</div></section>}</div></main>
+        </>)}</Suspense></div></section>}</div></main>
     {danger&&<DangerConfirmation action={danger} onClose={()=>setDanger(null)} fallbackFocus={()=>document.querySelector<HTMLElement>('.server-tabbar [aria-selected="true"]')??document.querySelector<HTMLElement>('.server-global-nav button')}/>}
   </div>
 }

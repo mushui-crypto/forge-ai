@@ -6,8 +6,38 @@ import './components/ui/button.css'
 import './home.css'
 import './design-system/workspace-glass.css'
 
-const SiteAdminWorkspace = React.lazy(() => import('./admin/SiteAdminWorkspace'))
-const ServerModeWorkspace = React.lazy(() => import('./server-mode/ServerModeWorkspace'))
+const chunkRetryParameter='forgeChunkRetry'
+const startupUrl=new URL(location.href)
+let chunkRetryAttempted=startupUrl.searchParams.get(chunkRetryParameter)==='1'
+if(chunkRetryAttempted){
+  startupUrl.searchParams.delete(chunkRetryParameter)
+  history.replaceState(history.state,'',startupUrl)
+}
+window.addEventListener('vite:preloadError',event=>{
+  if(chunkRetryAttempted)return
+  chunkRetryAttempted=true
+  const url=new URL(location.href)
+  event.preventDefault()
+  url.searchParams.set(chunkRetryParameter,'1')
+  location.replace(url.href)
+})
+
+const SiteAdminWorkspace=React.lazy(()=>import('./admin/SiteAdminWorkspace'))
+const ServerModeWorkspace=React.lazy(()=>import('./server-mode/ServerModeWorkspace'))
+
+type ModuleErrorBoundaryProps={children:React.ReactNode}
+type ModuleErrorBoundaryState={failed:boolean}
+class ModuleErrorBoundary extends React.Component<ModuleErrorBoundaryProps,ModuleErrorBoundaryState>{
+  state:ModuleErrorBoundaryState={failed:false}
+  static getDerivedStateFromError():ModuleErrorBoundaryState{return{failed:true}}
+  render(){
+    if(this.state.failed)return <main className="workspace-route-not-found" role="alert">
+      <section><h1>工作区暂时无法载入</h1><p>请检查网络连接后重新载入。</p>
+        <button type="button" onClick={()=>location.reload()}>重新载入</button></section>
+    </main>
+    return this.props.children
+  }
+}
 
 /** Product routing is intentionally Server Mode only. Keep invitation parameters, but remove retired mode switches. */
 function normalizeProductUrl(){
@@ -24,4 +54,4 @@ const selected = /^\/admin\/?$/.test(location.pathname) ? <SiteAdminWorkspace/>
   : location.pathname === '/' ? <ServerModeWorkspace/>
     : <main className="workspace-route-not-found"><section><h1>找不到页面</h1><a href="/">返回工作台</a></section></main>
 
-createRoot(document.getElementById('root')!).render(<React.StrictMode><React.Suspense fallback={<main role="status" aria-live="polite">正在载入工作区…</main>}>{selected}</React.Suspense></React.StrictMode>)
+createRoot(document.getElementById('root')!).render(<React.StrictMode><ModuleErrorBoundary><React.Suspense fallback={<main role="status" aria-live="polite">正在载入工作区…</main>}>{selected}</React.Suspense></ModuleErrorBoundary></React.StrictMode>)
