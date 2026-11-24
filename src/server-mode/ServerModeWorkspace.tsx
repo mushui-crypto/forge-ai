@@ -427,7 +427,17 @@ export default function ServerModeWorkspace() {
     const page=await apiClient.get<{items:LibraryAsset[];nextCursor:string|null}>(`/api/v1/projects/${encodeURIComponent(sourceProject)}/assets?${query}` as `/api/v1/${string}`)
     return {assets:page.items,nextCursor:page.nextCursor}
   },[])
+  const sessionCheck = useRef<AbortController | null>(null)
+  const resetSession = useCallback(() => {
+    activeDraftRef.current = null
+    setDirectCanvas(null);setDrafts([])
+    setData(null);setCanvas(null);setAssetData(null);setTaskDetails({});setWorkflowNames({})
+    setUser(null);setProjects([]);setProjectId('');setTab(new URLSearchParams(location.search).has('invite')?'members':'home')
+    setHomePrompt('');setDirectorTarget(null);setDirectorOpen(false);setDirectorCanvas(null);setNewProjectOpen(false);setAssetTarget(null)
+  },[])
   const refresh=useCallback(async()=>{
+    sessionCheck.current?.abort()
+    sessionCheck.current = null
     const epoch=++requestEpoch.current
     setData(null);setCanvas(null);setAssetData(null);setTaskDetails({});setWorkflowNames({});setBusy(true);setError('')
     try {
@@ -522,45 +532,52 @@ export default function ServerModeWorkspace() {
     } catch(reason) {
       if(epoch!==requestEpoch.current)return
       if(reason instanceof ApiClientError && reason.status===401){
-        activeDraftRef.current=null;setDirectCanvas(null);setDrafts([])
-        setUser(null);setProjects([]);setProjectId('');setTab(new URLSearchParams(location.search).has('invite')?'members':'home');setHomePrompt('');setDirectorTarget(null);setDirectorOpen(false);setDirectorCanvas(null);setNewProjectOpen(false);setAssetTarget(null)
+        resetSession()
       }else{
         setError(reason instanceof Error ? reason.message : '读取项目失败。')
       }
     } finally {if(epoch===requestEpoch.current){setAuthEpoch(value=>value+1);setBusy(false)}}
-  },[])
+  },[resetSession])
   useEffect(()=>{
     void refresh()
     const restoreLocation=()=>{void refresh()}
     window.addEventListener('popstate',restoreLocation)
     return ()=>window.removeEventListener('popstate',restoreLocation)
   },[refresh])
-  useEffect(()=>{
-    const visibility=()=>{
-      const draftId=activeDraftRef.current
-      if(draftId){
-        if(document.hidden)return
-        const epoch=requestEpoch.current
-        const reset=()=>{
-          if(epoch!==requestEpoch.current||activeDraftRef.current!==draftId)return
-          activeDraftRef.current=null
-          setDirectCanvas(null)
-          setDrafts([])
+  const userId = user?.id
+  useEffect(() => {
+    if (!userId) return
+    const verifySession = () => {
+      if (document.hidden || sessionCheck.current) return
+      const controller = new AbortController()
+      sessionCheck.current = controller
+      const isCurrent = () => sessionCheck.current === controller && !controller.signal.aborted
+      void apiClient.get<{user: User}>('/api/v1/auth/me', controller.signal).then(({user: verified}) => {
+        if (!isCurrent()) return
+        if (verified.id !== userId) {
+          resetSession()
           void refresh()
+          return
         }
-        void apiClient.get<{user:User}>('/api/v1/auth/me').then(session=>{
-          if(session.user.id!==user?.id)reset()
-        }).catch(reason=>{
-          if(reason instanceof ApiClientError&&reason.status===401)reset()
-        })
-        return
-      }
-      if(document.hidden){requestEpoch.current++;setData(null);setCanvas(null);setTaskDetails({});setWorkflowNames({})}
-      else void refresh()
+        setUser(current => current?.id === verified.id &&
+          (current.email !== verified.email || current.displayName !== verified.displayName) ? verified : current)
+      }).catch(reason => {
+        if (!isCurrent() || !(reason instanceof ApiClientError) || reason.status !== 401) return
+        requestEpoch.current++
+        setAuthEpoch(value => value + 1)
+        setBusy(false);setError('')
+        resetSession()
+      }).finally(() => {
+        if (sessionCheck.current === controller) sessionCheck.current = null
+      })
     }
-    document.addEventListener('visibilitychange',visibility)
-    return()=>document.removeEventListener('visibilitychange',visibility)
-  },[refresh,user?.id])
+    document.addEventListener('visibilitychange', verifySession)
+    return () => {
+      document.removeEventListener('visibilitychange', verifySession)
+      sessionCheck.current?.abort()
+      sessionCheck.current = null
+    }
+  }, [refresh, resetSession, userId])
   const [workflowOutputRefresh,setWorkflowOutputRefresh]=useState(0)
   const refreshWorkflowExecutions=useCallback(async()=>{
     if(!path||tab!=='workflows')return
