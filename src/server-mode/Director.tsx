@@ -123,9 +123,9 @@ export function DirectorHistory({projects,onOpen,onNew,refreshKey,activeId,compa
   </>
   if(compact)return <div className="canvas-agent-history">
     <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger asChild><Button type="button" variant="ghost" size="icon-sm" aria-label="对话历史" title="对话历史"><History size={16}/></Button></Popover.Trigger>
+      <Popover.Trigger asChild><Button type="button" variant="ghost" size="icon-sm" aria-label="对话历史" title="对话历史" onKeyDown={event=>{if(event.key===' ')event.stopPropagation()}}><History size={16} aria-hidden="true"/></Button></Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content className="canvas-agent-history-popover" side="top" align="start" sideOffset={8} collisionPadding={12} aria-label="对话历史">
+        <Popover.Content className="canvas-agent-history-popover" side="bottom" align="center" sideOffset={8} collisionPadding={12} aria-label="对话历史">
           <h2>对话历史</h2>
           {onNew&&<Button className="ui-button" onClick={()=>{setOpen(false);onNew()}}>新建对话</Button>}
           <div className="server-director-history">{rows}</div>
@@ -158,7 +158,7 @@ const contextFieldLabel:Record<ProjectContextChange['field'],string>={descriptio
 const contextValueText=(value:string|string[])=>Array.isArray(value)?value.join('\n'):value
 
 export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,compact=false,composerActions,imageCount,onImageCountChange,generationType,onGenerationTypeChange,modelId,...composerOptions}:ComposerOptions&{
-  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;compact?:boolean;composerActions?:ReactNode;modelId?:string;generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number)=>void;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
+  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;compact?:boolean;composerActions?:ReactNode;modelId?:string;generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number|undefined)=>void;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
 }){
   const saved=()=>{const pending=readDirectorSubmission(userId,scope);return pending?.conversationId===active.conversationId?pending.prompt:''}
   const [draft,setDraft]=useState(saved),[detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[busy,setBusy]=useState(false)
@@ -311,7 +311,6 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
         <Button className="ui-button primary" disabled={busy||Boolean(working)&&!retrying||!draft.trim()}>{retrying?'重试发送':'发送'}</Button>
       </form>)}
     </>}
-    {compact&&(!detail||!canWrite)&&<div className="canvas-agent-history-fallback">{composerActions}</div>}
     {error&&<p role="alert" className="server-error">{error}</p>}
   </section>
 }

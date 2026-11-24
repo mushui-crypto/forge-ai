@@ -13,7 +13,7 @@ import { declaredWorkflowOutputs, workflowOutputStatus } from '@/presentation/wo
 import { getMaterialPreview, getMaterialResource, invalidateMaterialPreview, setMaterialPreviewAccessScope } from '@/app/service-access/material-preview'
 import { invalidateCanvasResourceCache } from '@/app/service-access/canvas-resources'
 import { AgentOptionButton } from '@/components/canvas/AgentOptionButton'
-import { AgentComposer, type GenerationType } from '@/components/canvas/AgentComposer'
+import { AgentComposer, defaultAgentImageRatio, type GenerationType } from '@/components/canvas/AgentComposer'
 import { Dialog, DropdownMenu } from 'radix-ui'
 import { MaterialThumbnail } from './MaterialThumbnail'
 import { displayedWorkflowNodeStatus,runStatusLabels,type RunDetail } from '@/services/workflow/canvas-execution'
@@ -57,7 +57,6 @@ const CanvasOutputCardDialog=lazy(()=>import('./CanvasOutputCardDialog').then(mo
 const OutputPreview=lazy(()=>import('./WorkflowOutputCards').then(module=>({default:module.OutputPreview})))
 const WorkflowOutputCards=lazy(()=>import('./WorkflowOutputCards').then(module=>({default:module.WorkflowOutputCards})))
 const WorkflowOutputNode=lazy(()=>import('./WorkflowOutputNode').then(module=>({default:module.WorkflowOutputNode})))
-const ProjectDashboard=lazy(()=>import('./ProjectDashboard').then(module=>({default:module.ProjectDashboard})))
 const ProjectGameOverview=lazy(()=>import('./ProjectGameOverview').then(module=>({default:module.ProjectGameOverview})))
 const loadWorkflowManagement=loadOnce(()=>import('./WorkflowManagement'))
 const WorkflowManagement=lazy(()=>loadWorkflowManagement().then(module=>({default:module.WorkflowManagement})))
@@ -361,11 +360,11 @@ export default function ServerModeWorkspace() {
   const [newProjectOpen,setNewProjectOpen]=useState(false)
   const [agentModels,setAgentModels]=useState<{projectId:string;text:string|null;image:string|null}|null>(null)
   const [modelChoice,setModelChoice]=useState<string>('auto')
-  const [aspectRatio,setAspectRatio]=useState('1:1')
+  const [aspectRatio,setAspectRatio]=useState<string|undefined>(defaultAgentImageRatio)
   const [imageSize,setImageSize]=useState<WorkflowImageSize>()
   const [referenceImage,setReferenceImage]=useState<{id:string;name:string;canvasId:string}|null>(null)
   const [generationType,setGenerationType]=useState<GenerationType>('image')
-  const [imageCount,setImageCount]=useState(1)
+  const [imageCount,setImageCount]=useState<number|undefined>(1)
   const [homePrompt,setHomePrompt]=useState('')
   const [directorTarget,setDirectorTarget]=useState<DirectorTarget|null>(null)
   const [directorOpen,setDirectorOpen]=useState(false)
@@ -1332,15 +1331,14 @@ export default function ServerModeWorkspace() {
         </DropdownMenu.Item>)}
       </DropdownMenu.Content></DropdownMenu.Portal>
     </DropdownMenu.Root>
-    const composerActions=<>{history}{assetSkillMenu}</>
     const director=<div className="server-director-panel" aria-label="Game Director">
-          {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} compact modelId={selectedModel} generationType={generationType} onGenerationTypeChange={setGenerationType} imageCount={imageCount} onImageCountChange={setImageCount} composerActions={composerActions} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect} canManageProject={canManageProject}
+          {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} compact modelId={selectedModel} generationType={generationType} onGenerationTypeChange={setGenerationType} imageCount={imageCount} onImageCountChange={setImageCount} composerActions={assetSkillMenu} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect} canManageProject={canManageProject}
             onSubmitted={()=>{setReferenceImage(null);setDirectorRevision(value=>value+1)}} onCompleted={refreshDirectorCanvas}/>
             :<div className="canvas-agent-new">
               <p>{canDirect?'想在这个项目里做什么？':'当前项目为只读。'}</p>
-              {canDirect?<AgentComposer {...composerOptions} imageSize={retryCanvasChat?pendingHome.imageSize:imageSize} generationType={retryCanvasChat?pendingHome.generationType:generationType} onGenerationTypeChange={setGenerationType} imageCount={retryCanvasChat?pendingHome.imageCount:imageCount} onImageCountChange={setImageCount} actions={composerActions} label="新对话需求" value={retryCanvasChat?pendingHome.prompt:homePrompt} onChange={setHomePrompt} readOnly={retryCanvasChat}
+              {canDirect?<AgentComposer {...composerOptions} aspectRatio={retryCanvasChat?pendingHome.aspectRatio:aspectRatio} imageSize={retryCanvasChat?pendingHome.imageSize:imageSize} generationType={retryCanvasChat?pendingHome.generationType:generationType} onGenerationTypeChange={setGenerationType} imageCount={retryCanvasChat?pendingHome.imageCount:imageCount} onImageCountChange={setImageCount} actions={assetSkillMenu} label="新对话需求" value={retryCanvasChat?pendingHome.prompt:homePrompt} onChange={setHomePrompt} readOnly={retryCanvasChat}
                 onSend={()=>void sendDirectorPrompt(retryCanvasChat?pendingHome.prompt:homePrompt,canvas.document.id)} disabled={sending||(!retryCanvasChat&&!homePrompt.trim())}
-                sendLabel={sending?'发送中…':retryCanvasChat?'重试发送':'发送'}/>:history}
+                sendLabel={sending?'发送中…':retryCanvasChat?'重试发送':'发送'}/>:null}
             </div>}
     </div>
     const imageModel=agentModels?.projectId===projectId?agentModels.image:null
@@ -1411,7 +1409,7 @@ export default function ServerModeWorkspace() {
       canEdit={canDirect} onAssetSkillSelection={onAssetSkillSelection} onSaved={updateCanvas} onOpenAsset={target=>openCanvasPromotionAsset(project.id,target)} onRefreshGenerationSources={async()=>{
         const fresh=await apiClient.get<ConnectionCanvas>(`/api/v1/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.document.id)}`)
         await updateCanvas(fresh)
-      }} onNavigate={navigate} onOutputAdded={openOutputCard} error={error} director={director}
+      }} onNavigate={navigate} onOutputAdded={openOutputCard} error={error} director={director} directorHistory={history}
       onRegenerateCharacterDirection={regenerateCharacterDirection} onAdoptCharacterDirection={adoptCharacterDirection}
       onTextToImage={(objectId,revision)=>requestCanvasTextImage(projectId,canvas.document.id,objectId,revision)}
       onImageAction={onImageAction} onRemoveBackground={(objectId,expectedRevision)=>apiClient.post<ConnectionCanvas>(
@@ -1566,20 +1564,15 @@ export default function ServerModeWorkspace() {
             setEditingProject(open)
             if(!open){setNewName('');setContextDraft(null)}
           }}>
-            <ProjectGameOverview key={project.id} projectId={project.id}
-              description={context?.description}
+            <ProjectGameOverview key={`${project.id}:${authEpoch}`} projectId={project.id}
+              context={context} updatedAt={overview?.project?.updatedAt??project.updatedAt}
               actions={<div className="server-actions">
-                <Button variant="outline" className="ui-button" onClick={()=>showTab('agent')}>任务记录</Button>
                 <TraceEntry key={JSON.stringify([user.id,project.id,project.role,authEpoch])} projectId={project.id}/>
               </div>}
-              dashboard={<ProjectDashboard key={`${project.id}:${authEpoch}`} projectId={project.id}
-                updatedAt={overview?.project?.updatedAt??project.updatedAt} context={context}
-                onEdit={canManageProject&&context&&!busy?()=>setEditingProject(true):undefined}
-                onNavigate={(destination,id)=>{
-                  showTab(destination)
-                  if(destination==='assets'&&id)setAssetTarget({projectId:project.id,id})
-                  if(destination==='agent'&&id)setTaskSelection(id)
-                }}/>}
+              onNavigate={(destination,id)=>{
+                showTab(destination,false,destination==='canvas'?{canvasId:id}:undefined)
+                if(destination==='assets'&&id)setAssetTarget({projectId:project.id,id})
+              }}
               editAction={canManageProject&&<Dialog.Trigger asChild>
                 <Button variant="outline" className="ui-button" disabled={busy||!context}>编辑</Button>
               </Dialog.Trigger>}/>
@@ -1814,7 +1807,7 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
   onRegenerateCharacterDirection:NonNullable<NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onRegenerateCharacterDirection']>;
   onAdoptCharacterDirection:NonNullable<NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onAdoptCharacterDirection']>;
   onTextToImage:NonNullable<NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onTextToImage']>;
-  onRemoveBackground:NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onRemoveBackground'];onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration:()=>Promise<string>;director:ReactNode;onGenerateOutput:NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onGenerateOutput'];onImageAction:NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onImageAction'];imageModelControl:ReactNode;openDirector:boolean;directorKey?:string;onDirectorToggle:(open:boolean)=>void
+  onRemoveBackground:NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onRemoveBackground'];onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration:()=>Promise<string>;director:ReactNode;directorHistory:ReactNode;onGenerateOutput:NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onGenerateOutput'];onImageAction:NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onImageAction'];imageModelControl:ReactNode;openDirector:boolean;directorKey?:string;onDirectorToggle:(open:boolean)=>void
 }){
   const canvas=useServerCanvasController({data,actorId,canEdit,onSaved})
   const wholeGraphIds=canvas.workflowDefinitions.filter(definition=>definition.nodes.some(node=>node.type==='output.canvas@1')&&

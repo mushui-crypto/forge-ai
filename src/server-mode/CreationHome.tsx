@@ -215,7 +215,7 @@ export function NewProjectDialog({ open, onOpenChange, onCreate, opener }: {
 
 const homeTools = [
   ['canvas','画布',Grid2X2], ['library','资产库',Box], ['workflows','Workflow',Workflow],
-  ['reviews','审核',ClipboardCheck], ['exports','导出',ArrowDownToLine], ['community','创作者社区',Layers3],
+  ['agent','任务记录',FileText], ['reviews','审核',ClipboardCheck], ['exports','导出',ArrowDownToLine], ['community','创作者社区',Layers3],
 ] as const
 
 export function CreationHome({ projects, entries, projectId, assets, prompt, onPrompt, onSelect, onCreate, onEntry, onAsset, onSend, onTools, sending, sendDisabled, retrying, draftBusy }: {
@@ -263,7 +263,7 @@ export function CreationHome({ projects, entries, projectId, assets, prompt, onP
             <Button className="ui-button primary home-submit" aria-label={retrying?'重试发送':'发送创作需求'} disabled={!canSend}>{sending?<span role="status">…</span>:<ArrowRight size={18}/>}</Button>
           </div>
         </form></div>:<div key="tools" id="home-mode-panel" role="tabpanel" aria-labelledby="home-tools-tab" className="home-tool-grid">
-          {homeTools.map(([tab,label,Icon])=><button key={tab} onClick={()=>onTools(tab)}><span><Icon size={18}/></span><strong>{label}</strong><ArrowRight size={15}/></button>)}
+          {homeTools.map(([tab,label,Icon])=>(tab!=='agent'||projects.some(project=>project.id===projectId&&!project.deletionState))&&<button key={tab} onClick={()=>onTools(tab)}><span><Icon size={18}/></span><strong>{label}</strong><ArrowRight size={15}/></button>)}
         </div>}
       </div>
     </section>
