@@ -48,7 +48,10 @@ try{
         if(options?.method==='PATCH'){
           const patch=JSON.parse(options.body)
           fixture.canvasPatch=patch
-          objects.push(...patch.upsert)
+          const byId=new Map(objects.map(object=>[object.id,object]))
+          for(const id of patch.deleteIds??[])byId.delete(id)
+          for(const object of patch.upsert)byId.set(object.id,object)
+          objects.splice(0,objects.length,...patch.objectIds.map(id=>byId.get(id)))
           doc.revision++
           doc.objectIds=patch.objectIds
           storage.setItem('fixture-canvas-objects',JSON.stringify(objects))
