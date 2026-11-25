@@ -140,10 +140,10 @@ export function DirectorHistory({projects,onOpen,onNew,refreshKey,activeId,compa
           </form>:<>
             <Button className="ui-button director-history-name" title={row.title} aria-current={row.id===activeId?'true':undefined}
               onClick={()=>{setOpen(false);onOpen(target(row))}}>{row.title}</Button>
-            {canManage&&<>
+            {canManage&&<div className="director-history-row-actions" role="group" aria-label={`会话操作：${row.title}`}>
               <Button variant="ghost" size="icon-sm" aria-label={`重命名：${row.title}`} onClick={()=>setEditing({id:row.id,title:row.title,deleting:false})}><Pencil size={14}/></Button>
               <Button variant="ghost" size="icon-sm" aria-label={`删除：${row.title}`} onClick={()=>setEditing({id:row.id,title:row.title,deleting:true})}><Trash2 size={14}/></Button>
-            </>}
+            </div>}
           </>}
         </div>)}
       </section>
@@ -376,7 +376,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
               </section>}
               {run&&<>
                 {run.recovery?.reason&&<p>{run.recovery.reason}</p>}
-                {canWrite&&run.recovery?.actions.includes('rerun')&&<Button variant="outline" disabled={busy||Boolean(working)} onClick={()=>void rerun(run.id)}>重新执行</Button>}
+                {canWrite&&run.recovery?.actions.includes('rerun')&&<Button type="button" className="director-rerun-button" variant="ghost" size="sm" disabled={busy||Boolean(working)} onClick={()=>void rerun(run.id)}>重新执行</Button>}
                 {canWrite&&run.recovery?.actions.includes('edit')&&<Button variant="ghost" disabled={busy||Boolean(working)||retrying} onClick={()=>setDraft(message.content)}>修改后执行</Button>}
                 {run.jobState==='failed'&&<p>{run.configurationError==='STORAGE_UNAVAILABLE'?'服务端尚未连接对象存储，图片无法保存到画布。':run.configurationError==='MODEL_NOT_CONFIGURED'?'服务端尚未配置可用模型。':'可在执行记录中查看失败位置。'}</p>}
               </>}
