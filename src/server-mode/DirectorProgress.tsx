@@ -32,7 +32,7 @@ const eventLabels: Record<string, [string, string?]> = {
   completed: ['执行完成'],
   failed: ['执行失败'],
   cancelled: ['执行取消'],
-  outcome_unknown: ['结果待核对'],
+  outcome_unknown: ['执行中断'],
 }
 
 function eventLabel(event: DirectorEvent) {

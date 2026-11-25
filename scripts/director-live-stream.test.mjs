@@ -192,7 +192,21 @@ test('Director streams through the worker, durable conversation API and existing
     if(originalActor===undefined)delete process.env.FORGE_KNOWLEDGE_ALLOWED_ACTOR_ID
     else process.env.FORGE_KNOWLEDGE_ALLOWED_ACTOR_ID=originalActor
   }
-  await turn('停止这条长回复',decision('reply','已收到的内容，其余稍后生成'),{expectedPreview:'已收到的内容',cancel:true})
+  const interrupted=await turn('停止这条长回复',decision('reply','已收到的内容，其余稍后生成'),{expectedPreview:'已收到的内容',cancel:true})
+  const originalRun=interrupted.runs[0]
+  assert.ok(originalRun.recovery.actions.includes('rerun'))
+  const route=root+'/conversations/'+interrupted.conversation.id
+  const key=randomUUID()
+  const rerun=await call(owner,route+'/rerun/'+originalRun.id,'POST',{},key)
+  assert.equal(rerun.status,202,JSON.stringify(rerun.error))
+  assert.notEqual(rerun.data.runId,originalRun.id)
+  assert.equal((await call(owner,route+'/rerun/'+originalRun.id,'POST',{},key)).data.runId,rerun.data.runId)
+  const restored=(await call(owner,route)).data
+  assert.equal(restored.messages.length,1)
+  assert.equal(restored.runs.length,2)
+  assert.equal(restored.runs[0].jobState,'outcome_unknown')
+  assert.equal(restored.runs[1].messageId,originalRun.messageId)
+  await call(owner,root+'/runs/'+rerun.data.runId+'/control','POST',{action:'cancel'})
   await turn('模拟流中断',decision('reply','已收到的内容，其余稍后生成'),{expectedPreview:'已收到的内容',truncated:true})
   const invalidWire={...decision('reply','无效响应片段'),message:'混有旧协议字段'}
   await turn('拒绝最终验证失败的预览',invalidWire,{expectedPreview:'无效响应片段',expectFailure:true})

@@ -69,6 +69,7 @@ export class ServerAgentRunner {
       const code=error instanceof Error&&error.message==='STORAGE_UNAVAILABLE'?'STORAGE_UNAVAILABLE'
         :error instanceof ModelProviderError?`MODEL_${error.kind.toUpperCase()}`
         :error instanceof Error?error.name:'UnknownError'
+      console.error(JSON.stringify({event:'agent.run.interrupted',jobId:job.id,runId:job.task_run_id,attempt:job.attempts,errorType:error instanceof Error?error.name:typeof error,errorCode:code}))
       if(error&&typeof error==='object'&&'outcomeUnknown'in error)await this.queue.markOutcomeUnknown(job,this.workerId,code)
       else await this.queue.finishExecution(job,this.workerId,'failed',code)
       return true
@@ -369,6 +370,7 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
     }
     let response:Awaited<ReturnType<TokenBoxAdapter['structuredStreaming']>>|undefined
     let output:T
+    let diagnostic:Record<string,string|number>={phase:'prepare'}
     let savedPreview='', lastPreviewWrite=0
     const onContent=preview?async (json:string,done:boolean)=>{
       if(!done&&Date.now()-lastPreviewWrite<180)return
@@ -387,11 +389,14 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
       }
     }:undefined
     try{
-      response=await this.provider.structuredStreaming({projectId:job.project_id,taskId:job.task_id,prompt,context,schema,maxOutputTokens:2400,signal,onContent,source:name,invocationId:invocation.id,
+      response=await this.provider.structuredStreaming({projectId:job.project_id,taskId:job.task_id,prompt,context,schema,maxOutputTokens:2400,signal,onContent,onDiagnostic:details=>{diagnostic=details},source:name,invocationId:invocation.id,
         beforeDispatch:()=>withTransaction(this.pool,({client})=>this.assertCurrent(client,job))})
+      diagnostic.phase='validate'
       output=validate(response.result)
     }catch(error){
       const providerError=error instanceof ModelProviderError?error:undefined
+      diagnostic.errorType??=error instanceof Error?error.name:typeof error
+      console.warn(JSON.stringify({event:'agent.invocation.interrupted',jobId:job.id,runId:job.task_run_id,invocationId:invocation.id,diagnostic,errorCode:providerError?.kind??'validation'}))
       const unknown=signal.aborted||Boolean(providerError&&['timeout','unavailable'].includes(providerError.kind))
       await withTransaction(this.pool,async({client})=>{
         if(savedPreview&&(response||!unknown&&providerError?.kind==='invalid_response')){
@@ -400,7 +405,7 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
         }
         const repos=createPostgresRepositories(this.pool,{client})
         await repos.invocations.save(job.project_id,{...invocation,status:unknown?'outcome_unknown':'failed',completedAt:new Date().toISOString(),
-          error:providerError?.kind??'invalid_response',requestId:response?.requestId??providerError?.requestId,
+          diagnostic,error:providerError?.kind??'invalid_response',requestId:response?.requestId??providerError?.requestId,
           model:response?.usage.modelId??providerError?.modelId,usage:response?.usage??providerError?.usage})
       })
       if(unknown)throw Object.assign(new Error('DIRECTOR_MODEL_OUTCOME_UNKNOWN'),{outcomeUnknown:true})
@@ -416,6 +421,7 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
           completedAt:new Date().toISOString(),requestId:response.requestId,model:response.usage.modelId,usage:response.usage,output})
       })
     }catch{
+      console.error(JSON.stringify({event:'agent.invocation.commit_failed',jobId:job.id,runId:job.task_run_id,invocationId:invocation.id,diagnostic:{...diagnostic,phase:'persist'},requestId:response.requestId,usage:response.usage}))
       throw Object.assign(new Error('DIRECTOR_RESPONSE_NOT_COMMITTED'),{outcomeUnknown:true})
     }
     return output

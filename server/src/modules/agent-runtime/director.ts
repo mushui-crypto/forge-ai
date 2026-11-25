@@ -1,3 +1,4 @@
+import { recoveryForRun } from './recovery-policy.ts'
 import { isWorkflowImageSize, supportsImageSizeSelection, type WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import { canvasInputSeparator, collectCanvasInputs } from './canvas-inputs.ts'
 import { canvasNodeLifetime, readCanvasReferenceSelection, isCanvasGenerationNode, parseCanvasRatio, readCanvasOutputDraft, reserveCanvasGeneration } from '../../../../src/infrastructure/repository/canvas-generation.ts'
@@ -18,7 +19,7 @@ export class DirectorService {
   private readonly identity:IdentityService
   constructor(pool:Pool,identity:IdentityService) { this.pool=pool;this.identity=identity }
 
-  async submit(input:{projectId:string;conversationId?:string;canvasId?:unknown;prompt:unknown;imageCount?:unknown;generationType?:unknown;modelId?:unknown;referenceObjectId?:unknown;aspectRatio?:unknown;imageSize?:unknown;output?:unknown;actorId:string;session:AuthenticatedSession;key:string;requestId:string}) {
+  async submit(input:{projectId:string;conversationId?:string;rerunId?:string;canvasId?:unknown;prompt:unknown;imageCount?:unknown;generationType?:unknown;modelId?:unknown;referenceObjectId?:unknown;aspectRatio?:unknown;imageSize?:unknown;output?:unknown;actorId:string;session:AuthenticatedSession;key:string;requestId:string}) {
     const {projectId,actorId}=input
     const prompt=typeof input.prompt==='string'?input.prompt.trim():''
     if(!prompt||prompt.length>12000||input.canvasId!==undefined&&(typeof input.canvasId!=='string'||!input.canvasId||input.canvasId.length>160))
@@ -54,7 +55,7 @@ export class DirectorService {
       output.sourceId.length>160||output.targetId!==undefined&&(typeof output.targetId!=='string'||!output.targetId||output.targetId.length>160)||typeof output.x!=='number'||!Number.isFinite(output.x)||
       output.retryRunId!==undefined&&(!output.targetId||typeof output.retryRunId!=='string'||!output.retryRunId||output.retryRunId.length>160)||output.replaceRunId!==undefined&&(!output.targetId||typeof output.replaceRunId!=='string'||!output.replaceRunId||output.replaceRunId.length>160||!Number.isSafeInteger(output.expectedCanvasRevision))||output.expectedCanvasRevision!==undefined&&(!output.targetId||!Number.isSafeInteger(output.expectedCanvasRevision))||typeof output.y!=='number'||!Number.isFinite(output.y)||!generationType||imageCount!==1))
       throw new AgentRuntimeError(422,'VALIDATION','生成输出需要来源图层、有效位置和生成类型。')
-    const digest=createHash('sha256').update(JSON.stringify([input.conversationId??null,input.canvasId??null,prompt,...(imageCount===1?[]:[imageCount]),...(generationType?[generationType]:[]),...(modelId?[modelId]:[]),...(referenceObjectId?[referenceObjectId]:[]),...(aspectRatio?[aspectRatio]:[]),...(imageSize?[{imageSize}]:[]),...(output?[[output.sourceId,output.x,output.y,...(output.targetId?[output.targetId]:[]),...(output.retryRunId?[output.retryRunId]:[]),...(output.replaceRunId?[output.replaceRunId]:[]),...(output.expectedCanvasRevision!==undefined?[output.expectedCanvasRevision]:[])]]:[])])).digest('hex')
+    const digest=createHash('sha256').update(JSON.stringify([input.conversationId??null,input.canvasId??null,prompt,...(imageCount===1?[]:[imageCount]),...(generationType?[generationType]:[]),...(modelId?[modelId]:[]),...(referenceObjectId?[referenceObjectId]:[]),...(aspectRatio?[aspectRatio]:[]),...(imageSize?[{imageSize}]:[]),...(input.rerunId?[{rerunId:input.rerunId}]:[]),...(output?[[output.sourceId,output.x,output.y,...(output.targetId?[output.targetId]:[]),...(output.retryRunId?[output.retryRunId]:[]),...(output.replaceRunId?[output.replaceRunId]:[]),...(output.expectedCanvasRevision!==undefined?[output.expectedCanvasRevision]:[])]]:[])])).digest('hex')
     const serviceKey=`GameDirector:${actorId}`,operation='conversation.submit'
     return withTransaction(this.pool,async({client})=>{
       await this.identity.lockActiveSession(client,input.session)
@@ -164,7 +165,16 @@ export class DirectorService {
         return {...generation,sourceObjectId:output.sourceId as string,
           slots:[{...generation.slots[0]!,x:Number(output.x),y:Number(output.y)}]}
       })():undefined
-      const messageId=await conversations.append(projectId,conversation.id,'user','prompt',request)
+      let messageId:string
+      if(input.rerunId){
+        const {rows:[original]}=await client.query<{message_id:string;content:string}>(`
+          SELECT r.message_id,m.content FROM agent_conversation_runs r JOIN agent_messages m ON m.id=r.message_id
+          WHERE r.project_id=$1 AND r.conversation_id=$2 AND r.task_run_id=$3`,
+          [projectId,conversation.id,input.rerunId])
+        if(!original||original.content!==request||generation||!(await recoveryForRun(client,projectId,input.rerunId)).actions.includes('rerun'))
+          throw new AgentRuntimeError(409,'RECOVERY_NOT_ALLOWED','当前任务无法直接重新执行。')
+        messageId=original.message_id
+      }else messageId=await conversations.append(projectId,conversation.id,'user','prompt',request)
       const {task,plan}=await service.createAgentTask(projectId,{intent:request})
       const at=new Date().toISOString(),runId=randomUUID()
       const authorization={kind:'director_message',actorId,messageId,at}

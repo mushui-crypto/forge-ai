@@ -1,3 +1,4 @@
+import { recoveryForRun } from '../modules/agent-runtime/recovery-policy.ts'
 import { isAgentTraceEnabled } from '../config/env.ts'
 import { currentReviewValidation, isTaskCreator } from '../modules/agent-runtime/plan-review.ts'
 import type { ServerPlanDetail } from '../modules/agent-runtime/server-tool-contract.ts'
@@ -1074,8 +1075,20 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         }else{
           const detail=await conversations.detail(projectId,tail[1]!)
           if(!detail)throw new BusinessApiError(404,'NOT_FOUND','Conversation not found.')
-          result=detail
+          result={...detail,runs:await Promise.all(detail.runs.map(async run=>{
+            const row=run as {id:string}
+            return {...row,recovery:await recoveryForRun(authorizationDb,projectId,row.id)}
+          }))}
         }
+      }
+      else if(tail[0]==='conversations'&&tail.length===4&&tail[2]==='rerun'&&method==='POST'){
+        await authorization.authorizeProject(pool,actor.userId,projectId,'agent.execute')
+        const {rows:[original]}=await pool.query<{content:string}>(`
+          SELECT m.content FROM agent_conversation_runs r JOIN agent_messages m ON m.id=r.message_id
+          WHERE r.project_id=$1 AND r.conversation_id=$2 AND r.task_run_id=$3`,[projectId,tail[1]!,tail[3]!])
+        if(!original)throw new BusinessApiError(404,'NOT_FOUND','原始执行不存在。')
+        result=await new DirectorService(pool,identity).submit({projectId,conversationId:tail[1]!,rerunId:tail[3]!,prompt:original.content,actorId:actor.userId,session,key:key!,requestId})
+        status=202
       }
       else if(tail[0]==='conversations'&&tail[2]==='context-proposals'&&tail.length===4&&method==='POST'){
         const conversationId=tail[1]!,proposalRunId=tail[3]!,action=body.action

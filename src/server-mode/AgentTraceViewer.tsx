@@ -211,6 +211,14 @@ export function AgentTraceViewer({projectId,onBack}:{projectId?:string;onBack:()
       {detail.execution.runId&&<CopyId label="Run ID" value={detail.execution.runId}/>}
       {detail.conversationId&&<CopyId label="Conversation ID" value={detail.conversationId}/>}
       <RowFacts row={detail.execution}/>
+      {detail.recovery?.reason&&<section aria-label="异常诊断">
+        <h4>异常诊断</h4>
+        <p>{detail.recovery.reason}</p>
+        <p>可用操作 {detail.recovery.actions.map(action=>({resume:'继续',rerun:'重新执行',edit:'修改后执行'}[action]??action)).join('、')||'无'}</p>
+        {detail.diagnostics?.length?detail.diagnostics.map(({id,evidence})=><dl key={id}>
+          {Object.entries(evidence).map(([key,value])=><div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}
+        </dl>):<p>派发及响应证据未记录。</p>}
+      </section>}
       <TraceTimeline key={detail.execution.runId??detail.execution.taskId} detail={detail}/>
     </>}
   </section>

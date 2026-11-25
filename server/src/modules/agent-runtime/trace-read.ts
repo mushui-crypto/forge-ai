@@ -1,3 +1,4 @@
+import { recoveryForRun } from './recovery-policy.ts'
 import type { PoolClient } from 'pg'
 import type { TraceDetail, TraceNode, TracePage, TraceResource, TraceRow } from '../../../../src/agent/trace-contract.ts'
 import { serverToolSchemas } from './server-tool-contract.ts'
@@ -296,7 +297,16 @@ export async function readTrace(db: Db, projectId: string, kind: 'runs' | 'tasks
   if (references.length) await resolveReferences(db,projectId,references,materialAccess)
   for (const node of nodes) node.resources?.sort((a,b)=>(a.slot??Infinity)-(b.slot??Infinity))
   nodes.sort((a,b)=>(a.at??'\uffff').localeCompare(b.at??'\uffff'))
-  return {projectId,conversationId:includeResources?row.conversation_id:null,execution:summary(row),nodes,truncated:invocations.length>200||events.length>200}
+  const recovery=row.run_id?await recoveryForRun(db,projectId,row.run_id):undefined
+  const diagnostics=row.run_id?(await db.query(`
+    SELECT id, payload->'diagnostic' || jsonb_strip_nulls(jsonb_build_object(
+      'providerRequestId',left(payload->>'requestId',160),
+      'errorCode',left(coalesce(payload->>'errorCode',payload->>'error'),80),
+      'elapsedMs',round(extract(epoch FROM (completed_at-started_at))*1000),
+      'totalTokens',usage->'totalTokens'
+    )) AS evidence FROM agent_invocations
+    WHERE project_id=$1 AND task_run_id=$2 AND payload ? 'diagnostic'`,[projectId,row.run_id])).rows:undefined
+  return {projectId,conversationId:includeResources?row.conversation_id:null,execution:summary(row),nodes,recovery,diagnostics,truncated:invocations.length>200||events.length>200}
 }
 
 async function resolveReferences(db: Db, projectId: string, references: {node:TraceNode;kind:TraceResource['kind'];id:string;parent?:string;slot?:number}[], materialAccess: boolean) {

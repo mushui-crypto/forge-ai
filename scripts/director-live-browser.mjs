@@ -102,7 +102,7 @@ try{
   await browser.activate('取消',run+' [aria-label=取消]')
   await browser.wait(`Boolean(${runNode}?.querySelector('.director-reply-incomplete'))`,'cancelled request retains incomplete text')
   assert.equal(await browser.evaluate('directorFixture.writes'),1)
-  assert.match(await browser.evaluate(`${runNode}.textContent`),/结果待核对/)
+  assert.match(await browser.evaluate(`${runNode}.textContent`),/执行中断/)
   assert.match(await browser.evaluate(`${reply}.textContent`),/盾|战士/)
   await capture('03-interrupted')
   await browser.call('Emulation.setDeviceMetricsOverride',{width:780,height:860,deviceScaleFactor:1,mobile:false})
