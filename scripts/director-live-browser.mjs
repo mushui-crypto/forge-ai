@@ -14,10 +14,15 @@ try{
   await browser.call('Page.addScriptToEvaluateOnNewDocument',{source:`(() => {
     document.cookie='forge_csrf=fixture-token; path=/'
     const storage=sessionStorage, fixture=window.directorFixture={mode:storage.getItem('fixture-mode')||'plan',reads:0,writes:0,submissions:[]}
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{fixture.clipboard=value}}})
     const now=new Date().toISOString(), past=new Date(Date.now()-30000).toISOString()
     const user={id:'user',email:'fixture@example.test',displayName:'Fixture'}
     const project={id:'project',name:'战士角色方案',revision:1,role:'owner',updatedAt:now}
     const doc={id:'canvas',projectId:project.id,revision:1,objectIds:[],createdAt:now,updatedAt:now}
+    const savedText={id:'design-note',projectId:'project',documentId:'canvas',kind:'text',revision:1,position:{x:60,y:60},size:{width:320,height:160},
+      content:{name:'废土设计',text:'## 已保存的正文'},source:{kind:'task',taskId:'task',taskRunId:'run'},references:[]}
+    const objects=[savedText]
+    doc.objectIds=[savedText.id]
     const prompt='为当前游戏设计战士角色。\\n'+('覆盖定位、轮廓、技能和战斗反馈。'.repeat(45))
     const conversation={id:'thread',projectId:'project',canvasId:'canvas',title:prompt.slice(0,80)}
     const readingSample=['- 列表正文','  1. 嵌套正文','','| 字段 | 内容 |','| --- | --- |','| 长标识符 | '+ 'long_identifier_'.repeat(40)+' |','','~~~','code_'.repeat(90),'~~~','',''].join('\\n')
@@ -35,7 +40,16 @@ try{
       if(path.endsWith('/auth/me'))data={user}
       else if(path.endsWith('/projects'))data={projects:[project]}
       else if(path.endsWith('/canvases'))data={canvases:[doc]}
-      else if(path.endsWith('/canvases/canvas'))data={document:doc,objects:[]}
+      else if(path.endsWith('/canvases/canvas')){
+        if(options?.method==='PATCH'){
+          const patch=JSON.parse(options.body)
+          fixture.canvasPatch=patch
+          objects.push(...patch.upsert)
+          doc.revision++
+          doc.objectIds=patch.objectIds
+        }
+        data={document:doc,objects}
+      }
       else if(path.endsWith('/node-manifests'))data={manifests:[],models:{}}
       else if(path.endsWith('/agent-traces/access'))data={enabled:true}
       else if(path.endsWith('/agent-traces/runs/run'))data={
@@ -73,7 +87,7 @@ try{
         const recovery=cancelled?{actions:['rerun'],reason:'执行中断。原调用结果和费用可能未知。'}
           :paused?{actions:['resume'],reason:'可从已保存的执行进度继续。'}
           :failed?{actions:[],reason:'当前执行路径不支持安全重试。已完成成果仍可使用。'}:{actions:[],reason:''}
-        data={conversation,messages,runs:[{id:'run',messageId:'prompt',jobState,workflowFailure:fixture.mode==='workflow-failed'?'partial':null,recovery,steps:[],startedAt:past,completedAt:complete||cancelled||paused||failed?now:null}],invocations:[],progress:{version:1,runs:[{runId:'run',preview,events}]}}
+        data={conversation,messages,runs:[{id:'run',messageId:'prompt',jobState,workflowFailure:fixture.mode==='workflow-failed'?'partial':null,recovery,deliveries:complete?[{id:savedText.id,kind:'text',name:'废土设计'}]:[],steps:[],startedAt:past,completedAt:complete||cancelled||paused||failed?now:null}],invocations:[],progress:{version:1,runs:[{runId:'run',preview,events}]}}
       }
       return Response.json({data,error:null,meta:{}})
     }
@@ -281,7 +295,29 @@ try{
   await browser.wait(`Boolean(${params})`,'unsubmitted image settings before reload')
   await browser.call('Page.reload')
   await browser.wait(`Boolean(${inputNode}) && !${params}`,'reload resets unsubmitted command')
-  console.log('Director browser acceptance passed: progress, Markdown, refresh, reconnect, stable reply, cancellation, slash commands')
+  await browser.wait(`${reply}?.textContent.includes('强化盾反')`,'restored reply and delivery')
+  await browser.click('复制',run+' button')
+  const markdown=await browser.evaluate('directorFixture.clipboard')
+  assert.match(markdown,/^## 战士角色方案/)
+  assert.ok(markdown.endsWith('- 最终建议：强化盾反。'))
+  await browser.click('完整阅读',run+' button')
+  await browser.wait("document.querySelector('[role=dialog] .director-reply h2')?.textContent==='战士角色方案'",'full dialog reuses Markdown')
+  await browser.click('关闭','[role=dialog] button')
+  await browser.wait("!document.querySelector('[role=dialog]')",'reading closes')
+  await browser.click('阅读文本',run+' button')
+  await browser.wait("document.querySelector('[role=dialog] .director-reply h2')?.textContent==='已保存的正文'",'delivery reads the canvas text')
+  await browser.click('关闭','[role=dialog] button')
+  await browser.wait("!document.querySelector('[role=dialog]')",'delivery reading closes')
+  await browser.click('引用回复',run+' button')
+  await browser.wait("document.body.textContent.includes('已引用回复')",'reply reference chip')
+  await replaceInput('继续完善')
+  await key('Enter',13)
+  await browser.wait("directorFixture.submissions.at(-1)?.quotedReplyId==='final'",'quote submits only the message reference')
+  assert.equal(await browser.evaluate("directorFixture.submissions.at(-1).prompt"),'继续完善')
+  await browser.click('添加到画布',run+' button')
+  await browser.wait("Boolean(directorFixture.canvasPatch?.upsert?.length)",'explicit add commits through Canvas')
+  assert.equal(await browser.evaluate('directorFixture.canvasPatch.upsert.at(-1).content.text'),markdown)
+  console.log('Director browser acceptance passed: progress, Markdown, refresh, reconnect, stable reply, cancellation, slash commands, reply actions')
 }catch(error){
   if(browser)console.error(await browser.evaluate("({body:document.body.innerText.slice(0,800),mode:window.directorFixture?.mode,reads:window.directorFixture?.reads})"),browser.errors)
   throw error

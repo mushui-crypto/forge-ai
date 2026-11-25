@@ -468,9 +468,16 @@ function CanvasRulers({camera,zoom}:{camera:{x:number;y:number};zoom:number}){
  return <div ref={ref} className="canvas-rulers" aria-label="画布标尺"><div className="canvas-ruler-corner"/><div className="canvas-ruler-top">{xs.map(value=><span key={value} style={{left:camera.x+(value+50)*scale-18}}>{value}</span>)}</div><div className="canvas-ruler-left">{ys.map(value=><span key={value} style={{top:camera.y+(value+68)*scale-16}}>{value}</span>)}</div></div>
 }
 
+export type DirectorCanvasActions={
+ addText:(text:string)=>boolean
+ locate:(id:string)=>boolean
+ readText:(id:string)=>string|undefined
+ selectedContextId:()=>string|undefined
+}
+
 export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  canvas:ReturnType<typeof useCanvasController>&{isSavePending?:()=>boolean}
- server?:{workflowNodes?:ProjectWorkflowNodes;workflowLocationRef?:Ref<(ids:string[])=>void>;onSelectCanvasNode?:(objectId:string)=>void;onAssetSkillSelection?:(source:{assetId:string;versionId:string;projectId:string;canvasId:string}|null)=>void;onRegenerateCharacterDirection?:(input:{canvasId:string;groupId:string;sourceAssetId:string;sourceAssetVersionId:string;outputAssetId:string;baseVersionId:string;direction:string;notes:string})=>Promise<void>;onAdoptCharacterDirection?:(input:{canvasId:string;groupId:string;outputAssetId:string;direction:string;versionId:string})=>Promise<void>;onDropWorkflow?:(id:string,position:{x:number;y:number})=>void;directDraft?:boolean;draftStatus?:ReactNode;draftFeedback?:ReactNode;onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onTextToImage?:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;directorHistory?:ReactNode;aiToolItems?:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
+ server?:{directorCanvasActions?:Ref<DirectorCanvasActions>;workflowNodes?:ProjectWorkflowNodes;workflowLocationRef?:Ref<(ids:string[])=>void>;onSelectCanvasNode?:(objectId:string)=>void;onAssetSkillSelection?:(source:{assetId:string;versionId:string;projectId:string;canvasId:string}|null)=>void;onRegenerateCharacterDirection?:(input:{canvasId:string;groupId:string;sourceAssetId:string;sourceAssetVersionId:string;outputAssetId:string;baseVersionId:string;direction:string;notes:string})=>Promise<void>;onAdoptCharacterDirection?:(input:{canvasId:string;groupId:string;outputAssetId:string;direction:string;versionId:string})=>Promise<void>;onDropWorkflow?:(id:string,position:{x:number;y:number})=>void;directDraft?:boolean;draftStatus?:ReactNode;draftFeedback?:ReactNode;onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onTextToImage?:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;directorHistory?:ReactNode;aiToolItems?:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
 }){
  const [textImageId,setTextImageId]=useState<string|null>(null)
  const [importingImages,setImportingImages]=useState(false)
@@ -1771,6 +1778,30 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   setSelected(targets.map(object=>object.id))
   fitSelection(bounds,mode)
  }
+ useImperativeHandle(server?.directorCanvasActions,()=>({
+  addText(text){
+   if(!canEdit||!canvas.document||!text.trim()||!['Saved','Unsaved'].includes(canvas.saveState))return false
+   const board=boardRef.current
+   if(!board)return false
+   const scale=zoomRef.current/100
+   const id=`draft:${crypto.randomUUID()}`
+   const object:CanvasObject={id,name:'Agent 回复',caption:'',group:'text',text,textMode:'canvas',textSizing:'auto-height',
+    x:(board.clientWidth/2-cameraRef.current.x)/scale-210,y:(board.clientHeight/2-cameraRef.current.y)/scale-68,width:320,height:90,opacity:100}
+   commit([...objectsRef.current,object])
+   setSelected([id])
+   return true
+  },
+  locate(id){
+   const object=objectsRef.current.find(item=>item.id===id)
+   if(!object||hiddenIds.has(id))return false
+   setSelected([id])
+   fitSelection(displayedBoundsFor(object),'layer')
+   return true
+  },
+  readText:id=>objectsRef.current.find(item=>item.id===id)?.text,
+  selectedContextId:()=>selectedObjects.length===1&&!selectedObjects[0]!.id.startsWith('draft:')
+   &&['text','image'].includes(selectedObjects[0]!.domainKind??'')?selectedObjects[0]!.id:undefined,
+ }))
  useImperativeHandle(server?.workflowLocationRef,()=>selectFlow)
  const reorderLayer=(targetId:string,inside:boolean)=>{
   const id=layerDrag.current;layerDrag.current=null
@@ -2019,7 +2050,12 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   setSelected([id])
   setEditingTextId(id)
  }
- const handleKey=(e:React.KeyboardEvent)=>{if(e.defaultPrevented||(e.target instanceof HTMLElement&&e.target.isContentEditable)||e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement||e.target instanceof HTMLSelectElement||(e.target instanceof Element&&e.target.closest('[role=menu],[role=dialog]')))return;if(view==='canvas'&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&(e.code==='Space'||e.key===' ')){e.preventDefault();if(!e.repeat&&!drag.current&&!shapeDrawing.current&&!penPoints.current.length&&!marquee.current)setSpaceHandActive(true);return}if(e.key==='Escape'&&cancelLayerDrag()){e.preventDefault();return}if(e.key==='Escape'&&marquee.current){e.preventDefault();finishMarquee('escape');return}if(e.key==='Escape'&&tool==='text'){e.preventDefault();cancelTextDrawing();setTool('select');return}if(e.key==='Escape'){setSelected([]);return}
+ const handleKey=(e:React.KeyboardEvent)=>{
+  const selection=window.getSelection()
+  const anchor=selection?.anchorNode
+  const selectedReply=(anchor instanceof Element?anchor:anchor?.parentElement)?.closest('.director-reply')
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='c'&&selectedReply&&!selection?.isCollapsed)return
+  if(e.defaultPrevented||(e.target instanceof HTMLElement&&e.target.isContentEditable)||e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement||e.target instanceof HTMLSelectElement||(e.target instanceof Element&&e.target.closest('[role=menu],[role=dialog],.canvas-server-director')))return;if(view==='canvas'&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&(e.code==='Space'||e.key===' ')){e.preventDefault();if(!e.repeat&&!drag.current&&!shapeDrawing.current&&!penPoints.current.length&&!marquee.current)setSpaceHandActive(true);return}if(e.key==='Escape'&&cancelLayerDrag()){e.preventDefault();return}if(e.key==='Escape'&&marquee.current){e.preventDefault();finishMarquee('escape');return}if(e.key==='Escape'&&tool==='text'){e.preventDefault();cancelTextDrawing();setTool('select');return}if(e.key==='Escape'){setSelected([]);return}
   if(view==='canvas'&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&!e.nativeEvent.isComposing){
    const shortcut=e.key.toLowerCase()
    const next=toolShortcuts[shortcut as keyof typeof toolShortcuts]

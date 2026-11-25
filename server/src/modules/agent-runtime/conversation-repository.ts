@@ -66,8 +66,19 @@ const progressProjection=`WITH scope AS (
   FROM scope s LEFT JOIN agent_director_reply_previews p ON p.task_run_id=s.task_run_id
     AND NOT EXISTS (SELECT 1 FROM agent_conversation_replies a WHERE a.task_run_id=s.task_run_id)`
 
+// Match committed tool receipts to live objects still belonging to that run.
+const deliveryProjection=`SELECT o.id,o.payload->>'kind' AS kind,o.payload->'content'->>'name' AS name,
+    CASE WHEN o.payload->>'kind'='text' THEN o.payload->'content'->>'text' END AS text
+  FROM canvas_objects o
+  WHERE o.project_id=$1 AND o.payload->'source'->>'taskRunId'=r.id::text AND o.payload->>'kind' IN ('text','image')
+    AND EXISTS (SELECT 1 FROM agent_invocations i WHERE i.project_id=o.project_id AND i.task_run_id=r.id
+      AND i.kind='tool' AND i.status='succeeded' AND i.payload->'output'->>'documentId'=o.document_id::text
+      AND (i.payload->'output'->>'id'=o.id::text OR (i.payload->'output'->'objectIds') ? o.id::text))
+  ORDER BY o.id`
+
 const runProjection=`SELECT r.id,r.task_id AS "taskId",r.status,r.payload->'steps' AS steps,l.message_id AS "messageId",
     j.state AS "jobState",
+    ARRAY(SELECT jsonb_build_object('id',d.id,'kind',d.kind,'name',d.name) FROM (${deliveryProjection}) d) AS deliveries,
     (SELECT CASE WHEN count(*) FILTER (WHERE n.status='succeeded')>0 THEN 'partial' ELSE 'failed' END
       FROM workflow_executions w JOIN workflow_node_runs n ON n.project_id=w.project_id AND n.execution_id=w.id
       WHERE w.project_id=r.project_id AND (w.task_run_id=r.id OR (r.payload->'workflowExecutionIds') ? w.id)
@@ -159,6 +170,13 @@ export class ConversationRepository {
         jsonb_build_object('version',1,'runs',ARRAY(SELECT row_to_json(p) FROM (${progressProjection}) p)) AS progress
       FROM (SELECT ${projection} FROM agent_conversations WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL) c`,[projectId,conversationId])
     return rows[0]
+  }
+
+  async deliveries(projectId:string,runId:string){
+    const {rows}=await this.db.query<{id:string;kind:'text'|'image';name:string|null;text:string|null}>(
+      `SELECT delivery.* FROM task_runs r CROSS JOIN LATERAL (${deliveryProjection}) delivery
+        WHERE r.project_id=$1 AND r.id=$2`,[projectId,runId])
+    return rows
   }
 
   async messages(projectId:string,conversationId:string) {

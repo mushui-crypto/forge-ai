@@ -1,3 +1,4 @@
+import type { DirectorCanvasActions } from '@/components/canvas/CanvasWorkspace'
 import type { ReviewPlanDetail, ReviewValidation } from '@/agent/plan-review-contract'
 import {EmptyState} from '@/components/ui/empty-state'
 import { imagePromotionFailure } from './image-promotion-feedback'
@@ -26,7 +27,7 @@ import { useProjectWorkflowNodes } from './useProjectWorkflowNodes'
 import type { CanvasOutputType } from '@/services/workflow/canvas-output'
 import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
 import type { CanvasDocument } from '@/infrastructure/repository/domain'
-import { lazy, useCallback, useEffect, useMemo, useRef, useState, Suspense, type ComponentProps, type ReactNode } from 'react'
+import { lazy, useCallback, useEffect, useMemo, useRef, useState, Suspense, type ComponentProps, type ReactNode, type RefObject } from 'react'
 import { ArrowDownToLine, Copy, Minus, Play, ArrowLeft, Box, Boxes, Cloud, Download, Ellipsis, Eye, File, FolderKanban, LayoutGrid, Layers3, Link2, List, LogOut, Plus, PenLine, Menu, Unlink, X, Sparkles, Trash2, Upload, Workflow } from 'lucide-react'
 import { apiClient, ApiClientError } from '@/api/client'
 import { Button } from '@/components/ui/button'
@@ -362,6 +363,7 @@ export default function ServerModeWorkspace() {
   const [referenceImage,setReferenceImage]=useState<{id:string;name:string;canvasId:string}|null>(null)
   const [homePrompt,setHomePrompt]=useState('')
   const [directorTarget,setDirectorTarget]=useState<DirectorTarget|null>(null)
+  const directorCanvasActions=useRef<DirectorCanvasActions>(null)
   const [directorOpen,setDirectorOpen]=useState(false)
   const [directorRevision,setDirectorRevision]=useState(0)
   const [sending,setSending]=useState(false)
@@ -856,7 +858,7 @@ export default function ServerModeWorkspace() {
     submittingDirector.current=true;setSending(true);setError('')
     try{
       const retry=pendingHome&&pendingHome.projectId===projectId
-      const next=await submitDirector(user.id,{...(retry?pendingHome:options),projectId,
+      const next=await submitDirector(user.id,{...(retry?pendingHome:{...options,contextObjectId:canvasId?directorCanvasActions.current?.selectedContextId():undefined}),projectId,
         prompt:retry?pendingHome.prompt:prompt.trim(),canvasId:retry?pendingHome.canvasId:canvasId})
       setHomePrompt('');setReferenceImage(null);openDirector(next);setDirectorRevision(value=>value+1)
       return true
@@ -1391,7 +1393,7 @@ export default function ServerModeWorkspace() {
     </>
     const composerOptions={commandModels:canvasAgentModels,toolItems:aiToolItems,referenceImage:currentReference,onClearReference:()=>setReferenceImage(null)}
     const director=<div className="server-director-panel" aria-label="Game Director">
-          {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} compact onNew={canDirect?startNewConversation:undefined} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect} canManageProject={canManageProject}
+          {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} canvasActions={directorCanvasActions} compact onNew={canDirect?startNewConversation:undefined} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect} canManageProject={canManageProject}
             onSubmitted={()=>{setReferenceImage(null);setDirectorRevision(value=>value+1)}} onCompleted={refreshDirectorCanvas}/>
             :<><DirectorSessionBar onNew={canDirect?startNewConversation:undefined} disabled={sending||Boolean(retryCanvasChat)}/>
             <div className="canvas-agent-new">
@@ -1466,7 +1468,7 @@ export default function ServerModeWorkspace() {
       const routes={dashboard:'home',projects:'projects',context:'overview',creative:'home',assets:'assets',workflow:'workflows',export:'exports',review:'reviews'} as const
       showTab(routes[page])
     }
-    return <Suspense fallback={<WorkspaceLoading/>}><CloudCanvas key={canvas.document.id} data={canvas} project={project} actorId={user.id} authEpoch={authEpoch}
+    return <Suspense fallback={<WorkspaceLoading/>}><CloudCanvas directorCanvasActions={directorCanvasActions} key={canvas.document.id} data={canvas} project={project} actorId={user.id} authEpoch={authEpoch}
       canEdit={canDirect} onAssetSkillSelection={onAssetSkillSelection} onSaved={updateCanvas} onOpenAsset={target=>openCanvasPromotionAsset(project.id,target)} onRefreshGenerationSources={async()=>{
         const fresh=await apiClient.get<ConnectionCanvas>(`/api/v1/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.document.id)}`)
         await updateCanvas(fresh)
@@ -1865,9 +1867,9 @@ function readWorkflowPlacement(storageKey:string):WorkflowPlacement|null{
   }catch{return null}
 }
 
-function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,onOutputAdded,onOpenAsset,error,...director}:{
+function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,onOutputAdded,onOpenAsset,error,directorCanvasActions,...director}:{
   data:ConnectionCanvas;project:Project;actorId:string;authEpoch:number;canEdit:boolean;
-  onSaved:(data?:ConnectionCanvas)=>Promise<void>;onOutputAdded:(id:string)=>void;onOpenAsset:(target:PromotedAsset)=>void;onNavigate:ComponentProps<typeof CanvasWorkspaceView>['onNavigate'];error:string;
+  directorCanvasActions:RefObject<DirectorCanvasActions|null>;onSaved:(data?:ConnectionCanvas)=>Promise<void>;onOutputAdded:(id:string)=>void;onOpenAsset:(target:PromotedAsset)=>void;onNavigate:ComponentProps<typeof CanvasWorkspaceView>['onNavigate'];error:string;
   onAssetSkillSelection:(source:CanvasAssetSkillSource|null)=>void;
   onRegenerateCharacterDirection:NonNullable<NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onRegenerateCharacterDirection']>;
   onAdoptCharacterDirection:NonNullable<NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onAdoptCharacterDirection']>;
@@ -2029,7 +2031,7 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
   }
   const [outputSelection,setOutputSelection]=useState<{ids:string[];revision:number;opener:HTMLElement|null}|null>(null)
   return <><CanvasWorkspaceView project={{...project,genre:'',style:''}} onNavigate={onNavigate} canvas={canvas}
-    server={{...director,onGeneratedCanvasSaved:onSaved,canEdit,projection,error,workflowLocationRef,onSelectCanvasNode:selectWorkflowForNode,
+    server={{...director,directorCanvasActions,onGeneratedCanvasSaved:onSaved,canEdit,projection,error,workflowLocationRef,onSelectCanvasNode:selectWorkflowForNode,
       onRegenerateCharacterDirection:director.onRegenerateCharacterDirection,onAdoptCharacterDirection:director.onAdoptCharacterDirection,
       workflowNodes:canEdit?{actorId,outputs:nodes.outputs,saving:nodes.saving||!workflowBindingsReady,
         prepare:nodes.prepareExecution,refresh:nodes.refresh,

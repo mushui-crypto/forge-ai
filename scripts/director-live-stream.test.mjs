@@ -65,7 +65,7 @@ test('public projection extracts partial text, preserving escape and Unicode bou
 })
 
 test('director.plan transport fields retain their public prefix when alphabetized',()=>{
-  const keys=['answerMode','answerText','contextUpdate','steps']
+  const keys=['answerMode','answerText','contextUpdate','intent','steps']
   assert.deepEqual(Object.keys(directorSchema.properties),keys)
   assert.deepEqual(directorSchema.required,keys)
   assert.deepEqual([...keys].sort(),keys)
@@ -86,7 +86,7 @@ test('TokenBox adapter forwards fragmented JSON before DONE with a single reques
     const body=JSON.parse(options.body)
     assert.equal(body.stream,true)
     assert.equal(body.response_format.type,'json_schema')
-    assert.deepEqual(Object.keys(body.response_format.json_schema.schema.properties),['answerMode','answerText','contextUpdate','steps'])
+    assert.deepEqual(Object.keys(body.response_format.json_schema.schema.properties),['answerMode','answerText','contextUpdate','intent','steps'])
     return new Response(stream,{headers:{'content-type':'text/event-stream'}})
   })
   const result=provider.structuredStreaming({projectId:'p',taskId:'t',prompt:'战士',context:'',schema:directorSchema,onContent:async json=>{last=directorReplyPreview(json,true)}})
@@ -110,7 +110,7 @@ test('Director streams through the worker, durable conversation API and existing
   const identity=new IdentityService(pool,config)
   const canvas=(await call(owner,root+'/canvases','POST',{})).data
   let requests=0
-  const turn=async (prompt,output,{expectedPreview='',cancel=false,tools,finalReply,knowledge,linkWorkflow,expectFailure=false,pause=finalReply?'reply':'plan',truncated=false,blockedPreview='',submission}={})=>{
+  const turn=async (prompt,output,{onSummary,expectedPreview='',cancel=false,tools,finalReply,knowledge,linkWorkflow,expectFailure=false,pause=finalReply?'reply':'plan',truncated=false,blockedPreview='',submission}={})=>{
     const key=randomUUID()
     const body={canvasId:canvas.id,prompt,...submission}
     const submitted=await call(owner,root+'/conversations','POST',body,key)
@@ -132,9 +132,11 @@ test('Director streams through the worker, durable conversation API and existing
       requests++
       const payload=JSON.parse(body)
       const isReply=payload.response_format.json_schema.schema.required?.length===1
+      if(isReply)onSummary?.(payload.messages[1].content)
       const data=isReply?JSON.stringify({message:finalReply}):typeof output==='string'?output:JSON.stringify(output)
       const stagedText=expectedPreview||blockedPreview
-      const split=stagedText?data.indexOf(stagedText)+stagedText.length:0
+      const encodedPreview=JSON.stringify(stagedText).slice(1,-1)
+      const split=stagedText?data.indexOf(encodedPreview)+encodedPreview.length:0
       const held=Boolean(stagedText&&(isReply?'reply':'plan')===pause)
       return new Response(new ReadableStream({start(controller){
         controller.enqueue(encoder.encode(frame(data.slice(0,split))))
@@ -202,6 +204,42 @@ test('Director streams through the worker, durable conversation API and existing
   assert.equal(original.conversation.canvasId,separate.conversation.canvasId)
   assert.notEqual(original.conversation.id,separate.conversation.id)
   assert.equal(separate.messages[0].content,'设计战士角色方案')
+  const longText='## 长回复\n\n'+'以防御节奏为核心。'.repeat(420)
+  const long=await turn('请把战斗节奏详细讲一遍',{...decision('reply',longText),intent:'discussion'},{expectedPreview:longText})
+  assert.equal(long.messages[1].content,longText)
+  assert.deepEqual(long.runs[0].deliveries,[])
+  const persistedText='## 废土探索方案\n\n风险取舍是沙尘暴中的燃料管理。'
+  const canvasSteps=[
+    {title:'读取项目',tool:'project_context.get',input:'{}',dependsOn:[],expectedOutput:'上下文',completionCriteria:'读取成功'},
+    {title:'保存方案',tool:'canvas_object.create_text',input:JSON.stringify({documentId:canvas.id,text:persistedText,x:20,y:20,width:360,height:200}),dependsOn:[0],expectedOutput:'文本对象',completionCriteria:'保存成功'},
+  ]
+  const saved=await turn('把废土探索方案写到画布',{...decision('execute','保存探索方案',canvasSteps),intent:'canvas_text'},{
+    finalReply:'已将包含沙尘暴燃料管理的方案写到画布。',
+    onSummary:input=>assert.ok(input.includes(JSON.stringify(persistedText).slice(1,-1))),
+  })
+  const delivery=saved.runs[0].deliveries[0]
+  assert.equal(delivery.kind,'text')
+  const restoredDelivery=(await call(owner,root+'/conversations/'+saved.conversation.id)).data.runs[0].deliveries[0]
+  assert.deepEqual(restoredDelivery,delivery)
+  const persistedObject=(await call(owner,root+'/canvases/'+canvas.id)).data.objects.find(object=>object.id===delivery.id)
+  assert.equal(persistedObject.content.text,persistedText)
+  const trace=await readTrace(pool,projectId,'runs',saved.runs[0].id,false)
+  assert.ok(trace.diagnostics.some(row=>row.evidence.intent==='canvas_text'&&row.evidence.selectedCapabilities.includes('canvas_object.create_text')))
+  assert.ok(trace.diagnostics.some(row=>row.evidence.deliveryCount===1))
+  const followPath=root+'/conversations/'+saved.conversation.id+'/messages'
+  const quote={prompt:'这个方案为什么优先燃料？',quotedReplyId:saved.messages[1].id,contextObjectId:delivery.id}
+  assert.equal((await call(owner,followPath,'POST',{...quote,quotedReplyId:separate.messages[1].id})).status,422)
+  assert.equal((await call(owner,followPath,'POST',quote)).status,202)
+  const followProvider=new TokenBoxAdapter(env,async(_url,{body})=>{
+    const input=JSON.parse(body).messages[1].content
+    assert.match(input,/风险取舍是沙尘暴中的燃料管理/)
+    assert.match(input,/已将包含沙尘暴燃料管理的方案写到画布/)
+    return new Response(frame(JSON.stringify({...decision('reply','燃料约束能制造取舍。'),intent:'discussion'}))+done)
+  })
+  await new ServerAgentRunner(pool,identity,{provider:followProvider,environment:'test'}).runOnce(projectId)
+  const followed=(await call(owner,root+'/conversations/'+saved.conversation.id)).data
+  assert.equal(followed.messages.at(-1).content,'燃料约束能制造取舍。')
+  assert.deepEqual(followed.runs.at(-1).deliveries,[])
   const originalPath=root+'/conversations/'+original.conversation.id
   assert.equal((await call(f.actors.viewer,originalPath,'PATCH',{title:'不可见的修改'})).status,404)
   assert.equal((await call(owner,originalPath,'PATCH',{title:'核心循环讨论'})).status,200)

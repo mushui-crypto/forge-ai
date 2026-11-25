@@ -2,9 +2,10 @@ import { DirectorElapsed, DirectorProgress, directorPhase, type DirectorEvent } 
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import type { CanvasOutputRequest } from '@/infrastructure/repository/canvas-generation'
 import { History, Pause, Pencil, Play, Plus, Square, Trash2 } from 'lucide-react'
-import { Popover } from 'radix-ui'
+import { Dialog, Popover } from 'radix-ui'
+import type { DirectorCanvasActions } from '@/components/canvas/CanvasWorkspace'
 import { AgentComposer, type AgentTaskOptions, type ComposerOptions } from '@/components/canvas/AgentComposer'
-import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { apiClient, ApiClientError } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import type { WorkspaceProject } from './CreationHome'
@@ -13,11 +14,12 @@ import { parseProjectContextProposal, parseProjectContextProposalResolution, req
 export type DirectorTarget={projectId:string;conversationId:string;canvasId:string}
 type Conversation=Omit<DirectorTarget,'conversationId'>&{id:string;title:string;lastMessageAt:string}
 type Message={id:string;role:'user'|'assistant';kind:string;content:string;runId?:string|null}
-type Run={workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
+type Delivery={id:string;kind:'text'|'image';name:string|null}
+type Run={deliveries?:Delivery[];workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
 type Usage={inputTokens?:number|null;outputTokens?:number|null;totalTokens?:number|null}
 type Invocation={id:string;runId:string;model:string|null;usage:Usage|null;status:string;name:string}
 type Detail={conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[];progress?:{version:1;runs:{runId:string;preview:string|null;previewUpdatedAt?:string|null;events:DirectorEvent[]}[]}}
-type Submission=AgentTaskOptions&{projectId:string;conversationId?:string;canvasId?:string;prompt:string;output?:CanvasOutputRequest;key:string}
+type Submission=AgentTaskOptions&{projectId:string;conversationId?:string;canvasId?:string;prompt:string;contextObjectId?:string;quotedReplyId?:string;output?:CanvasOutputRequest;key:string}
 const path=(projectId:string)=>`/api/v1/projects/${encodeURIComponent(projectId)}` as const
 const target=(row:Conversation):DirectorTarget=>({projectId:row.projectId,conversationId:row.id,canvasId:row.canvasId})
 
@@ -44,7 +46,7 @@ export function clearDirectorSubmission(userId:string,scope?:string){
 
 export async function submitDirector(userId:string,input:Omit<Submission,'key'>,scope?:string){
   const previous=readDirectorSubmission(userId,scope)
-  if(previous&&(previous.projectId!==input.projectId||previous.conversationId!==input.conversationId||previous.canvasId!==input.canvasId||previous.prompt!==input.prompt||previous.generationType!==input.generationType||previous.modelId!==input.modelId||previous.aspectRatio!==input.aspectRatio||previous.imageSize!==input.imageSize||previous.referenceObjectId!==input.referenceObjectId||JSON.stringify(previous.output)!==JSON.stringify(input.output)||(previous.imageCount??1)!==(input.imageCount??1)))
+  if(previous&&(previous.projectId!==input.projectId||previous.conversationId!==input.conversationId||previous.canvasId!==input.canvasId||previous.prompt!==input.prompt||previous.generationType!==input.generationType||previous.modelId!==input.modelId||previous.aspectRatio!==input.aspectRatio||previous.imageSize!==input.imageSize||previous.referenceObjectId!==input.referenceObjectId||previous.contextObjectId!==input.contextObjectId||previous.quotedReplyId!==input.quotedReplyId||JSON.stringify(previous.output)!==JSON.stringify(input.output)||(previous.imageCount??1)!==(input.imageCount??1)))
     throw new Error('有一条消息结果待确认，请先重试该消息。')
   const submission=previous??{...input,key:crypto.randomUUID()}
   const storageKey=directorStorageKey('submit',userId,scope)
@@ -52,7 +54,7 @@ export async function submitDirector(userId:string,input:Omit<Submission,'key'>,
   try{
     const prefix=`${path(input.projectId)}/conversations` as const
     const route=input.conversationId?`${prefix}/${encodeURIComponent(input.conversationId)}/messages` as const:prefix
-    const result=await apiClient.post<DirectorTarget & {runId:string}>(route,{prompt:input.prompt,canvasId:input.canvasId,imageCount:input.imageCount,generationType:input.generationType,modelId:input.modelId,aspectRatio:input.aspectRatio,imageSize:input.imageSize,referenceObjectId:input.referenceObjectId,output:input.output},submission.key)
+    const result=await apiClient.post<DirectorTarget & {runId:string}>(route,{prompt:input.prompt,canvasId:input.canvasId,imageCount:input.imageCount,generationType:input.generationType,modelId:input.modelId,aspectRatio:input.aspectRatio,imageSize:input.imageSize,referenceObjectId:input.referenceObjectId,contextObjectId:input.contextObjectId,quotedReplyId:input.quotedReplyId,output:input.output},submission.key)
     // Retain the acknowledged result until the destination has been persisted.
     rememberDirectorTarget(userId,result,scope)
     clearDirectorSubmission(userId,scope)
@@ -204,8 +206,8 @@ const DirectorReply = memo(function DirectorReply({text}:{text:string}){
 const contextFieldLabel:Record<ProjectContextChange['field'],string>={description:'项目描述',visualStyle:'视觉风格',constraints:'创作约束'}
 const contextValueText=(value:string|string[])=>Array.isArray(value)?value.join('\n'):value
 
-export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,compact=false,onNew,...composerOptions}:ComposerOptions&{
-  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;onNew?:()=>void;compact?:boolean;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
+export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,compact=false,onNew,canvasActions,...composerOptions}:ComposerOptions&{
+  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;onNew?:()=>void;compact?:boolean;canvasActions?:RefObject<DirectorCanvasActions|null>;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
 }){
   const saved=()=>{const pending=readDirectorSubmission(userId,scope);return pending?.conversationId===active.conversationId?pending.prompt:''}
   const [draft,setDraft]=useState(saved),[detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[busy,setBusy]=useState(false)
@@ -238,6 +240,17 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     return ()=>{controller.abort();clearTimeout(timer)}
   },[active.projectId,active.conversationId,onCompleted])
 
+  const readingOpener=useRef<HTMLElement|null>(null)
+  const [reading,setReading]=useState<{text:string;title:string}|null>(null),[actionStatus,setActionStatus]=useState('')
+  async function copyReply(text:string){
+    try{await navigator.clipboard.writeText(text);setActionStatus('已复制完整回复。')}
+    catch{setActionStatus('复制失败，可以选中文本后手动复制。')}
+  }
+  const [quotedReply,setQuotedReply]=useState<string|null>(null)
+  function quoteReply(id:string){
+    setQuotedReply(id)
+    messagesRef.current?.parentElement?.querySelector('textarea')?.focus()
+  }
   const pending=readDirectorSubmission(userId,scope)
   const retrying=pending?.conversationId===active.conversationId
   const working=detail?.runs.some(run=>['queued','running','paused'].includes(run.jobState))
@@ -260,9 +273,9 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     writing.current=true
     setBusy(true);setError('')
     try{
-      const settings=retrying?pending:options
+      const settings=retrying?pending:{...options,contextObjectId:canvasActions?.current?.selectedContextId(),quotedReplyId:quotedReply??undefined}
       const next=await submitDirector(userId,{...settings,projectId:active.projectId,conversationId:active.conversationId,prompt:retrying?pending.prompt:draft.trim()},scope)
-      setDraft('');onSubmitted(next);return true
+      setDraft('');setQuotedReply(null);onSubmitted(next);return true
     }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。');return false}
     finally{writing.current=false;setBusy(false)}
   }
@@ -358,6 +371,24 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
               </div>}
               {run&&<DirectorProgress events={events} collapse={Boolean(visibleMessage)||!['running','queued','paused'].includes(run.jobState)} interrupted={interrupted}/>}
               {visibleMessage&&<DirectorReply text={visibleMessage}/>}
+              {reply&&visibleMessage&&<div className="director-reply-actions" role="group" aria-label="回复操作">
+                <Button type="button" size="sm" variant="ghost" onClick={()=>void copyReply(visibleMessage)}>复制</Button>
+                {canWrite&&canvasActions&&<Button type="button" size="sm" variant="ghost" onClick={()=>setActionStatus(canvasActions.current?.addText(visibleMessage)?'已添加到画布，等待保存。':'当前画布无法添加文字，请检查画布保存状态。')}>添加到画布</Button>}
+                {canWrite&&<Button type="button" size="sm" variant="ghost" disabled={busy||retrying} onClick={()=>quoteReply(reply.id)}>引用回复</Button>}
+                <Button type="button" size="sm" variant="ghost" onClick={event=>{readingOpener.current=event.currentTarget;setReading({title:'完整回复',text:visibleMessage})}}>完整阅读</Button>
+              </div>}
+              {run?.deliveries?.map((delivery,index)=><div className="director-reply-actions" key={delivery.id} aria-label={delivery.kind==='text'?'文本产物':'图片产物'}>
+                <span>{delivery.name??(delivery.kind==='text'?'画布文本':'画布图片')}{run.deliveries!.length>1?` ${index+1}`:''}</span>
+                {canvasActions&&delivery.kind==='text'&&<Button type="button" size="sm" variant="ghost" onClick={event=>{
+                  readingOpener.current=event.currentTarget
+                  const text=canvasActions.current?.readText(delivery.id)
+                  if(text)setReading({title:delivery.name??'画布文本',text})
+                  else setActionStatus('暂时无法读取画布文本。')
+                }}>阅读文本</Button>}
+                {canvasActions&&<Button type="button" size="sm" variant="ghost" onClick={()=>{
+                  if(!canvasActions.current?.locate(delivery.id))setActionStatus('当前画布未显示这个对象。')
+                }}>定位画布</Button>}
+              </div>)}
               {interrupted&&!reply&&visibleMessage&&<p className="director-reply-incomplete">回复未完成</p>}
               {contextProposal&&proposalRunId&&<section className="director-context-proposal" aria-label="项目上下文替换草稿">
                 <h4>项目上下文替换草稿</h4>
@@ -386,12 +417,28 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
           </Fragment>
         })}
       </div>
+      {canWrite&&(retrying?pending.quotedReplyId:quotedReply)&&<div className="director-reply-actions">
+        <span>已引用回复</span>{!retrying&&<Button type="button" size="sm" variant="ghost" onClick={()=>setQuotedReply(null)}>移除引用</Button>}
+      </div>}
       {canWrite&&(compact?<AgentComposer {...composerOptions} pendingOptions={retrying?pending:null} label="继续对话" value={retrying?pending.prompt:draft} readOnly={retrying} onChange={setDraft} onSend={send}
         disabled={busy||Boolean(working)&&!retrying||!draft.trim()} sendLabel={retrying?'重试发送':busy?'发送中…':'发送'}/>:<form onSubmit={event=>{event.preventDefault();void send()}}>
         <textarea aria-label="继续对话" placeholder="继续对话" value={draft} readOnly={retrying} maxLength={12000} onChange={event=>setDraft(event.target.value)}/>
         <Button className="ui-button primary" disabled={busy||Boolean(working)&&!retrying||!draft.trim()}>{retrying?'重试发送':'发送'}</Button>
       </form>)}
     </>}
+    {actionStatus&&<p className="director-reply-feedback" role="status">{actionStatus}</p>}
+    <Dialog.Root open={Boolean(reading)} onOpenChange={open=>{if(!open)setReading(null)}}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="director-reading-overlay"/>
+        <Dialog.Content className="director-reading-dialog server-director-messages" aria-describedby={undefined} onCloseAutoFocus={event=>{
+          event.preventDefault()
+          readingOpener.current?.focus()
+        }}>
+          <header><Dialog.Title>{reading?.title}</Dialog.Title><Dialog.Close asChild><Button type="button" variant="ghost">关闭</Button></Dialog.Close></header>
+          {reading&&<DirectorReply text={reading.text}/>}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
     {error&&<p role="alert" className="server-error">{error}</p>}
   </section>
 }
