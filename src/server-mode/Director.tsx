@@ -278,7 +278,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
         const list=event.currentTarget
         followMessages.current=list.scrollHeight-list.scrollTop-list.clientHeight<32
       }}>
-        {detail.messages.flatMap(message=>{
+        {detail.messages.flatMap<{message:Message;run:Run|undefined;showUser:boolean}>(message=>{
           if(message.runId&&detail.runs.some(row=>row.id===message.runId))return []
           const linked=detail.runs.filter(row=>row.messageId===message.id)
           return linked.length?linked.map((run,index)=>({message,run,showUser:index===0})):

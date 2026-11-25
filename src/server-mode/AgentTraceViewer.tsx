@@ -214,6 +214,8 @@ export function AgentTraceViewer({projectId,onBack}:{projectId?:string;onBack:()
       {detail.recovery?.reason&&<section aria-label="异常诊断">
         <h4>异常诊断</h4>
         <p>{detail.recovery.reason}</p>
+        {detail.incident&&<p>状态变更 {detail.incident.reason} · 第 {detail.incident.attempt} 次领取 · {detail.incident.at}</p>}
+        <p>费用 {detail.diagnostics?.some(item=>typeof item.evidence.totalTokens==='number')?'已记录 Token，用量不等于实扣费用':'未知'}</p>
         <p>可用操作 {detail.recovery.actions.map(action=>({resume:'继续',rerun:'重新执行',edit:'修改后执行'}[action]??action)).join('、')||'无'}</p>
         {detail.diagnostics?.length?detail.diagnostics.map(({id,evidence})=><dl key={id}>
           {Object.entries(evidence).map(([key,value])=><div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}

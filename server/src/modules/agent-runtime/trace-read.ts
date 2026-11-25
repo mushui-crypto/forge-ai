@@ -306,7 +306,12 @@ export async function readTrace(db: Db, projectId: string, kind: 'runs' | 'tasks
       'totalTokens',usage->'totalTokens'
     )) AS evidence FROM agent_invocations
     WHERE project_id=$1 AND task_run_id=$2 AND payload ? 'diagnostic'`,[projectId,row.run_id])).rows:undefined
-  return {projectId,conversationId:includeResources?row.conversation_id:null,execution:summary(row),nodes,recovery,diagnostics,truncated:invocations.length>200||events.length>200}
+  const {rows:[incident]}=row.job_id?await db.query<{
+    reason:string;attempt:number;at:string
+  }>(`SELECT rr.reason,j.attempts AS attempt, to_char(rr.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at
+    FROM server_agent_recovery_records rr JOIN server_agent_jobs j ON j.id=rr.job_id AND j.project_id=rr.project_id
+    WHERE rr.project_id=$1 AND rr.job_id=$2 ORDER BY rr.occurred_at DESC,rr.id DESC LIMIT 1`,[projectId,row.job_id]):{rows:[]}
+  return {projectId,conversationId:includeResources?row.conversation_id:null,execution:summary(row),nodes,recovery,diagnostics,incident,truncated:invocations.length>200||events.length>200}
 }
 
 async function resolveReferences(db: Db, projectId: string, references: {node:TraceNode;kind:TraceResource['kind'];id:string;parent?:string;slot?:number}[], materialAccess: boolean) {
