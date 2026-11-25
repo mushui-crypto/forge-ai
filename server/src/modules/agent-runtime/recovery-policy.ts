@@ -23,7 +23,7 @@ export async function recoveryForRun(db:Pick<import('pg').PoolClient,'query'>,pr
           AND i.task_run_id=j.task_run_id AND i.kind='tool')) AS plain
     FROM server_agent_jobs j LEFT JOIN agent_conversation_runs l USING(project_id,task_run_id)
     LEFT JOIN agent_conversations c ON c.project_id=l.project_id AND c.id=l.conversation_id AND c.deleted_at IS NULL
-    LEFT JOIN agent_run_details d USING(project_id,task_run_id)
+    LEFT JOIN agent_run_details d ON d.project_id=j.project_id AND d.task_run_id=j.task_run_id
     WHERE j.project_id=$1 AND j.task_run_id=$2`,[projectId,runId])
   if(job?.state==='paused')return job.safe?{actions:['resume'],reason:'可从已保存的执行进度继续。'}:{actions:[],reason:'存在未解决的调用，无法安全继续。'}
   if(job?.state==='outcome_unknown')return job.plain
