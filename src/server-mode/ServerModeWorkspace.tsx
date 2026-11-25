@@ -1,3 +1,4 @@
+import { ArtifactReader } from '@/components/artifact/ArtifactReader'
 import type { DirectorCanvasActions } from '@/components/canvas/CanvasWorkspace'
 import type { ReviewPlanDetail, ReviewValidation } from '@/agent/plan-review-contract'
 import {EmptyState} from '@/components/ui/empty-state'
@@ -387,7 +388,7 @@ export default function ServerModeWorkspace() {
   const [assetSkillSending,setAssetSkillSending]=useState(false)
   const materialPickerTrigger=useRef<HTMLButtonElement>(null)
   const materialVersionBar=useRef<HTMLDivElement>(null)
-  const [linkedPreview,setLinkedPreview]=useState<{material:ServerMaterial;url?:string;text?:string;error?:string}|null>(null)
+  const [linkedPreviewState,setLinkedPreview]=useState<{material:ServerMaterial;actorScope:string;opener:HTMLElement;url?:string;text?:string;error?:string}|null>(null)
   const [editingProject,setEditingProject]=useState(false)
   const [editingAsset,setEditingAsset]=useState(false)
   const [assetCategory,setAssetCategory]=useState<ProjectAssetCategory>('all')
@@ -1245,11 +1246,12 @@ export default function ServerModeWorkspace() {
       await openAsset(asset.id)
     })
   }
-  const previewLinkedFile=async(material:ServerMaterial)=>{
+  const linkedPreview=linkedPreviewState?.actorScope===`${user?.id}:${authEpoch}`&&linkedPreviewState.material.projectId===projectId?linkedPreviewState:null
+  const previewLinkedFile=async(material:ServerMaterial,opener:HTMLElement)=>{
     if(!path)return
-    const pending={material}
-    if(material.mediaType==='text/plain'&&typeof material.content==='string'){
-      setLinkedPreview({material,text:material.content})
+    const pending={material,opener,actorScope:`${user?.id}:${authEpoch}`}
+    if(['text/plain','text/markdown'].includes(material.mediaType)&&typeof material.content==='string'){
+      setLinkedPreview({...pending,text:material.content})
       return
     }
     setLinkedPreview(pending)
@@ -1260,14 +1262,14 @@ export default function ServerModeWorkspace() {
         url=display.state==='ready'&&display.url?display.url:(await getMaterialPreview(material.projectId,material.materialId)).url
       }else url=(await getMaterialPreview(material.projectId,material.materialId)).url
       let text:string|undefined
-      if(material.mediaType==='text/plain'&&material.sizeBytes<=1024*1024){
+      if(['text/plain','text/markdown'].includes(material.mediaType)){
         const response=await fetch(url)
         if(!response.ok)throw Error('读取文本预览失败')
         text=await response.text()
       }
-      setLinkedPreview(current=>current===pending?{material,url,text}:current)
+      setLinkedPreview(current=>current===pending?{...pending,url,text}:current)
     }catch(reason){
-      setLinkedPreview(current=>current===pending?{material,error:reason instanceof Error?reason.message:'无法预览此文件'}:current)
+      setLinkedPreview(current=>current===pending?{...pending,error:reason instanceof Error?reason.message:'无法预览此文件'}:current)
     }
   }
   const materialVersions=new Map<string,number[]>()
@@ -1708,7 +1710,7 @@ export default function ServerModeWorkspace() {
                 {activeVersion&&selectedAsset?<>
                 {linkedFiles.length?<ul className="server-linked-files">{linkedFiles.map(material=>
                   <li key={material.materialId}>
-                    <button type="button" className="server-linked-preview" onClick={()=>void previewLinkedFile(material)}>
+                    <button type="button" className="server-linked-preview" onClick={event=>void previewLinkedFile(material,event.currentTarget)}>
                       <File size={16} aria-hidden="true"/><span>{material.originalFileName}</span>
                     </button>
                     {canEditLinks&&<Button type="button" variant="ghost" className="ui-button server-linked-remove" disabled={busy}
@@ -1730,7 +1732,15 @@ export default function ServerModeWorkspace() {
                   </Dialog.Content>
                 </Dialog.Portal>
               </Dialog.Root>
-              <Dialog.Root open={!!linkedPreview} onOpenChange={open=>{if(!open)setLinkedPreview(null)}}>
+              {linkedPreview&&['text/plain','text/markdown'].includes(linkedPreview.material.mediaType)?
+                <ArtifactReader title={linkedPreview.material.originalFileName} opener={linkedPreview.opener} onClose={()=>setLinkedPreview(null)}
+                  content={linkedPreview.text===undefined?undefined:{
+                    reference:{kind:'material',projectId:linkedPreview.material.projectId,materialId:linkedPreview.material.materialId},
+                    title:linkedPreview.material.originalFileName,text:linkedPreview.text,
+                    version:materialVersions.get(linkedPreview.material.materialId)?.length===1?materialVersions.get(linkedPreview.material.materialId)?.[0]:undefined,
+                  }}>
+                  {linkedPreview.error?<p role="alert">{linkedPreview.error}</p>:<p role="status">正在读取正文…</p>}
+                </ArtifactReader>:<Dialog.Root open={!!linkedPreview} onOpenChange={open=>{if(!open)setLinkedPreview(null)}}>
                 <Dialog.Portal><Dialog.Overlay className="server-project-overlay"/>
                   <Dialog.Content className="server-card server-project-dialog server-material-preview" aria-describedby={undefined}>
                     <div className="server-card-head"><Dialog.Title>{linkedPreview?.material.originalFileName}</Dialog.Title><Dialog.Close asChild><Button variant="outline" className="ui-button" aria-label="关闭"><X size={16}/></Button></Dialog.Close></div>
@@ -1741,7 +1751,7 @@ export default function ServerModeWorkspace() {
                       <Button variant="outline" className="ui-button" onClick={()=>downloadMaterial(linkedPreview.material)}>下载文件</Button>:<p role="status">正在加载预览…</p>}
                   </Dialog.Content>
                 </Dialog.Portal>
-              </Dialog.Root>
+              </Dialog.Root>}
             </section>
             <section className="server-asset-detail" aria-label="资产信息">
               <header className="server-asset-column-heading">

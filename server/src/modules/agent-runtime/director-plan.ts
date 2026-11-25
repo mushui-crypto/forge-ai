@@ -1,3 +1,4 @@
+import { artifactReplyLimit, readArtifactMetadata, type ArtifactMetadata } from '../../../../src/agent/artifact.ts'
 import { serverPlanSchema, serverToolSchemas, validateServerAgentPlan, type ServerPlanStep } from './server-tool-contract.ts'
 
 const safeTools = ['project_context.get','canvas.list','asset.list','workflow.query','canvas_object.create_text','canvas_object.generate_image','asset_skill.execute'] as const
@@ -9,10 +10,13 @@ type DirectorIntent=typeof intents[number]
 const directorWireKeys = ['answerMode','answerText','contextUpdate','steps'] as const
 
 export const directorSchema = {
-  type:'object',additionalProperties:false,required:['answerMode','answerText','contextUpdate','intent','steps'],
+  type:'object',additionalProperties:false,required:['answerMode','answerText','artifact','contextUpdate','intent','steps'],
   properties:{
     answerMode:{type:'string',enum:['clarify','reply','execute','context_proposal']},
-    answerText:{type:'string',minLength:1,maxLength:12000},
+    answerText:{type:'string',minLength:1,maxLength:artifactReplyLimit},
+    artifact:{anyOf:[{type:'null'},{type:'object',additionalProperties:false,required:['type','title','summary'],properties:{
+      type:{type:'string',enum:['design','production','technical','checklist']},title:{type:'string',maxLength:120},summary:{type:'string',maxLength:240},
+    }}]},
     contextUpdate:{type:'object',additionalProperties:false,required:['description','visualStyle','constraints'],properties:{
       description:{anyOf:[{type:'string',maxLength:4000},{type:'null'}]},
       visualStyle:{anyOf:[{type:'string',maxLength:500},{type:'null'}]},
@@ -26,10 +30,10 @@ export const directorSchema = {
 }
 
 export function decodeDirectorPlanResponse(result:Record<string,unknown>):Record<string,unknown> {
-  if(!directorWireKeys.every(key=>Object.hasOwn(result,key))||Object.keys(result).some(key=>key!=='intent'&&!directorWireKeys.some(field=>field===key)))
+  if(!directorWireKeys.every(key=>Object.hasOwn(result,key))||Object.keys(result).some(key=>key!=='intent'&&key!=='artifact'&&!directorWireKeys.some(field=>field===key)))
     throw new Error('DIRECTOR_RESPONSE_INVALID')
   const {answerMode,answerText,contextUpdate,steps}=result
-  return {mode:answerMode,message:answerText,contextUpdate,steps,...(result.intent===undefined?{}:{intent:result.intent})}
+  return {mode:answerMode,message:answerText,contextUpdate,steps,artifact:result.artifact,...(result.intent===undefined?{}:{intent:result.intent})}
 }
 
 export function directorPrompt(canvasId:string,generationType?:'image'|'text',explicitOutput=false) {
@@ -39,19 +43,19 @@ Identify intent from the latest request, referring to history and current Canvas
 When the user asks to draft, generate, replace, or update the project's saved description, visual style, or constraints, return answerMode context_proposal with only the explicitly requested fields in contextUpdate. Use null for unchanged fields and [] only when the user explicitly asks to clear constraints. The application will show before/after values in this conversation. Never write project context before the user confirms with the proposal controls. A request to write text on the Canvas is not a project-context request.
 For execution, return answerMode execute with 2 to 6 steps, and answerText describing intended work. Each input is a JSON string matching the tool schema. Dependencies are earlier zero-based indexes.
 For explicit image generation requests, use canvas_object.generate_image once to place the image on the current Canvas. Read project context first. For explicit Canvas text requests, use canvas_object.create_text. Never delete or overwrite data, change permissions, publish, or create project assets outside an explicit asset skill request. For an explicit asset skill request with a known project source asset ID, use asset_skill.execute once. Pass the actual asset ID and the current canvas_id. Ask for a saved source Asset ID if none is known. Keep normal image and text generation on their existing tools.
-Emit the top-level keys in this order: answerMode, answerText, contextUpdate, intent, steps. Label intent by the requested task even when clarifying or reporting an unavailable capability. Always include contextUpdate with all three keys; use null for fields outside a context proposal.
+If the user explicitly asks for a standalone deliverable such as a design document, production guide, technical plan or asset checklist in chat, use answerMode reply, put the full Markdown in answerText and provide artifact metadata with a short summary. For discussion and ordinary answers use artifact null, even for long responses. Emit keys in this order: answerMode, answerText, artifact, contextUpdate, intent, steps. Label intent by the requested task even when clarifying or reporting an unavailable capability. Always include contextUpdate with all three keys; use null for fields outside a context proposal.
 The current Canvas ID is ${canvasId}. Do not expose internal IDs. A selected object is the default subject of a reference like ‘this text’ unless the user specifies another object. Use only this exact Canvas ID for canvas_object.create_text and canvas_object.generate_image.
 ${generationType==='text'?'The selected output type is text. Do not generate images. For a request to create content, place the written content on the canvas with canvas_object.create_text.':generationType==='image'?(explicitOutput?'The selected output type is image. Treat creative generation requests as requests for a canvas image. Use a text reply for questions and conversation.':'The user selected the image creation tool for this turn. Treat a concrete visual brief as a request to generate now, even without an explicit verb. Follow any deferral in the latest message. Answer questions, analysis requests, and requests that defer or decline generation in text. Ask a focused question if the intent is unclear.') : ''}
 Tools: ${JSON.stringify(Object.fromEntries(safeTools.map(name=>[name,serverToolSchemas[name]])))}`
 }
 
-export type DirectorDecision = {mode:'clarify'|'reply'|'execute'|'context_proposal';message:string;steps:ServerPlanStep[];intent?:DirectorIntent;routeReason?:string;proposedCapabilities?:string[];contextUpdate?:{description:string|null;visualStyle:string|null;constraints:string[]|null}}
+export type DirectorDecision = {mode:'clarify'|'reply'|'execute'|'context_proposal';message:string;steps:ServerPlanStep[];intent?:DirectorIntent;artifact?:ArtifactMetadata;routeReason?:string;proposedCapabilities?:string[];contextUpdate?:{description:string|null;visualStyle:string|null;constraints:string[]|null}}
 export function directorDecision(result:Record<string,unknown>,canvasId:string,generationType?:'image'|'text'):DirectorDecision {
   const {mode,message,steps}=result
   const intent=intents.find(value=>value===result.intent)
   if(result.intent!==undefined&&!intent)throw new Error('DIRECTOR_INTENT_INVALID')
   const classification=intent?{intent}:{}
-  if((mode!=='clarify'&&mode!=='reply'&&mode!=='execute'&&mode!=='context_proposal')||typeof message!=='string'||!message.trim()||message.length>12000||!Array.isArray(steps))
+  if((mode!=='clarify'&&mode!=='reply'&&mode!=='execute'&&mode!=='context_proposal')||typeof message!=='string'||!message.trim()||message.length>artifactReplyLimit||!Array.isArray(steps))
     throw new Error('DIRECTOR_RESPONSE_INVALID')
   const update=result.contextUpdate===undefined?{description:null,visualStyle:null,constraints:null}:result.contextUpdate
   if(!update||typeof update!=='object'||Array.isArray(update))throw new Error('DIRECTOR_CONTEXT_UPDATE_INVALID')
@@ -70,7 +74,8 @@ export function directorDecision(result:Record<string,unknown>,canvasId:string,g
   if(hasContextUpdate)throw new Error('DIRECTOR_CONTEXT_UPDATE_INVALID')
   if(mode!=='execute'){
     if(steps.length)throw new Error('DIRECTOR_RESPONSE_INVALID')
-    return {...classification,mode,message,steps:[]}
+    const artifact=mode==='reply'?readArtifactMetadata(result.artifact):undefined
+    return {...classification,mode,message,steps:[],...(artifact?{artifact}:{})}
   }
   const plan=validateServerAgentPlan({goal:message.slice(0,1000),steps})
   if(plan.steps.some(step=>!safeTools.some(tool=>tool===step.tool)||(step.tool==='canvas_object.create_text'||step.tool==='canvas_object.generate_image')&&step.input.documentId!==canvasId||step.tool==='asset_skill.execute'&&step.input.canvas_id!==canvasId))
@@ -97,6 +102,11 @@ export function applyDirectorChatImageRestriction(decision:DirectorDecision,rest
 
 export function routeDirectorConversation(decision:DirectorDecision,{imageRestriction,hasReference}:{imageRestriction:ReturnType<typeof directorChatImageRestriction>;hasReference:boolean}):DirectorDecision{
   const {intent,steps}=decision
+  if(decision.artifact&&intent&&!['design','planning','canvas_text','mixed'].includes(intent)){
+    const {artifact,...reply}=decision
+    void artifact
+    decision=reply
+  }
   const proposedCapabilities=steps.map(step=>step.tool)
   if(intent==='unsupported')return steps.length
     ?{...decision,proposedCapabilities,mode:'reply',message:'当前没有可执行这项任务的能力。你可以换一种方式描述期望的结果。',steps:[],routeReason:'CAPABILITY_UNAVAILABLE'}

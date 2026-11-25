@@ -1,3 +1,4 @@
+import { readArtifactMessageReference } from '../../../src/agent/artifact.ts'
 import { recoveryForRun } from '../modules/agent-runtime/recovery-policy.ts'
 import { isAgentTraceEnabled } from '../config/env.ts'
 import { currentReviewValidation, isTaskCreator } from '../modules/agent-runtime/plan-review.ts'
@@ -862,6 +863,20 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           if(Array.isArray(body.deleteIds)&&deletion.length!==body.deleteIds.length)throw new BusinessApiError(422,'VALIDATION','Canvas delete IDs are invalid.')
           for(const object of Array.isArray(body.upsert)?body.upsert as Record<string,unknown>[]:[]){
             if(object.id&&!(await authorization.authorizeCanvasObjectUpsert(pool,projectId,tail[1]!,String(object.id))))throw new BusinessApiError(404,'NOT_FOUND','Canvas object not found in this project.')
+            const content=object.content
+            if(content&&typeof content==='object'&&'artifactReference'in content){
+              const ref=readArtifactMessageReference(content)
+              if(!ref||object.kind!=='text'||'text'in content)throw new BusinessApiError(422,'VALIDATION','画布文本引用无效。')
+              const linked=await client.query(`SELECT 1 FROM agent_messages m JOIN agent_conversations c
+                ON c.project_id=m.project_id AND c.id=m.conversation_id
+                WHERE m.project_id=$1 AND c.canvas_id=$2 AND c.id=$3 AND m.id=$4 AND m.role='assistant' AND c.deleted_at IS NULL`,
+                [projectId,tail[1],ref.conversationId,ref.messageId])
+              if(!linked.rowCount){
+                const existing=await client.query(`SELECT 1 FROM canvas_objects WHERE project_id=$1 AND document_id=$2 AND id=$3
+                  AND payload->'content'->'artifactReference'=$4::jsonb`,[projectId,tail[1],object.id,JSON.stringify(ref)])
+                if(!existing.rowCount)throw new BusinessApiError(404,'NOT_FOUND','引用正文不可用。')
+              }
+            }
             for(const reference of Array.isArray(object.references)?object.references as Record<string,unknown>[]:[]){
               if(typeof reference.assetId==='string'&&!await authorization.authorizeResource(pool,projectId,'assets',reference.assetId))throw new BusinessApiError(404,'NOT_FOUND','Canvas reference not found in this project.')
               if(typeof reference.versionId==='string'&&(!await authorization.authorizeResource(pool,projectId,'asset_versions',reference.versionId,String(reference.assetId??''))))throw new BusinessApiError(404,'NOT_FOUND','Canvas reference not found in this project.')

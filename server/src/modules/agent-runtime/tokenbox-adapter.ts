@@ -166,7 +166,7 @@ export class TokenBoxAdapter {
   }
 
   /** Structured streaming keeps the same schema contract while consuming TokenBox SSE deltas server-side. */
-  private async requestStructuredStream(input:{projectId:string;taskId:string;prompt:string;context:string;schema:Record<string,unknown>;maxOutputTokens?:number;signal?:AbortSignal;onContent?:(content:string,done:boolean)=>Promise<void>;onDiagnostic?:(details:Record<string,string|number>)=>void}):Promise<StructuredResult>{
+  private async requestStructuredStream(input:{projectId:string;taskId:string;prompt:string;context:string;schema:Record<string,unknown>;maxOutputTokens?:number;maxResponseChars?:number;signal?:AbortSignal;onContent?:(content:string,done:boolean)=>Promise<void>;onDiagnostic?:(details:Record<string,string|number>)=>void}):Promise<StructuredResult>{
     const config=getTokenBoxConfig(this.env)
     if(!config.llm.configured)throw new ModelProviderError('not_configured')
     const maxOutputTokens=this.outputTokenLimit(input.maxOutputTokens)
@@ -244,7 +244,7 @@ export class TokenBoxAdapter {
               report('stream')
 
               content += delta
-              if (content.length > 65536) throw new ModelProviderError('invalid_response')
+              if (content.length > (input.maxResponseChars??65536)) throw new ModelProviderError('invalid_response')
             }
           }
         }

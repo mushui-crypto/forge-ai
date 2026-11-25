@@ -1,3 +1,4 @@
+import type { ArtifactMetadata } from '../../../../src/agent/artifact.ts'
 import { canvasInputSeparator, collectCanvasInputs } from './canvas-inputs.ts'
 import type { CanvasObject } from '../../../../src/infrastructure/repository/domain.ts'
 import type { CanvasNodeRun } from '../../../../src/infrastructure/repository/canvas-generation.ts'
@@ -7,7 +8,7 @@ import type { PoolClient } from 'pg'
 
 type Executor = Pick<PoolClient,'query'>
 export type DirectorConversation = {id:string;projectId:string;canvasId:string;title:string;createdBy:string;createdAt:string;lastMessageAt:string}
-export type DirectorMessage = {id:string;role:'user'|'assistant';kind:'prompt'|'clarification'|'reply';content:string;createdAt:string;runId?:string|null}
+export type DirectorMessage = {id:string;role:'user'|'assistant';kind:'prompt'|'clarification'|'reply';content:string;createdAt:string;runId?:string|null;artifact?:ArtifactMetadata|null}
 const projection='id,project_id AS "projectId",canvas_id AS "canvasId",title,created_by AS "createdBy",created_at AS "createdAt",last_message_at AS "lastMessageAt"'
 
 // Legacy workers inserted the marker and message in one transaction. Use that identity
@@ -29,7 +30,7 @@ const messageProjection=`WITH replies AS (
       AND (m.created_at,m.id)>(prompt.created_at,prompt.id)
     WHERE a.message_id IS NULL AND NOT EXISTS (SELECT 1 FROM replies named WHERE named.message_id=m.id)
   )
-  SELECT m.id,m.role,m.kind,m.content,m.created_at AS "createdAt",COALESCE(a.task_run_id,l.task_run_id) AS "runId"
+  SELECT m.id,m.role,m.kind,m.content,m.artifact_metadata AS artifact,m.created_at AS "createdAt",COALESCE(a.task_run_id,l.task_run_id) AS "runId"
   FROM agent_messages m
   LEFT JOIN replies a ON a.message_id=m.id
   LEFT JOIN legacy_candidates l ON l.id=m.id AND l.candidate_messages=1 AND l.candidate_runs=1
@@ -122,19 +123,19 @@ export class ConversationRepository {
       [randomUUID(),projectId,actorId,canvasId,title])
     return rows[0]!
   }
-  async append(projectId:string,conversationId:string,role:DirectorMessage['role'],kind:DirectorMessage['kind'],content:string) {
+  async append(projectId:string,conversationId:string,role:DirectorMessage['role'],kind:DirectorMessage['kind'],content:string,artifact?:ArtifactMetadata) {
     const id=randomUUID()
-    await this.db.query('INSERT INTO agent_messages(id,project_id,conversation_id,role,kind,content,created_at) VALUES ($1,$2,$3,$4,$5,$6,clock_timestamp())',
-      [id,projectId,conversationId,role,kind,content])
+    await this.db.query('INSERT INTO agent_messages(id,project_id,conversation_id,role,kind,content,artifact_metadata,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,clock_timestamp())',
+      [id,projectId,conversationId,role,kind,content,artifact??null])
     await this.db.query('UPDATE agent_conversations SET last_message_at=clock_timestamp() WHERE project_id=$1 AND id=$2',[projectId,conversationId])
     return id
   }
-  async appendReply(projectId:string,conversationId:string,runId:string,kind:'reply'|'clarification',content:string) {
+  async appendReply(projectId:string,conversationId:string,runId:string,kind:'reply'|'clarification',content:string,artifact?:ArtifactMetadata) {
     const marker=await this.db.query(`INSERT INTO agent_conversation_replies(task_run_id)
       SELECT task_run_id FROM agent_conversation_runs WHERE project_id=$1 AND conversation_id=$2 AND task_run_id=$3
       ON CONFLICT DO NOTHING RETURNING task_run_id`,[projectId,conversationId,runId])
     if(marker.rowCount){
-      const messageId=await this.append(projectId,conversationId,'assistant',kind,content)
+      const messageId=await this.append(projectId,conversationId,'assistant',kind,content,artifact)
       await this.db.query('UPDATE agent_conversation_replies SET message_id=$2 WHERE task_run_id=$1',[runId,messageId])
       await this.discardReplyPreview(projectId,runId)
     }

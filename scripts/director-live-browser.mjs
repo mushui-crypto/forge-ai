@@ -21,8 +21,8 @@ try{
     const doc={id:'canvas',projectId:project.id,revision:1,objectIds:[],createdAt:now,updatedAt:now}
     const savedText={id:'design-note',projectId:'project',documentId:'canvas',kind:'text',revision:1,position:{x:60,y:60},size:{width:320,height:160},
       content:{name:'废土设计',text:'## 已保存的正文'},source:{kind:'task',taskId:'task',taskRunId:'run'},references:[]}
-    const objects=[savedText]
-    doc.objectIds=[savedText.id]
+    const objects=JSON.parse(storage.getItem('fixture-canvas-objects')||'null')??[savedText]
+    doc.objectIds=objects.map(object=>object.id)
     const prompt='为当前游戏设计战士角色。\\n'+('覆盖定位、轮廓、技能和战斗反馈。'.repeat(45))
     const conversation={id:'thread',projectId:'project',canvasId:'canvas',title:prompt.slice(0,80)}
     const readingSample=['- 列表正文','  1. 嵌套正文','','| 字段 | 内容 |','| --- | --- |','| 长标识符 | '+ 'long_identifier_'.repeat(40)+' |','','~~~','code_'.repeat(90),'~~~','',''].join('\\n')
@@ -47,6 +47,7 @@ try{
           objects.push(...patch.upsert)
           doc.revision++
           doc.objectIds=patch.objectIds
+          storage.setItem('fixture-canvas-objects',JSON.stringify(objects))
         }
         data={document:doc,objects}
       }
@@ -72,11 +73,13 @@ try{
       else if(path.endsWith('/conversations/thread')){
         fixture.reads++
         if(fixture.mode==='offline')throw new TypeError('offline')
-        const complete=fixture.mode==='done', cancelled=fixture.mode==='cancelled'
+        const complete=['done','artifact'].includes(fixture.mode), cancelled=fixture.mode==='cancelled'
         const failed=['failed','workflow-failed'].includes(fixture.mode), paused=fixture.mode==='paused'
         const preview=['reply','cancelled','failed','workflow-failed'].includes(fixture.mode)?partial:null
         const messages=[{id:'prompt',role:'user',kind:'prompt',content:prompt}]
-        if(complete)messages.push({id:'final',runId:'run',role:'assistant',kind:'reply',content:partial+'- 最终建议：强化盾反。'})
+        if(complete)messages.push({id:'final',runId:'run',role:'assistant',kind:'reply',
+          ...(fixture.mode==='artifact'?{artifact:{type:'design',title:'盾牌设计文档',summary:'核心循环与反馈'},content:partial+'## 验收清单\\n\\n'+('完整段落。'.repeat(3000))+'保留结尾。'}
+            :{content:partial+'- 最终建议：强化盾反。'})})
         const events=[
           {id:'plan',type:'director.plan',at:past,status:fixture.mode==='plan'?'pending':'succeeded'},
           {id:'claim',type:'claimed',at:past,status:null},
@@ -317,6 +320,34 @@ try{
   await browser.click('添加到画布',run+' button')
   await browser.wait("Boolean(directorFixture.canvasPatch?.upsert?.length)",'explicit add commits through Canvas')
   assert.equal(await browser.evaluate('directorFixture.canvasPatch.upsert.at(-1).content.text'),markdown)
+  await browser.evaluate("directorFixture.change('artifact'); true")
+  await browser.wait("Boolean(document.querySelector('.artifact-card-main'))",'document has an Artifact card')
+  await browser.clickSelector('.artifact-card-main')
+  await browser.wait("document.querySelector('.artifact-reader .director-reply')?.textContent.endsWith('保留结尾。')",'complete long source')
+  await browser.click('验收清单','.artifact-toc button')
+  assert.ok(await browser.evaluate("document.querySelector('.artifact-reader-body').scrollTop>0"))
+  await browser.click('全屏','.artifact-toolbar button')
+  assert.equal(await browser.evaluate("document.querySelector('.artifact-reader').dataset.expanded"),'true')
+  await browser.click('退出全屏','.artifact-toolbar button')
+  await browser.click('复制完整内容','.artifact-toolbar button')
+  assert.ok(await browser.evaluate("directorFixture.clipboard.length>12000&&directorFixture.clipboard.endsWith('保留结尾。')"))
+  await browser.click('添加到画布','.artifact-toolbar button')
+  await browser.wait("directorFixture.canvasPatch?.upsert?.some(o=>o.content.artifactReference?.messageId==='final')",'Canvas link saved')
+  assert.ok(await browser.evaluate("directorFixture.canvasPatch.upsert.every(o=>!o.content.artifactReference||!('text' in o.content))"))
+  await browser.click('引用内容','.artifact-toolbar button')
+  await browser.wait("!document.querySelector('.artifact-reader') && document.body.textContent.includes('已引用回复')",'Artifact quote has a reference chip')
+  assert.equal(await browser.evaluate(`${inputNode}.value`),'')
+  await browser.call('Page.reload')
+  await browser.wait("Boolean(document.querySelector('.artifact-card-main'))",'Artifact restored after refresh')
+  const linkedNodeId=await browser.evaluate("JSON.parse(sessionStorage.getItem('fixture-canvas-objects')).find(o=>o.content.artifactReference)?.id")
+  const linkedPreview=`[data-canvas-object-id="${linkedNodeId}"] .canvas-artifact-preview`
+  await browser.clickSelector(linkedPreview+' button[aria-expanded="false"]')
+  await browser.wait(`${query(linkedPreview+' p')}?.textContent.includes('战士角色方案')`,'Canvas preview reads the source after reload')
+  await browser.clickSelector(linkedPreview+' button[aria-expanded="true"]')
+  assert.equal(await browser.evaluate(`Boolean(${query(linkedPreview+' p')})`),false)
+  await browser.click('完整阅读',linkedPreview+' button')
+  await browser.wait("document.querySelector('.artifact-reader .director-reply')?.textContent.endsWith('保留结尾。')",'Canvas reader resolves the same full source')
+  await browser.click('关闭','.artifact-toolbar button')
   console.log('Director browser acceptance passed: progress, Markdown, refresh, reconnect, stable reply, cancellation, slash commands, reply actions')
 }catch(error){
   if(browser)console.error(await browser.evaluate("({body:document.body.innerText.slice(0,800),mode:window.directorFixture?.mode,reads:window.directorFixture?.reads})"),browser.errors)

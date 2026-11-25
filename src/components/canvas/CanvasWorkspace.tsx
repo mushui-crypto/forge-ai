@@ -1,3 +1,5 @@
+import { readArtifactMessageReference, type ArtifactMessageReference } from '@/agent/artifact'
+import { CanvasArtifactPreview } from '@/components/artifact/CanvasArtifactPreview'
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import { displayedWorkflowNodeStatus, runStatusLabels } from '@/services/workflow/canvas-execution'
 import { assetCategoryOptions, classifyProjectAsset } from '@/presentation/project-asset-categories'
@@ -470,6 +472,7 @@ function CanvasRulers({camera,zoom}:{camera:{x:number;y:number};zoom:number}){
 
 export type DirectorCanvasActions={
  addText:(text:string)=>boolean
+ addArtifact:(reference:ArtifactMessageReference,title:string)=>boolean
  locate:(id:string)=>boolean
  readText:(id:string)=>string|undefined
  selectedContextId:()=>string|undefined
@@ -881,6 +884,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   }
   if(card)return {...object,height:Math.max(88,object.height,image?object.width/image.aspect:0)}
   if(image)return {...object,height:Math.max(1,object.width/image.aspect)}
+  if((object.text?.length??0)>600&&!isCanvasGenerationNode(object.domainContent)&&editingTextId!==object.id)return {...object,height:Math.min(object.height,160)}
   if(autoHeightText(object)&&textHeights[object.id]!==undefined)return {...object,height:textHeights[object.id]}
   const box=outputBoxes[object.id]
   if(!box||!readCanvasOutputDraft(object.domainContent))return object
@@ -1067,7 +1071,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    Object.assign(measure.style,textTypography(object))
    measure.textContent=object.text??''
    host.append(measure)
-   const height=Math.max(30,measure.offsetHeight)
+   const height=(object.text?.length??0)>600?Math.min(160,Math.max(30,measure.offsetHeight)):Math.max(30,measure.offsetHeight)
    measure.remove()
    return {...object,height}
   })
@@ -1791,6 +1795,24 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    setSelected([id])
    return true
   },
+  addArtifact(reference,title){
+   if(!canEdit||!canvas.document)return false
+   if(objectsRef.current.some(item=>{
+    const current=readArtifactMessageReference(item.domainContent)
+    return current?.conversationId===reference.conversationId&&current.messageId===reference.messageId
+   }))return true
+   if(!['Saved','Unsaved'].includes(canvas.saveState))return false
+   const board=boardRef.current
+   if(!board)return false
+   const scale=zoomRef.current/100
+   const id=`draft:${crypto.randomUUID()}`
+   const object:CanvasObject={id,name:title,caption:'',group:'text',textMode:'canvas',textSizing:'fixed',
+    domainContent:{artifactReference:reference},x:(board.clientWidth/2-cameraRef.current.x)/scale-210,
+    y:(board.clientHeight/2-cameraRef.current.y)/scale-68,width:320,height:150,opacity:100}
+   commit([...objectsRef.current,object])
+   setSelected([id])
+   return true
+  },
   locate(id){
    const object=objectsRef.current.find(item=>item.id===id)
    if(!object||hiddenIds.has(id))return false
@@ -2046,6 +2068,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   return()=>window.removeEventListener('keyup',releaseSpace)
  },[])
  const beginTextEditing=(id:string)=>{
+  if(readArtifactMessageReference(objectsRef.current.find(object=>object.id===id)?.domainContent))return
   cancelTextEdit.current=false
   setSelected([id])
   setEditingTextId(id)
@@ -2055,7 +2078,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   const anchor=selection?.anchorNode
   const selectedReply=(anchor instanceof Element?anchor:anchor?.parentElement)?.closest('.director-reply')
   if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='c'&&selectedReply&&!selection?.isCollapsed)return
-  if(e.defaultPrevented||(e.target instanceof HTMLElement&&e.target.isContentEditable)||e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement||e.target instanceof HTMLSelectElement||(e.target instanceof Element&&e.target.closest('[role=menu],[role=dialog],.canvas-server-director')))return;if(view==='canvas'&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&(e.code==='Space'||e.key===' ')){e.preventDefault();if(!e.repeat&&!drag.current&&!shapeDrawing.current&&!penPoints.current.length&&!marquee.current)setSpaceHandActive(true);return}if(e.key==='Escape'&&cancelLayerDrag()){e.preventDefault();return}if(e.key==='Escape'&&marquee.current){e.preventDefault();finishMarquee('escape');return}if(e.key==='Escape'&&tool==='text'){e.preventDefault();cancelTextDrawing();setTool('select');return}if(e.key==='Escape'){setSelected([]);return}
+  if(e.defaultPrevented||(e.target instanceof HTMLElement&&e.target.isContentEditable)||e.target instanceof HTMLInputElement||e.target instanceof HTMLTextAreaElement||e.target instanceof HTMLSelectElement||(e.target instanceof Element&&e.target.closest('[role=menu],[role=dialog],.canvas-server-director,.canvas-artifact-preview')))return;if(view==='canvas'&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&(e.code==='Space'||e.key===' ')){e.preventDefault();if(!e.repeat&&!drag.current&&!shapeDrawing.current&&!penPoints.current.length&&!marquee.current)setSpaceHandActive(true);return}if(e.key==='Escape'&&cancelLayerDrag()){e.preventDefault();return}if(e.key==='Escape'&&marquee.current){e.preventDefault();finishMarquee('escape');return}if(e.key==='Escape'&&tool==='text'){e.preventDefault();cancelTextDrawing();setTool('select');return}if(e.key==='Escape'){setSelected([]);return}
   if(view==='canvas'&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&!e.nativeEvent.isComposing){
    const shortcut=e.key.toLowerCase()
    const next=toolShortcuts[shortcut as keyof typeof toolShortcuts]
@@ -2205,13 +2228,14 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       o.domainContent.transparentImageMaterialId===o.material.id
      const outputBox=outputDraft?outputBoxes[o.id]:undefined
      const textLayer=isTextLayer(o)
+     const artifactReference=readArtifactMessageReference(o.domainContent)
      const imageLayer=!outputDraft&&isImageLayer(o)
      const workflowImage=workflowResultFor(o)
      const nodeStatus=node&&projectedRun?displayedWorkflowNodeStatus(projectedRun,node):undefined
      const card=workflowCardFor(o)
      const title=layerTitle(o)
      const ownsEditor=card?.role==='managed-output'||card?.role==='enroll-output'||card?.role==='input'&&Boolean(card.edit)
-     const canEditText=!ownsEditor&&!workflowImage&&textLayer&&canEdit&&!lockedIds.has(o.id)
+     const canEditText=!artifactReference&&!ownsEditor&&!workflowImage&&textLayer&&canEdit&&!lockedIds.has(o.id)
      const editText=canEditText&&editingTextId===o.id&&tool==='select'
      const presentation=!editText?card:undefined
      const badgeStatus=presentation?.role==='managed-output'&&nodeStatus==='running'?undefined:nodeStatus
@@ -2389,7 +2413,10 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       <div className="canvas-generation-actions">
       <Button size="sm" className="ui-button primary" onPointerDown={event=>event.stopPropagation()} disabled={!canEdit||canvas.saveState!=='Saved'||Boolean(outputSubmitting)||(!recovering&&!needsReview&&(active||
         run?.state==='outcome_unknown'||missingReference||(!retryFixed&&!ready)))} onClick={()=>void (needsReview?reviewSources():generate(retryFixed))}>{outputSubmitting===o.id?'正在启动…':recovering?'恢复生成任务':needsReview?'核对最新来源':retryFixed?'重试生成':'确认生成'}</Button></div>
-     </div>:o.container==='frame'?null:o.gameHtml?<><GamePrototypeFrame html={o.gameHtml} title={o.name} objectId={o.id}/>{gameGenerating&&<div className="canvas-game-generating-overlay"><GameGenerationAnimation/></div>}</>:o.shape==='pen'?<svg className="canvas-pen-path" viewBox={`0 0 ${o.width||1} ${o.height||1}`} aria-hidden="true"><polyline style={{stroke:showStroke?strokeColor:'none',strokeWidth}} points={(o.pathPoints||[]).map(point=>`${point.x},${point.y}`).join(' ')}/></svg>:o.shape?<div className="canvas-shape" aria-hidden="true" style={{backgroundColor:fillVisible?`color-mix(in srgb, ${o.shapeFill||'#a6bbc0'} ${o.shapeFillOpacity??10}%, transparent)`:'transparent',borderWidth:0,borderRadius:o.shape==='ellipse'?'50%':o.cornerRadius??0}}/>:textLayer?<div key={editText?'editing':'display'} className="canvas-text-edit" style={{color:`color-mix(in srgb, ${textInk} ${inkOpacity}%, transparent)`,caretColor:textInk,...textTypography(o)}}
+     </div>:o.container==='frame'?null:o.gameHtml?<><GamePrototypeFrame html={o.gameHtml} title={o.name} objectId={o.id}/>{gameGenerating&&<div className="canvas-game-generating-overlay"><GameGenerationAnimation/></div>}</>:o.shape==='pen'?<svg className="canvas-pen-path" viewBox={`0 0 ${o.width||1} ${o.height||1}`} aria-hidden="true"><polyline style={{stroke:showStroke?strokeColor:'none',strokeWidth}} points={(o.pathPoints||[]).map(point=>`${point.x},${point.y}`).join(' ')}/></svg>:o.shape?<div className="canvas-shape" aria-hidden="true" style={{backgroundColor:fillVisible?`color-mix(in srgb, ${o.shapeFill||'#a6bbc0'} ${o.shapeFillOpacity??10}%, transparent)`:'transparent',borderWidth:0,borderRadius:o.shape==='ellipse'?'50%':o.cornerRadius??0}}/>:textLayer&&!editText&&canvas.document&&(artifactReference||(!settings&&!card&&(o.text?.length??0)>600))?
+      <CanvasArtifactPreview projectId={project.id} canvasId={canvas.document.id} objectId={o.id} title={title}
+       text={o.text} reference={artifactReference} onQuote={server&&canEdit?()=>{setSelected([o.id]);openPanel('agent')}:undefined}/>
+     :textLayer?<div key={editText?'editing':'display'} className="canvas-text-edit" style={{color:`color-mix(in srgb, ${textInk} ${inkOpacity}%, transparent)`,caretColor:textInk,...textTypography(o)}}
       contentEditable={editText?'plaintext-only':undefined} suppressContentEditableWarning
       role={editText?'textbox':undefined} aria-label={editText?'画布文本':undefined} aria-multiline={editText||undefined}
       onPointerDown={editText?event=>event.stopPropagation():undefined}

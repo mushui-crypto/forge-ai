@@ -1,3 +1,4 @@
+import { ArtifactReaderPanel } from '@/components/artifact/ArtifactReader'
 import {EmptyState} from '@/components/ui/empty-state'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { FileImage } from 'lucide-react'
@@ -37,8 +38,8 @@ function useContent(path: ApiPath, enabled: boolean, attempt: number) {
   return state?.path === path && state.attempt === attempt ? state : undefined
 }
 
-export function OutputPreview({ path, item, index, onRemove, actions, label = `结果 ${index + 1}`, triggerLabel, thumbnail, text, inlineContent, onSelect, selected }: {
-  path: ApiPath; item: OutputCandidate; index: number; onRemove?: () => void; actions?: ReactNode
+export function OutputPreview({ path, item, index, onRemove, actions, version, label = `结果 ${index + 1}`, triggerLabel, thumbnail, text, inlineContent, onSelect, selected }: {
+  path: ApiPath; item: OutputCandidate; index: number; version?:number; onRemove?: () => void; actions?: ReactNode
   label?: string; triggerLabel?: string; thumbnail?: ReactNode; text?: string; inlineContent?: boolean; onSelect?: () => void; selected?: boolean
 }) {
   const element = useRef<HTMLLIElement>(null)
@@ -65,6 +66,8 @@ export function OutputPreview({ path, item, index, onRemove, actions, label = `�
   const summary = useContent(inlineContent ? path : `${path}?preview=true`, (visible || sharedContent && open) && thumbnail === undefined, summaryAttempt)
   const detail = useContent(path, open && text === undefined && !sharedContent, attempt)
   const full = sharedContent ? summary : detail
+  const outputText=text??(typeof full?.value?.value==='string'?full.value.value:undefined)
+  const textual=text!==undefined||item.dataType==='text@1'||item.mediaType?.startsWith('text/')
   const retryFull = () => sharedContent ? setSummaryAttempt(value => value + 1) : setAttempt(value => value + 1)
   function renderContent(value: Content, thumbnail: boolean) {
     if (value.content && value.mediaType && ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(value.mediaType)) {
@@ -86,7 +89,10 @@ export function OutputPreview({ path, item, index, onRemove, actions, label = `�
           {triggerLabel && <span>{triggerLabel}</span>}
         </button>
       </Dialog.Trigger>
-      <Dialog.Portal>
+      {open&&textual?<ArtifactReaderPanel title={label}
+        content={outputText===undefined?undefined:{reference:{kind:'output',path},title:label,version,text:outputText}}>
+        {full?.failed?<div><p role="alert">读取原结果失败。</p><Button onClick={retryFull}>重试</Button></div>:<p role="status">正在读取原结果…</p>}
+      </ArtifactReaderPanel>:!textual&&<Dialog.Portal>
         <Dialog.Overlay className="server-project-overlay" />
         <Dialog.Content className="server-card server-project-dialog output-card-dialog output-card-scroll-dialog" aria-describedby={undefined}>
           <header className="output-card-dialog-header">
@@ -99,7 +105,7 @@ export function OutputPreview({ path, item, index, onRemove, actions, label = `�
               : <p role="status">正在读取原结果…</p>}
           </div>
         </Dialog.Content>
-      </Dialog.Portal>
+      </Dialog.Portal>}
     </Dialog.Root>
     {summary?.failed && <Button className="ui-button" onClick={() => setSummaryAttempt(value => value + 1)}>重试预览</Button>}
     {actions}
@@ -300,7 +306,7 @@ export function WorkflowOutputCards({ projectPath, userId, initialCardId }: { pr
         {!snapshot && !current.items.length && <EmptyState title="卡片暂无结果"><p>勾选下方的运行结果，再点「添加所选」。</p></EmptyState>}
         <ul className="output-card-items">
           {(snapshot?.items ?? current.items).map((item, index) => <OutputPreview
-            key={`${snapshot?.version ?? 'draft'}:${item.outputId}`} item={item} index={index}
+            key={`${snapshot?.version ?? 'draft'}:${item.outputId}`} item={item} index={index} version={snapshot?.version}
             path={snapshot
               ? `${cardPath}/versions/${snapshot.version}/items/${encodeURIComponent(item.outputId)}/content`
               : item.executionId===null ? `${cardPath}/draft/items/${encodeURIComponent(item.outputId)}/content`

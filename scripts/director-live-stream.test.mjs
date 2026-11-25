@@ -65,7 +65,7 @@ test('public projection extracts partial text, preserving escape and Unicode bou
 })
 
 test('director.plan transport fields retain their public prefix when alphabetized',()=>{
-  const keys=['answerMode','answerText','contextUpdate','intent','steps']
+  const keys=['answerMode','answerText','artifact','contextUpdate','intent','steps']
   assert.deepEqual(Object.keys(directorSchema.properties),keys)
   assert.deepEqual(directorSchema.required,keys)
   assert.deepEqual([...keys].sort(),keys)
@@ -86,7 +86,7 @@ test('TokenBox adapter forwards fragmented JSON before DONE with a single reques
     const body=JSON.parse(options.body)
     assert.equal(body.stream,true)
     assert.equal(body.response_format.type,'json_schema')
-    assert.deepEqual(Object.keys(body.response_format.json_schema.schema.properties),['answerMode','answerText','contextUpdate','intent','steps'])
+    assert.deepEqual(Object.keys(body.response_format.json_schema.schema.properties),['answerMode','answerText','artifact','contextUpdate','intent','steps'])
     return new Response(stream,{headers:{'content-type':'text/event-stream'}})
   })
   const result=provider.structuredStreaming({projectId:'p',taskId:'t',prompt:'战士',context:'',schema:directorSchema,onContent:async json=>{last=directorReplyPreview(json,true)}})
@@ -204,10 +204,38 @@ test('Director streams through the worker, durable conversation API and existing
   assert.equal(original.conversation.canvasId,separate.conversation.canvasId)
   assert.notEqual(original.conversation.id,separate.conversation.id)
   assert.equal(separate.messages[0].content,'设计战士角色方案')
-  const longText='## 长回复\n\n'+'以防御节奏为核心。'.repeat(420)
-  const long=await turn('请把战斗节奏详细讲一遍',{...decision('reply',longText),intent:'discussion'},{expectedPreview:longText})
+  const longText='## 长回复\n\n'+'以防御节奏为核心。'.repeat(1500)+'结尾：验收完成。'
+  const long=await turn('请把战斗节奏详细讲一遍',{...decision('reply',longText),intent:'discussion'},{expectedPreview:longText.slice(0,12000)})
   assert.equal(long.messages[1].content,longText)
   assert.deepEqual(long.runs[0].deliveries,[])
+  assert.equal(long.messages[1].artifact,null)
+  const metadata={type:'design',title:'废土游戏设计文档',summary:'探索与撤离'}
+  const artifact=await turn('请交付一份独立的废土游戏设计文档',{...decision('reply',longText),artifact:metadata,intent:'design'})
+  const persisted=(await call(owner,root+'/conversations/'+artifact.conversation.id)).data
+  assert.deepEqual(persisted.messages[1].artifact,metadata)
+  assert.equal(persisted.messages[1].content,longText)
+  assert.deepEqual(persisted.runs[0].deliveries,[])
+  const nodeId=randomUUID()
+  const reference={kind:'agent-message',conversationId:artifact.conversation.id,messageId:artifact.messages[1].id}
+  const canvasPath=root+'/canvases/'+canvas.id
+  const canvasBefore=(await call(owner,canvasPath)).data
+  const node={id:nodeId,projectId,documentId:canvas.id,kind:'text',position:{x:20,y:20},size:{width:320,height:150},
+    content:{name:metadata.title,artifactReference:reference},references:[],source:{kind:'manual'},revision:1}
+  const link=await call(owner,canvasPath,'PATCH',{expectedRevision:canvasBefore.document.revision,upsert:[node],deleteIds:[]})
+  assert.equal(link.status,200,JSON.stringify(link.error))
+  assert.deepEqual(link.data.objects.find(object=>object.id===nodeId).content,node.content)
+  const otherCanvas={...canvas,id:randomUUID(),objectIds:[]}
+  await pool.query('INSERT INTO canvas_documents(id,project_id,revision,created_at,updated_at,payload) VALUES($1,$2,$3,now(),now(),$4)',[otherCanvas.id,projectId,otherCanvas.revision,otherCanvas])
+  const cross=await call(owner,root+'/canvases/'+otherCanvas.id,'PATCH',{expectedRevision:otherCanvas.revision,upsert:[{...node,id:randomUUID(),documentId:otherCanvas.id}],deleteIds:[]})
+  assert.equal(cross.status,404)
+  const viewerWrite=await call(f.actors.viewer,canvasPath,'PATCH',{expectedRevision:link.data.document.revision,upsert:[{...node,id:randomUUID()}],deleteIds:[]})
+  assert.ok([403,404].includes(viewerWrite.status))
+  const outsider=await call(null,'/api/v1/auth/register','POST',{email:`artifact-${randomUUID()}@example.test`,password:'Artifact-Fixture-1234!',displayName:'Artifact outsider'})
+  const outsiderActor={...outsider.data,cookie:outsider.headers.getSetCookie().map(value=>value.split(';')[0]).join('; ')}
+  const denied=await call(outsiderActor,root+'/conversations/'+artifact.conversation.id)
+  assert.ok([403,404].includes(denied.status))
+  assert.ok(!JSON.stringify(denied).includes('结尾：验收完成。'))
+
   const persistedText='## 废土探索方案\n\n风险取舍是沙尘暴中的燃料管理。'
   const canvasSteps=[
     {title:'读取项目',tool:'project_context.get',input:'{}',dependsOn:[],expectedOutput:'上下文',completionCriteria:'读取成功'},

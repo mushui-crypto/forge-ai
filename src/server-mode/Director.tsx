@@ -1,11 +1,15 @@
+import { ArtifactReader, type ArtifactContent } from '@/components/artifact/ArtifactReader'
+import { DirectorReply } from '@/components/artifact/DirectorReply'
+import { ArtifactCard } from '@/components/artifact/ArtifactCard'
+import { readArtifactMetadata, type ArtifactMessageReference } from '@/agent/artifact'
 import { DirectorElapsed, DirectorProgress, directorPhase, type DirectorEvent } from './DirectorProgress'
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import type { CanvasOutputRequest } from '@/infrastructure/repository/canvas-generation'
 import { History, Pause, Pencil, Play, Plus, Square, Trash2 } from 'lucide-react'
-import { Dialog, Popover } from 'radix-ui'
+import { Popover } from 'radix-ui'
 import type { DirectorCanvasActions } from '@/components/canvas/CanvasWorkspace'
 import { AgentComposer, type AgentTaskOptions, type ComposerOptions } from '@/components/canvas/AgentComposer'
-import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { apiClient, ApiClientError } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import type { WorkspaceProject } from './CreationHome'
@@ -13,7 +17,7 @@ import { parseProjectContextProposal, parseProjectContextProposalResolution, req
 
 export type DirectorTarget={projectId:string;conversationId:string;canvasId:string}
 type Conversation=Omit<DirectorTarget,'conversationId'>&{id:string;title:string;lastMessageAt:string}
-type Message={id:string;role:'user'|'assistant';kind:string;content:string;runId?:string|null}
+type Message={id:string;role:'user'|'assistant';kind:string;content:string;runId?:string|null;artifact?:unknown}
 type Delivery={id:string;kind:'text'|'image';name:string|null}
 type Run={deliveries?:Delivery[];workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
 type Usage={inputTokens?:number|null;outputTokens?:number|null;totalTokens?:number|null}
@@ -183,26 +187,6 @@ function statusLabel(run:Run){
     outcome_unknown:'执行中断'} as Record<string,string>)[run.jobState]??run.status
 }
 
-const Markdown = lazy(async () => {
-  const [{default: ReactMarkdown}, {default: remarkGfm}] = await Promise.all([
-    import('react-markdown'), import('remark-gfm'),
-  ])
-  return {default: function DirectorMarkdown({text}:{text:string}){
-    return <ReactMarkdown skipHtml disallowedElements={['img']} remarkPlugins={[remarkGfm]}
-      components={{table:({children})=><div className="director-table-scroll" role="region" aria-label="回复表格" tabIndex={0}><table>{children}</table></div>}}>
-      {text}
-    </ReactMarkdown>
-  }}
-})
-
-const DirectorReply = memo(function DirectorReply({text}:{text:string}){
-  return <div className="director-message-text director-reply">
-    <Suspense fallback={<p className="director-plain-text">{text}</p>}>
-      <Markdown text={text}/>
-    </Suspense>
-  </div>
-})
-
 const contextFieldLabel:Record<ProjectContextChange['field'],string>={description:'项目描述',visualStyle:'视觉风格',constraints:'创作约束'}
 const contextValueText=(value:string|string[])=>Array.isArray(value)?value.join('\n'):value
 
@@ -241,15 +225,26 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
   },[active.projectId,active.conversationId,onCompleted])
 
   const readingOpener=useRef<HTMLElement|null>(null)
-  const [reading,setReading]=useState<{text:string;title:string}|null>(null),[actionStatus,setActionStatus]=useState('')
+  const [reading,setReading]=useState<(ArtifactContent&{linkToCanvas?:boolean})|null>(null),[actionStatus,setActionStatus]=useState('')
+  function openReading(content:ArtifactContent&{linkToCanvas?:boolean},opener:HTMLElement){
+    readingOpener.current=opener
+    setReading(content)
+  }
+  function addArtifact(ref:ArtifactMessageReference,title:string){
+    const added=Boolean(canvasActions?.current?.addArtifact(ref,title))
+    setActionStatus(added?'已关联到画布。':'当前画布无法添加引用，请检查画布保存状态。')
+    return added
+  }
   async function copyReply(text:string){
     try{await navigator.clipboard.writeText(text);setActionStatus('已复制完整回复。')}
     catch{setActionStatus('复制失败，可以选中文本后手动复制。')}
   }
   const [quotedReply,setQuotedReply]=useState<string|null>(null)
+  const [quotedCanvasText,setQuotedCanvasText]=useState<string|null>(null)
+  function quoteCanvasText(id:string){setQuotedReply(null);setQuotedCanvasText(id);requestAnimationFrame(()=>messagesRef.current?.parentElement?.querySelector('textarea')?.focus())}
   function quoteReply(id:string){
-    setQuotedReply(id)
-    messagesRef.current?.parentElement?.querySelector('textarea')?.focus()
+    setQuotedCanvasText(null);setQuotedReply(id)
+    requestAnimationFrame(()=>messagesRef.current?.parentElement?.querySelector('textarea')?.focus())
   }
   const pending=readDirectorSubmission(userId,scope)
   const retrying=pending?.conversationId===active.conversationId
@@ -273,9 +268,9 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     writing.current=true
     setBusy(true);setError('')
     try{
-      const settings=retrying?pending:{...options,contextObjectId:canvasActions?.current?.selectedContextId(),quotedReplyId:quotedReply??undefined}
+      const settings=retrying?pending:{...options,contextObjectId:quotedCanvasText??canvasActions?.current?.selectedContextId(),quotedReplyId:quotedReply??undefined}
       const next=await submitDirector(userId,{...settings,projectId:active.projectId,conversationId:active.conversationId,prompt:retrying?pending.prompt:draft.trim()},scope)
-      setDraft('');setQuotedReply(null);onSubmitted(next);return true
+      setDraft('');setQuotedReply(null);setQuotedCanvasText(null);onSubmitted(next);return true
     }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。');return false}
     finally{writing.current=false;setBusy(false)}
   }
@@ -348,6 +343,8 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
           const savedResolution=proposalRunId?conversationResolutions.get(proposalRunId):undefined
           const proposalResolution=proposalRunId?proposalStates[proposalRunId]??savedResolution:undefined
           const visibleMessage=contextProposal?.message??reply?.content??progress?.preview
+          const artifact=reply&&!contextProposal?readArtifactMetadata(reply.artifact):undefined
+          const messageRef:ArtifactMessageReference|undefined=reply?{kind:'agent-message',conversationId:detail.conversation.id,messageId:reply.id}:undefined
           const state=run?(contextProposal&&!proposalResolution?'等待确认'
             :run.controlRequested==='cancel'?'正在请求取消'
             :active?(reply?'正在保存结果':visibleMessage?'正在回答':directorPhase(events)):run.jobState!=='outcome_unknown'&&run.workflowFailure?(run.workflowFailure==='partial'?'Workflow 部分完成':'Workflow 执行失败'):statusLabel(run)):undefined
@@ -370,19 +367,23 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 </div>}
               </div>}
               {run&&<DirectorProgress events={events} collapse={Boolean(visibleMessage)||!['running','queued','paused'].includes(run.jobState)} interrupted={interrupted}/>}
-              {visibleMessage&&<DirectorReply text={visibleMessage}/>}
-              {reply&&visibleMessage&&<div className="director-reply-actions" role="group" aria-label="回复操作">
+              {artifact&&messageRef&&visibleMessage?<ArtifactCard artifact={artifact}
+                onOpen={opener=>openReading({reference:messageRef,title:artifact.title,text:visibleMessage,linkToCanvas:true},opener)}
+                onCopy={()=>void copyReply(visibleMessage)}
+                onAdd={canWrite&&canvasActions?()=>addArtifact(messageRef,artifact.title):undefined}
+                onQuote={canWrite&&!busy&&!retrying?()=>quoteReply(messageRef.messageId):undefined}/>
+                :visibleMessage&&<DirectorReply text={visibleMessage}/>}
+              {reply&&visibleMessage&&!artifact&&<div className="director-reply-actions" role="group" aria-label="回复操作">
                 <Button type="button" size="sm" variant="ghost" onClick={()=>void copyReply(visibleMessage)}>复制</Button>
                 {canWrite&&canvasActions&&<Button type="button" size="sm" variant="ghost" onClick={()=>setActionStatus(canvasActions.current?.addText(visibleMessage)?'已添加到画布，等待保存。':'当前画布无法添加文字，请检查画布保存状态。')}>添加到画布</Button>}
                 {canWrite&&<Button type="button" size="sm" variant="ghost" disabled={busy||retrying} onClick={()=>quoteReply(reply.id)}>引用回复</Button>}
-                <Button type="button" size="sm" variant="ghost" onClick={event=>{readingOpener.current=event.currentTarget;setReading({title:'完整回复',text:visibleMessage})}}>完整阅读</Button>
+                <Button type="button" size="sm" variant="ghost" onClick={event=>openReading({reference:messageRef!,title:'完整回复',text:visibleMessage},event.currentTarget)}>完整阅读</Button>
               </div>}
               {run?.deliveries?.map((delivery,index)=><div className="director-reply-actions" key={delivery.id} aria-label={delivery.kind==='text'?'文本产物':'图片产物'}>
                 <span>{delivery.name??(delivery.kind==='text'?'画布文本':'画布图片')}{run.deliveries!.length>1?` ${index+1}`:''}</span>
                 {canvasActions&&delivery.kind==='text'&&<Button type="button" size="sm" variant="ghost" onClick={event=>{
-                  readingOpener.current=event.currentTarget
                   const text=canvasActions.current?.readText(delivery.id)
-                  if(text)setReading({title:delivery.name??'画布文本',text})
+                  if(text)openReading({reference:{kind:'canvas-text',canvasId:detail.conversation.canvasId,objectId:delivery.id},title:delivery.name??'画布文本',text},event.currentTarget)
                   else setActionStatus('暂时无法读取画布文本。')
                 }}>阅读文本</Button>}
                 {canvasActions&&<Button type="button" size="sm" variant="ghost" onClick={()=>{
@@ -417,8 +418,8 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
           </Fragment>
         })}
       </div>
-      {canWrite&&(retrying?pending.quotedReplyId:quotedReply)&&<div className="director-reply-actions">
-        <span>已引用回复</span>{!retrying&&<Button type="button" size="sm" variant="ghost" onClick={()=>setQuotedReply(null)}>移除引用</Button>}
+      {canWrite&&(retrying?pending.quotedReplyId||pending.contextObjectId:quotedReply||quotedCanvasText)&&<div className="director-reply-actions">
+        <span>{quotedCanvasText?'已引用画布文本':'已引用回复'}</span>{!retrying&&<Button type="button" size="sm" variant="ghost" onClick={()=>{setQuotedReply(null);setQuotedCanvasText(null)}}>移除引用</Button>}
       </div>}
       {canWrite&&(compact?<AgentComposer {...composerOptions} pendingOptions={retrying?pending:null} label="继续对话" value={retrying?pending.prompt:draft} readOnly={retrying} onChange={setDraft} onSend={send}
         disabled={busy||Boolean(working)&&!retrying||!draft.trim()} sendLabel={retrying?'重试发送':busy?'发送中…':'发送'}/>:<form onSubmit={event=>{event.preventDefault();void send()}}>
@@ -427,18 +428,14 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
       </form>)}
     </>}
     {actionStatus&&<p className="director-reply-feedback" role="status">{actionStatus}</p>}
-    <Dialog.Root open={Boolean(reading)} onOpenChange={open=>{if(!open)setReading(null)}}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="director-reading-overlay"/>
-        <Dialog.Content className="director-reading-dialog server-director-messages" aria-describedby={undefined} onCloseAutoFocus={event=>{
-          event.preventDefault()
-          readingOpener.current?.focus()
-        }}>
-          <header><Dialog.Title>{reading?.title}</Dialog.Title><Dialog.Close asChild><Button type="button" variant="ghost">关闭</Button></Dialog.Close></header>
-          {reading&&<DirectorReply text={reading.text}/>}
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    {reading&&<ArtifactReader content={reading} opener={readingOpener.current} onClose={()=>setReading(null)}
+      onAdd={canWrite&&canvasActions&&reading.reference.kind==='agent-message'?()=>
+        reading.reference.kind==='agent-message'&&(reading.linkToCanvas
+          ?addArtifact(reading.reference,reading.title):Boolean(canvasActions.current?.addText(reading.text))):undefined}
+      onQuote={canWrite&&!busy&&!retrying?()=>{
+        if(reading.reference.kind==='agent-message')quoteReply(reading.reference.messageId)
+        else if(reading.reference.kind==='canvas-text')quoteCanvasText(reading.reference.objectId)
+      }:undefined}/>}
     {error&&<p role="alert" className="server-error">{error}</p>}
   </section>
 }
