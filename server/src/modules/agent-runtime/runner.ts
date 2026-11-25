@@ -127,8 +127,10 @@ export class ServerAgentRunner {
       await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);const repos=createPostgresRepositories(this.pool,{client});await repos.invocations.save(job.project_id,invocation);const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(!run)throw new Error('RUN_NOT_FOUND');const payload=run.payload as RuntimeRunPayload;payload.status='running';payload.startedAt??=startedAt;payload.steps[index]={...payload.steps[index]!,status:'running'};await repos.tasks.saveRun(job.project_id,payload)})
       const scope={projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,actorId:job.actor_id,idempotencyKey:`${job.task_run_id}:${index}:${inputHash}`}
       const candidates:CanvasGenerationCandidate[]=[]
+      let failurePhase='tool_execute'
       try{
         const assetSkill=step.tool==='asset_skill.execute'?await (async()=>{
+          failurePhase='skill_execute'
           if(detail.runtimeMode!=='tokenbox')throw new AssetWorkerError('REAL_MODEL_REQUIRED')
           const source=await withTransaction(this.pool,async({client})=>{
             await this.assertCurrent(client,job)
@@ -209,7 +211,9 @@ export class ServerAgentRunner {
         }
         const output=await withTransaction(this.pool,async({client})=>{
           await this.assertCurrent(client,job)
+          failurePhase='tool_execute'
           const repos=createPostgresRepositories(this.pool,{client}),service=new ServerModeService(repos),result=await this.tools.execute({tool:step.tool,parameters,scope,client,service,generation:director?.generation,generatedImage,assetSkill,canvasCandidates:candidates.length?candidates.sort((a,b)=>(a.slotIndex??0)-(b.slotIndex??0)):undefined}),at=new Date().toISOString()
+          failurePhase='tool_commit'
           await repos.invocations.save(job.project_id,{...invocation,status:'succeeded',completedAt:at,output:result})
           const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(!run)throw new Error('RUN_NOT_FOUND')
           const payload=run.payload as RuntimeRunPayload,outputId=result&&typeof result==='object'&&'id'in result?String((result as {id:unknown}).id):null
@@ -223,11 +227,14 @@ export class ServerAgentRunner {
         }catch{console.warn(JSON.stringify({event:'agent.generated-orphan-marker.retained',projectId:job.project_id,taskRunId:job.task_run_id}))}}
         completed.add(index);outputs.push({stepIndex:index,tool:step.tool,result:output});prior.push({...invocation,status:'succeeded',completedAt:new Date().toISOString(),output})
       }catch(error){
+        const diagnostic={phase:failurePhase,source:step.tool,stepIndex:index,completedSteps:completed.size,
+          candidateCount:candidates.length,errorType:error instanceof Error?error.name:typeof error}
+        console.error(JSON.stringify({event:'agent.tool.interrupted',jobId:job.id,runId:job.task_run_id,invocationId:invocation.id,diagnostic}))
         if(error&&typeof error==='object'&&'outcomeUnknown'in error)throw error
         const cause=error instanceof PersistenceError?error.cause:error
         const stepError=error instanceof AssetWorkerError?error.name:productionReadOnly&&(cause instanceof ServerToolError||cause instanceof IdentityError)
           ? cause.code : error instanceof Error?error.name:'UnknownError'
-        const at=new Date().toISOString();await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);const repos=createPostgresRepositories(this.pool,{client});await repos.invocations.save(job.project_id,{...invocation,status:'failed',...(candidates.length?{output:{candidates}}:{}),completedAt:at,error:stepError});const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(run){const payload=run.payload as RuntimeRunPayload;payload.steps[index]={...payload.steps[index]!,status:'failed',error:stepError};await repos.tasks.saveRun(job.project_id,payload)}});throw error
+        const at=new Date().toISOString();await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);const repos=createPostgresRepositories(this.pool,{client});await repos.invocations.save(job.project_id,{...invocation,status:'failed',...(candidates.length?{output:{candidates}}:{}),completedAt:at,error:stepError,diagnostic});const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(run){const payload=run.payload as RuntimeRunPayload;payload.steps[index]={...payload.steps[index]!,status:'failed',error:stepError};await repos.tasks.saveRun(job.project_id,payload)}});throw error
       }
     }
     if(director)await this.finishDirectorReply(job,director.conversationId,steps,outputs,signal)

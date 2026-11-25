@@ -2,21 +2,21 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { createForgeServer } from '../server/src/index.ts'
-import { createPostgresPool, migratePostgres } from '../server/src/persistence/postgres.ts'
+import { executionFixture } from './lib/p09-c02-03-fixture.mjs'
 import { seedTrace, sentinel } from './g01-b2-trace-fixture.mjs'
 
 const origin = 'http://127.0.0.1:4173'
 const config = {environment:'test',corsOrigins:new Set([origin]),maxBodyBytes:65536,apiOnly:true,sessionTtlSeconds:3600,sessionIdleSeconds:1800,loginFailureLimit:5,loginFailureWindowSeconds:60,registrationEnabled:true}
 
 test('Global Agent Trace reauthorizes detail, isolates project access and fails closed on audit failure', {skip:!process.env.DATABASE_URL_TEST}, async t=>{
-  const pool = createPostgresPool(process.env.DATABASE_URL_TEST)
-  await migratePostgres(pool)
+  const fixture = await executionFixture()
+  const {pool} = fixture
   const server = createForgeServer(config,pool)
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
   const initial = {FORGE_SITE_ADMIN_USER_IDS:process.env.FORGE_SITE_ADMIN_USER_IDS,FORGE_AGENT_TRACE_ENABLED:process.env.FORGE_AGENT_TRACE_ENABLED}
   t.after(async()=>{
     await new Promise(resolve=>server.close(resolve))
-    await pool.end()
+    await fixture.close()
     for(const [key,value] of Object.entries(initial))if(value===undefined)delete process.env[key];else process.env[key]=value
   })
   const base = 'http://127.0.0.1:'+server.address().port+'/api/v1'
@@ -102,11 +102,6 @@ test('Global Agent Trace reauthorizes detail, isolates project access and fails 
     BEGIN IF NEW.request_id = '${failId}' THEN RAISE EXCEPTION 'fixture audit failure'; END IF; RETURN NEW; END $$;
     CREATE TRIGGER reject_trace_fixture_audit BEFORE INSERT ON security_audit_events
     FOR EACH ROW EXECUTE FUNCTION reject_trace_fixture_audit();`)
-  t.after(async()=>{
-    const cleanup = createPostgresPool(process.env.DATABASE_URL_TEST)
-    try { await cleanup.query('DROP TRIGGER reject_trace_fixture_audit ON security_audit_events; DROP FUNCTION reject_trace_fixture_audit()') }
-    finally { await cleanup.end() }
-  })
   for(const url of [path,target]){
     const response = await request(url,site.cookie,undefined,failId)
     assert.equal(response.status,503)

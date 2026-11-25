@@ -1,3 +1,4 @@
+import { readTrace } from '../server/src/modules/agent-runtime/trace-read.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -218,6 +219,10 @@ test('Director streams through the worker, durable conversation API and existing
   assert.equal(restored.runs.length,2)
   assert.equal(restored.runs[0].jobState,'outcome_unknown')
   assert.equal(restored.runs[1].messageId,originalRun.messageId)
+  for(const run of restored.runs){
+    const trace=await readTrace(pool,projectId,'runs',run.id,false)
+    assert.equal(trace.execution.runId,run.id)
+  }
   await call(owner,root+'/runs/'+rerun.data.runId+'/control','POST',{action:'cancel'})
   await turn('模拟流中断',decision('reply','已收到的内容，其余稍后生成'),{expectedPreview:'已收到的内容',truncated:true})
   const invalidWire={...decision('reply','无效响应片段'),message:'混有旧协议字段'}

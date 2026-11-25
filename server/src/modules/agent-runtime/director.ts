@@ -166,16 +166,29 @@ export class DirectorService {
           slots:[{...generation.slots[0]!,x:Number(output.x),y:Number(output.y)}]}
       })():undefined
       let messageId:string
+      let assetVersionIds:string[]|undefined
       if(input.rerunId){
-        const {rows:[original]}=await client.query<{message_id:string;content:string}>(`
-          SELECT r.message_id,m.content FROM agent_conversation_runs r JOIN agent_messages m ON m.id=r.message_id
+        const {rows:[original]}=await client.query<{message_id:string;content:string;versions:string[];material_id:string|null}>(`
+          SELECT r.message_id,m.content,d.payload->'director'->>'referenceMaterialId' AS material_id,
+            ARRAY(SELECT entry->'version'->>'id' FROM jsonb_array_elements(COALESCE(t.payload->'contextSnapshot'->'assets','[]')) entry) AS versions
+          FROM agent_conversation_runs r JOIN agent_messages m ON m.id=r.message_id
+          JOIN task_runs t ON t.project_id=r.project_id AND t.id=r.task_run_id
+          JOIN agent_run_details d ON d.project_id=r.project_id AND d.task_run_id=r.task_run_id
           WHERE r.project_id=$1 AND r.conversation_id=$2 AND r.task_run_id=$3`,
           [projectId,conversation.id,input.rerunId])
         if(!original||original.content!==request||generation||!(await recoveryForRun(client,projectId,input.rerunId)).actions.includes('rerun'))
           throw new AgentRuntimeError(409,'RECOVERY_NOT_ALLOWED','当前任务无法直接重新执行。')
+        if(original.material_id||original.versions.length)await permissions.authorizeProject(client,actorId,projectId,'asset.read',true)
+        if(original.material_id){
+          const material=await client.query(`SELECT 1 FROM material_metadata WHERE project_id=$1 AND material_id=$2
+            AND storage_key IS NOT NULL AND payload->>'storageState' IN ('verified','referenced') FOR UPDATE`,[projectId,original.material_id])
+          if(!material.rowCount)throw new AgentRuntimeError(422,'RECOVERY_REFERENCE_UNAVAILABLE','原参考素材已不可用。请修改指令并重新选择素材。')
+          referenceMaterialId=original.material_id
+        }
+        assetVersionIds=original.versions
         messageId=original.message_id
       }else messageId=await conversations.append(projectId,conversation.id,'user','prompt',request)
-      const {task,plan}=await service.createAgentTask(projectId,{intent:request})
+      const {task,plan}=await service.createAgentTask(projectId,{intent:request,assetVersionIds})
       const at=new Date().toISOString(),runId=randomUUID()
       const authorization={kind:'director_message',actorId,messageId,at}
       const snapshot={...plan,status:'confirmed',confirmation:null,executionAuthorization:authorization}
@@ -189,12 +202,12 @@ export class DirectorService {
         schemaVersion:1,projectId,taskId:task.id,taskRunId:runId,createdAt:at,runtimeMode:'tokenbox',
         director:{conversationId:conversation.id,canvasId:conversation.canvasId,imageCount,generationType,modelId:selectedModelId,...(selectedImageSize?{imageSize:selectedImageSize}:{}),...(aspectRatio?{aspectRatio}:{}),...(referenceMaterialId?{referenceMaterialId}:{}),...(generation?{generation}:{}),...(fixedInputs?{fixedInputs}:{})},
       })
-      if(generation?.targetObjectId&&referenceMaterialId){
+      if((generation?.targetObjectId||input.rerunId)&&referenceMaterialId){
         const available=await client.query(`SELECT 1 FROM material_metadata WHERE project_id=$1 AND material_id=$2
           AND storage_key IS NOT NULL AND payload->>'storageState' IN ('verified','referenced') FOR UPDATE`,[projectId,referenceMaterialId])
         if(!available.rowCount)throw new AgentRuntimeError(422,'VALIDATION','参考图片已不可用，请检查来源。')
         await client.query(`INSERT INTO material_references(id,project_id,material_id,owner_type,owner_id,payload)
-          VALUES($1,$2,$3,'agent_run',$4,$5)`,[randomUUID(),projectId,referenceMaterialId,runId,{role:'generation_input',targetObjectId:generation.targetObjectId}])
+          VALUES($1,$2,$3,'agent_run',$4,$5)`,[randomUUID(),projectId,referenceMaterialId,runId,{role:'generation_input',targetObjectId:generation?.targetObjectId}])
       }
       await conversations.linkRun(projectId,conversation.id,messageId,runId)
       await new AgentJobQueue(this.pool).enqueue(client,{id:randomUUID(),projectId,taskId:task.id,taskRunId:runId,

@@ -188,6 +188,7 @@ export class TokenBoxAdapter {
         body: requestBody, signal,
       })
     } catch (error) {
+      if(totalTimeout.aborted)diagnostic.timeoutBudget='total'
       report('waiting_response',error)
       throw new ModelProviderError(totalTimeout.aborted || (error instanceof Error && error.name === 'TimeoutError') ? 'timeout' : 'unavailable', true)
     }
@@ -245,7 +246,9 @@ export class TokenBoxAdapter {
       }
       if (!complete && input.onContent && content) await input.onContent(content, true)
     } catch (error) {
-      report('stream',error)
+      if(totalTimeout.aborted)diagnostic.timeoutBudget='total'
+      else if(idleTimeout.signal.aborted)diagnostic.timeoutBudget='idle'
+      report(diagnostic.firstDeltaAt?'stream':'waiting_content',error)
       if (input.onContent && content) await input.onContent(content, true)
       if (error instanceof SyntaxError || error instanceof ModelProviderError) {
         throw new ModelProviderError('invalid_response', false, evidence())
@@ -256,7 +259,10 @@ export class TokenBoxAdapter {
       void reader.cancel().catch(() => {})
       reader.releaseLock()
     }
-    if (!complete) throw new ModelProviderError('unavailable', true, evidence())
+    if (!complete) {
+      report(diagnostic.firstDeltaAt?'stream':'waiting_content')
+      throw new ModelProviderError('unavailable', true, evidence())
+    }
     report('parse')
     try {
       const result: unknown = JSON.parse(content)

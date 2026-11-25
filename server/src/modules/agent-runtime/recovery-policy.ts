@@ -12,9 +12,14 @@ export const safeResumePredicate = `NOT EXISTS (
 )`
 
 export async function recoveryForRun(db:Pick<import('pg').PoolClient,'query'>,projectId:string,runId:string):Promise<AgentRecovery>{
-  const {rows:[job]}=await db.query<{state:string;safe:boolean;plain:boolean;last_error:string|null}>(`
-    SELECT j.state,j.last_error,(${safeResumePredicate}) AS safe,
-      (c.id IS NOT NULL AND d.payload->'director'->>'referenceMaterialId' IS NULL
+  const {rows:[job]}=await db.query<{state:string;safe:boolean;plain:boolean;referenceMissing:boolean;last_error:string|null}>(`
+    SELECT j.state,j.last_error,
+      (d.payload->'director'->>'referenceMaterialId' IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM material_metadata m WHERE m.project_id=j.project_id
+          AND m.material_id=d.payload->'director'->>'referenceMaterialId' AND m.storage_key IS NOT NULL
+          AND m.payload->>'storageState' IN ('verified','referenced')
+      )) AS "referenceMissing",(${safeResumePredicate}) AS safe,
+      (c.id IS NOT NULL AND d.payload ? 'director'
         AND d.payload->'director'->'generation' IS NULL AND d.payload->'director'->'fixedInputs' IS NULL
         AND NOT EXISTS (SELECT 1 FROM agent_conversation_runs newer JOIN task_runs nr ON nr.id=newer.task_run_id
           JOIN task_runs current_run ON current_run.id=j.task_run_id
@@ -26,9 +31,10 @@ export async function recoveryForRun(db:Pick<import('pg').PoolClient,'query'>,pr
     LEFT JOIN agent_run_details d ON d.project_id=j.project_id AND d.task_run_id=j.task_run_id
     WHERE j.project_id=$1 AND j.task_run_id=$2`,[projectId,runId])
   if(job?.state==='paused')return job.safe?{actions:['resume'],reason:'可从已保存的执行进度继续。'}:{actions:[],reason:'存在未解决的调用，无法安全继续。'}
+  if(job?.state==='outcome_unknown'&&job.referenceMissing)return {actions:['edit'],reason:'原参考素材已不可用。请重新选择素材。'}
   if(job?.state==='outcome_unknown')return job.plain
     ?{actions:['rerun','edit'],reason:'执行中断。原调用结果和费用可能未知。'}
     :{actions:['edit'],reason:'执行中断。请检查任务结果和引用后修改指令再执行。'}
-  if(job?.state==='failed')return {actions:['edit'],reason:job.last_error==='STORAGE_UNAVAILABLE'?'对象存储不可用，请检查服务配置。':'任务未完成，请检查执行记录后修改指令。'}
+  if(job?.state==='failed')return {actions:['edit'],reason:job.last_error==='STORAGE_UNAVAILABLE'?'对象存储不可用，请检查服务配置。':'任务未完成。当前执行路径不支持安全重试，请检查执行记录后修改指令。'}
   return {actions:[],reason:''}
 }

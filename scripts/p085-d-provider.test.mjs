@@ -96,3 +96,27 @@ test('P08.5-D image adapter only accepts provider base64 bytes and keeps the req
   assert.equal(captured.url,'http://tokenbox.test/v1/images/generations');assert.equal(captured.init.headers.authorization,'Bearer server-image-test-key');assert.deepEqual([...image.bytes],[0x89,0x50,0x4e,0x47])
   await assert.rejects(()=>new TokenBoxAdapter(env,async()=>new Response(JSON.stringify({data:[{url:'https://public.invalid/image.png'}]}),{status:200})).image({projectId:'p',taskId:'t',prompt:'x'}),error=>error instanceof ModelProviderError&&error.kind==='invalid_response')
 })
+
+test('structured timeout diagnostics distinguish response, first content and idle stream', async () => {
+  const {TokenBoxAdapter}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
+  const started=setInterval(()=>{},1000)
+  try {
+    for(const [scenario,phase,budget] of [['headers','waiting_response','total'],['body','waiting_content','idle'],['delta','stream','idle']]){
+      let evidence
+      const adapter=new TokenBoxAdapter({...env,TOKENBOX_STRUCTURED_STREAM_TIMEOUT_MS:'120',TOKENBOX_STRUCTURED_STREAM_IDLE_TIMEOUT_MS:'25'},
+        async (_url,{signal})=>{
+          if(scenario==='headers')return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))
+          return new Response(new ReadableStream({start(controller){
+            if(scenario==='delta')controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"{"}}]}\n\n'))
+            signal.addEventListener('abort',()=>controller.error(signal.reason),{once:true})
+          }}))
+        })
+      await assert.rejects(adapter.structuredStreaming({projectId:'p',taskId:'t',prompt:'x',context:'',schema:{},onDiagnostic:value=>{evidence=value}}),
+        error=>error.kind==='timeout')
+      assert.equal(evidence.phase,phase)
+      assert.equal(evidence.timeoutBudget,budget)
+      assert.equal(Boolean(evidence.headersReceivedAt),scenario!=='headers')
+      assert.equal(Boolean(evidence.firstDeltaAt),scenario==='delta')
+    }
+  }finally{clearInterval(started)}
+})
