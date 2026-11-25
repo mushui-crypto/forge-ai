@@ -73,7 +73,6 @@
 .server-director-panel form button{justify-self:end}
 .server-director-messages{display:grid;gap:10px;max-height:55vh;overflow:auto}
 .server-director-messages article{padding:8px 0;border-bottom:1px solid #41434a;overflow-wrap:anywhere}
-.server-director-messages p{margin:6px 0;white-space:pre-wrap}
 .server-director-thread summary{cursor:pointer;font-size:13px}
 .server-director-panel :focus-visible:not(.canvas-agent-composer textarea),.server-director-history :focus-visible{outline:2px solid #f08a3c;outline-offset:-2px}
 .server-global-nav{display:grid;min-width:0;gap:0}
@@ -119,12 +118,10 @@
 .canvas-server-director .server-director-messages{display:flex;flex:1;flex-direction:column;min-height:0;max-height:none;overscroll-behavior:contain}
 .server-director-thread.is-compact .server-director-messages article{border:0;padding:8px 0}
 .server-director-thread.is-compact .server-director-messages .is-user{align-self:flex-end;max-width:92%;padding:8px 10px;border-radius:8px;background:#293138}
-.server-director-thread.is-compact .server-director-messages strong{font-size:11px;color:#b5bfc8}
-.server-director-thread.is-compact .server-director-messages p{font-size:13px;line-height:1.55}
 .canvas-server-director form.canvas-agent-composer{gap:10px}
 
 .director-run-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:6px}
-.director-run-timing>[role=status]{min-height:24px;line-height:24px;color:#bcc6ce;font-size:12px}
+.director-run-timing>[role=status]{min-height:24px;line-height:24px;color:var(--director-status-color);font-size:var(--director-meta-size)}
 .director-run-controls{display:flex;gap:2px}
 .director-run-controls button{color:#c1cbd4}
 .director-run-controls button:hover{background:#39434c;color:#fff}
@@ -160,26 +157,79 @@
   .canvas-workspace[data-direct-draft] .canvas-left-dock:has(.canvas-draft-feedback) { z-index:10; }
 }
 
-.director-progress {
-  margin-block: 6px;
-  color: #b5bfc8;
-  font-size: 12px;
+/* Set data-reading-mode on the message log to override the default body scale. */
+.server-director-messages {
+  --director-body-size: 14px;
+  --director-meta-size: 12px;
+  --director-body-color: #dce0e5;
+  --director-heading-color: #f1f3f5;
+  --director-secondary-color: #9ca3af;
+  --director-status-color: #8b949e;
+  --director-font: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  min-width: 0;
+  padding-inline: 16px;
+  font-family: var(--director-font);
 }
+.server-director-messages[data-reading-mode="compact"] { --director-body-size: 13px; }
+.server-director-messages[data-reading-mode="comfortable"] { --director-body-size: 16px; }
+.director-message-author,
+.director-run-note,
+.director-reply-incomplete {
+  color: var(--director-secondary-color);
+  font-size: var(--director-meta-size);
+}
+.director-reply-incomplete, .director-run-note { margin: 8px 0 0; }
+.director-context-change p { white-space: pre-wrap; }
+.server-director-messages .director-context-resolution,
+.server-director-messages .director-context-proposal-actions > span {
+  color: var(--director-secondary-color);
+  font-size: var(--director-meta-size);
+}
+.director-progress, .director-elapsed {
+  color: var(--director-status-color);
+  font-size: var(--director-meta-size);
+}
+.director-progress { margin-block: 6px; }
 .director-progress summary { cursor: pointer; }
 .director-progress ol { margin: 6px 0; padding-inline-start: 20px; }
 .director-progress li + li { margin-top: 4px; }
 .director-run-timing { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; }
-.director-elapsed, .director-reply-incomplete { color: #b5bfc8; font-size: 12px; }
-.director-reply { overflow-wrap: anywhere; }
-.server-director-thread.is-compact .director-reply :is(h1,h2,h3,h4,h5,h6) {
-  margin: 8px 0 4px;
-  font-size: 14px;
+.director-message-text {
+  min-width: 0;
+  margin: 8px 0 0;
+  color: var(--director-body-color);
+  font: 400 var(--director-body-size)/1.75 var(--director-font);
+  overflow-wrap: anywhere;
+}
+.director-plain-text { white-space: pre-wrap; }
+.director-reply :where(p, ul, ol, pre, blockquote, hr, h1, h2, h3, h4, h5, h6),
+.director-table-scroll { margin: 0; }
+.director-reply > * + * { margin-block-start: 12px; }
+.director-reply :is(h1,h2,h3,h4,h5,h6) {
+  color: var(--director-heading-color);
+  font-size: 1em;
   font-weight: 600;
 }
-.server-director-thread.is-compact .director-reply strong { font: inherit; font-weight: 600; color: inherit; }
-.director-reply :is(ul,ol) { padding-inline-start: 22px; }
-.director-reply pre { overflow-x: auto; white-space: pre; }
-.director-reply p + :is(p,ul,ol,pre,blockquote) { margin-block-start: 8px; }
+.director-reply h1 { font-size: calc(18em / 14); }
+.director-reply h2 { font-size: calc(16em / 14); }
+.director-reply > * + :is(h1,h2,h3,h4,h5,h6) { margin-block-start: 20px; }
+.director-reply > :is(h1,h2,h3,h4,h5,h6) + :not(:is(h1,h2,h3,h4,h5,h6)) { margin-block-start: 8px; }
+.director-reply strong { font: inherit; font-weight: 600; color: inherit; }
+.director-reply a { color: var(--color-accent-cyan); text-decoration: underline; }
+.director-reply :is(ul,ol) { padding-inline-start: 18px; font: inherit; }
+.director-reply ul { list-style: disc; }
+.director-reply ol { list-style: decimal; }
+.director-reply li { font: inherit; }
+.director-reply li + li,
+.director-reply li > p + p { margin-block-start: 6px; }
+.director-reply li > :is(ul,ol) { margin-block-start: 6px; padding-inline-start: 16px; }
+.director-reply :is(pre,code,table) { font-size: calc(13em / 14); }
+.director-reply :is(pre,table) code { font-size: inherit; }
+.director-reply pre, .director-table-scroll { max-width: 100%; overflow-x: auto; }
+.director-reply pre { white-space: pre; overflow-wrap: normal; }
+.director-reply table { width: max-content; min-width: 100%; border-collapse: collapse; }
+.director-reply :is(th,td) { padding: 4px 8px; border-bottom: 1px solid var(--canvas-panel-glass-border); text-align: start; }
+.director-reply th { color: var(--director-heading-color); font-weight: 600; }
 
 .director-session-bar{display:flex;flex:none;align-items:center;gap:8px;min-width:0;height:40px;margin:-10px -12px 8px;padding:0 12px;border-bottom:1px solid var(--canvas-panel-glass-border);color:#d9e0e8;font-size:12px}
 .director-session-bar>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

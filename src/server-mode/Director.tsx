@@ -189,12 +189,22 @@ function statusLabel(run:Run){
     outcome_unknown:'执行中断'} as Record<string,string>)[run.jobState]??run.status
 }
 
-const Markdown = lazy(() => import('react-markdown'))
+const Markdown = lazy(async () => {
+  const [{default: ReactMarkdown}, {default: remarkGfm}] = await Promise.all([
+    import('react-markdown'), import('remark-gfm'),
+  ])
+  return {default: function DirectorMarkdown({text}:{text:string}){
+    return <ReactMarkdown skipHtml disallowedElements={['img']} remarkPlugins={[remarkGfm]}
+      components={{table:({children})=><div className="director-table-scroll" role="region" aria-label="回复表格" tabIndex={0}><table>{children}</table></div>}}>
+      {text}
+    </ReactMarkdown>
+  }}
+})
 
 const DirectorReply = memo(function DirectorReply({text}:{text:string}){
-  return <div className="director-reply">
-    <Suspense fallback={<p>{text}</p>}>
-      <Markdown skipHtml disallowedElements={['img']}>{text}</Markdown>
+  return <div className="director-message-text director-reply">
+    <Suspense fallback={<p className="director-plain-text">{text}</p>}>
+      <Markdown text={text}/>
     </Suspense>
   </div>
 })
@@ -337,9 +347,9 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
             :run.controlRequested==='cancel'?'正在请求取消'
             :active?(reply?'正在保存结果':visibleMessage?'正在回答':directorPhase(events)):run.jobState!=='outcome_unknown'&&run.workflowFailure?(run.workflowFailure==='partial'?'Workflow 部分完成':'Workflow 执行失败'):statusLabel(run)):undefined
           return <Fragment key={run?.id??message.id}>
-            {showUser&&message.role==='user'&&<article className="is-user"><strong>你</strong><p>{message.content}</p></article>}
+            {showUser&&message.role==='user'&&<article className="is-user"><strong className="director-message-author">你</strong><p className="director-message-text director-plain-text">{message.content}</p></article>}
             {(run||reply)&&<article className="director-run-status" data-run-id={run?.id}>
-              <strong>Game Director</strong>
+              <strong className="director-message-author">Game Director</strong>
               {run&&<div className="director-run-row">
                 <div className="director-run-timing">
                   <span className="generation-status-inline" role="status">
@@ -375,10 +385,10 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 {proposalErrors[proposalRunId]&&<p className="director-context-proposal-error" role="alert">{proposalErrors[proposalRunId]}</p>}
               </section>}
               {run&&<>
-                {run.recovery?.reason&&<p>{run.recovery.reason}</p>}
+                {run.recovery?.reason&&<p className="director-run-note">{run.recovery.reason}</p>}
                 {canWrite&&run.recovery?.actions.includes('rerun')&&<Button type="button" className="director-rerun-button" variant="ghost" size="sm" disabled={busy||Boolean(working)} onClick={()=>void rerun(run.id)}>重新执行</Button>}
                 {canWrite&&run.recovery?.actions.includes('edit')&&<Button variant="ghost" disabled={busy||Boolean(working)||retrying} onClick={()=>setDraft(message.content)}>修改后执行</Button>}
-                {run.jobState==='failed'&&<p>{run.configurationError==='STORAGE_UNAVAILABLE'?'服务端尚未连接对象存储，图片无法保存到画布。':run.configurationError==='MODEL_NOT_CONFIGURED'?'服务端尚未配置可用模型。':'可在执行记录中查看失败位置。'}</p>}
+                {run.jobState==='failed'&&<p className="director-run-note">{run.configurationError==='STORAGE_UNAVAILABLE'?'服务端尚未连接对象存储，图片无法保存到画布。':run.configurationError==='MODEL_NOT_CONFIGURED'?'服务端尚未配置可用模型。':'可在执行记录中查看失败位置。'}</p>}
               </>}
             </article>}
           </Fragment>

@@ -20,7 +20,8 @@ try{
     const doc={id:'canvas',projectId:project.id,revision:1,objectIds:[],createdAt:now,updatedAt:now}
     const prompt='为当前游戏设计战士角色。\\n'+('覆盖定位、轮廓、技能和战斗反馈。'.repeat(45))
     const conversation={id:'thread',projectId:'project',canvasId:'canvas',title:prompt.slice(0,80)}
-    const partial='## 战士角色方案\\n\\n**定位**：守护型近战。\\n\\n'+('前线保护与反击的节奏设计。\\n\\n'.repeat(45))
+    const readingSample=['- 列表正文','  1. 嵌套正文','','| 字段 | 内容 |','| --- | --- |','| 长标识符 | '+ 'long_identifier_'.repeat(40)+' |','','~~~','code_'.repeat(90),'~~~','',''].join('\\n')
+    const partial='## 战士角色方案\\n\\n**定位**：守护型近战。\\n\\n'+('前线保护与反击的节奏设计。\\n\\n'.repeat(45))+readingSample
     if(!storage.getItem('fixture-seeded')){
       storage.setItem('forge-director-target:user',JSON.stringify({projectId:'project',canvasId:'canvas',conversationId:'thread'}))
       storage.setItem('fixture-seeded','yes')
@@ -108,6 +109,26 @@ try{
   await browser.evaluate(`window.previousAgent = ${runNode}; directorFixture.change('offline'); true`)
   await browser.wait("document.querySelector('.server-error[role=status]')?.textContent.includes('重新获取')",'separate network state')
   assert.ok(await browser.evaluate(`Boolean(${reply})`))
+  const readingStyles=`(() => {
+    const root=${reply}
+    const style=selector=>getComputedStyle(root.querySelector(selector))
+    const box=selector=>root.querySelector(selector)
+    return {
+      body:[style('p').fontSize,style('p').fontWeight,style('p').lineHeight],
+      list:[style('li').fontSize,style('li').fontWeight,style('li').lineHeight],
+      heading:style('h2').fontSize,
+      table:style('table').fontSize,
+      code:style('pre code').fontSize,
+      tableScrolls:box('.director-table-scroll').scrollWidth>box('.director-table-scroll').clientWidth,
+      codeScrolls:box('pre').scrollWidth>box('pre').clientWidth,
+      fits:root.scrollWidth<=root.clientWidth,
+    }
+  })()`
+  const streamedStyles=await browser.evaluate(readingStyles)
+  assert.deepEqual(streamedStyles,{
+    body:['14px','400','24.5px'],list:['14px','400','24.5px'],
+    heading:'16px',table:'13px',code:'13px',tableScrolls:true,codeScrolls:true,fits:true,
+  })
   await browser.evaluate("const log=document.querySelector('.server-director-messages'); log.scrollTop=0; log.dispatchEvent(new Event('scroll')); true")
   await browser.evaluate("directorFixture.change('done'); true")
   await browser.wait(`${reply}?.textContent.includes('强化盾反')`,'final Markdown after reconnection')
@@ -120,6 +141,7 @@ try{
   await browser.wait(`${reply}?.textContent.includes('强化盾反')`,'conversation is available through history')
   await capture('02-complete')
   await browser.evaluate("directorFixture.change('reply'); true")
+  assert.deepEqual(await browser.evaluate(readingStyles),streamedStyles)
   await browser.wait(`Boolean(${runNode}?.querySelector('[aria-label=取消]'))`,'existing cancel control')
   await browser.activate('取消',run+' [aria-label=取消]')
   await browser.wait(`Boolean(${runNode}?.querySelector('.director-reply-incomplete'))`,'cancelled request retains incomplete text')
@@ -147,13 +169,22 @@ try{
   assert.match(await browser.evaluate(`${runNode}.textContent`),/已完成成果仍可使用/)
   assert.equal(await browser.evaluate(`${runNode}.querySelectorAll('button').length`),0)
   await browser.call('Emulation.setDeviceMetricsOverride',{width:780,height:860,deviceScaleFactor:1,mobile:false})
-  await browser.wait(`${runNode}?.getBoundingClientRect().width>0 && document.documentElement.scrollWidth<=innerWidth`,'narrow panel fits')
+  await browser.wait(`Boolean(${reply}?.querySelector('table')) && ${runNode}?.getBoundingClientRect().width>0 && document.documentElement.scrollWidth<=innerWidth`,'narrow panel fits')
+  assert.deepEqual(await browser.evaluate(readingStyles),streamedStyles)
+  for(const [mode,size] of [['compact','13px'],['comfortable','16px']]){
+    await browser.evaluate(`document.querySelector('.server-director-messages').dataset.readingMode=${JSON.stringify(mode)}; true`)
+    const styles=await browser.evaluate(readingStyles)
+    assert.equal(styles.body[0],size)
+    assert.deepEqual(styles.list,styles.body)
+    assert.equal(styles.fits,true)
+  }
+  await browser.evaluate("delete document.querySelector('.server-director-messages').dataset.readingMode; true")
   await capture('04-narrow')
   await browser.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
   await browser.navigate(new URL('?view=trace&project=project&traceRun=run',vite.resolvedUrls.local[0]).href)
   await browser.wait("Boolean(document.querySelector('[aria-label=异常诊断]'))",'Trace incident detail')
   await browser.wait("document.querySelector('[aria-label=\"关联 Workflow\"]')?.textContent.includes('definitive')",'linked Workflow failure')
-  assert.match(await browser.evaluate("document.querySelector('[aria-label=异常诊断]').textContent"),/费用 未知.*未记录/)
+  assert.match(await browser.evaluate("document.querySelector('[aria-label=异常诊断]').textContent"),/费用状态\s*未知.*调用证据\s*未记录/)
   await browser.capture('05-trace',evidence,'[aria-label="异常诊断"]')
   console.log('Director browser acceptance passed: progress, Markdown, refresh, reconnect, stable reply, cancellation')
 }catch(error){
