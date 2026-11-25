@@ -55,7 +55,8 @@ export function directorDecision(result:Record<string,unknown>,canvasId:string,g
   const intent=intents.find(value=>value===result.intent)
   if(result.intent!==undefined&&!intent)throw new Error('DIRECTOR_INTENT_INVALID')
   const classification=intent?{intent}:{}
-  if((mode!=='clarify'&&mode!=='reply'&&mode!=='execute'&&mode!=='context_proposal')||typeof message!=='string'||!message.trim()||message.length>artifactReplyLimit||!Array.isArray(steps))
+  if(typeof message==='string'&&message.length>artifactReplyLimit)throw new Error('DIRECTOR_BODY_LIMIT')
+  if((mode!=='clarify'&&mode!=='reply'&&mode!=='execute'&&mode!=='context_proposal')||typeof message!=='string'||!message.trim()||!Array.isArray(steps))
     throw new Error('DIRECTOR_RESPONSE_INVALID')
   const update=result.contextUpdate===undefined?{description:null,visualStyle:null,constraints:null}:result.contextUpdate
   if(!update||typeof update!=='object'||Array.isArray(update))throw new Error('DIRECTOR_CONTEXT_UPDATE_INVALID')

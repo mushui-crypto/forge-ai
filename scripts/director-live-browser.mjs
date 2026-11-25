@@ -74,7 +74,7 @@ try{
         fixture.reads++
         if(fixture.mode==='offline')throw new TypeError('offline')
         const complete=['done','artifact'].includes(fixture.mode), cancelled=fixture.mode==='cancelled'
-        const failed=['failed','workflow-failed'].includes(fixture.mode), paused=fixture.mode==='paused'
+        const failed=['failed','workflow-failed','partial-delivery'].includes(fixture.mode), paused=fixture.mode==='paused'
         const preview=['reply','cancelled','failed','workflow-failed'].includes(fixture.mode)?partial:null
         const messages=[{id:'prompt',role:'user',kind:'prompt',content:prompt}]
         if(complete)messages.push({id:'final',runId:'run',role:'assistant',kind:'reply',
@@ -90,7 +90,7 @@ try{
         const recovery=cancelled?{actions:['rerun'],reason:'执行中断。原调用结果和费用可能未知。'}
           :paused?{actions:['resume'],reason:'可从已保存的执行进度继续。'}
           :failed?{actions:[],reason:'当前执行路径不支持安全重试。已完成成果仍可使用。'}:{actions:[],reason:''}
-        data={conversation,messages,runs:[{id:'run',messageId:'prompt',jobState,workflowFailure:fixture.mode==='workflow-failed'?'partial':null,recovery,deliveries:complete?[{id:savedText.id,kind:'text',name:'废土设计'}]:[],steps:[],startedAt:past,completedAt:complete||cancelled||paused||failed?now:null}],invocations:[],progress:{version:1,runs:[{runId:'run',preview,events}]}}
+        data={conversation,messages,runs:[{id:'run',messageId:'prompt',jobState,workflowFailure:fixture.mode==='workflow-failed'?'partial':null,recovery,deliveries:complete||fixture.mode==='partial-delivery'?[{id:savedText.id,kind:'text',name:'废土设计'}]:[],steps:[],startedAt:past,completedAt:complete||cancelled||paused||failed?now:null}],invocations:[],progress:{version:1,runs:[{runId:'run',preview,events}]}}
       }
       return Response.json({data,error:null,meta:{}})
     }
@@ -189,6 +189,11 @@ try{
   await browser.call('Page.reload')
   await browser.wait(`Boolean(${runNode}) && ${runNode}.querySelector('[role=status]')?.textContent === '已暂停'`,'paused status')
   assert.equal(await browser.evaluate(`Boolean(${runNode}.querySelector('[aria-label="继续"]'))`),true)
+  await browser.evaluate("directorFixture.change('partial-delivery'); true")
+  await browser.wait(`${runNode}?.querySelector('[role=status]')?.textContent === '部分产物已交付'`,'partial run keeps verified result')
+  assert.match(await browser.evaluate(`${runNode}.textContent`),/废土设计/)
+  await browser.call('Page.reload')
+  await browser.wait(`${runNode}?.querySelector('[role=status]')?.textContent === '部分产物已交付'`,'verified partial result persists across refresh')
   await browser.evaluate("directorFixture.change('workflow-failed'); true")
   await browser.call('Page.reload')
   await browser.wait(`Boolean(${runNode}) && ${runNode}.querySelector('[role=status]')?.textContent === 'Workflow 部分完成'`,'partial Workflow status')

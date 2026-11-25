@@ -184,29 +184,48 @@ export class TokenBoxAdapter {
     const idleTimeout = new AbortController()
     const idleMs = timeoutMs(this.env.TOKENBOX_STRUCTURED_STREAM_IDLE_TIMEOUT_MS)
     const signal = AbortSignal.any([totalTimeout, idleTimeout.signal, ...(input.signal ? [input.signal] : [])])
-    const diagnostic:Record<string,string|number>={phase:'waiting_response',requestStartedAt:new Date().toISOString()}
+    const started=Date.now()
+    const diagnostic:Record<string,string|number>={requestBytes:Buffer.byteLength(requestBody),promptChars:input.prompt.length,contextChars:input.context.length,phase:'waiting_response',requestStartedAt:new Date().toISOString()}
     const report=(phase:string,error?:unknown)=>{
       diagnostic.phase=phase
+      diagnostic.elapsedMs=Date.now()-started
       if(error instanceof Error)diagnostic.errorType=error.name
       input.onDiagnostic?.({...diagnostic})
     }
     report('waiting_response')
     let response: Response
+    const transport=new AsyncLocalStorage<boolean>()
+    const requests=new WeakSet<object>()
+    let connectingAt:number|undefined
+    const beforeConnect=channel('undici:client:beforeConnect'),connected=channel('undici:client:connected')
+    const created=channel('undici:request:create'),sent=channel('undici:request:bodySent')
+    const noteConnectionStart=()=>{if(transport.getStore())connectingAt=Date.now()}
+    const noteConnected=()=>{if(transport.getStore()&&connectingAt!==undefined)diagnostic.connectionMs=Date.now()-connectingAt}
+    const noteRequest=(event:unknown)=>{if(transport.getStore())requests.add((event as {request:object}).request)}
+    const noteSent=(event:unknown)=>{if(requests.has((event as {request:object}).request))diagnostic.requestSentMs=Date.now()-started}
+    beforeConnect.subscribe(noteConnectionStart);connected.subscribe(noteConnected);created.subscribe(noteRequest);sent.subscribe(noteSent)
     try {
-      response = await this.fetchImpl(`${config.baseUrl}/v1/chat/completions`, {
+      response = await transport.run(true,()=>this.fetchImpl(`${config.baseUrl}/v1/chat/completions`, {
         method: 'POST', redirect: 'error', headers: { authorization: `Bearer ${config.llm.key}`, 'content-type': 'application/json', accept: 'text/event-stream' },
         body: requestBody, signal,
-      })
+      }))
     } catch (error) {
+      diagnostic.failureReason=totalTimeout.aborted?'response_headers_timeout':'provider_transport_error'
       if(totalTimeout.aborted)diagnostic.timeoutBudget='total'
       report('waiting_response',error)
       throw new ModelProviderError(totalTimeout.aborted || (error instanceof Error && error.name === 'TimeoutError') ? 'timeout' : 'unavailable', true)
+    }finally{
+      beforeConnect.unsubscribe(noteConnectionStart);connected.unsubscribe(noteConnected);created.unsubscribe(noteRequest);sent.unsubscribe(noteSent)
+      transport.disable()
     }
     diagnostic.headersReceivedAt=new Date().toISOString()
     diagnostic.httpStatus=response.status
+    diagnostic.headersMs=Date.now()-started
+    if(typeof diagnostic.requestSentMs==='number')diagnostic.providerHeadersWaitMs=diagnostic.headersMs-diagnostic.requestSentMs
     report('response_headers')
+    if(!response.ok){diagnostic.failureReason='provider_http_error';report('response_headers')}
     await this.requireSuccessfulResponse(response, true)
-    if (!response.body) throw new ModelProviderError('invalid_response')
+    if (!response.body){diagnostic.failureReason='missing_response_body';report('waiting_content');throw new ModelProviderError('invalid_response')}
 
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
@@ -236,6 +255,7 @@ export class TokenBoxAdapter {
             const data = line.slice(5).trim()
             if (data === '[DONE]') {
               complete = true
+              diagnostic.streamTerminator='done'
               break
             }
             if (!data) continue
@@ -243,15 +263,18 @@ export class TokenBoxAdapter {
             if (typeof event.id === 'string'&&event.id.trim()) upstreamId = event.id
             if (event.usage) usage = event.usage
             const choice=event.choices?.[0]
+            if(choice?.finish_reason==='stop')diagnostic.finishReason='stop'
             if(choice?.finish_reason==='length'||choice?.finish_reason==='content_filter')rejectedFinish=choice.finish_reason
             const delta = choice?.delta?.content
             if (typeof delta === 'string' && delta.length) {
               diagnostic.lastDeltaAt=new Date().toISOString()
               diagnostic.firstDeltaAt??=diagnostic.lastDeltaAt
+              diagnostic.firstTokenMs??=Date.now()-started
+              diagnostic.streamMs=Date.now()-started-Number(diagnostic.firstTokenMs)
               report('stream')
 
               content += delta
-              if (content.length > (input.maxResponseChars??65536)) throw new ModelProviderError('invalid_response')
+              if (content.length > (input.maxResponseChars??65536)){diagnostic.failureReason='response_envelope_limit';throw new ModelProviderError('invalid_response')}
             }
           }
         }
@@ -261,6 +284,7 @@ export class TokenBoxAdapter {
     } catch (error) {
       if(totalTimeout.aborted)diagnostic.timeoutBudget='total'
       else if(idleTimeout.signal.aborted)diagnostic.timeoutBudget='idle'
+      diagnostic.failureReason??=error instanceof SyntaxError?'invalid_sse_json':totalTimeout.aborted||idleTimeout.signal.aborted?'stream_timeout':'stream_interrupted'
       report(diagnostic.firstDeltaAt?'stream':'waiting_content',error)
       if (input.onContent && content) await input.onContent(content, true)
       if (error instanceof SyntaxError || error instanceof ModelProviderError) {
@@ -273,11 +297,13 @@ export class TokenBoxAdapter {
       reader.releaseLock()
     }
     if (!complete) {
+      diagnostic.failureReason='missing_stream_terminator'
       report(diagnostic.firstDeltaAt?'stream':'waiting_content')
       throw new ModelProviderError('unavailable', true, evidence())
     }
     if(rejectedFinish){
       diagnostic.finishReason=rejectedFinish
+      diagnostic.failureReason=rejectedFinish==='length'?'output_length_cutoff':'content_filtered'
       report('parse')
       throw new ModelProviderError('invalid_response',false,evidence())
     }
@@ -291,7 +317,7 @@ export class TokenBoxAdapter {
         usage: { ...usageFromResponse(usage), modelId: config.llm.modelId },
       }
     } catch {
-      diagnostic.finishReason='invalid_structured_json'
+      diagnostic.failureReason='invalid_structured_json'
       report('parse')
       throw new ModelProviderError('invalid_response', false, evidence())
     }

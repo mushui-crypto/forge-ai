@@ -18,7 +18,7 @@ import { parseProjectContextProposal, parseProjectContextProposalResolution, req
 export type DirectorTarget={projectId:string;conversationId:string;canvasId:string}
 type Conversation=Omit<DirectorTarget,'conversationId'>&{id:string;title:string;lastMessageAt:string}
 type Message={id:string;role:'user'|'assistant';kind:string;content:string;runId?:string|null;artifact?:unknown}
-type Delivery={id:string;kind:'text'|'image';name:string|null}
+type Delivery={id:string;kind:'text'|'image'|'asset-version'|'asset-candidate';name:string|null;version?:number|null;canvasObjectId?:string|null}
 type Run={deliveries?:Delivery[];workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
 type Usage={inputTokens?:number|null;outputTokens?:number|null;totalTokens?:number|null}
 type Invocation={id:string;runId:string;model:string|null;usage:Usage|null;status:string;name:string}
@@ -347,7 +347,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
           const messageRef:ArtifactMessageReference|undefined=reply?{kind:'agent-message',conversationId:detail.conversation.id,messageId:reply.id}:undefined
           const state=run?(contextProposal&&!proposalResolution?'等待确认'
             :run.controlRequested==='cancel'?'正在请求取消'
-            :active?(reply?'正在保存结果':visibleMessage?'正在回答':directorPhase(events)):run.jobState!=='outcome_unknown'&&run.workflowFailure?(run.workflowFailure==='partial'?'Workflow 部分完成':'Workflow 执行失败'):statusLabel(run)):undefined
+            :active?(reply?'正在保存结果':visibleMessage?'正在回答':directorPhase(events)):run.jobState!=='outcome_unknown'&&run.workflowFailure?(run.workflowFailure==='partial'?'Workflow 部分完成':'Workflow 执行失败'):run.deliveries?.length&&interrupted?'部分产物已交付':statusLabel(run)):undefined
           return <Fragment key={run?.id??message.id}>
             {showUser&&message.role==='user'&&<article className="is-user"><strong className="director-message-author">你</strong><p className="director-message-text director-plain-text">{message.content}</p></article>}
             {(run||reply)&&<article className="director-run-status" data-run-id={run?.id}>
@@ -379,15 +379,15 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 {canWrite&&<Button type="button" size="sm" variant="ghost" disabled={busy||retrying} onClick={()=>quoteReply(reply.id)}>引用回复</Button>}
                 <Button type="button" size="sm" variant="ghost" onClick={event=>openReading({reference:messageRef!,title:'完整回复',text:visibleMessage},event.currentTarget)}>完整阅读</Button>
               </div>}
-              {run?.deliveries?.map((delivery,index)=><div className="director-reply-actions" key={delivery.id} aria-label={delivery.kind==='text'?'文本产物':'图片产物'}>
-                <span>{delivery.name??(delivery.kind==='text'?'画布文本':'画布图片')}{run.deliveries!.length>1?` ${index+1}`:''}</span>
+              {run?.deliveries?.map((delivery,index)=><div className="director-reply-actions" key={delivery.id} aria-label={delivery.kind==='text'?'文本产物':delivery.kind==='image'?'图片产物':'资产产物'}>
+                <span>{delivery.name??(delivery.kind==='text'?'画布文本':delivery.kind==='image'?'画布图片':'资产')}{run.deliveries!.length>1?` ${index+1}`:''}{delivery.version!=null?` · v${delivery.version}`:''}{delivery.kind==='asset-candidate'?' · 候选':''}</span>
                 {canvasActions&&delivery.kind==='text'&&<Button type="button" size="sm" variant="ghost" onClick={event=>{
                   const text=canvasActions.current?.readText(delivery.id)
                   if(text)openReading({reference:{kind:'canvas-text',canvasId:detail.conversation.canvasId,objectId:delivery.id},title:delivery.name??'画布文本',text},event.currentTarget)
                   else setActionStatus('暂时无法读取画布文本。')
                 }}>阅读文本</Button>}
-                {canvasActions&&<Button type="button" size="sm" variant="ghost" onClick={()=>{
-                  if(!canvasActions.current?.locate(delivery.id))setActionStatus('当前画布未显示这个对象。')
+                {canvasActions&&(delivery.kind==='image'||delivery.kind==='text'||delivery.canvasObjectId)&&<Button type="button" size="sm" variant="ghost" onClick={()=>{
+                  if(!canvasActions.current?.locate(delivery.canvasObjectId??delivery.id))setActionStatus('当前画布未显示这个对象。')
                 }}>定位画布</Button>}
               </div>)}
               {interrupted&&!reply&&visibleMessage&&<p className="director-reply-incomplete">回复未完成</p>}

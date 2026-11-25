@@ -37,8 +37,12 @@ try{
  let sample,allowedCalls,counter
  const provider=new TokenBoxAdapter(process.env,async(url,options)=>{
   const target=new URL(url)
+  const isReplySchema=()=>{
+   const {required}=JSON.parse(options.body).response_format.json_schema.schema
+   return required.length===1||required.includes('candidates')
+  }
   const purpose=target.pathname.endsWith('/images/edits')?'image.edit':target.pathname.endsWith('/images/generations')?'image.generate':
-   JSON.parse(options.body).response_format.json_schema.schema.required.length===1?'director.reply':'director.plan'
+   isReplySchema()?'director.reply':'director.plan'
   assert.ok(allowedCalls.includes(purpose)&&!counter.has(purpose)&&counter.size<3&&calls<22,'Unapproved or duplicate dispatch.')
   const fields=options.body instanceof FormData?options.body:JSON.parse(options.body)
   const attachment=fields instanceof FormData?fields.get('image'):null

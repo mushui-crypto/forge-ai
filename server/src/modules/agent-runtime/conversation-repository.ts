@@ -69,17 +69,26 @@ const progressProjection=`WITH scope AS (
 
 // Match committed tool receipts to live objects still belonging to that run.
 const deliveryProjection=`SELECT o.id,o.payload->>'kind' AS kind,o.payload->'content'->>'name' AS name,
-    CASE WHEN o.payload->>'kind'='text' THEN o.payload->'content'->>'text' END AS text
+    CASE WHEN o.payload->>'kind'='text' THEN o.payload->'content'->>'text' END AS text, NULL::integer AS version, NULL::text AS "canvasObjectId"
   FROM canvas_objects o
   WHERE o.project_id=$1 AND o.payload->'source'->>'taskRunId'=r.id::text AND o.payload->>'kind' IN ('text','image')
     AND EXISTS (SELECT 1 FROM agent_invocations i WHERE i.project_id=o.project_id AND i.task_run_id=r.id
       AND i.kind='tool' AND i.status='succeeded' AND i.payload->'output'->>'documentId'=o.document_id::text
       AND (i.payload->'output'->>'id'=o.id::text OR (i.payload->'output'->'objectIds') ? o.id::text))
-  ORDER BY o.id`
+  UNION
+  SELECT v.id,CASE WHEN i.payload->'output'->>'kind'='asset_version_candidate' THEN 'asset-candidate' ELSE 'asset-version' END,
+    a.payload->>'name',NULL::text,v.version_number,i.payload->'output'->>'canvasGroupId'
+  FROM agent_invocations i
+  JOIN asset_versions v ON v.project_id=i.project_id AND v.id=i.payload->'output'->>'versionId'
+    AND v.asset_id=i.payload->'output'->>'assetId'
+  JOIN assets a ON a.project_id=v.project_id AND a.id=v.asset_id
+  WHERE i.project_id=$1 AND i.task_run_id=r.id AND i.kind='tool' AND i.status='succeeded'
+    AND i.payload->'output'->>'kind' IN ('asset_version','asset_version_candidate')
+  ORDER BY id`
 
 const runProjection=`SELECT r.id,r.task_id AS "taskId",r.status,r.payload->'steps' AS steps,l.message_id AS "messageId",
     j.state AS "jobState",
-    ARRAY(SELECT jsonb_build_object('id',d.id,'kind',d.kind,'name',d.name) FROM (${deliveryProjection}) d) AS deliveries,
+    ARRAY(SELECT jsonb_build_object('id',d.id,'kind',d.kind,'name',d.name,'version',d.version,'canvasObjectId',d."canvasObjectId") FROM (${deliveryProjection}) d) AS deliveries,
     (SELECT CASE WHEN count(*) FILTER (WHERE n.status='succeeded')>0 THEN 'partial' ELSE 'failed' END
       FROM workflow_executions w JOIN workflow_node_runs n ON n.project_id=w.project_id AND n.execution_id=w.id
       WHERE w.project_id=r.project_id AND (w.task_run_id=r.id OR (r.payload->'workflowExecutionIds') ? w.id)
@@ -174,7 +183,7 @@ export class ConversationRepository {
   }
 
   async deliveries(projectId:string,runId:string){
-    const {rows}=await this.db.query<{id:string;kind:'text'|'image';name:string|null;text:string|null}>(
+    const {rows}=await this.db.query<{id:string;kind:'text'|'image'|'asset-version'|'asset-candidate';name:string|null;text:string|null;version:number|null;canvasObjectId:string|null}>(
       `SELECT delivery.* FROM task_runs r CROSS JOIN LATERAL (${deliveryProjection}) delivery
         WHERE r.project_id=$1 AND r.id=$2`,[projectId,runId])
     return rows

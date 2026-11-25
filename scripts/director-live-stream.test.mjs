@@ -1,3 +1,4 @@
+import { renderDeliverySummary, validateDeliverySummary } from '../server/src/modules/agent-runtime/director-delivery-summary.ts'
 import { readTrace } from '../server/src/modules/agent-runtime/trace-read.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -110,6 +111,34 @@ test('a provider-truncated stream cannot report a complete reply even if its JSO
     error=>error.kind==='invalid_response'&&error.usage?.totalTokens===30)
 })
 
+test('verified image facts never accept negation, invented files or untrusted prose',()=>{
+  const verified={image:1,text:0,candidates:0}
+  assert.equal(validateDeliverySummary({...verified,next:'review'},verified),'review')
+  for(const response of [{...verified,image:0,next:'none'},{...verified,image:2,next:'review'},
+    {...verified,next:'review',message:'没有图片'}, {...verified,next:'compare'}]){
+    assert.throws(()=>validateDeliverySummary(response,verified),/DIRECTOR_DELIVERY_CONFLICT/)
+  }
+  assert.match(renderDeliverySummary(verified),/已保存1 个图片产物/)
+  assert.match(renderDeliverySummary({image:0,text:0,candidates:2}),/候选等待选择/)
+})
+
+test('response headers timeout and incomplete stream have distinct diagnostics',async()=>{
+  let diagnostic
+  const request={projectId:'p',taskId:'t',prompt:'测试',context:'',schema:directorSchema,onDiagnostic:value=>{diagnostic=value}}
+  const adapter=new TokenBoxAdapter({...env,TOKENBOX_STRUCTURED_STREAM_TIMEOUT_MS:'25'},async(_url,{signal})=>
+    new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true})))
+  const keepAlive=setTimeout(()=>{},200)
+  try{
+    await assert.rejects(adapter.structuredStreaming(request),error=>error.kind==='timeout')
+    assert.equal(diagnostic.failureReason,'response_headers_timeout')
+    assert.equal(diagnostic.headersMs,undefined)
+  }finally{clearTimeout(keepAlive)}
+  const interrupted=new TokenBoxAdapter(env,async()=>new Response(frame('{"answerMode":"reply"')))
+  await assert.rejects(interrupted.structuredStreaming(request),error=>error.kind==='unavailable')
+  assert.equal(diagnostic.failureReason,'missing_stream_terminator')
+  assert.ok(diagnostic.firstTokenMs>=diagnostic.headersMs)
+})
+
 test('Director streams through the worker, durable conversation API and existing control path', {timeout:120000},async t=>{
   const f=await executionFixture()
   t.after(()=>f.close())
@@ -119,7 +148,7 @@ test('Director streams through the worker, durable conversation API and existing
   const identity=new IdentityService(pool,config)
   const canvas=(await call(owner,root+'/canvases','POST',{})).data
   let requests=0
-  const turn=async (prompt,output,{onSummary,expectedPreview='',cancel=false,tools,finalReply,knowledge,linkWorkflow,expectFailure=false,pause=finalReply?'reply':'plan',truncated=false,blockedPreview='',submission}={})=>{
+  const turn=async (prompt,output,{onSummary,receiptSummary,summaryUnavailable=false,expectedPreview='',cancel=false,tools,finalReply,knowledge,linkWorkflow,expectFailure=false,pause=finalReply?'reply':'plan',truncated=false,blockedPreview='',submission}={})=>{
     const key=randomUUID()
     const body={canvasId:canvas.id,prompt,...submission}
     const submitted=await call(owner,root+'/conversations','POST',body,key)
@@ -140,13 +169,16 @@ test('Director streams through the worker, durable conversation API and existing
     const provider=new ProbeAdapter(env,async(_url,{signal,body})=>{
       requests++
       const payload=JSON.parse(body)
-      const isReply=payload.response_format.json_schema.schema.required?.length===1
+      const required=payload.response_format.json_schema.schema.required
+      const receipt=required.includes('candidates')
+      const isReply=required.length===1||receipt
       if(isReply){
         assert.match(payload.messages[0].content,/Report verified deliveries/)
         assert.doesNotMatch(payload.messages[0].content,/Never claim that tools were executed/)
         onSummary?.(payload.messages[1].content)
       }else assert.match(payload.messages[0].content,/Never claim that tools were executed/)
-      const data=isReply?JSON.stringify({message:finalReply}):typeof output==='string'?output:JSON.stringify(output)
+      if(isReply&&summaryUnavailable)throw new TypeError('fixture summary transport failure')
+      const data=isReply?JSON.stringify(receipt?receiptSummary:{message:finalReply}):typeof output==='string'?output:JSON.stringify(output)
       const stagedText=expectedPreview||blockedPreview
       const encodedPreview=JSON.stringify(stagedText).slice(1,-1)
       const split=stagedText?data.indexOf(encodedPreview)+encodedPreview.length:0
@@ -194,7 +226,7 @@ test('Director streams through the worker, durable conversation API and existing
       await running
     }
     const result=(await call(owner,route)).data
-    assert.equal(requests-before,finalReply?2:1)
+    assert.equal(requests-before,finalReply||receiptSummary||summaryUnavailable?2:1)
     if(cancel||truncated){
       assert.equal(result.runs[0].jobState,'outcome_unknown')
       assert.equal(result.progress.runs[0].preview,expectedPreview)
@@ -259,7 +291,7 @@ test('Director streams through the worker, durable conversation API and existing
     {title:'保存方案',tool:'canvas_object.create_text',input:JSON.stringify({documentId:canvas.id,text:persistedText,x:20,y:20,width:360,height:200}),dependsOn:[0],expectedOutput:'文本对象',completionCriteria:'保存成功'},
   ]
   const saved=await turn('把废土探索方案写到画布',{...decision('execute','保存探索方案',canvasSteps),intent:'canvas_text'},{
-    finalReply:'已将包含沙尘暴燃料管理的方案写到画布。',
+    receiptSummary:{image:0,text:1,candidates:0,next:'review'},
     onSummary:input=>assert.ok(input.includes(JSON.stringify(persistedText).slice(1,-1))),
   })
   const delivery=saved.runs[0].deliveries[0]
@@ -271,6 +303,18 @@ test('Director streams through the worker, durable conversation API and existing
   const trace=await readTrace(pool,projectId,'runs',saved.runs[0].id,false)
   assert.ok(trace.diagnostics.some(row=>row.evidence.intent==='canvas_text'&&row.evidence.selectedCapabilities.includes('canvas_object.create_text')))
   assert.ok(trace.diagnostics.some(row=>row.evidence.deliveryCount===1))
+  for(const options of [
+    {receiptSummary:{image:0,text:0,candidates:0,next:'none'}},
+    {receiptSummary:{image:5,text:1,candidates:0,next:'review'}},
+    {summaryUnavailable:true},
+  ]){
+    const result=await turn('把方案写到画布',{...decision('execute','保存方案',canvasSteps),intent:'canvas_text'},options)
+    assert.equal(result.runs[0].jobState,'completed')
+    assert.equal(result.runs[0].deliveries.length,1)
+    assert.equal(result.messages[1].content,'已保存1 个文本产物。')
+    const evidence=await readTrace(pool,projectId,'runs',result.runs[0].id,false)
+    assert.ok(evidence.diagnostics.some(row=>row.evidence.errorCode===(options.summaryUnavailable?'unavailable':'DIRECTOR_DELIVERY_CONFLICT')))
+  }
   const followPath=root+'/conversations/'+saved.conversation.id+'/messages'
   const quote={prompt:'这个方案为什么优先燃料？',quotedReplyId:saved.messages[1].id,contextObjectId:delivery.id}
   assert.equal((await call(owner,followPath,'POST',{...quote,quotedReplyId:separate.messages[1].id})).status,422)
@@ -278,7 +322,7 @@ test('Director streams through the worker, durable conversation API and existing
   const followProvider=new TokenBoxAdapter(env,async(_url,{body})=>{
     const input=JSON.parse(body).messages[1].content
     assert.match(input,/风险取舍是沙尘暴中的燃料管理/)
-    assert.match(input,/已将包含沙尘暴燃料管理的方案写到画布/)
+    assert.match(input,/已保存1 个文本产物/)
     return new Response(frame(JSON.stringify({...decision('reply','燃料约束能制造取舍。'),intent:'discussion'}))+done)
   })
   await new ServerAgentRunner(pool,identity,{provider:followProvider,environment:'test'}).runOnce(projectId)

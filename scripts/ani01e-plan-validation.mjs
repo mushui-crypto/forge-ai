@@ -42,7 +42,7 @@ Latest user request: ${sample.prompt}`
    const actual=tools.includes('canvas_object.generate_image')?'image':decision?.routeReason==='CAPABILITY_UNAVAILABLE'?'unavailable':decision?.mode??'invalid'
    await emit({event:'result',sample:sample.id,purpose:'director.plan',model:result.usage.modelId,requestId:result.requestId,
     elapsedMs:Date.now()-start,usage:result.usage,fee:null,expected:sample.expected,actual,intent:decision?.intent,
-    capabilities:tools,reason:decision?.routeReason,error:validationError,excerpt:decision?.message.slice(0,180)})
+    capabilities:tools,reason:decision?.routeReason,error:validationError,diagnostic,excerpt:decision?.message.slice(0,180)})
   }catch(error){
    await emit({event:'result',sample:sample.id,purpose:'director.plan',model:adapter.availableModels.text,
     elapsedMs:Date.now()-start,usage:error.usage??null,fee:null,requestId:error.requestId??null,error:error.kind??error.name,diagnostic})
