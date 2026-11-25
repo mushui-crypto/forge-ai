@@ -359,7 +359,20 @@ try{
   await browser.click('关闭','.artifact-toolbar button')
   console.log('Director browser acceptance passed: progress, Markdown, refresh, reconnect, stable reply, cancellation, slash commands, reply actions')
 }catch(error){
-  if(browser)console.error(await browser.evaluate("({body:document.body.innerText.slice(0,800),mode:window.directorFixture?.mode,reads:window.directorFixture?.reads})"),browser.errors)
+  if(browser)console.error(await browser.evaluate(`(() => {
+    const saved=JSON.parse(sessionStorage.getItem('fixture-canvas-objects')||'[]')
+    const id=saved.find(object=>object.content?.artifactReference)?.id
+    const object=id&&document.querySelector('[data-canvas-object-id="'+CSS.escape(id)+'"]')
+    const preview=object?.querySelector('.canvas-artifact-preview')
+    const button=preview?.querySelector('button[aria-expanded="false"]')
+    const rect=element=>{if(!element)return null;const r=element.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height}}
+    const hit=button?(()=>{const r=button.getBoundingClientRect();return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)})():null
+    const ancestors=[]
+    for(let element=button;element&&ancestors.length<8;element=element.parentElement){const s=getComputedStyle(element);ancestors.push({tag:element.tagName,className:String(element.className||''),rect:rect(element),display:s.display,visibility:s.visibility,pointerEvents:s.pointerEvents,zIndex:s.zIndex,overflow:s.overflow})}
+    return {body:document.body.innerText.slice(0,800),mode:window.directorFixture?.mode,reads:window.directorFixture?.reads,
+      viewport:{width:innerWidth,height:innerHeight,scrollWidth:document.documentElement.scrollWidth},lastPointCheck:window.__fixturePointMiss,id,
+      objectExists:Boolean(object),objectRect:rect(object),previewExists:Boolean(preview),previewRect:rect(preview),buttonExists:Boolean(button),buttonRect:rect(button),hit:hit?{tag:hit.tagName,className:String(hit.className||''),text:hit.textContent?.slice(0,120)}:null,ancestors}
+  })()`),browser.errors)
   throw error
 }finally{
   await browser?.close()
