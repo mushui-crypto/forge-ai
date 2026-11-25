@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { createServer } from 'vite'
 import { openChrome } from './lib/workflow-fixture-chrome.mjs'
 
+const realReply=process.env.FORGE_DIRECTOR_R4_BODY_FILE?await readFile(process.env.FORGE_DIRECTOR_R4_BODY_FILE,'utf8'):null
+assert.equal(realReply===null||realReply.length>0,true,'R4 browser fixture must contain the persisted reply')
+const realReplyLiteral=JSON.stringify(realReply)
 const vite=await createServer({server:{host:'127.0.0.1',port:0,watch:null,hmr:false}})
 const evidence=process.env.FORGE_DIRECTOR_EVIDENCE_DIR
 let browser
@@ -13,7 +17,7 @@ try{
   })
   await browser.call('Page.addScriptToEvaluateOnNewDocument',{source:`(() => {
     document.cookie='forge_csrf=fixture-token; path=/'
-    const storage=sessionStorage, fixture=window.directorFixture={mode:storage.getItem('fixture-mode')||'plan',reads:0,writes:0,submissions:[]}
+    const storage=sessionStorage, fixture=window.directorFixture={mode:storage.getItem('fixture-mode')||'plan',reads:0,writes:0,submissions:[],r4Reply:${realReplyLiteral}}
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{fixture.clipboard=value}}})
     const now=new Date().toISOString(), past=new Date(Date.now()-30000).toISOString()
     const user={id:'user',email:'fixture@example.test',displayName:'Fixture'}
@@ -73,14 +77,14 @@ try{
       else if(path.endsWith('/conversations/thread')){
         fixture.reads++
         if(fixture.mode==='offline')throw new TypeError('offline')
-        const complete=['done','artifact'].includes(fixture.mode), cancelled=fixture.mode==='cancelled'
+        const complete=['done','artifact','r4-real'].includes(fixture.mode), cancelled=fixture.mode==='cancelled'
         const failed=['failed','workflow-failed','partial-delivery'].includes(fixture.mode), paused=fixture.mode==='paused'
         const preview=['reply','cancelled','failed','workflow-failed'].includes(fixture.mode)?partial:null
         const savedPartial=fixture.mode==='failed'?partial+'继续保存的正文。'.repeat(1800)+'完整读取到结尾。':null
         const messages=[{id:'prompt',role:'user',kind:'prompt',content:prompt}]
         if(complete)messages.push({id:'final',runId:'run',role:'assistant',kind:'reply',
           ...(fixture.mode==='artifact'?{artifact:{type:'design',title:'盾牌设计文档',summary:'核心循环与反馈'},content:partial+'## 验收清单\\n\\n'+('完整段落。'.repeat(3000))+'保留结尾。'}
-            :{content:partial+'- 最终建议：强化盾反。'})})
+            :fixture.mode==='r4-real'?{content:fixture.r4Reply}:{content:partial+'- 最终建议：强化盾反。'})})
         const events=[
           {id:'plan',type:'director.plan',at:past,status:fixture.mode==='plan'?'pending':'succeeded'},
           {id:'claim',type:'claimed',at:past,status:null},
@@ -357,6 +361,22 @@ try{
   await browser.click('完整阅读',linkedPreview+' button')
   await browser.wait("document.querySelector('.artifact-reader .director-reply')?.textContent.endsWith('保留结尾。')",'Canvas reader resolves the same full source')
   await browser.click('关闭','.artifact-toolbar button')
+  if(realReply!==null){
+    const tailLine=realReply.split(/\r?\n/).filter(line=>line.trim()).at(-1)?.replace(/^#{1,6}\s*|^[\s>*+-]+/,'').replace(/[*_`~]/g,'').trim().slice(0,100)
+    assert.ok(tailLine,'Actual reply must have a readable final line')
+    await browser.evaluate("directorFixture.change('r4-real'); true")
+    await browser.call('Page.reload')
+    await browser.wait(`${reply}?.textContent.includes(${JSON.stringify(tailLine)})`,'persisted R4 reply renders through the end after refresh')
+    await browser.click('复制',run+' button')
+    assert.equal(await browser.evaluate('directorFixture.clipboard'),realReply,'copy preserves the exact persisted R4 body')
+    await browser.click('完整阅读',run+' button')
+    await browser.wait(`document.querySelector('[role=dialog] .director-reply')?.textContent.includes(${JSON.stringify(tailLine)})`,'full reader displays the end of the actual R4 reply')
+    await browser.click('关闭','[role=dialog] button')
+    await browser.wait("!document.querySelector('[role=dialog]')",'actual R4 reader closes')
+    await browser.click('引用回复',run+' button')
+    await browser.wait("document.body.textContent.includes('已引用回复')",'actual R4 reply creates a reference chip')
+    assert.equal(await browser.evaluate(`${inputNode}.value`),'','quoting references the message without copying its full body into the composer')
+  }
   console.log('Director browser acceptance passed: progress, Markdown, refresh, reconnect, stable reply, cancellation, slash commands, reply actions')
 }catch(error){
   if(browser)console.error(await browser.evaluate(`(() => {
@@ -369,7 +389,8 @@ try{
     const hit=button?(()=>{const r=button.getBoundingClientRect();return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)})():null
     const ancestors=[]
     for(let element=button;element&&ancestors.length<8;element=element.parentElement){const s=getComputedStyle(element);ancestors.push({tag:element.tagName,className:String(element.className||''),rect:rect(element),display:s.display,visibility:s.visibility,pointerEvents:s.pointerEvents,zIndex:s.zIndex,overflow:s.overflow})}
-    return {body:document.body.innerText.slice(0,800),mode:window.directorFixture?.mode,reads:window.directorFixture?.reads,
+    const body=window.directorFixture?.r4Reply?'[persisted R4 body: '+window.directorFixture.r4Reply.length+' characters]':document.body.innerText.slice(0,800)
+    return {body,mode:window.directorFixture?.mode,reads:window.directorFixture?.reads,
       viewport:{width:innerWidth,height:innerHeight,scrollWidth:document.documentElement.scrollWidth},lastPointCheck:window.__fixturePointMiss,id,
       objectExists:Boolean(object),objectRect:rect(object),previewExists:Boolean(preview),previewRect:rect(preview),buttonExists:Boolean(button),buttonRect:rect(button),hit:hit?{tag:hit.tagName,className:String(hit.className||''),text:hit.textContent?.slice(0,120)}:null,ancestors}
   })()`),browser.errors)
