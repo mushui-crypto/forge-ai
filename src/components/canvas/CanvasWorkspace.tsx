@@ -2792,9 +2792,9 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   }} className={`canvas-side ${inspectorOpen?'':'closed'}`} data-panel={panel} aria-label="画布信息与属性">
    <button className="canvas-icon canvas-panel-close" onClick={()=>{setInspectorOpen(false);server?.onDirectorToggle?.(false)}} aria-label="关闭右侧面板" title="关闭右侧面板"><X size={15}/></button>
    <nav className="canvas-inspector-tabs" role="group" aria-label="右侧面板">
-    <button aria-pressed={panel==='properties'} onClick={()=>setPanel('properties')}><span>属性</span></button>
+    <button aria-pressed={panel==='properties'} onClick={()=>openPanel('properties')}><span>属性</span></button>
     {(!server?.directDraft||server.director)&&<div className="canvas-agent-tab">
-      <button aria-pressed={panel==='agent'} onClick={()=>setPanel('agent')}><span>Agent 对话</span></button>
+      <button aria-pressed={panel==='agent'} onClick={()=>openPanel('agent')}><span>Agent 对话</span></button>
       {server?.directorHistory}
     </div>}
     <button aria-pressed={panel==='workflow'} onClick={()=>{

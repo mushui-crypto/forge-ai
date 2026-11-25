@@ -115,7 +115,7 @@
 .canvas-agent-history-popover .director-history-row .director-history-name:hover,
 .canvas-agent-history-popover .director-history-row .director-history-name[aria-current=true]{border-color:transparent;background:transparent;color:#eef3f6}
 .canvas-agent-history-popover .director-history-row-actions button:hover{border-color:transparent;background:#39434c;color:#fff}
-.canvas-server-director .canvas-agent-new{gap:12px}
+.canvas-server-director .canvas-agent-new{justify-content:safe flex-end;gap:12px;overflow-y:auto;overscroll-behavior:contain}
 .canvas-server-director .server-director-messages{display:flex;flex:1;flex-direction:column;min-height:0;max-height:none;overscroll-behavior:contain}
 .server-director-thread.is-compact .server-director-messages article{border:0;padding:8px 0}
 .server-director-thread.is-compact .server-director-messages .is-user{align-self:flex-end;max-width:92%;padding:8px 10px;border-radius:8px;background:#293138}

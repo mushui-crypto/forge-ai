@@ -96,10 +96,12 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
   const history=<DirectorHistory compact projects={chatScope} activeId={conversation?.conversationId}
     refreshKey={chatRevision+authEpoch} onOpen={target=>{
       setConversation(target)
+      setDirectorOpen(true)
       try{rememberDirectorTarget(actorId,target,scope)}catch{/* history still lives on the server */}
     }} onNew={conversation&&!pending?()=>{
       clearDirectorTarget(actorId,scope)
       setConversation(null)
+      setDirectorOpen(true)
     }:undefined}/>
   const director=<div className="server-director-panel" aria-label="Game Director">
     {conversation?<DirectorThread {...composerOptions} modelId={selectedModel} key={conversation.conversationId} active={conversation} userId={actorId} scope={scope}
