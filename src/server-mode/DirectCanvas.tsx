@@ -3,9 +3,9 @@ import {useCallback,useEffect,useMemo,useRef,useState} from 'react'
 import {apiClient} from '@/api/client'
 import {canvasObjectView} from '@/presentation/canvas-mapper'
 import type {ConnectionCanvas} from '@/services/workflow/canvas-connections'
-import {CanvasWorkspaceView} from '@/components/canvas/CanvasWorkspace'
-import {AgentComposer,defaultAgentImageRatio,type GenerationType} from '@/components/canvas/AgentComposer'
-import {DirectorHistory,DirectorModelControl,DirectorThread,clearDirectorTarget,readDirectorSubmission,rememberDirectorTarget,resumeDirectorTarget,submitDirector,type DirectorTarget} from './Director'
+import {CanvasWorkspaceView,type DirectorCanvasActions} from '@/components/canvas/CanvasWorkspace'
+import {AgentComposer,type AgentTaskOptions} from '@/components/canvas/AgentComposer'
+import {DirectorHistory,DirectorThread,clearDirectorTarget,readDirectorSubmission,rememberDirectorTarget,resumeDirectorTarget,submitDirector,type DirectorTarget} from './Director'
 import {CanvasExecutionPanel} from '@/components/canvas/CanvasExecutionPanel'
 import type {RunDetail} from '@/services/workflow/canvas-execution'
 import {CanvasWorkflowEditorButton} from './CanvasWorkflowEditorButton'
@@ -37,27 +37,15 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
   const [sending,setSending]=useState(false)
   const [chatError,setChatError]=useState('')
   const sendingRef=useRef(false)
-  const [generationType,setGenerationType]=useState<GenerationType>('image')
-  const [imageCount,setImageCount]=useState<number|undefined>(1)
-  const [aspectRatio,setAspectRatio]=useState<string|undefined>(defaultAgentImageRatio)
-  const [modelChoice,setModelChoice]=useState('auto')
-  const [models,setModels]=useState<Record<GenerationType,string|null>|null>(null)
+  const directorCanvasActions=useRef<DirectorCanvasActions>(null)
+  const [models,setModels]=useState<{text:string|null;image:string|null}|null>(null)
   useEffect(()=>{
     const controller=new AbortController()
-    void apiClient.get<Record<GenerationType,string|null>>(`${draftPath}/agent-models`,controller.signal)
+    void apiClient.get<NonNullable<typeof models>>(`${draftPath}/agent-models`,controller.signal)
       .then(result=>{if(!controller.signal.aborted)setModels(result)})
       .catch(()=>{if(!controller.signal.aborted)setModels(null)})
     return ()=>controller.abort()
   },[draftPath,authEpoch])
-  const configuredModel=models?.[generationType]
-  const selectedModel=modelChoice===configuredModel?configuredModel??undefined:undefined
-  const composerOptions={
-    generationType,onGenerationTypeChange:setGenerationType,imageCount,onImageCountChange:setImageCount,
-    aspectRatio,onAspectRatioChange:setAspectRatio,
-    modelControl:<DirectorModelControl selectedModel={pending?pending.modelId:selectedModel} configuredModel={configuredModel}
-      onChange={setModelChoice} disabled={Boolean(pending)}/>,
-  }
-
   const updatedAt=data.document.updatedAt
   const chatScope=useMemo(()=>saved?[{id,name,revision:1,role:'owner' as const,updatedAt}]:[],[id,saved,updatedAt])
   const refreshAfterChat=useCallback(()=>{
@@ -69,25 +57,22 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
     setConversation(target)
     setChatRevision(value=>value+1)
   }
-  async function sendChat(){
+  async function sendChat(options:AgentTaskOptions){
     const message=pendingNew?.prompt??prompt.trim()
-    if(sendingRef.current||!message)return
+    if(sendingRef.current||!message)return false
     sendingRef.current=true
     setSending(true)
     setChatError('')
     try{
       if(canvas.isSavePending())throw Error('请先等待画布保存。')
       if(!saved)await directSave.command(()=>apiClient.post(draftPath,{expectedRevision:0,forAgent:true},crypto.randomUUID()))
-      const settings=pendingNew??{
-        generationType,modelId:selectedModel,imageCount:generationType==='image'?imageCount:undefined,
-        aspectRatio:generationType==='image'?aspectRatio:undefined,
-      }
-      const target=await submitDirector(actorId,{projectId:id,canvasId:id,prompt:message,
-        generationType:settings.generationType,modelId:settings.modelId,imageCount:settings.imageCount,aspectRatio:settings.aspectRatio},scope)
+      const target=await submitDirector(actorId,{...(pendingNew??{...options,contextObjectId:directorCanvasActions.current?.selectedContextId()}),projectId:id,canvasId:id,prompt:message},scope)
       setPrompt('')
       openConversation(target)
+      return true
     }catch(error){
       setChatError(error instanceof Error?error.message:'发送失败，请重试。')
+      return false
     }finally{
       sendingRef.current=false
       setSending(false)
@@ -104,16 +89,13 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
       setDirectorOpen(true)
     }:undefined}/>
   const director=<div className="server-director-panel" aria-label="Game Director">
-    {conversation?<DirectorThread {...composerOptions} modelId={selectedModel} key={conversation.conversationId} active={conversation} userId={actorId} scope={scope}
+    {conversation?<DirectorThread canvasActions={directorCanvasActions} commandModels={models} key={conversation.conversationId} active={conversation} userId={actorId} scope={scope}
       compact canWrite onSubmitted={openConversation} onCompleted={refreshAfterChat}/>
       :<div className="canvas-agent-new">
         {chatError?<p className="server-error" role="alert">{chatError}</p>:<p>想在这个草稿里做什么？</p>}
-        <AgentComposer {...composerOptions}
-          generationType={pendingNew?pendingNew.generationType:generationType}
-          imageCount={pendingNew?pendingNew.imageCount:imageCount}
-          aspectRatio={pendingNew?pendingNew.aspectRatio:aspectRatio}
+        <AgentComposer commandModels={models} pendingOptions={pendingNew}
           label="新对话需求" value={pendingNew?.prompt??prompt} onChange={setPrompt}
-          onSend={()=>void sendChat()} readOnly={Boolean(pendingNew)}
+          onSend={sendChat} readOnly={Boolean(pendingNew)}
           disabled={sending||!pendingNew&&!prompt.trim()} sendLabel={sending?'发送中…':pendingNew?'重试发送':'发送'}/>
       </div>}
   </div>
@@ -145,7 +127,7 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
   const saveLabels={Unsaved:'尚未保存',Creating:'正在创建草稿',Pending:'等待保存',Saving:'正在保存',Saved:'已保存',Error:'保存未确认',Conflict:'版本冲突'}
   return <CanvasWorkspaceView project={{id,name,genre:'',style:''}} onNavigate={leave}
     canvas={{...canvas,importImage,connectionPort:saved?canvas.connectionPort:null}}
-    server={{directDraft:true,canEdit:true,onGeneratedCanvasSaved:onSaved,
+    server={{directorCanvasActions,directDraft:true,canEdit:true,onGeneratedCanvasSaved:onSaved,
       onTextToImage:(objectId,revision)=>requestCanvasTextImage(id,id,objectId,revision),onGenerateImage:unavailable,onRemoveBackground:unavailable,onImageAction:unavailable,
       imageModelControl:null,director,directorHistory:history,openDirector:directorOpen,onDirectorToggle:setDirectorOpen,projection,
       draftStatus:<div className="canvas-direct-status"><span role="status">{saveLabels[canvas.saveState]}</span></div>,

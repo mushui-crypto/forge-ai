@@ -12,6 +12,8 @@ const diagnosticPhases: Record<string,string> = {prepare:'请求准备',waiting_
 const diagnosticFields: Record<string,string> = {
   phase:'异常阶段',requestStartedAt:'本地请求发起时间',headersReceivedAt:'响应头接收时间',httpStatus:'HTTP 状态',
   providerRequestId:'Provider 请求 ID',firstDeltaAt:'首个有效增量',lastDeltaAt:'最后有效增量',timeoutBudget:'超时类型',
+  contentDeltas:'有效正文增量数',contentChars:'已接收正文字符数',connectionMs:'新连接耗时 (ms)',requestSentMs:'发送请求耗时 (ms)',providerHeadersWaitMs:'请求发送后等待响应头 (ms)',streamTerminator:'流式终止标记',failureReason:'失败阶段原因',finishReason:'供应商结束原因',headersMs:'响应头耗时 (ms)',firstTokenMs:'首段正文耗时 (ms)',streamMs:'正文流式耗时 (ms)',requestBytes:'请求字节数',promptChars:'提示字符数',contextChars:'上下文字符数',
+  intent:'识别意图',decision:'处理方式',selectedCapabilities:'执行的能力',proposedCapabilities:'计划提出的能力',routeReason:'路由原因',deliveryCount:'验证的画布产物数',imageCandidates:'可选图片候选数',
   errorType:'异常类型',errorCode:'错误编码',elapsedMs:'已记录耗时',totalTokens:'Token 用量',dispatchState:'派发状态',
 }
 const markers = ['理解错误','计划错误','结果不符合预期']
@@ -81,7 +83,10 @@ function DiagnosticEvidence({evidence}:{evidence:Record<string,string|number>}) 
 
 function TraceDiagnostics({detail}:{detail:TraceDetail}) {
   const {recovery,diagnostics,incident}=detail
-  if(!recovery?.reason)return null
+  if(!recovery?.reason)return diagnostics?.length?<details className="trace-panel trace-evidence">
+    <summary>意图、能力与交付证据</summary>
+    {diagnostics.map(({id,evidence})=><section className="trace-evidence-entry" key={id}><DiagnosticEvidence evidence={evidence}/></section>)}
+  </details>:null
   const hasTokenUsage=diagnostics?.some(item=>typeof item.evidence.totalTokens==='number')
   const reasonCode=incident?.reason
   return <section className="trace-panel trace-diagnostic" aria-label="异常诊断">

@@ -1,25 +1,29 @@
+import { ArtifactReader, type ArtifactContent } from '@/components/artifact/ArtifactReader'
+import { DirectorReply } from '@/components/artifact/DirectorReply'
+import { ArtifactCard } from '@/components/artifact/ArtifactCard'
+import { readArtifactMetadata, type ArtifactMessageReference } from '@/agent/artifact'
 import { DirectorElapsed, DirectorProgress, directorPhase, type DirectorEvent } from './DirectorProgress'
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
-import type { WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import type { CanvasOutputRequest } from '@/infrastructure/repository/canvas-generation'
 import { History, Pause, Pencil, Play, Plus, Square, Trash2 } from 'lucide-react'
 import { Popover } from 'radix-ui'
-import { AgentComposer, type GenerationType, type ComposerOptions } from '@/components/canvas/AgentComposer'
-import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { DirectorCanvasActions } from '@/components/canvas/CanvasWorkspace'
+import { AgentComposer, type AgentTaskOptions, type ComposerOptions } from '@/components/canvas/AgentComposer'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { apiClient, ApiClientError } from '@/api/client'
-import {AgentOptionButton} from '@/components/canvas/AgentOptionButton'
 import { Button } from '@/components/ui/button'
 import type { WorkspaceProject } from './CreationHome'
 import { parseProjectContextProposal, parseProjectContextProposalResolution, requestedProjectContextProposalAction, type ProjectContextChange, type ProjectContextProposalResolution } from '@/agent/project-context-proposal'
 
 export type DirectorTarget={projectId:string;conversationId:string;canvasId:string}
 type Conversation=Omit<DirectorTarget,'conversationId'>&{id:string;title:string;lastMessageAt:string}
-type Message={id:string;role:'user'|'assistant';kind:string;content:string;runId?:string|null}
-type Run={workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
+type Message={id:string;role:'user'|'assistant';kind:string;content:string;runId?:string|null;artifact?:unknown}
+type Delivery={id:string;kind:'text'|'image'|'asset-version'|'asset-candidate';name:string|null;version?:number|null;canvasObjectId?:string|null}
+type Run={deliveries?:Delivery[];workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
 type Usage={inputTokens?:number|null;outputTokens?:number|null;totalTokens?:number|null}
 type Invocation={id:string;runId:string;model:string|null;usage:Usage|null;status:string;name:string}
-type Detail={conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[];progress?:{version:1;runs:{runId:string;preview:string|null;previewUpdatedAt?:string|null;events:DirectorEvent[]}[]}}
-type Submission={projectId:string;conversationId?:string;canvasId?:string;prompt:string;imageCount?:number;generationType?:GenerationType;modelId?:string;aspectRatio?:string;imageSize?:WorkflowImageSize;referenceObjectId?:string;output?:CanvasOutputRequest;key:string}
+type Detail={conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[];progress?:{version:1;runs:{runId:string;preview:string|null;partial?:string|null;previewUpdatedAt?:string|null;events:DirectorEvent[]}[]}}
+type Submission=AgentTaskOptions&{projectId:string;conversationId?:string;canvasId?:string;prompt:string;contextObjectId?:string;quotedReplyId?:string;output?:CanvasOutputRequest;key:string}
 const path=(projectId:string)=>`/api/v1/projects/${encodeURIComponent(projectId)}` as const
 const target=(row:Conversation):DirectorTarget=>({projectId:row.projectId,conversationId:row.id,canvasId:row.canvasId})
 
@@ -46,7 +50,7 @@ export function clearDirectorSubmission(userId:string,scope?:string){
 
 export async function submitDirector(userId:string,input:Omit<Submission,'key'>,scope?:string){
   const previous=readDirectorSubmission(userId,scope)
-  if(previous&&(previous.projectId!==input.projectId||previous.conversationId!==input.conversationId||previous.canvasId!==input.canvasId||previous.prompt!==input.prompt||previous.generationType!==input.generationType||previous.modelId!==input.modelId||previous.aspectRatio!==input.aspectRatio||previous.imageSize!==input.imageSize||previous.referenceObjectId!==input.referenceObjectId||JSON.stringify(previous.output)!==JSON.stringify(input.output)||(previous.imageCount??1)!==(input.imageCount??1)))
+  if(previous&&(previous.projectId!==input.projectId||previous.conversationId!==input.conversationId||previous.canvasId!==input.canvasId||previous.prompt!==input.prompt||previous.generationType!==input.generationType||previous.modelId!==input.modelId||previous.aspectRatio!==input.aspectRatio||previous.imageSize!==input.imageSize||previous.referenceObjectId!==input.referenceObjectId||previous.contextObjectId!==input.contextObjectId||previous.quotedReplyId!==input.quotedReplyId||JSON.stringify(previous.output)!==JSON.stringify(input.output)||(previous.imageCount??1)!==(input.imageCount??1)))
     throw new Error('有一条消息结果待确认，请先重试该消息。')
   const submission=previous??{...input,key:crypto.randomUUID()}
   const storageKey=directorStorageKey('submit',userId,scope)
@@ -54,7 +58,7 @@ export async function submitDirector(userId:string,input:Omit<Submission,'key'>,
   try{
     const prefix=`${path(input.projectId)}/conversations` as const
     const route=input.conversationId?`${prefix}/${encodeURIComponent(input.conversationId)}/messages` as const:prefix
-    const result=await apiClient.post<DirectorTarget & {runId:string}>(route,{prompt:input.prompt,canvasId:input.canvasId,imageCount:input.imageCount,generationType:input.generationType,modelId:input.modelId,aspectRatio:input.aspectRatio,imageSize:input.imageSize,referenceObjectId:input.referenceObjectId,output:input.output},submission.key)
+    const result=await apiClient.post<DirectorTarget & {runId:string}>(route,{prompt:input.prompt,canvasId:input.canvasId,imageCount:input.imageCount,generationType:input.generationType,modelId:input.modelId,aspectRatio:input.aspectRatio,imageSize:input.imageSize,referenceObjectId:input.referenceObjectId,contextObjectId:input.contextObjectId,quotedReplyId:input.quotedReplyId,output:input.output},submission.key)
     // Retain the acknowledged result until the destination has been persisted.
     rememberDirectorTarget(userId,result,scope)
     clearDirectorSubmission(userId,scope)
@@ -81,12 +85,6 @@ export function clearDirectorTarget(userId:string,scope?:string){
   try{sessionStorage.removeItem(directorStorageKey('target',userId,scope))}catch{/* storage unavailable */}
 }
 
-export function DirectorModelControl({selectedModel,configuredModel,disabled,onChange}:{
-  selectedModel?:string;configuredModel?:string|null;disabled:boolean;onChange:(value:string)=>void
-}){
-  return <AgentOptionButton label="Agent 模型" value={selectedModel??'auto'} onValueChange={onChange} disabled={disabled}
-    options={[{value:'auto',label:'自动'},...(configuredModel?[{value:configuredModel,label:configuredModel}]:[])]}/>
-}
 
 export function DirectorHistory({projects,onOpen,onNew,refreshKey,activeId,compact=false,canManage=false,canDelete,onChanged}:{
   projects:WorkspaceProject[];onOpen:(target:DirectorTarget)=>void;onNew?:()=>void;refreshKey:number;activeId?:string;compact?:boolean;canManage?:boolean;canDelete?:(id:string)=>boolean;onChanged?:(id:string,deleted:boolean)=>void
@@ -189,21 +187,11 @@ function statusLabel(run:Run){
     outcome_unknown:'执行中断'} as Record<string,string>)[run.jobState]??run.status
 }
 
-const Markdown = lazy(() => import('react-markdown'))
-
-const DirectorReply = memo(function DirectorReply({text}:{text:string}){
-  return <div className="director-reply">
-    <Suspense fallback={<p>{text}</p>}>
-      <Markdown skipHtml disallowedElements={['img']}>{text}</Markdown>
-    </Suspense>
-  </div>
-})
-
 const contextFieldLabel:Record<ProjectContextChange['field'],string>={description:'项目描述',visualStyle:'视觉风格',constraints:'创作约束'}
 const contextValueText=(value:string|string[])=>Array.isArray(value)?value.join('\n'):value
 
-export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,compact=false,imageCount,onImageCountChange,generationType,onGenerationTypeChange,modelId,onNew,...composerOptions}:ComposerOptions&{
-  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;onNew?:()=>void;compact?:boolean;modelId?:string;generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number|undefined)=>void;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
+export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,compact=false,onNew,canvasActions,...composerOptions}:ComposerOptions&{
+  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;onNew?:()=>void;compact?:boolean;canvasActions?:RefObject<DirectorCanvasActions|null>;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
 }){
   const saved=()=>{const pending=readDirectorSubmission(userId,scope);return pending?.conversationId===active.conversationId?pending.prompt:''}
   const [draft,setDraft]=useState(saved),[detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[busy,setBusy]=useState(false)
@@ -236,11 +224,33 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     return ()=>{controller.abort();clearTimeout(timer)}
   },[active.projectId,active.conversationId,onCompleted])
 
+  const readingOpener=useRef<HTMLElement|null>(null)
+  const [reading,setReading]=useState<(ArtifactContent&{linkToCanvas?:boolean})|null>(null),[actionStatus,setActionStatus]=useState('')
+  function openReading(content:ArtifactContent&{linkToCanvas?:boolean},opener:HTMLElement){
+    readingOpener.current=opener
+    setReading(content)
+  }
+  function addArtifact(ref:ArtifactMessageReference,title:string){
+    const added=Boolean(canvasActions?.current?.addArtifact(ref,title))
+    setActionStatus(added?'已关联到画布。':'当前画布无法添加引用，请检查画布保存状态。')
+    return added
+  }
+  async function copyReply(text:string,incomplete=false){
+    try{await navigator.clipboard.writeText(text);setActionStatus(incomplete?'已复制已有正文。':'已复制完整回复。')}
+    catch{setActionStatus('复制失败，可以选中文本后手动复制。')}
+  }
+  const [quotedReply,setQuotedReply]=useState<string|null>(null)
+  const [quotedCanvasText,setQuotedCanvasText]=useState<string|null>(null)
+  function quoteCanvasText(id:string){setQuotedReply(null);setQuotedCanvasText(id);requestAnimationFrame(()=>messagesRef.current?.parentElement?.querySelector('textarea')?.focus())}
+  function quoteReply(id:string){
+    setQuotedCanvasText(null);setQuotedReply(id)
+    requestAnimationFrame(()=>messagesRef.current?.parentElement?.querySelector('textarea')?.focus())
+  }
   const pending=readDirectorSubmission(userId,scope)
   const retrying=pending?.conversationId===active.conversationId
   const working=detail?.runs.some(run=>['queued','running','paused'].includes(run.jobState))
-  async function send(){
-    if(writing.current||busy||!draft.trim()||working&&!retrying)return
+  async function send(options:AgentTaskOptions={}){
+    if(writing.current||busy||!(retrying?pending.prompt:draft.trim())||working&&!retrying)return false
     const pendingContextProposalId=(detail?.messages??[]).reduce((pending,message)=>{
       if(message.role!=='assistant')return pending
       const proposal=parseProjectContextProposal(message.content)?.proposal
@@ -249,19 +259,19 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     },'')
     const requestedProposalAction=requestedProjectContextProposalAction(draft)
     if(pendingContextProposalId&&requestedProposalAction){
-      if(requestedProposalAction==='confirm'&&!canManageProject){setError('只有项目所有者或管理员可以确认替换。');return}
-      if(requestedProposalAction==='cancel'&&!canWrite){setError('当前账号没有取消此草稿的权限。');return}
+      if(requestedProposalAction==='confirm'&&!canManageProject){setError('只有项目所有者或管理员可以确认替换。');return false}
+      if(requestedProposalAction==='cancel'&&!canWrite){setError('当前账号没有取消此草稿的权限。');return false}
       writing.current=true;setBusy(true);setError('')
-      try{if(await resolveContextProposal(pendingContextProposalId,requestedProposalAction))setDraft('')}
+      try{const resolved=await resolveContextProposal(pendingContextProposalId,requestedProposalAction);if(resolved)setDraft('');return resolved}
       finally{writing.current=false;setBusy(false)}
-      return
     }
     writing.current=true
     setBusy(true);setError('')
     try{
-      const next=await submitDirector(userId,{projectId:active.projectId,conversationId:active.conversationId,prompt:draft.trim(),imageCount:retrying?pending.imageCount:generationType==='text'?undefined:imageCount,generationType:retrying?pending.generationType:generationType,modelId:retrying?pending.modelId:modelId,aspectRatio:retrying?pending.aspectRatio:generationType==='image'?composerOptions.aspectRatio:undefined,imageSize:retrying?pending.imageSize:generationType==='image'&&composerOptions.onImageSizeChange?composerOptions.imageSize:undefined,referenceObjectId:retrying?pending.referenceObjectId:generationType==='image'?composerOptions.referenceImage?.id:undefined},scope)
-      setDraft('');onSubmitted(next)
-    }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。')}
+      const settings=retrying?pending:{...options,contextObjectId:quotedCanvasText??canvasActions?.current?.selectedContextId(),quotedReplyId:quotedReply??undefined}
+      const next=await submitDirector(userId,{...settings,projectId:active.projectId,conversationId:active.conversationId,prompt:retrying?pending.prompt:draft.trim()},scope)
+      setDraft('');setQuotedReply(null);setQuotedCanvasText(null);onSubmitted(next);return true
+    }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。');return false}
     finally{writing.current=false;setBusy(false)}
   }
   async function rerun(id:string){
@@ -332,14 +342,16 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
           const proposalRunId=contextProposal?.proposal.proposalRunId
           const savedResolution=proposalRunId?conversationResolutions.get(proposalRunId):undefined
           const proposalResolution=proposalRunId?proposalStates[proposalRunId]??savedResolution:undefined
-          const visibleMessage=contextProposal?.message??reply?.content??progress?.preview
+          const visibleMessage=contextProposal?.message??reply?.content??progress?.partial??progress?.preview
+          const artifact=reply&&!contextProposal?readArtifactMetadata(reply.artifact):undefined
+          const messageRef:ArtifactMessageReference|undefined=reply?{kind:'agent-message',conversationId:detail.conversation.id,messageId:reply.id}:undefined
           const state=run?(contextProposal&&!proposalResolution?'等待确认'
             :run.controlRequested==='cancel'?'正在请求取消'
-            :active?(reply?'正在保存结果':visibleMessage?'正在回答':directorPhase(events)):run.jobState!=='outcome_unknown'&&run.workflowFailure?(run.workflowFailure==='partial'?'Workflow 部分完成':'Workflow 执行失败'):statusLabel(run)):undefined
+            :active?(reply?'正在保存结果':visibleMessage?'正在回答':directorPhase(events)):run.jobState!=='outcome_unknown'&&run.workflowFailure?(run.workflowFailure==='partial'?'Workflow 部分完成':'Workflow 执行失败'):run.deliveries?.length&&interrupted?'部分产物已交付':statusLabel(run)):undefined
           return <Fragment key={run?.id??message.id}>
-            {showUser&&message.role==='user'&&<article className="is-user"><strong>你</strong><p>{message.content}</p></article>}
+            {showUser&&message.role==='user'&&<article className="is-user"><strong className="director-message-author">你</strong><p className="director-message-text director-plain-text">{message.content}</p></article>}
             {(run||reply)&&<article className="director-run-status" data-run-id={run?.id}>
-              <strong>Game Director</strong>
+              <strong className="director-message-author">Game Director</strong>
               {run&&<div className="director-run-row">
                 <div className="director-run-timing">
                   <span className="generation-status-inline" role="status">
@@ -355,8 +367,33 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 </div>}
               </div>}
               {run&&<DirectorProgress events={events} collapse={Boolean(visibleMessage)||!['running','queued','paused'].includes(run.jobState)} interrupted={interrupted}/>}
-              {visibleMessage&&<DirectorReply text={visibleMessage}/>}
-              {interrupted&&!reply&&visibleMessage&&<p className="director-reply-incomplete">回复未完成</p>}
+              {artifact&&messageRef&&visibleMessage?<ArtifactCard artifact={artifact}
+                onOpen={opener=>openReading({reference:messageRef,title:artifact.title,text:visibleMessage,linkToCanvas:true},opener)}
+                onCopy={()=>void copyReply(visibleMessage)}
+                onAdd={canWrite&&canvasActions?()=>addArtifact(messageRef,artifact.title):undefined}
+                onQuote={canWrite&&!busy&&!retrying?()=>quoteReply(messageRef.messageId):undefined}/>
+                :visibleMessage&&<DirectorReply text={visibleMessage}/>}
+              {reply&&visibleMessage&&!artifact&&<div className="director-reply-actions" role="group" aria-label="回复操作">
+                <Button type="button" size="sm" variant="ghost" onClick={()=>void copyReply(visibleMessage)}>复制</Button>
+                {canWrite&&canvasActions&&<Button type="button" size="sm" variant="ghost" onClick={()=>setActionStatus(canvasActions.current?.addText(visibleMessage)?'已添加到画布，等待保存。':'当前画布无法添加文字，请检查画布保存状态。')}>添加到画布</Button>}
+                {canWrite&&<Button type="button" size="sm" variant="ghost" disabled={busy||retrying} onClick={()=>quoteReply(reply.id)}>引用回复</Button>}
+                <Button type="button" size="sm" variant="ghost" onClick={event=>openReading({reference:messageRef!,title:'完整回复',text:visibleMessage},event.currentTarget)}>完整阅读</Button>
+              </div>}
+              {run?.deliveries?.map((delivery,index)=><div className="director-reply-actions" key={delivery.id} aria-label={delivery.kind==='text'?'文本产物':delivery.kind==='image'?'图片产物':'资产产物'}>
+                <span>{delivery.name??(delivery.kind==='text'?'画布文本':delivery.kind==='image'?'画布图片':'资产')}{run.deliveries!.length>1?` ${index+1}`:''}{delivery.version!=null?` · v${delivery.version}`:''}{delivery.kind==='asset-candidate'?' · 候选':''}</span>
+                {canvasActions&&delivery.kind==='text'&&<Button type="button" size="sm" variant="ghost" onClick={event=>{
+                  const text=canvasActions.current?.readText(delivery.id)
+                  if(text)openReading({reference:{kind:'canvas-text',canvasId:detail.conversation.canvasId,objectId:delivery.id},title:delivery.name??'画布文本',text},event.currentTarget)
+                  else setActionStatus('暂时无法读取画布文本。')
+                }}>阅读文本</Button>}
+                {canvasActions&&(delivery.kind==='image'||delivery.kind==='text'||delivery.canvasObjectId)&&<Button type="button" size="sm" variant="ghost" onClick={()=>{
+                  if(!canvasActions.current?.locate(delivery.canvasObjectId??delivery.id))setActionStatus('当前画布未显示这个对象。')
+                }}>定位画布</Button>}
+              </div>)}
+              {interrupted&&!reply&&visibleMessage&&<div className="director-reply-actions">
+                <span className="director-reply-incomplete">{run?.jobState==='cancelled'?'生成已取消，回复未完成':'回复未完成'}</span>
+                <Button type="button" size="sm" variant="ghost" onClick={()=>void copyReply(visibleMessage,true)}>复制已有正文</Button>
+              </div>}
               {contextProposal&&proposalRunId&&<section className="director-context-proposal" aria-label="项目上下文替换草稿">
                 <h4>项目上下文替换草稿</h4>
                 {contextProposal.proposal.changes.map(change=><div className="director-context-change" key={change.field}>
@@ -375,21 +412,33 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 {proposalErrors[proposalRunId]&&<p className="director-context-proposal-error" role="alert">{proposalErrors[proposalRunId]}</p>}
               </section>}
               {run&&<>
-                {run.recovery?.reason&&<p>{run.recovery.reason}</p>}
+                {run.recovery?.reason&&<p className="director-run-note">{run.recovery.reason}</p>}
                 {canWrite&&run.recovery?.actions.includes('rerun')&&<Button type="button" className="director-rerun-button" variant="ghost" size="sm" disabled={busy||Boolean(working)} onClick={()=>void rerun(run.id)}>重新执行</Button>}
                 {canWrite&&run.recovery?.actions.includes('edit')&&<Button variant="ghost" disabled={busy||Boolean(working)||retrying} onClick={()=>setDraft(message.content)}>修改后执行</Button>}
-                {run.jobState==='failed'&&<p>{run.configurationError==='STORAGE_UNAVAILABLE'?'服务端尚未连接对象存储，图片无法保存到画布。':run.configurationError==='MODEL_NOT_CONFIGURED'?'服务端尚未配置可用模型。':'可在执行记录中查看失败位置。'}</p>}
+                {run.jobState==='failed'&&<p className="director-run-note">{run.configurationError==='STORAGE_UNAVAILABLE'?'服务端尚未连接对象存储，图片无法保存到画布。':run.configurationError==='MODEL_NOT_CONFIGURED'?'服务端尚未配置可用模型。':'可在执行记录中查看失败位置。'}</p>}
               </>}
             </article>}
           </Fragment>
         })}
       </div>
-      {canWrite&&(compact?<AgentComposer {...composerOptions} imageSize={retrying?pending.imageSize:composerOptions.imageSize} aspectRatio={retrying?pending.aspectRatio:composerOptions.aspectRatio} generationType={retrying?pending.generationType:generationType} onGenerationTypeChange={onGenerationTypeChange} imageCount={retrying?pending.imageCount:imageCount} onImageCountChange={onImageCountChange} label="继续对话" value={draft} readOnly={retrying} onChange={setDraft} onSend={()=>void send()}
+      {canWrite&&(retrying?pending.quotedReplyId||pending.contextObjectId:quotedReply||quotedCanvasText)&&<div className="director-reply-actions">
+        <span>{quotedCanvasText?'已引用画布文本':'已引用回复'}</span>{!retrying&&<Button type="button" size="sm" variant="ghost" onClick={()=>{setQuotedReply(null);setQuotedCanvasText(null)}}>移除引用</Button>}
+      </div>}
+      {canWrite&&(compact?<AgentComposer {...composerOptions} pendingOptions={retrying?pending:null} label="继续对话" value={retrying?pending.prompt:draft} readOnly={retrying} onChange={setDraft} onSend={send}
         disabled={busy||Boolean(working)&&!retrying||!draft.trim()} sendLabel={retrying?'重试发送':busy?'发送中…':'发送'}/>:<form onSubmit={event=>{event.preventDefault();void send()}}>
         <textarea aria-label="继续对话" placeholder="继续对话" value={draft} readOnly={retrying} maxLength={12000} onChange={event=>setDraft(event.target.value)}/>
         <Button className="ui-button primary" disabled={busy||Boolean(working)&&!retrying||!draft.trim()}>{retrying?'重试发送':'发送'}</Button>
       </form>)}
     </>}
+    {actionStatus&&<p className="director-reply-feedback" role="status">{actionStatus}</p>}
+    {reading&&<ArtifactReader content={reading} opener={readingOpener.current} onClose={()=>setReading(null)}
+      onAdd={canWrite&&canvasActions&&reading.reference.kind==='agent-message'?()=>
+        reading.reference.kind==='agent-message'&&(reading.linkToCanvas
+          ?addArtifact(reading.reference,reading.title):Boolean(canvasActions.current?.addText(reading.text))):undefined}
+      onQuote={canWrite&&!busy&&!retrying?()=>{
+        if(reading.reference.kind==='agent-message')quoteReply(reading.reference.messageId)
+        else if(reading.reference.kind==='canvas-text')quoteCanvasText(reading.reference.objectId)
+      }:undefined}/>}
     {error&&<p role="alert" className="server-error">{error}</p>}
   </section>
 }

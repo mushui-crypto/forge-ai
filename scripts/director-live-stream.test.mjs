@@ -1,8 +1,12 @@
+import { renderDeliverySummary, validateDeliverySummary } from '../server/src/modules/agent-runtime/director-delivery-summary.ts'
 import { readTrace } from '../server/src/modules/agent-runtime/trace-read.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
-import { decodeDirectorPlanResponse, directorDecision, directorSchema } from '../server/src/modules/agent-runtime/director-plan.ts'
+import { createHash, randomUUID } from 'node:crypto'
+import { AuthorizationService } from '../server/src/modules/authorization/service.ts'
+import { ServerToolRegistry } from '../server/src/modules/agent-runtime/tool-registry.ts'
+import { StorageService } from '../server/src/modules/storage/service.ts'
+import { applyDirectorChatImageRestriction, decodeDirectorPlanResponse, directorChatImageRestriction, directorDecision, directorSchema } from '../server/src/modules/agent-runtime/director-plan.ts'
 import { directorReplyPreview } from '../server/src/modules/agent-runtime/director-reply-preview.ts'
 import { ModelProviderError, TokenBoxAdapter } from '../server/src/modules/agent-runtime/tokenbox-adapter.ts'
 import { ServerAgentRunner } from '../server/src/modules/agent-runtime/runner.ts'
@@ -15,6 +19,31 @@ const env = {FORGE_AI_ENABLED:'true',TOKENBOX_BASE_URL:'https://fixture.invalid'
 const encoder = new TextEncoder()
 const frame = content => 'data: '+JSON.stringify({choices:[{delta:{content,reasoning_content:'private'}}]})+'\r\n\r\n'
 const done = 'data: [DONE]\r\n\r\n'
+
+test('Director chat only executes an eligible image plan and can reply with the image tool selected',()=>{
+  const imagePlan={mode:'execute',message:'正在准备盾牌图',steps:[{tool:'canvas_object.generate_image'}]}
+  for(const [prompt,mode,available] of [
+    ['先别生成图片，先讨论配色','image',true],
+    ["Don't generate an image yet",'image',true],
+    ['只做文本','text',true],
+    ['生成一张盾牌图片',undefined,false],
+  ]){
+    const restriction=directorChatImageRestriction(prompt,mode,available)
+    const result=applyDirectorChatImageRestriction(imagePlan,restriction)
+    assert.equal(result.mode,'clarify')
+    assert.deepEqual(result.steps,[])
+  }
+  const allowed=directorChatImageRestriction('生成一张盾牌图片',undefined,true)
+  assert.equal(applyDirectorChatImageRestriction(imagePlan,allowed),imagePlan)
+  const reply={mode:'reply',message:'建议先确定轮廓。',steps:[]}
+  assert.equal(applyDirectorChatImageRestriction(reply,directorChatImageRestriction('先不生成图片','image',true)),reply)
+})
+test('Agent reports only enabled and configured models',()=>{
+  const adapterEnv={...env,TOKENBOX_IMAGE_API_KEY:'image-key',TOKENBOX_IMAGE_MODEL_ID:'image-model'}
+  assert.deepEqual(new TokenBoxAdapter(adapterEnv).availableModels,{text:'fixture-model',image:'image-model'})
+  assert.deepEqual(new TokenBoxAdapter({...adapterEnv,FORGE_AI_ENABLED:'false'}).availableModels,{text:null,image:null})
+  assert.deepEqual(new TokenBoxAdapter(env).availableModels,{text:'fixture-model',image:null})
+})
 
 test('public projection extracts partial text, preserving escape and Unicode boundaries',()=>{
   const text='## 战士\n- 盾牌 🛡️\n- "反击"'
@@ -40,7 +69,7 @@ test('public projection extracts partial text, preserving escape and Unicode bou
 })
 
 test('director.plan transport fields retain their public prefix when alphabetized',()=>{
-  const keys=['answerMode','answerText','contextUpdate','steps']
+  const keys=['answerMode','answerText','artifact','contextUpdate','intent','steps']
   assert.deepEqual(Object.keys(directorSchema.properties),keys)
   assert.deepEqual(directorSchema.required,keys)
   assert.deepEqual([...keys].sort(),keys)
@@ -61,7 +90,7 @@ test('TokenBox adapter forwards fragmented JSON before DONE with a single reques
     const body=JSON.parse(options.body)
     assert.equal(body.stream,true)
     assert.equal(body.response_format.type,'json_schema')
-    assert.deepEqual(Object.keys(body.response_format.json_schema.schema.properties),['answerMode','answerText','contextUpdate','steps'])
+    assert.deepEqual(Object.keys(body.response_format.json_schema.schema.properties),['answerMode','answerText','artifact','contextUpdate','intent','steps'])
     return new Response(stream,{headers:{'content-type':'text/event-stream'}})
   })
   const result=provider.structuredStreaming({projectId:'p',taskId:'t',prompt:'战士',context:'',schema:directorSchema,onContent:async json=>{last=directorReplyPreview(json,true)}})
@@ -76,6 +105,43 @@ test('TokenBox adapter forwards fragmented JSON before DONE with a single reques
   assert.equal(calls,1)
 })
 
+test('a provider-truncated stream cannot report a complete reply even if its JSON is valid',async()=>{
+  const wire=JSON.stringify(decision('reply','不完整的交付'))
+  const truncated='data: '+JSON.stringify({choices:[{delta:{},finish_reason:'length'}]})+'\r\n\r\n'
+  const usage='data: '+JSON.stringify({usage:{prompt_tokens:10,completion_tokens:20,total_tokens:30}})+'\r\n\r\n'
+  const adapter=new TokenBoxAdapter(env,async()=>new Response(frame(wire)+truncated+usage+done))
+  await assert.rejects(adapter.structuredStreaming({projectId:'p',taskId:'t',prompt:'交付正文',context:'',schema:directorSchema}),
+    error=>error.kind==='invalid_response'&&error.usage?.totalTokens===30)
+})
+
+test('verified image facts never accept negation, invented files or untrusted prose',()=>{
+  const verified={image:1,text:0,candidates:0}
+  assert.equal(validateDeliverySummary({...verified,next:'review'},verified),'review')
+  for(const response of [{...verified,image:0,next:'none'},{...verified,image:2,next:'review'},
+    {...verified,next:'review',message:'没有图片'}, {...verified,next:'compare'}]){
+    assert.throws(()=>validateDeliverySummary(response,verified),/DIRECTOR_DELIVERY_CONFLICT/)
+  }
+  assert.match(renderDeliverySummary(verified),/已保存1 个图片产物/)
+  assert.match(renderDeliverySummary({image:0,text:0,candidates:2}),/候选等待选择/)
+})
+
+test('response headers timeout and incomplete stream have distinct diagnostics',async()=>{
+  let diagnostic
+  const request={projectId:'p',taskId:'t',prompt:'测试',context:'',schema:directorSchema,onDiagnostic:value=>{diagnostic=value}}
+  const adapter=new TokenBoxAdapter({...env,TOKENBOX_STRUCTURED_STREAM_TIMEOUT_MS:'25'},async(_url,{signal})=>
+    new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true})))
+  const keepAlive=setTimeout(()=>{},200)
+  try{
+    await assert.rejects(adapter.structuredStreaming(request),error=>error.kind==='timeout')
+    assert.equal(diagnostic.failureReason,'response_headers_timeout')
+    assert.equal(diagnostic.headersMs,undefined)
+  }finally{clearTimeout(keepAlive)}
+  const interrupted=new TokenBoxAdapter(env,async()=>new Response(frame('{"answerMode":"reply"')))
+  await assert.rejects(interrupted.structuredStreaming(request),error=>error.kind==='unavailable')
+  assert.equal(diagnostic.failureReason,'missing_stream_terminator')
+  assert.ok(diagnostic.firstTokenMs>=diagnostic.headersMs)
+})
+
 test('Director streams through the worker, durable conversation API and existing control path', {timeout:120000},async t=>{
   const f=await executionFixture()
   t.after(()=>f.close())
@@ -85,7 +151,7 @@ test('Director streams through the worker, durable conversation API and existing
   const identity=new IdentityService(pool,config)
   const canvas=(await call(owner,root+'/canvases','POST',{})).data
   let requests=0
-  const turn=async (prompt,output,{expectedPreview='',cancel=false,tools,finalReply,knowledge,linkWorkflow,expectFailure=false,pause=finalReply?'reply':'plan',truncated=false,blockedPreview='',submission}={})=>{
+  const turn=async (prompt,output,{onSummary,receiptSummary,summaryUnavailable=false,expectedPreview='',cancel=false,tools,finalReply,knowledge,linkWorkflow,expectFailure=false,pause=finalReply?'reply':'plan',truncated=false,blockedPreview='',submission}={})=>{
     const key=randomUUID()
     const body={canvasId:canvas.id,prompt,...submission}
     const submitted=await call(owner,root+'/conversations','POST',body,key)
@@ -106,10 +172,19 @@ test('Director streams through the worker, durable conversation API and existing
     const provider=new ProbeAdapter(env,async(_url,{signal,body})=>{
       requests++
       const payload=JSON.parse(body)
-      const isReply=payload.response_format.json_schema.schema.required?.length===1
-      const data=isReply?JSON.stringify({message:finalReply}):typeof output==='string'?output:JSON.stringify(output)
+      const required=payload.response_format.json_schema.schema.required
+      const receipt=required.includes('candidates')
+      const isReply=required.length===1||receipt
+      if(isReply){
+        assert.match(payload.messages[0].content,/Report verified deliveries/)
+        assert.doesNotMatch(payload.messages[0].content,/Never claim that tools were executed/)
+        onSummary?.(payload.messages[1].content)
+      }else assert.match(payload.messages[0].content,/Never claim that tools were executed/)
+      if(isReply&&summaryUnavailable)throw new TypeError('fixture summary transport failure')
+      const data=isReply?JSON.stringify(receipt?receiptSummary:{message:finalReply}):typeof output==='string'?output:JSON.stringify(output)
       const stagedText=expectedPreview||blockedPreview
-      const split=stagedText?data.indexOf(stagedText)+stagedText.length:0
+      const encodedPreview=JSON.stringify(stagedText).slice(1,-1)
+      const split=stagedText?data.indexOf(encodedPreview)+encodedPreview.length:0
       const held=Boolean(stagedText&&(isReply?'reply':'plan')===pause)
       return new Response(new ReadableStream({start(controller){
         controller.enqueue(encoder.encode(frame(data.slice(0,split))))
@@ -154,7 +229,7 @@ test('Director streams through the worker, durable conversation API and existing
       await running
     }
     const result=(await call(owner,route)).data
-    assert.equal(requests-before,finalReply?2:1)
+    assert.equal(requests-before,finalReply||receiptSummary||summaryUnavailable?2:1)
     if(cancel||truncated){
       assert.equal(result.runs[0].jobState,'outcome_unknown')
       assert.equal(result.progress.runs[0].preview,expectedPreview)
@@ -177,6 +252,86 @@ test('Director streams through the worker, durable conversation API and existing
   assert.equal(original.conversation.canvasId,separate.conversation.canvasId)
   assert.notEqual(original.conversation.id,separate.conversation.id)
   assert.equal(separate.messages[0].content,'设计战士角色方案')
+  const longText='## 长回复\n\n'+'以防御节奏为核心。'.repeat(1500)+'结尾：验收完成。'
+  const long=await turn('请把战斗节奏详细讲一遍',{...decision('reply',longText),intent:'discussion'},{expectedPreview:longText.slice(0,12000)})
+  assert.equal(long.messages[1].content,longText)
+  assert.deepEqual(long.runs[0].deliveries,[])
+  assert.equal(long.messages[1].artifact,null)
+  const metadata={type:'design',title:'废土游戏设计文档',summary:'探索与撤离'}
+  const artifact=await turn('请交付一份独立的废土游戏设计文档',{...decision('reply',longText),artifact:metadata,intent:'design'})
+  const persisted=(await call(owner,root+'/conversations/'+artifact.conversation.id)).data
+  assert.deepEqual(persisted.messages[1].artifact,metadata)
+  assert.equal(persisted.messages[1].content,longText)
+  assert.deepEqual(persisted.runs[0].deliveries,[])
+  const edge='甲'.repeat(47999)+'尾'
+  const atLimit=await turn('在聊天里完整返回设计方案',{...decision('reply',edge),intent:'design'})
+  assert.equal(atLimit.messages[1].content,edge)
+  await turn('返回超过持久化上限的回复',{...decision('reply',edge+'余'),intent:'design'},{expectFailure:true})
+  const nodeId=randomUUID()
+  const reference={kind:'agent-message',conversationId:artifact.conversation.id,messageId:artifact.messages[1].id}
+  const canvasPath=root+'/canvases/'+canvas.id
+  const canvasBefore=(await call(owner,canvasPath)).data
+  const node={id:nodeId,projectId,documentId:canvas.id,kind:'text',position:{x:20,y:20},size:{width:320,height:150},
+    content:{name:metadata.title,artifactReference:reference},references:[],source:{kind:'manual'},revision:1}
+  const link=await call(owner,canvasPath,'PATCH',{expectedRevision:canvasBefore.document.revision,upsert:[node],deleteIds:[]})
+  assert.equal(link.status,200,JSON.stringify(link.error))
+  assert.deepEqual(link.data.objects.find(object=>object.id===nodeId).content,node.content)
+  const otherCanvas={...canvas,id:randomUUID(),objectIds:[]}
+  await pool.query('INSERT INTO canvas_documents(id,project_id,revision,created_at,updated_at,payload) VALUES($1,$2,$3,now(),now(),$4)',[otherCanvas.id,projectId,otherCanvas.revision,otherCanvas])
+  const cross=await call(owner,root+'/canvases/'+otherCanvas.id,'PATCH',{expectedRevision:otherCanvas.revision,upsert:[{...node,id:randomUUID(),documentId:otherCanvas.id}],deleteIds:[]})
+  assert.equal(cross.status,404)
+  const viewerWrite=await call(f.actors.viewer,canvasPath,'PATCH',{expectedRevision:link.data.document.revision,upsert:[{...node,id:randomUUID()}],deleteIds:[]})
+  assert.ok([403,404].includes(viewerWrite.status))
+  const outsider=await call(null,'/api/v1/auth/register','POST',{email:`artifact-${randomUUID()}@example.test`,password:'Artifact-Fixture-1234!',displayName:'Artifact outsider'})
+  const outsiderActor={...outsider.data,cookie:outsider.headers.getSetCookie().map(value=>value.split(';')[0]).join('; ')}
+  const denied=await call(outsiderActor,root+'/conversations/'+artifact.conversation.id)
+  assert.ok([403,404].includes(denied.status))
+  assert.ok(!JSON.stringify(denied).includes('结尾：验收完成。'))
+
+  const persistedText='## 废土探索方案\n\n风险取舍是沙尘暴中的燃料管理。'
+  const canvasSteps=[
+    {title:'读取项目',tool:'project_context.get',input:'{}',dependsOn:[],expectedOutput:'上下文',completionCriteria:'读取成功'},
+    {title:'保存方案',tool:'canvas_object.create_text',input:JSON.stringify({documentId:canvas.id,text:persistedText,x:20,y:20,width:360,height:200}),dependsOn:[0],expectedOutput:'文本对象',completionCriteria:'保存成功'},
+  ]
+  const saved=await turn('把废土探索方案写到画布',{...decision('execute','保存探索方案',canvasSteps),intent:'canvas_text'},{
+    receiptSummary:{image:0,text:1,candidates:0,next:'review'},
+    onSummary:input=>assert.ok(input.includes(JSON.stringify(persistedText).slice(1,-1))),
+  })
+  const delivery=saved.runs[0].deliveries[0]
+  assert.equal(delivery.kind,'text')
+  const restoredDelivery=(await call(owner,root+'/conversations/'+saved.conversation.id)).data.runs[0].deliveries[0]
+  assert.deepEqual(restoredDelivery,delivery)
+  const persistedObject=(await call(owner,root+'/canvases/'+canvas.id)).data.objects.find(object=>object.id===delivery.id)
+  assert.equal(persistedObject.content.text,persistedText)
+  const trace=await readTrace(pool,projectId,'runs',saved.runs[0].id,false)
+  assert.ok(trace.diagnostics.some(row=>row.evidence.intent==='canvas_text'&&row.evidence.selectedCapabilities.includes('canvas_object.create_text')))
+  assert.ok(trace.diagnostics.some(row=>row.evidence.deliveryCount===1))
+  for(const options of [
+    {receiptSummary:{image:0,text:0,candidates:0,next:'none'}},
+    {receiptSummary:{image:5,text:1,candidates:0,next:'review'}},
+    {summaryUnavailable:true},
+  ]){
+    const result=await turn('把方案写到画布',{...decision('execute','保存方案',canvasSteps),intent:'canvas_text'},options)
+    assert.equal(result.runs[0].jobState,'completed')
+    assert.equal(result.runs[0].deliveries.length,1)
+    assert.equal(result.messages[1].content,'已保存1 个文本产物。')
+    const evidence=await readTrace(pool,projectId,'runs',result.runs[0].id,false)
+    assert.ok(evidence.diagnostics.some(row=>row.evidence.errorCode===(options.summaryUnavailable?'unavailable':'DIRECTOR_DELIVERY_CONFLICT')))
+  }
+  const followPath=root+'/conversations/'+saved.conversation.id+'/messages'
+  const quote={prompt:'这个方案为什么优先燃料？',quotedReplyId:saved.messages[1].id,contextObjectId:delivery.id}
+  assert.equal((await call(owner,followPath,'POST',{...quote,quotedReplyId:separate.messages[1].id})).status,422)
+  assert.equal((await call(owner,followPath,'POST',quote)).status,202)
+  const followProvider=new TokenBoxAdapter(env,async(_url,{body})=>{
+    const input=JSON.parse(body).messages[1].content
+    assert.match(input,/风险取舍是沙尘暴中的燃料管理/)
+    assert.match(input,/已保存1 个文本产物/)
+    return new Response(frame(JSON.stringify({...decision('reply','燃料约束能制造取舍。'),intent:'discussion'}))+done)
+  })
+  await new ServerAgentRunner(pool,identity,{provider:followProvider,environment:'test'}).runOnce(projectId)
+  const followed=(await call(owner,root+'/conversations/'+saved.conversation.id)).data
+  assert.equal(followed.messages.at(-1).content,'燃料约束能制造取舍。')
+  assert.deepEqual(followed.runs.at(-1).deliveries,[])
   const originalPath=root+'/conversations/'+original.conversation.id
   assert.equal((await call(f.actors.viewer,originalPath,'PATCH',{title:'不可见的修改'})).status,404)
   assert.equal((await call(owner,originalPath,'PATCH',{title:'核心循环讨论'})).status,200)
@@ -298,4 +453,220 @@ test('Director streams through the worker, durable conversation API and existing
   const skillTrace=await readTrace(pool,projectId,'runs',skillResult.runs[0].id,false)
   assert.ok(skillTrace.diagnostics.some(node=>node.evidence.phase==='skill_execute'&&node.evidence.completedSteps===1))
 
+})
+
+const finishFrame = finish_reason => 'data: '+JSON.stringify({choices:[{delta:{},finish_reason}]})+'\n\n'
+const plainRequest = {projectId:'p',taskId:'t',prompt:'回复',context:'',schema:{},plainText:true,maxResponseChars:48000}
+
+test('Markdown stream survives more than 120 simulated seconds of effective content',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:0})
+  t.mock.method(AbortSignal,'timeout',ms=>{
+    const timer=new AbortController()
+    setTimeout(()=>timer.abort(new DOMException('Deadline reached','TimeoutError')),ms)
+    return timer.signal
+  })
+  let source,body,diagnostic
+  const seen=[]
+  const stream=new ReadableStream({start(controller){source=controller}})
+  const provider=new TokenBoxAdapter(env,async(_url,options)=>{
+    body=JSON.parse(options.body)
+    options.signal.addEventListener('abort',()=>source.error(options.signal.reason),{once:true})
+    return new Response(stream)
+  })
+  const result=provider.structuredStreaming({...plainRequest,onContent:async text=>seen.push(text),onDiagnostic:value=>{diagnostic=value}})
+  const flush=()=>new Promise(resolve=>setImmediate(resolve))
+  await flush()
+  assert.equal(body.response_format,undefined)
+  assert.equal(body.tools,undefined)
+  for(let i=0;i<4;i++){
+    t.mock.timers.tick(40_000)
+    source.enqueue(encoder.encode(frame('## 正文\n')))
+    await flush()
+    assert.equal(seen.at(-1),'## 正文\n'.repeat(i+1))
+  }
+  source.enqueue(encoder.encode(finishFrame('stop')+done))
+  source.close()
+  assert.equal((await result).result.message,'## 正文\n'.repeat(4))
+  assert.equal(diagnostic.elapsedMs,160_000)
+  assert.equal(diagnostic.contentDeltas,4)
+})
+
+test('plain SSE distinguishes header timeout, first content and effective-content idle',async()=>{
+  let diagnostic
+  const keepAlive=setTimeout(()=>{},1000)
+  const request={...plainRequest,onDiagnostic:value=>{diagnostic=value}}
+  try{
+    const headers=new TokenBoxAdapter({...env,TOKENBOX_DIRECTOR_CONTENT_HEADERS_MS:'20'},async(_url,{signal})=>
+      new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true})))
+    await assert.rejects(headers.structuredStreaming(request),error=>error.kind==='timeout')
+    assert.equal(diagnostic.timeoutBudget,'headers')
+    for(const effective of [false,true]){
+      let captured=''
+      const adapter=new TokenBoxAdapter({...env,TOKENBOX_DIRECTOR_CONTENT_FIRST_MS:'30',TOKENBOX_DIRECTOR_CONTENT_IDLE_MS:'30'},
+        async(_url,{signal})=>new Response(new ReadableStream({start(controller){
+          if(effective)controller.enqueue(encoder.encode(frame('已接收一段')))
+          const heartbeat=setInterval(()=>controller.enqueue(encoder.encode(': keepalive\n\n'+frame(''))),5)
+          signal.addEventListener('abort',()=>{clearInterval(heartbeat);controller.error(signal.reason)},{once:true})
+        }})))
+      await assert.rejects(adapter.structuredStreaming({...request,onContent:async text=>{captured=text}}),error=>error.kind==='timeout')
+      assert.equal(diagnostic.failureReason,effective?'stream_idle_timeout':'first_content_timeout')
+      assert.equal(captured,effective?'已接收一段':'')
+    }
+  }finally{clearTimeout(keepAlive)}
+})
+
+test('plain SSE keeps a bounded checkpoint and rejects length cutoff and unexpected tool fragments',async()=>{
+  const limitText='字'.repeat(48000)
+  for(const [stream,reason,expected] of [
+    [frame(limitText)+finishFrame('stop')+done,null,limitText],
+    [frame(limitText+'多')+done,'final_body_limit',limitText],
+    [frame('已有')+finishFrame('length')+done,'output_length_cutoff','已有'],
+    [frame('待过滤')+finishFrame('content_filter'),'content_filtered',''],
+    [frame('已有')+'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"unknown","arguments":"{}"}}]}}]}\n\n'+done,'unexpected_tool_call','已有'],
+    ['data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{"}}]}}]}\n\n','unexpected_tool_call',''],
+  ]){
+    let diagnostic,captured=''
+    const provider=new TokenBoxAdapter(env,async()=>new Response(stream,{headers:{'x-request-id':'fixture-request'}}))
+    const result=provider.structuredStreaming({...plainRequest,onContent:async text=>{captured=text},onDiagnostic:value=>{diagnostic=value}})
+    if(reason)await assert.rejects(result,error=>error.kind==='invalid_response'&&error.requestId==='fixture-request')
+    else assert.equal((await result).result.message,expected)
+    assert.equal(diagnostic.failureReason,reason??undefined)
+    assert.equal(captured,expected)
+  }
+})
+
+test('split Director persists independent Markdown, checkpoints interruptions and never executes tool fragments',{timeout:120000},async t=>{
+  const f=await executionFixture()
+  t.after(()=>f.close())
+  const {owner}=f.actors
+  const {pool,root,projectId,call}=f
+  const identity=new IdentityService(pool,{environment:'test',sessionTtlSeconds:3600,sessionIdleSeconds:1800})
+  const canvas=(await call(owner,root+'/canvases','POST',{})).data
+  const flag=process.env.FORGE_DIRECTOR_SEPARATE_CONTENT
+  process.env.FORGE_DIRECTOR_SEPARATE_CONTENT='true'
+  t.after(()=>{if(flag===undefined)delete process.env.FORGE_DIRECTOR_SEPARATE_CONTENT;else process.env.FORGE_DIRECTOR_SEPARATE_CONTENT=flag})
+  const long='## 机制设计\n\n'+('盾牌是主要防御动作。'.repeat(1600))
+  const metadata={type:'design',title:'战斗设计文档',summary:'盾牌机制'}
+  const imageSteps=[
+    {title:'读取项目',tool:'project_context.get',input:'{}',dependsOn:[],expectedOutput:'上下文',completionCriteria:'已读取'},
+    {title:'生成盾牌图',tool:'canvas_object.generate_image',input:JSON.stringify({documentId:canvas.id,name:'盾牌图',prompt:'银边盾牌'}),dependsOn:[0],expectedOutput:'图片',completionCriteria:'已保存'},
+  ]
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aFl0AAAAASUVORK5CYII=','base64')
+  const objects=new Map()
+  const storage=new StorageService({
+    putObject:async(key,bytes)=>{objects.set(key,Buffer.from(bytes))},
+    inspect:async key=>{
+      const bytes=objects.get(key)
+      return {header:bytes,sizeBytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')}
+    },
+  },pool)
+  const tools=new ServerToolRegistry(new AuthorizationService(),storage)
+  for(const mode of ['reply','artifact','cutoff','cancel','deferral','invalid','image','mixed']){
+    const draws=mode==='image'||mode==='mixed'
+    const content=mode==='artifact'?long.padEnd(48000,'盾'):long
+    const key=randomUUID()
+    const body={canvasId:canvas.id,prompt:mode==='deferral'?'先不生成图片，只聊盾牌配色':mode==='mixed'?'先设计盾牌，再生成概念图':draws?'生成一张盾牌图片':'请分析盾反机制'}
+    const submitted=await call(owner,root+'/conversations','POST',body,key)
+    assert.equal(submitted.status,202)
+    const {conversationId,runId}=submitted.data
+    const route=root+'/conversations/'+conversationId
+    let requests=0
+    let imageCalls=0
+    const provider=new TokenBoxAdapter({...env,TOKENBOX_IMAGE_API_KEY:'fixture-image',TOKENBOX_IMAGE_MODEL_ID:'fixture-image'},async(url,{body,signal})=>{
+      requests++
+      if(url.endsWith('/images/generations')){
+        assert.ok(draws)
+        imageCalls++
+        assert.match(JSON.parse(body).prompt,/银边盾牌/)
+        assert.equal(JSON.parse(body).n,1)
+        return Response.json({data:[{b64_json:png.toString('base64')}]})
+      }
+      assert.match(url,/\/chat\/completions$/)
+      const request=JSON.parse(body)
+      if(requests===1){
+        const fields=request.response_format.json_schema.schema.properties
+        assert.equal(fields.answerText,undefined)
+        assert.equal(fields.brief.maxLength,1000)
+        const control={
+          answerMode:draws||mode==='invalid'||mode==='deferral'?'execute':'reply',
+          brief:'说明盾牌机制',contextUpdate:update,
+          steps:mode==='invalid'?[{tool:'invalid'}]:draws||mode==='deferral'?imageSteps:[],
+          intent:mode==='mixed'?'mixed':draws||mode==='deferral'?'image_generation':
+            mode==='artifact'||mode==='cutoff'?'design':'discussion',
+          artifact:mode==='artifact'||mode==='cutoff'?metadata:null,
+        }
+        return new Response(frame(JSON.stringify(control))+done)
+      }
+      if(request.response_format?.json_schema.schema.required.includes('candidates')){
+        assert.ok(draws)
+        return new Response(frame(JSON.stringify({image:0,text:0,candidates:0,next:'none'}))+done)
+      }
+      assert.equal(request.response_format,undefined)
+      assert.equal(request.tools,undefined)
+      assert.match(request.messages[1].content,/说明盾牌机制/)
+      if(mode==='mixed')assert.match(request.messages[1].content,/银边盾牌/)
+      if(mode==='cancel')return new Response(new ReadableStream({start(controller){
+        controller.enqueue(encoder.encode(frame(long)))
+        signal.addEventListener('abort',()=>controller.error(signal.reason),{once:true})
+      }}))
+      return new Response(frame(content)+finishFrame(mode==='cutoff'?'length':'stop')+done)
+    })
+    const worker=new ServerAgentRunner(pool,identity,{provider,tools,environment:'test'})
+    const running=worker.runOnce(projectId)
+    if(mode==='cancel'){
+      await until(async()=>{const data=(await call(owner,route)).data
+        return data.progress.runs[0].preview?.length===12000},'persisted active bounded preview')
+      assert.equal((await call(owner,root+'/runs/'+runId+'/control','POST',{action:'cancel'})).status,202)
+    }
+    await running
+    const snapshot=(await call(owner,route)).data
+    assert.equal(snapshot.runs[0].deliveries.length,draws?1:0)
+    assert.equal(imageCalls,draws?1:0)
+    if(draws){
+      assert.equal(snapshot.runs[0].jobState,'completed')
+      assert.equal(snapshot.runs[0].deliveries[0].kind,'image')
+      assert.match(snapshot.messages[1].content,/已保存1 个图片产物/)
+      assert.equal(snapshot.messages[1].content.includes(long),mode==='mixed')
+      assert.equal(requests,mode==='mixed'?4:3)
+    }else if(mode==='deferral'){
+      assert.equal(snapshot.runs[0].jobState,'completed')
+      assert.match(snapshot.messages[1].content,/这轮先不生成图片/)
+      assert.equal(requests,1)
+    }else if(mode==='invalid'){
+      assert.equal(snapshot.runs[0].jobState,'failed')
+      assert.equal(requests,1)
+    }else if(mode==='cancel'||mode==='cutoff'){
+      assert.equal(snapshot.runs[0].jobState,mode==='cancel'?'cancelled':'failed')
+      assert.equal(snapshot.messages.length,1)
+      assert.equal(snapshot.progress.runs[0].partial,long)
+      assert.equal(snapshot.progress.runs[0].preview.length,12000)
+      assert.equal(requests,2)
+    }else{
+      assert.equal(snapshot.runs[0].jobState,'completed')
+      assert.equal(snapshot.messages[1].content,content)
+      assert.deepEqual(snapshot.messages[1].artifact,mode==='artifact'?metadata:null)
+      assert.equal(snapshot.progress.runs[0].preview,null)
+      assert.equal(requests,2)
+    }
+    assert.equal((await call(owner,root+'/conversations','POST',body,key)).data.runId,runId)
+    assert.equal(await worker.runOnce(projectId),false)
+  }
+})
+
+test('continuous Markdown still stops at the configured total deadline',async()=>{
+  const keepAlive=setTimeout(()=>{},1000)
+  let diagnostic
+  try{
+    const provider=new TokenBoxAdapter({...env,TOKENBOX_DIRECTOR_CONTENT_TOTAL_MS:'40'},async(_url,{signal})=>
+      new Response(new ReadableStream({start(controller){
+        const write=()=>controller.enqueue(encoder.encode(frame('正文')))
+        write()
+        const interval=setInterval(write,5)
+        signal.addEventListener('abort',()=>{clearInterval(interval);controller.error(signal.reason)},{once:true})
+      }})))
+    await assert.rejects(provider.structuredStreaming({...plainRequest,onDiagnostic:value=>{diagnostic=value}}),error=>error.kind==='timeout')
+    assert.equal(diagnostic.timeoutBudget,'total')
+    assert.equal(diagnostic.failureReason,'stream_timeout')
+    assert.ok(diagnostic.contentDeltas>1)
+  }finally{clearTimeout(keepAlive)}
 })

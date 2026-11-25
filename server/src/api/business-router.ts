@@ -1,3 +1,4 @@
+import { readArtifactMessageReference } from '../../../src/agent/artifact.ts'
 import { recoveryForRun } from '../modules/agent-runtime/recovery-policy.ts'
 import { isAgentTraceEnabled } from '../config/env.ts'
 import { currentReviewValidation, isTaskCreator } from '../modules/agent-runtime/plan-review.ts'
@@ -32,7 +33,6 @@ import {claimCanvasModelOperation, finishCanvasModelOperation, recordCanvasModel
 import sharp from 'sharp'
 import { ModelProviderError, TokenBoxAdapter, isModelOutcomeUnknown } from '../modules/agent-runtime/tokenbox-adapter.ts'
 import { workflowNodeRegistry } from '../../../src/infrastructure/repository/workflow-node-registry.ts'
-import { getTokenBoxConfig } from '../../tokenbox-gateway.mjs'
 import {generateZipExport,readZipExport} from '../modules/server-mode/zip-export.ts'
 import { DirectorService } from '../modules/agent-runtime/director.ts'
 import { ConversationRepository } from '../modules/agent-runtime/conversation-repository.ts'
@@ -132,8 +132,8 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
   const storageProvider=providedStorageProvider??createStorageProviderFromEnvironment()
   const storage=storageProvider?new StorageService(storageProvider,pool):undefined
   const agentModels=()=>{
-    const {llm,image}=getTokenBoxConfig()
-    return {text:llm.configured?llm.modelId:null,image:image.configured&&storage?image.modelId:null}
+    const {text,image}=adapter.availableModels
+    return {text,image:storage?image:null}
   }
   const imageModelFor=(integration:WorkflowTextIntegration|undefined)=>storage?integration?.imageModel:undefined
   const canvasWorkflowCapability=(integration:WorkflowTextIntegration|undefined)=>integration
@@ -863,6 +863,20 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           if(Array.isArray(body.deleteIds)&&deletion.length!==body.deleteIds.length)throw new BusinessApiError(422,'VALIDATION','Canvas delete IDs are invalid.')
           for(const object of Array.isArray(body.upsert)?body.upsert as Record<string,unknown>[]:[]){
             if(object.id&&!(await authorization.authorizeCanvasObjectUpsert(pool,projectId,tail[1]!,String(object.id))))throw new BusinessApiError(404,'NOT_FOUND','Canvas object not found in this project.')
+            const content=object.content
+            if(content&&typeof content==='object'&&'artifactReference'in content){
+              const ref=readArtifactMessageReference(content)
+              if(!ref||object.kind!=='text'||'text'in content)throw new BusinessApiError(422,'VALIDATION','画布文本引用无效。')
+              const linked=await client.query(`SELECT 1 FROM agent_messages m JOIN agent_conversations c
+                ON c.project_id=m.project_id AND c.id=m.conversation_id
+                WHERE m.project_id=$1 AND c.canvas_id=$2 AND c.id=$3 AND m.id=$4 AND m.role='assistant' AND c.deleted_at IS NULL`,
+                [projectId,tail[1],ref.conversationId,ref.messageId])
+              if(!linked.rowCount){
+                const existing=await client.query(`SELECT 1 FROM canvas_objects WHERE project_id=$1 AND document_id=$2 AND id=$3
+                  AND payload->'content'->'artifactReference'=$4::jsonb`,[projectId,tail[1],object.id,JSON.stringify(ref)])
+                if(!existing.rowCount)throw new BusinessApiError(404,'NOT_FOUND','引用正文不可用。')
+              }
+            }
             for(const reference of Array.isArray(object.references)?object.references as Record<string,unknown>[]:[]){
               if(typeof reference.assetId==='string'&&!await authorization.authorizeResource(pool,projectId,'assets',reference.assetId))throw new BusinessApiError(404,'NOT_FOUND','Canvas reference not found in this project.')
               if(typeof reference.versionId==='string'&&(!await authorization.authorizeResource(pool,projectId,'asset_versions',reference.versionId,String(reference.assetId??''))))throw new BusinessApiError(404,'NOT_FOUND','Canvas reference not found in this project.')
@@ -1150,7 +1164,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       else if(tail[0]==='conversations'&&method==='POST'&&(tail.length===1||tail.length===3&&tail[2]==='messages')){
         if(process.env.FORGE_AGENT_RUNTIME_ENABLED==='false'&&config.environment!=='test')throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true)
         result=await new DirectorService(pool,identity).submit({projectId,conversationId:tail[1],canvasId:body.canvasId,
-          prompt:body.prompt,imageCount:body.imageCount,generationType:body.generationType,modelId:body.modelId,referenceObjectId:body.referenceObjectId,aspectRatio:body.aspectRatio,imageSize:body.imageSize,output:body.output,actorId:actor.userId,session,key:key!,requestId})
+          prompt:body.prompt,imageCount:body.imageCount,generationType:body.generationType,modelId:body.modelId,referenceObjectId:body.referenceObjectId,contextObjectId:body.contextObjectId,quotedReplyId:body.quotedReplyId,aspectRatio:body.aspectRatio,imageSize:body.imageSize,output:body.output,actorId:actor.userId,session,key:key!,requestId})
         status=202
       }
       else if(tail[0]==='tasks'&&tail.length===1&&method==='GET'){await read('agent.read');result={tasks:relatedProjection(await svc.listTasks(projectId),readRole)}}

@@ -104,11 +104,13 @@ export async function openChrome(){
     }
     const point=async expression=>await wait(`(() => {
       const element=${expression};
-      if(!element||element.disabled||!element.getClientRects().length)return null
+      if(!element||element.disabled||!element.getClientRects().length){window.__fixturePointMiss={exists:Boolean(element),disabled:element?.disabled??null,rects:element?.getClientRects().length??0};return null}
       element.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})
       const r=element.getBoundingClientRect()
       const x=r.x+r.width/2,y=r.y+r.height/2
-      return element.contains(document.elementFromPoint(x,y))?{x,y}:null
+      const hit=document.elementFromPoint(x,y),ok=Boolean(hit&&element.contains(hit))
+      window.__fixturePointMiss={ok,rect:{x:r.x,y:r.y,width:r.width,height:r.height},hit:hit?{tag:hit.tagName,className:String(hit.className||''),text:hit.textContent?.slice(0,100)}:null}
+      return ok?{x,y}:null
     })()`,'visible enabled control: '+expression)
     async function press(expression){
       const coordinates=await point(expression)

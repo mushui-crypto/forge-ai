@@ -1,5 +1,6 @@
+import { ArtifactReader } from '@/components/artifact/ArtifactReader'
+import type { DirectorCanvasActions } from '@/components/canvas/CanvasWorkspace'
 import type { ReviewPlanDetail, ReviewValidation } from '@/agent/plan-review-contract'
-import { supportsImageSizeSelection, type WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import {EmptyState} from '@/components/ui/empty-state'
 import { imagePromotionFailure } from './image-promotion-feedback'
 import {emptyDirectCanvas} from './direct-canvas-model'
@@ -13,12 +14,12 @@ import { declaredWorkflowOutputs, workflowOutputStatus } from '@/presentation/wo
 import { getMaterialPreview, getMaterialResource, invalidateMaterialPreview, setMaterialPreviewAccessScope } from '@/app/service-access/material-preview'
 import { invalidateCanvasResourceCache } from '@/app/service-access/canvas-resources'
 import { AgentOptionButton } from '@/components/canvas/AgentOptionButton'
-import { AgentComposer, defaultAgentImageRatio, type GenerationType } from '@/components/canvas/AgentComposer'
+import { AgentComposer, type AgentTaskOptions } from '@/components/canvas/AgentComposer'
 import { Dialog, DropdownMenu } from 'radix-ui'
 import { MaterialThumbnail } from './MaterialThumbnail'
 import { displayedWorkflowNodeStatus,runStatusLabels,type RunDetail } from '@/services/workflow/canvas-execution'
 import { workflowStepErrors } from './workflow-errors'
-import { DirectorHistory, DirectorModelControl, DirectorSessionBar, DirectorThread, submitDirector, readDirectorSubmission, resumeDirectorTarget, clearDirectorTarget, clearDirectorSubmission, type DirectorTarget } from './Director'
+import { DirectorHistory, DirectorSessionBar, DirectorThread, submitDirector, readDirectorSubmission, resumeDirectorTarget, clearDirectorTarget, clearDirectorSubmission, type DirectorTarget } from './Director'
 import { CreationHome, GlobalAssetLibrary, NewProjectDialog, ProjectCover, ProjectPicker, useLibraryAssets, useRecentAssets, type LibraryAsset, type WorkspaceEntry, type WorkspaceProject } from './CreationHome'
 import { readTextPromotionIntent, submitTextPromotion, textPromotionStorageKey, writeTextPromotionIntent, type PromotedAsset } from './promotion-intent'
 import type { TextExportRecord } from './TextExportPanel'
@@ -27,7 +28,7 @@ import { useProjectWorkflowNodes } from './useProjectWorkflowNodes'
 import type { CanvasOutputType } from '@/services/workflow/canvas-output'
 import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
 import type { CanvasDocument } from '@/infrastructure/repository/domain'
-import { lazy, useCallback, useEffect, useMemo, useRef, useState, Suspense, type ComponentProps, type ReactNode } from 'react'
+import { lazy, useCallback, useEffect, useMemo, useRef, useState, Suspense, type ComponentProps, type ReactNode, type RefObject } from 'react'
 import { ArrowDownToLine, Copy, Minus, Play, ArrowLeft, Box, Boxes, Cloud, Download, Ellipsis, Eye, File, FolderKanban, LayoutGrid, Layers3, Link2, List, LogOut, Plus, PenLine, Menu, Unlink, X, Sparkles, Trash2, Upload, Workflow } from 'lucide-react'
 import { apiClient, ApiClientError } from '@/api/client'
 import { Button } from '@/components/ui/button'
@@ -360,13 +361,10 @@ export default function ServerModeWorkspace() {
   const [newProjectOpen,setNewProjectOpen]=useState(false)
   const [agentModels,setAgentModels]=useState<{projectId:string;text:string|null;image:string|null}|null>(null)
   const [modelChoice,setModelChoice]=useState<string>('auto')
-  const [aspectRatio,setAspectRatio]=useState<string|undefined>(defaultAgentImageRatio)
-  const [imageSize,setImageSize]=useState<WorkflowImageSize>()
   const [referenceImage,setReferenceImage]=useState<{id:string;name:string;canvasId:string}|null>(null)
-  const [generationType,setGenerationType]=useState<GenerationType>('image')
-  const [imageCount,setImageCount]=useState<number|undefined>(1)
   const [homePrompt,setHomePrompt]=useState('')
   const [directorTarget,setDirectorTarget]=useState<DirectorTarget|null>(null)
+  const directorCanvasActions=useRef<DirectorCanvasActions>(null)
   const [directorOpen,setDirectorOpen]=useState(false)
   const [directorRevision,setDirectorRevision]=useState(0)
   const [sending,setSending]=useState(false)
@@ -390,7 +388,7 @@ export default function ServerModeWorkspace() {
   const [assetSkillSending,setAssetSkillSending]=useState(false)
   const materialPickerTrigger=useRef<HTMLButtonElement>(null)
   const materialVersionBar=useRef<HTMLDivElement>(null)
-  const [linkedPreview,setLinkedPreview]=useState<{material:ServerMaterial;url?:string;text?:string;error?:string}|null>(null)
+  const [linkedPreviewState,setLinkedPreview]=useState<{material:ServerMaterial;actorScope:string;opener:HTMLElement;url?:string;text?:string;error?:string}|null>(null)
   const [editingProject,setEditingProject]=useState(false)
   const [editingAsset,setEditingAsset]=useState(false)
   const [assetCategory,setAssetCategory]=useState<ProjectAssetCategory>('all')
@@ -755,8 +753,8 @@ export default function ServerModeWorkspace() {
     }).catch(()=>{if(!controller.signal.aborted)setAgentModels(null)})
     return ()=>controller.abort()
   },[user,path,projectId,directorOpen])
-  const configuredModel=agentModels?.projectId===projectId?agentModels[generationType]:null
-  const selectedModel=modelChoice===configuredModel?configuredModel??undefined:undefined
+  const canvasAgentModels=agentModels?.projectId===projectId?agentModels:null
+  const selectedImageModel=modelChoice===canvasAgentModels?.image?canvasAgentModels?.image??undefined:undefined
   const submitAuth=async(event:React.FormEvent)=>{event.preventDefault();setBusy(true);setError('');try{const body=authMode==='register'?{email,password,displayName}:{email:localLogin&&email.trim().toLowerCase()==='admin'?'admin@forge.example':email,password};await apiClient.post(`/api/v1/auth/${authMode}` as `/api/v1/${string}`,body);if(authMode==='login'&&new URLSearchParams(location.search).get('next')==='admin'){location.assign('/admin');return}await refresh(true)}catch(reason){setError(reason instanceof Error?reason.message:'身份验证失败。')}finally{setBusy(false)}}
   function readActiveDraft(userId:string){
     try{return sessionStorage.getItem(`forge-server-active-draft:${userId}`)}
@@ -856,14 +854,16 @@ export default function ServerModeWorkspace() {
     }
     setDirectorTarget(next);setDirectorOpen(true);setDirectorCanvas(next)
   }
-  async function sendDirectorPrompt(prompt:string,canvasId?:string){
-    if(submittingDirector.current||!user||!canDirect||!prompt.trim())return
+  async function sendDirectorPrompt(prompt:string,canvasId?:string,options:AgentTaskOptions={}){
+    if(submittingDirector.current||!user||!canDirect||!prompt.trim())return false
     submittingDirector.current=true;setSending(true);setError('')
     try{
       const retry=pendingHome&&pendingHome.projectId===projectId
-      const next=await submitDirector(user.id,{projectId,prompt:retry?pendingHome.prompt:prompt.trim(),canvasId:retry?pendingHome.canvasId:canvasId,imageCount:retry?pendingHome.imageCount:canvasId&&generationType==='image'?imageCount:undefined,generationType:retry?pendingHome.generationType:canvasId?generationType:undefined,modelId:retry?pendingHome.modelId:canvasId?selectedModel:undefined,aspectRatio:retry?pendingHome.aspectRatio:canvasId&&generationType==='image'?aspectRatio:undefined,imageSize:retry?pendingHome.imageSize:canvasId&&generationType==='image'&&supportsImageSizeSelection(configuredModel)?imageSize:undefined,output:retry?pendingHome.output:undefined,referenceObjectId:retry?pendingHome.referenceObjectId:generationType==='image'&&referenceImage?.canvasId===canvasId?referenceImage?.id:undefined})
+      const next=await submitDirector(user.id,{...(retry?pendingHome:{...options,contextObjectId:canvasId?directorCanvasActions.current?.selectedContextId():undefined}),projectId,
+        prompt:retry?pendingHome.prompt:prompt.trim(),canvasId:retry?pendingHome.canvasId:canvasId})
       setHomePrompt('');setReferenceImage(null);openDirector(next);setDirectorRevision(value=>value+1)
-    }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。')}
+      return true
+    }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。');return false}
     finally{submittingDirector.current=false;setSending(false)}
   }
   const onAssetSkillSelection=useCallback((source:CanvasAssetSkillSource|null)=>setAssetSkillSource(source),[])
@@ -892,7 +892,7 @@ export default function ServerModeWorkspace() {
       try{
         const active=directorTarget?.projectId===projectId&&directorTarget.canvasId===canvas.document.id?directorTarget:undefined
         const next=await submitDirector(user.id,{projectId,canvasId:canvas.document.id,conversationId:active?.conversationId,prompt,
-          generationType:'image',imageCount:1,modelId:selectedModel})
+          generationType:'image',imageCount:1,modelId:selectedImageModel})
         setReferenceImage(null);openDirector(next);setDirectorRevision(value=>value+1)
       }finally{submittingDirector.current=false;setSending(false)}
     }catch(reason){setError(reason instanceof Error?reason.message:'AI 资产处理请求失败。')}
@@ -1246,11 +1246,12 @@ export default function ServerModeWorkspace() {
       await openAsset(asset.id)
     })
   }
-  const previewLinkedFile=async(material:ServerMaterial)=>{
+  const linkedPreview=linkedPreviewState?.actorScope===`${user?.id}:${authEpoch}`&&linkedPreviewState.material.projectId===projectId?linkedPreviewState:null
+  const previewLinkedFile=async(material:ServerMaterial,opener:HTMLElement)=>{
     if(!path)return
-    const pending={material}
-    if(material.mediaType==='text/plain'&&typeof material.content==='string'){
-      setLinkedPreview({material,text:material.content})
+    const pending={material,opener,actorScope:`${user?.id}:${authEpoch}`}
+    if(['text/plain','text/markdown'].includes(material.mediaType)&&typeof material.content==='string'){
+      setLinkedPreview({...pending,text:material.content})
       return
     }
     setLinkedPreview(pending)
@@ -1261,14 +1262,14 @@ export default function ServerModeWorkspace() {
         url=display.state==='ready'&&display.url?display.url:(await getMaterialPreview(material.projectId,material.materialId)).url
       }else url=(await getMaterialPreview(material.projectId,material.materialId)).url
       let text:string|undefined
-      if(material.mediaType==='text/plain'&&material.sizeBytes<=1024*1024){
+      if(['text/plain','text/markdown'].includes(material.mediaType)){
         const response=await fetch(url)
         if(!response.ok)throw Error('读取文本预览失败')
         text=await response.text()
       }
-      setLinkedPreview(current=>current===pending?{material,url,text}:current)
+      setLinkedPreview(current=>current===pending?{...pending,url,text}:current)
     }catch(reason){
-      setLinkedPreview(current=>current===pending?{material,error:reason instanceof Error?reason.message:'无法预览此文件'}:current)
+      setLinkedPreview(current=>current===pending?{...pending,error:reason instanceof Error?reason.message:'无法预览此文件'}:current)
     }
   }
   const materialVersions=new Map<string,number[]>()
@@ -1384,8 +1385,6 @@ export default function ServerModeWorkspace() {
         setDirectorRevision(value=>value+1)
       }} refreshKey={directorRevision+authEpoch}/>
     const currentReference=referenceImage?.canvasId===canvas.document.id?referenceImage:null
-    const modelControl=<DirectorModelControl selectedModel={selectedModel} configuredModel={configuredModel}
-      onChange={setModelChoice} disabled={!canDirect||retryCanvasChat}/>
     const assetSkillSourceReady=assetSkillSource?.projectId===projectId&&assetSkillSource.canvasId===canvas.document.id
     const aiToolItems=<>
       {!assetSkillSourceReady&&canDirect&&<DropdownMenu.Label className="canvas-tool-menu-hint">先选中画布中的项目图片</DropdownMenu.Label>}
@@ -1394,15 +1393,16 @@ export default function ServerModeWorkspace() {
         {option.label}
       </DropdownMenu.Item>)}
     </>
-    const composerOptions={modelControl,toolItems:aiToolItems,imageSize,onImageSizeChange:supportsImageSizeSelection(configuredModel)?setImageSize:undefined,aspectRatio,onAspectRatioChange:setAspectRatio,referenceImage:currentReference,onClearReference:()=>setReferenceImage(null)}
+    const composerOptions={commandModels:canvasAgentModels,toolItems:aiToolItems,referenceImage:currentReference,onClearReference:()=>setReferenceImage(null)}
     const director=<div className="server-director-panel" aria-label="Game Director">
-          {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} compact onNew={canDirect?startNewConversation:undefined} modelId={selectedModel} generationType={generationType} onGenerationTypeChange={setGenerationType} imageCount={imageCount} onImageCountChange={setImageCount} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect} canManageProject={canManageProject}
+          {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} canvasActions={directorCanvasActions} compact onNew={canDirect?startNewConversation:undefined} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect} canManageProject={canManageProject}
             onSubmitted={()=>{setReferenceImage(null);setDirectorRevision(value=>value+1)}} onCompleted={refreshDirectorCanvas}/>
             :<><DirectorSessionBar onNew={canDirect?startNewConversation:undefined} disabled={sending||Boolean(retryCanvasChat)}/>
             <div className="canvas-agent-new">
               {!canDirect&&<p>当前项目为只读。</p>}
-              {canDirect?<AgentComposer {...composerOptions} aspectRatio={retryCanvasChat?pendingHome.aspectRatio:aspectRatio} imageSize={retryCanvasChat?pendingHome.imageSize:imageSize} generationType={retryCanvasChat?pendingHome.generationType:generationType} onGenerationTypeChange={setGenerationType} imageCount={retryCanvasChat?pendingHome.imageCount:imageCount} onImageCountChange={setImageCount} label="新对话需求" value={retryCanvasChat?pendingHome.prompt:homePrompt} onChange={setHomePrompt} readOnly={retryCanvasChat}
-                onSend={()=>void sendDirectorPrompt(retryCanvasChat?pendingHome.prompt:homePrompt,canvas.document.id)} disabled={sending||(!retryCanvasChat&&!homePrompt.trim())}
+              {canDirect?<AgentComposer key={`${projectId}:${canvas.document.id}`} {...composerOptions} pendingOptions={retryCanvasChat?pendingHome:null}
+                label="新对话需求" value={retryCanvasChat?pendingHome.prompt:homePrompt} onChange={setHomePrompt} readOnly={retryCanvasChat}
+                onSend={options=>sendDirectorPrompt(retryCanvasChat?pendingHome.prompt:homePrompt,canvas.document.id,options)} disabled={sending||(!retryCanvasChat&&!homePrompt.trim())}
                 sendLabel={sending?'发送中…':retryCanvasChat?'重试发送':'发送'}/>:null}
             </div></>}
     </div>
@@ -1470,7 +1470,7 @@ export default function ServerModeWorkspace() {
       const routes={dashboard:'home',projects:'projects',context:'overview',creative:'home',assets:'assets',workflow:'workflows',export:'exports',review:'reviews'} as const
       showTab(routes[page])
     }
-    return <Suspense fallback={<WorkspaceLoading/>}><CloudCanvas key={canvas.document.id} data={canvas} project={project} actorId={user.id} authEpoch={authEpoch}
+    return <Suspense fallback={<WorkspaceLoading/>}><CloudCanvas directorCanvasActions={directorCanvasActions} key={canvas.document.id} data={canvas} project={project} actorId={user.id} authEpoch={authEpoch}
       canEdit={canDirect} onAssetSkillSelection={onAssetSkillSelection} onSaved={updateCanvas} onOpenAsset={target=>openCanvasPromotionAsset(project.id,target)} onRefreshGenerationSources={async()=>{
         const fresh=await apiClient.get<ConnectionCanvas>(`/api/v1/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.document.id)}`)
         await updateCanvas(fresh)
@@ -1710,7 +1710,7 @@ export default function ServerModeWorkspace() {
                 {activeVersion&&selectedAsset?<>
                 {linkedFiles.length?<ul className="server-linked-files">{linkedFiles.map(material=>
                   <li key={material.materialId}>
-                    <button type="button" className="server-linked-preview" onClick={()=>void previewLinkedFile(material)}>
+                    <button type="button" className="server-linked-preview" onClick={event=>void previewLinkedFile(material,event.currentTarget)}>
                       <File size={16} aria-hidden="true"/><span>{material.originalFileName}</span>
                     </button>
                     {canEditLinks&&<Button type="button" variant="ghost" className="ui-button server-linked-remove" disabled={busy}
@@ -1732,7 +1732,15 @@ export default function ServerModeWorkspace() {
                   </Dialog.Content>
                 </Dialog.Portal>
               </Dialog.Root>
-              <Dialog.Root open={!!linkedPreview} onOpenChange={open=>{if(!open)setLinkedPreview(null)}}>
+              {linkedPreview&&['text/plain','text/markdown'].includes(linkedPreview.material.mediaType)?
+                <ArtifactReader title={linkedPreview.material.originalFileName} opener={linkedPreview.opener} onClose={()=>setLinkedPreview(null)}
+                  content={linkedPreview.text===undefined?undefined:{
+                    reference:{kind:'material',projectId:linkedPreview.material.projectId,materialId:linkedPreview.material.materialId},
+                    title:linkedPreview.material.originalFileName,text:linkedPreview.text,
+                    version:materialVersions.get(linkedPreview.material.materialId)?.length===1?materialVersions.get(linkedPreview.material.materialId)?.[0]:undefined,
+                  }}>
+                  {linkedPreview.error?<p role="alert">{linkedPreview.error}</p>:<p role="status">正在读取正文…</p>}
+                </ArtifactReader>:<Dialog.Root open={!!linkedPreview} onOpenChange={open=>{if(!open)setLinkedPreview(null)}}>
                 <Dialog.Portal><Dialog.Overlay className="server-project-overlay"/>
                   <Dialog.Content className="server-card server-project-dialog server-material-preview" aria-describedby={undefined}>
                     <div className="server-card-head"><Dialog.Title>{linkedPreview?.material.originalFileName}</Dialog.Title><Dialog.Close asChild><Button variant="outline" className="ui-button" aria-label="关闭"><X size={16}/></Button></Dialog.Close></div>
@@ -1743,7 +1751,7 @@ export default function ServerModeWorkspace() {
                       <Button variant="outline" className="ui-button" onClick={()=>downloadMaterial(linkedPreview.material)}>下载文件</Button>:<p role="status">正在加载预览…</p>}
                   </Dialog.Content>
                 </Dialog.Portal>
-              </Dialog.Root>
+              </Dialog.Root>}
             </section>
             <section className="server-asset-detail" aria-label="资产信息">
               <header className="server-asset-column-heading">
@@ -1869,9 +1877,9 @@ function readWorkflowPlacement(storageKey:string):WorkflowPlacement|null{
   }catch{return null}
 }
 
-function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,onOutputAdded,onOpenAsset,error,...director}:{
+function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,onOutputAdded,onOpenAsset,error,directorCanvasActions,...director}:{
   data:ConnectionCanvas;project:Project;actorId:string;authEpoch:number;canEdit:boolean;
-  onSaved:(data?:ConnectionCanvas)=>Promise<void>;onOutputAdded:(id:string)=>void;onOpenAsset:(target:PromotedAsset)=>void;onNavigate:ComponentProps<typeof CanvasWorkspaceView>['onNavigate'];error:string;
+  directorCanvasActions:RefObject<DirectorCanvasActions|null>;onSaved:(data?:ConnectionCanvas)=>Promise<void>;onOutputAdded:(id:string)=>void;onOpenAsset:(target:PromotedAsset)=>void;onNavigate:ComponentProps<typeof CanvasWorkspaceView>['onNavigate'];error:string;
   onAssetSkillSelection:(source:CanvasAssetSkillSource|null)=>void;
   onRegenerateCharacterDirection:NonNullable<NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onRegenerateCharacterDirection']>;
   onAdoptCharacterDirection:NonNullable<NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onAdoptCharacterDirection']>;
@@ -2033,7 +2041,7 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
   }
   const [outputSelection,setOutputSelection]=useState<{ids:string[];revision:number;opener:HTMLElement|null}|null>(null)
   return <><CanvasWorkspaceView project={{...project,genre:'',style:''}} onNavigate={onNavigate} canvas={canvas}
-    server={{...director,onGeneratedCanvasSaved:onSaved,canEdit,projection,error,workflowLocationRef,onSelectCanvasNode:selectWorkflowForNode,
+    server={{...director,directorCanvasActions,onGeneratedCanvasSaved:onSaved,canEdit,projection,error,workflowLocationRef,onSelectCanvasNode:selectWorkflowForNode,
       onRegenerateCharacterDirection:director.onRegenerateCharacterDirection,onAdoptCharacterDirection:director.onAdoptCharacterDirection,
       workflowNodes:canEdit?{actorId,outputs:nodes.outputs,saving:nodes.saving||!workflowBindingsReady,
         prepare:nodes.prepareExecution,refresh:nodes.refresh,
