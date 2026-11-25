@@ -1,0 +1,2 @@
+ALTER TABLE agent_conversation_runs DROP CONSTRAINT agent_conversation_runs_message_id_key;
+CREATE INDEX agent_conversation_runs_message_id_idx ON agent_conversation_runs(message_id);

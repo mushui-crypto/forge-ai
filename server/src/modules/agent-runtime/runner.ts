@@ -59,7 +59,13 @@ export class ServerAgentRunner {
     if(this.stopped)return false
     const job=await this.queue.claim(this.workerId,projectId);if(!job)return false
     const controller=new AbortController(),heartbeat=setInterval(()=>{void this.queue.heartbeat(job.id,this.workerId,job.fencing_token).then(async ok=>{if(!ok||await this.queue.controlRequested(job.id,this.workerId))controller.abort()}).catch(()=>controller.abort())},1000);heartbeat.unref()
-    try{await this.execute(job,controller.signal);await this.queue.finishExecution(job,this.workerId,'completed');return true}
+    let failedAt='execute'
+    try{
+      await this.execute(job,controller.signal)
+      failedAt='finish_execution'
+      await this.queue.finishExecution(job,this.workerId,'completed')
+      return true
+    }
     catch(error){
       if(controller.signal.aborted){const control=await this.queue.controlRequested(job.id,this.workerId);if(control){const unresolvedModel=await this.pool.query("SELECT 1 FROM agent_invocations WHERE project_id=$1 AND task_run_id=$2 AND kind='model' AND status IN ('pending','outcome_unknown') LIMIT 1",[job.project_id,job.task_run_id]);if(unresolvedModel.rowCount)await this.queue.markOutcomeUnknown(job,this.workerId,'Control arrived while a model request was in flight.');else await this.queue.finishRequestedControl(job,this.workerId)}else await this.queue.markOutcomeUnknown(job,this.workerId,'Worker lost its lease or execution was cancelled.');return true}
       if(error instanceof Error&&error.message==='CONTROL_REQUESTED'){
@@ -69,6 +75,7 @@ export class ServerAgentRunner {
       const code=error instanceof Error&&error.message==='STORAGE_UNAVAILABLE'?'STORAGE_UNAVAILABLE'
         :error instanceof ModelProviderError?`MODEL_${error.kind.toUpperCase()}`
         :error instanceof Error?error.name:'UnknownError'
+      console.error(JSON.stringify({event:'agent.run.interrupted',jobId:job.id,runId:job.task_run_id,attempt:job.attempts,phase:failedAt,errorType:error instanceof Error?error.name:typeof error,errorCode:code}))
       if(error&&typeof error==='object'&&'outcomeUnknown'in error)await this.queue.markOutcomeUnknown(job,this.workerId,code)
       else await this.queue.finishExecution(job,this.workerId,'failed',code)
       return true
@@ -126,8 +133,10 @@ export class ServerAgentRunner {
       await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);const repos=createPostgresRepositories(this.pool,{client});await repos.invocations.save(job.project_id,invocation);const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(!run)throw new Error('RUN_NOT_FOUND');const payload=run.payload as RuntimeRunPayload;payload.status='running';payload.startedAt??=startedAt;payload.steps[index]={...payload.steps[index]!,status:'running'};await repos.tasks.saveRun(job.project_id,payload)})
       const scope={projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,actorId:job.actor_id,idempotencyKey:`${job.task_run_id}:${index}:${inputHash}`}
       const candidates:CanvasGenerationCandidate[]=[]
+      let failurePhase='tool_execute'
       try{
         const assetSkill=step.tool==='asset_skill.execute'?await (async()=>{
+          failurePhase='skill_execute'
           if(detail.runtimeMode!=='tokenbox')throw new AssetWorkerError('REAL_MODEL_REQUIRED')
           const source=await withTransaction(this.pool,async({client})=>{
             await this.assertCurrent(client,job)
@@ -208,7 +217,9 @@ export class ServerAgentRunner {
         }
         const output=await withTransaction(this.pool,async({client})=>{
           await this.assertCurrent(client,job)
+          failurePhase='tool_execute'
           const repos=createPostgresRepositories(this.pool,{client}),service=new ServerModeService(repos),result=await this.tools.execute({tool:step.tool,parameters,scope,client,service,generation:director?.generation,generatedImage,assetSkill,canvasCandidates:candidates.length?candidates.sort((a,b)=>(a.slotIndex??0)-(b.slotIndex??0)):undefined}),at=new Date().toISOString()
+          failurePhase='tool_commit'
           await repos.invocations.save(job.project_id,{...invocation,status:'succeeded',completedAt:at,output:result})
           const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(!run)throw new Error('RUN_NOT_FOUND')
           const payload=run.payload as RuntimeRunPayload,outputId=result&&typeof result==='object'&&'id'in result?String((result as {id:unknown}).id):null
@@ -222,11 +233,14 @@ export class ServerAgentRunner {
         }catch{console.warn(JSON.stringify({event:'agent.generated-orphan-marker.retained',projectId:job.project_id,taskRunId:job.task_run_id}))}}
         completed.add(index);outputs.push({stepIndex:index,tool:step.tool,result:output});prior.push({...invocation,status:'succeeded',completedAt:new Date().toISOString(),output})
       }catch(error){
+        const diagnostic={phase:failurePhase,source:step.tool,stepIndex:index,completedSteps:completed.size,
+          candidateCount:candidates.length,errorType:error instanceof Error?error.name:typeof error}
+        console.error(JSON.stringify({event:'agent.tool.interrupted',jobId:job.id,runId:job.task_run_id,invocationId:invocation.id,diagnostic}))
         if(error&&typeof error==='object'&&'outcomeUnknown'in error)throw error
         const cause=error instanceof PersistenceError?error.cause:error
         const stepError=error instanceof AssetWorkerError?error.name:productionReadOnly&&(cause instanceof ServerToolError||cause instanceof IdentityError)
           ? cause.code : error instanceof Error?error.name:'UnknownError'
-        const at=new Date().toISOString();await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);const repos=createPostgresRepositories(this.pool,{client});await repos.invocations.save(job.project_id,{...invocation,status:'failed',...(candidates.length?{output:{candidates}}:{}),completedAt:at,error:stepError});const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(run){const payload=run.payload as RuntimeRunPayload;payload.steps[index]={...payload.steps[index]!,status:'failed',error:stepError};await repos.tasks.saveRun(job.project_id,payload)}});throw error
+        const at=new Date().toISOString();await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);const repos=createPostgresRepositories(this.pool,{client});await repos.invocations.save(job.project_id,{...invocation,status:'failed',...(candidates.length?{output:{candidates}}:{}),completedAt:at,error:stepError,diagnostic});const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(run){const payload=run.payload as RuntimeRunPayload;payload.steps[index]={...payload.steps[index]!,status:'failed',error:stepError};await repos.tasks.saveRun(job.project_id,payload)}});throw error
       }
     }
     if(director)await this.finishDirectorReply(job,director.conversationId,steps,outputs,signal)
@@ -369,6 +383,7 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
     }
     let response:Awaited<ReturnType<TokenBoxAdapter['structuredStreaming']>>|undefined
     let output:T
+    let diagnostic:Record<string,string|number>={phase:'prepare'}
     let savedPreview='', lastPreviewWrite=0
     const onContent=preview?async (json:string,done:boolean)=>{
       if(!done&&Date.now()-lastPreviewWrite<180)return
@@ -387,11 +402,14 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
       }
     }:undefined
     try{
-      response=await this.provider.structuredStreaming({projectId:job.project_id,taskId:job.task_id,prompt,context,schema,maxOutputTokens:2400,signal,onContent,source:name,invocationId:invocation.id,
+      response=await this.provider.structuredStreaming({projectId:job.project_id,taskId:job.task_id,prompt,context,schema,maxOutputTokens:2400,signal,onContent,onDiagnostic:details=>{diagnostic=details},source:name,invocationId:invocation.id,
         beforeDispatch:()=>withTransaction(this.pool,({client})=>this.assertCurrent(client,job))})
+      diagnostic.phase='validate'
       output=validate(response.result)
     }catch(error){
       const providerError=error instanceof ModelProviderError?error:undefined
+      diagnostic.errorType??=error instanceof Error?error.name:typeof error
+      console.warn(JSON.stringify({event:'agent.invocation.interrupted',jobId:job.id,runId:job.task_run_id,invocationId:invocation.id,diagnostic,errorCode:providerError?.kind??'validation'}))
       const unknown=signal.aborted||Boolean(providerError&&['timeout','unavailable'].includes(providerError.kind))
       await withTransaction(this.pool,async({client})=>{
         if(savedPreview&&(response||!unknown&&providerError?.kind==='invalid_response')){
@@ -400,7 +418,7 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
         }
         const repos=createPostgresRepositories(this.pool,{client})
         await repos.invocations.save(job.project_id,{...invocation,status:unknown?'outcome_unknown':'failed',completedAt:new Date().toISOString(),
-          error:providerError?.kind??'invalid_response',requestId:response?.requestId??providerError?.requestId,
+          diagnostic,error:providerError?.kind??'invalid_response',requestId:response?.requestId??providerError?.requestId,
           model:response?.usage.modelId??providerError?.modelId,usage:response?.usage??providerError?.usage})
       })
       if(unknown)throw Object.assign(new Error('DIRECTOR_MODEL_OUTCOME_UNKNOWN'),{outcomeUnknown:true})
@@ -415,7 +433,8 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
         await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...invocation,status:'succeeded',
           completedAt:new Date().toISOString(),requestId:response.requestId,model:response.usage.modelId,usage:response.usage,output})
       })
-    }catch{
+    }catch(error){
+      console.error(JSON.stringify({event:'agent.invocation.commit_failed',errorType:error instanceof Error?error.name:typeof error,jobId:job.id,runId:job.task_run_id,invocationId:invocation.id,diagnostic:{...diagnostic,phase:'persist'},requestId:response.requestId,usage:response.usage}))
       throw Object.assign(new Error('DIRECTOR_RESPONSE_NOT_COMMITTED'),{outcomeUnknown:true})
     }
     return output

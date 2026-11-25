@@ -160,7 +160,7 @@ export class TokenBoxAdapter {
   }
 
   /** Structured streaming keeps the same schema contract while consuming TokenBox SSE deltas server-side. */
-  private async requestStructuredStream(input:{projectId:string;taskId:string;prompt:string;context:string;schema:Record<string,unknown>;maxOutputTokens?:number;signal?:AbortSignal;onContent?:(content:string,done:boolean)=>Promise<void>}):Promise<StructuredResult>{
+  private async requestStructuredStream(input:{projectId:string;taskId:string;prompt:string;context:string;schema:Record<string,unknown>;maxOutputTokens?:number;signal?:AbortSignal;onContent?:(content:string,done:boolean)=>Promise<void>;onDiagnostic?:(details:Record<string,string|number>)=>void}):Promise<StructuredResult>{
     const config=getTokenBoxConfig(this.env)
     if(!config.llm.configured)throw new ModelProviderError('not_configured')
     const maxOutputTokens=this.outputTokenLimit(input.maxOutputTokens)
@@ -174,6 +174,13 @@ export class TokenBoxAdapter {
     const idleTimeout = new AbortController()
     const idleMs = timeoutMs(this.env.TOKENBOX_STRUCTURED_STREAM_IDLE_TIMEOUT_MS)
     const signal = AbortSignal.any([totalTimeout, idleTimeout.signal, ...(input.signal ? [input.signal] : [])])
+    const diagnostic:Record<string,string|number>={phase:'waiting_response',requestStartedAt:new Date().toISOString()}
+    const report=(phase:string,error?:unknown)=>{
+      diagnostic.phase=phase
+      if(error instanceof Error)diagnostic.errorType=error.name
+      input.onDiagnostic?.({...diagnostic})
+    }
+    report('waiting_response')
     let response: Response
     try {
       response = await this.fetchImpl(`${config.baseUrl}/v1/chat/completions`, {
@@ -181,8 +188,13 @@ export class TokenBoxAdapter {
         body: requestBody, signal,
       })
     } catch (error) {
+      if(totalTimeout.aborted)diagnostic.timeoutBudget='total'
+      report('waiting_response',error)
       throw new ModelProviderError(totalTimeout.aborted || (error instanceof Error && error.name === 'TimeoutError') ? 'timeout' : 'unavailable', true)
     }
+    diagnostic.headersReceivedAt=new Date().toISOString()
+    diagnostic.httpStatus=response.status
+    report('response_headers')
     await this.requireSuccessfulResponse(response, true)
     if (!response.body) throw new ModelProviderError('invalid_response')
 
@@ -220,7 +232,11 @@ export class TokenBoxAdapter {
             if (typeof event.id === 'string') upstreamId = event.id
             if (event.usage) usage = event.usage
             const delta = event.choices?.[0]?.delta?.content
-            if (typeof delta === 'string') {
+            if (typeof delta === 'string' && delta.length) {
+              diagnostic.lastDeltaAt=new Date().toISOString()
+              diagnostic.firstDeltaAt??=diagnostic.lastDeltaAt
+              report('stream')
+
               content += delta
               if (content.length > 65536) throw new ModelProviderError('invalid_response')
             }
@@ -230,6 +246,9 @@ export class TokenBoxAdapter {
       }
       if (!complete && input.onContent && content) await input.onContent(content, true)
     } catch (error) {
+      if(totalTimeout.aborted)diagnostic.timeoutBudget='total'
+      else if(idleTimeout.signal.aborted)diagnostic.timeoutBudget='idle'
+      report(diagnostic.firstDeltaAt?'stream':'waiting_content',error)
       if (input.onContent && content) await input.onContent(content, true)
       if (error instanceof SyntaxError || error instanceof ModelProviderError) {
         throw new ModelProviderError('invalid_response', false, evidence())
@@ -240,7 +259,11 @@ export class TokenBoxAdapter {
       void reader.cancel().catch(() => {})
       reader.releaseLock()
     }
-    if (!complete) throw new ModelProviderError('unavailable', true, evidence())
+    if (!complete) {
+      report(diagnostic.firstDeltaAt?'stream':'waiting_content')
+      throw new ModelProviderError('unavailable', true, evidence())
+    }
+    report('parse')
     try {
       const result: unknown = JSON.parse(content)
       if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('invalid structured object')

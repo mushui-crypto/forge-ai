@@ -29,3 +29,9 @@
 
 - `node --experimental-strip-types --test scripts/director-live-stream.test.mjs` 使用隔离 PostgreSQL、真实 HTTP/Worker 和模拟 TokenBox SSE。
 - `FORGE_DIRECTOR_EVIDENCE_DIR=/tmp/forge-director-v1 node scripts/director-live-browser.mjs` 使用本地浏览器与模拟 HTTP 接口，并输出截图。
+
+## 画布会话管理
+
+同一个项目画布可关联多个会话。空白会话在首条消息发送成功后持久化并生成简短标题。新对话继续使用当前项目与画布，历史与 Run 的关联以会话 ID 为准。项目级历史保留已有关联画布的跳转。
+
+会话管理 API 使用项目权限。迁移 `040_director_conversation_deletion.sql` 新增可空的删除时间，现有会话无需回填。删除会话会从历史和读取入口隐藏该会话，已有 Run、消息和画布成果继续保留。先应用 040 再启用会话管理。若回退到不识别 040 的应用版本，已删除会话可能重新出现在旧版历史中，删除标记会保留到重新升级。

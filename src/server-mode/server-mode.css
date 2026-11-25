@@ -175,3 +175,13 @@
 .director-reply :is(ul,ol) { padding-inline-start: 22px; }
 .director-reply pre { overflow-x: auto; white-space: pre; }
 .director-reply p + :is(p,ul,ol,pre,blockquote) { margin-block-start: 8px; }
+
+.director-session-bar{display:flex;flex:none;align-items:center;gap:8px;min-width:0;height:40px;margin:-10px -12px 8px;padding:0 12px;border-bottom:1px solid var(--canvas-panel-glass-border);color:#d9e0e8;font-size:12px}
+.director-session-bar>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.director-session-bar>button{flex:none;gap:4px}
+.director-history-row{display:flex;align-items:center;gap:2px;min-width:0}
+.canvas-agent-history-popover .director-history-row>button:not(.director-history-name){display:grid;place-items:center;flex:none;width:28px;padding:0}
+.director-history-name{flex:1;text-align:left}
+.director-history-row form{display:flex;flex-wrap:wrap;align-items:center;gap:4px;width:100%;min-width:0}
+.director-history-row form>span{width:100%;overflow-wrap:anywhere;font-size:12px}
+.director-history-row input{width:100%;min-width:0;padding:4px 6px;border:1px solid #414b55;border-radius:4px;background:#151a20;color:inherit;font-size:12px}

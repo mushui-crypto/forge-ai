@@ -1,3 +1,4 @@
+import { recoveryForRun } from './recovery-policy.ts'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { withTransaction } from '../../persistence/postgres.ts'
@@ -68,7 +69,8 @@ export class AgentJobQueue {
     if(!job)throw Object.assign(new Error('Agent execution not found.'),{status:404,code:'NOT_FOUND'})
     if(action==='pause'&&job.state==='running'){await client.query(`UPDATE server_agent_jobs SET control_requested='pause',updated_at=now() WHERE id=$1`,[jobId])}
     else if(action==='resume'&&job.state==='paused'){
-      const pending=await client.query("SELECT 1 FROM agent_invocations WHERE project_id=$1 AND task_run_id=$2 AND status IN ('pending','outcome_unknown') LIMIT 1",[projectId,job.task_run_id]),runningStep=await client.query("SELECT 1 FROM task_runs,jsonb_array_elements(payload->'steps') step WHERE project_id=$1 AND id=$2 AND step->>'status'='running' LIMIT 1",[projectId,job.task_run_id]);if(pending.rowCount||runningStep.rowCount)throw Object.assign(new Error('An unresolved Invocation prevents safe resume.'),{status:409,code:'OUTCOME_UNRESOLVED'})
+      if(!(await recoveryForRun(client,projectId,job.task_run_id)).actions.includes('resume'))
+        throw Object.assign(new Error('An unresolved Invocation prevents safe resume.'),{status:409,code:'OUTCOME_UNRESOLVED'})
       await client.query(`UPDATE server_agent_jobs SET state='queued',control_requested=NULL,last_error=NULL,updated_at=now() WHERE id=$1`,[jobId]);await client.query(`UPDATE task_runs SET status='pending',payload=jsonb_set(payload,'{status}','"pending"'::jsonb,true) WHERE project_id=$1 AND id=$2 AND status='paused'`,[projectId,job.task_run_id])}
     else if(action==='cancel'&&job.state==='running'){await client.query(`UPDATE server_agent_jobs SET control_requested='cancel',updated_at=now() WHERE id=$1`,[jobId])}
     else if(action==='cancel'&&['queued','paused'].includes(job.state)){await client.query(`UPDATE server_agent_jobs SET state='cancelled',control_requested=NULL,updated_at=now() WHERE id=$1`,[jobId]);await client.query(`UPDATE task_runs SET status='cancelled',completed_at=now(),payload=jsonb_set(jsonb_set(jsonb_set(payload,'{status}','"cancelled"'::jsonb,true),'{completedAt}',to_jsonb(now()::text),true),'{steps}',COALESCE((SELECT jsonb_agg(CASE WHEN step->>'status' IN ('pending','running') THEN jsonb_set(jsonb_set(step,'{status}','"cancelled"'::jsonb,true),'{error}',to_jsonb('Execution cancelled before the step completed.'::text),true) ELSE step END ORDER BY ordinal) FROM jsonb_array_elements(COALESCE(payload->'steps','[]'::jsonb)) WITH ORDINALITY AS steps(step,ordinal)),'[]'::jsonb),true) WHERE project_id=$1 AND id=$2 AND status IN ('pending','paused')`,[projectId,job.task_run_id])}

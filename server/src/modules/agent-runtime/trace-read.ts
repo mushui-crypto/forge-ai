@@ -1,3 +1,4 @@
+import { recoveryForRun } from './recovery-policy.ts'
 import type { PoolClient } from 'pg'
 import type { TraceDetail, TraceNode, TracePage, TraceResource, TraceRow } from '../../../../src/agent/trace-contract.ts'
 import { serverToolSchemas } from './server-tool-contract.ts'
@@ -296,7 +297,32 @@ export async function readTrace(db: Db, projectId: string, kind: 'runs' | 'tasks
   if (references.length) await resolveReferences(db,projectId,references,materialAccess)
   for (const node of nodes) node.resources?.sort((a,b)=>(a.slot??Infinity)-(b.slot??Infinity))
   nodes.sort((a,b)=>(a.at??'\uffff').localeCompare(b.at??'\uffff'))
-  return {projectId,conversationId:includeResources?row.conversation_id:null,execution:summary(row),nodes,truncated:invocations.length>200||events.length>200}
+  const recovery=row.run_id?await recoveryForRun(db,projectId,row.run_id):undefined
+  const diagnostics=row.run_id?(await db.query(`
+    SELECT id, payload->'diagnostic' || jsonb_strip_nulls(jsonb_build_object(
+      'providerRequestId',left(payload->>'requestId',160),
+      'errorCode',left(coalesce(payload->>'errorCode',payload->>'error'),80),
+      'elapsedMs',round(extract(epoch FROM (completed_at-started_at))*1000),
+      'totalTokens',usage->'totalTokens'
+    )) AS evidence FROM agent_invocations
+    WHERE project_id=$1 AND task_run_id=$2 AND payload ? 'diagnostic'`,[projectId,row.run_id])).rows:undefined
+  const {rows:[incident]}=row.job_id?await db.query<{
+    reason:string;attempt:number;at:string
+  }>(`SELECT rr.reason,j.attempts AS attempt, to_char(rr.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at
+    FROM server_agent_recovery_records rr JOIN server_agent_jobs j ON j.id=rr.job_id AND j.project_id=rr.project_id
+    WHERE rr.project_id=$1 AND rr.job_id=$2 ORDER BY rr.occurred_at DESC,rr.id DESC LIMIT 1`,[projectId,row.job_id]):{rows:[]}
+  const workflowNodes=row.run_id?(await db.query(`
+    SELECT w.id AS "executionId", n.node_id AS "nodeId", n.status,
+      CASE WHEN n.payload->>'error' IN ('definitive','retryable','outcome_unknown','cancelled','dependency_failed',
+        'dispatch_limit','model_calls_disabled','model_concurrency_limit','blocked_by_recovery','provider_rejected',
+        'prompt_too_long','input_validation','output_validation','executor_unavailable','authorization','graph_contract','transient')
+        THEN n.payload->>'error' END AS reason,
+      (SELECT count(*)::int FROM workflow_output_slots o WHERE o.project_id=n.project_id AND o.execution_id=n.execution_id AND o.node_run_id=n.id) AS "outputCount"
+    FROM task_runs r JOIN workflow_executions w ON w.project_id=r.project_id
+      AND (w.task_run_id=r.id OR (r.payload->'workflowExecutionIds') ? w.id)
+    JOIN workflow_node_runs n ON n.project_id=w.project_id AND n.execution_id=w.id
+    WHERE r.project_id=$1 AND r.id=$2 ORDER BY w.created_at,w.id,n.node_id LIMIT 200`,[projectId,row.run_id])).rows:undefined
+  return {projectId,conversationId:includeResources?row.conversation_id:null,execution:summary(row),nodes,recovery,diagnostics,incident,workflowNodes,truncated:invocations.length>200||events.length>200}
 }
 
 async function resolveReferences(db: Db, projectId: string, references: {node:TraceNode;kind:TraceResource['kind'];id:string;parent?:string;slot?:number}[], materialAccess: boolean) {

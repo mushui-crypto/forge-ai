@@ -51,6 +51,10 @@ export type TraceNode = {
 
 export type TracePage = { rows: TraceRow[]; nextCursor: string | null }
 export type TraceDetail = {
+  recovery?:{actions:string[];reason:string}
+  workflowNodes?:{executionId:string;nodeId:string;status:string;reason:string|null;outputCount:number}[]
+  incident?:{reason:string;attempt:number;at:string}
+  diagnostics?:{id:string;evidence:Record<string,string|number>}[]
   projectId: string
   conversationId: string | null
   execution: TraceRow

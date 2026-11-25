@@ -1,3 +1,4 @@
+import { recoveryForRun } from '../modules/agent-runtime/recovery-policy.ts'
 import { isAgentTraceEnabled } from '../config/env.ts'
 import { currentReviewValidation, isTaskCreator } from '../modules/agent-runtime/plan-review.ts'
 import type { ServerPlanDetail } from '../modules/agent-runtime/server-tool-contract.ts'
@@ -1074,8 +1075,30 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         }else{
           const detail=await conversations.detail(projectId,tail[1]!)
           if(!detail)throw new BusinessApiError(404,'NOT_FOUND','Conversation not found.')
-          result=detail
+          result={...detail,runs:await Promise.all(detail.runs.map(async run=>{
+            const row=run as {id:string}
+            return {...row,recovery:await recoveryForRun(authorizationDb,projectId,row.id)}
+          }))}
         }
+      }
+      else if(tail[0]==='conversations'&&tail.length===4&&tail[2]==='rerun'&&method==='POST'){
+        await authorization.authorizeProject(pool,actor.userId,projectId,'agent.execute')
+        const {rows:[original]}=await pool.query<{content:string}>(`
+          SELECT m.content FROM agent_conversation_runs r JOIN agent_messages m ON m.id=r.message_id
+          WHERE r.project_id=$1 AND r.conversation_id=$2 AND r.task_run_id=$3`,[projectId,tail[1]!,tail[3]!])
+        if(!original)throw new BusinessApiError(404,'NOT_FOUND','原始执行不存在。')
+        result=await new DirectorService(pool,identity).submit({projectId,conversationId:tail[1]!,rerunId:tail[3]!,prompt:original.content,actorId:actor.userId,session,key:key!,requestId})
+        status=202
+      }
+      else if(tail[0]==='conversations'&&tail.length===2&&(method==='PATCH'||method==='DELETE')){
+        const id=tail[1]!,title=method==='PATCH'&&typeof body.title==='string'?body.title.trim():null
+        if(method==='PATCH'&&(!title||title.length>80||/[\r\n]/.test(title)))
+          throw new BusinessApiError(422,'VALIDATION','会话名称须为 1–80 个字符，且为单行。')
+        result=await write('agent.execute','agent-conversation',id,async(_service,_repositories,_audit,client)=>{
+          if(!await new ConversationRepository(client).updateHistory(projectId,id,title))
+            throw new BusinessApiError(404,'NOT_FOUND','对话不存在。')
+          return {id}
+        })
       }
       else if(tail[0]==='conversations'&&tail[2]==='context-proposals'&&tail.length===4&&method==='POST'){
         const conversationId=tail[1]!,proposalRunId=tail[3]!,action=body.action

@@ -2,7 +2,7 @@ import { DirectorElapsed, DirectorProgress, directorPhase, type DirectorEvent } 
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import type { WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import type { CanvasOutputRequest } from '@/infrastructure/repository/canvas-generation'
-import { History, Pause, Play, Square } from 'lucide-react'
+import { History, Pause, Pencil, Play, Plus, Square, Trash2 } from 'lucide-react'
 import { Popover } from 'radix-ui'
 import { AgentComposer, type GenerationType, type ComposerOptions } from '@/components/canvas/AgentComposer'
 import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -15,7 +15,7 @@ import { parseProjectContextProposal, parseProjectContextProposalResolution, req
 export type DirectorTarget={projectId:string;conversationId:string;canvasId:string}
 type Conversation=Omit<DirectorTarget,'conversationId'>&{id:string;title:string;lastMessageAt:string}
 type Message={id:string;role:'user'|'assistant';kind:string;content:string;runId?:string|null}
-type Run={id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
+type Run={workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
 type Usage={inputTokens?:number|null;outputTokens?:number|null;totalTokens?:number|null}
 type Invocation={id:string;runId:string;model:string|null;usage:Usage|null;status:string;name:string}
 type Detail={conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[];progress?:{version:1;runs:{runId:string;preview:string|null;previewUpdatedAt?:string|null;events:DirectorEvent[]}[]}}
@@ -88,8 +88,8 @@ export function DirectorModelControl({selectedModel,configuredModel,disabled,onC
     options={[{value:'auto',label:'自动'},...(configuredModel?[{value:configuredModel,label:configuredModel}]:[])]}/>
 }
 
-export function DirectorHistory({projects,onOpen,onNew,refreshKey,activeId,compact=false}:{
-  projects:WorkspaceProject[];onOpen:(target:DirectorTarget)=>void;onNew?:()=>void;refreshKey:number;activeId?:string;compact?:boolean
+export function DirectorHistory({projects,onOpen,onNew,refreshKey,activeId,compact=false,canManage=false,canDelete,onChanged}:{
+  projects:WorkspaceProject[];onOpen:(target:DirectorTarget)=>void;onNew?:()=>void;refreshKey:number;activeId?:string;compact?:boolean;canManage?:boolean;canDelete?:(id:string)=>boolean;onChanged?:(id:string,deleted:boolean)=>void
 }){
   const [entries,setEntries]=useState<Conversation[]>([]),[status,setStatus]=useState('')
   const [open,setOpen]=useState(false)
@@ -112,18 +112,45 @@ export function DirectorHistory({projects,onOpen,onNew,refreshKey,activeId,compa
     })
     return ()=>signal.abort()
   },[projects,refreshKey])
+  const [editing,setEditing]=useState<{id:string;title:string;deleting:boolean}|null>(null)
+  const [saving,setSaving]=useState(false)
+  async function update(row:Conversation){
+    if(!editing||saving||(!editing.deleting&&!editing.title.trim()))return
+    if(editing.deleting&&canDelete&&!canDelete(row.id)){setStatus('请先完成这条消息的发送。');return}
+    setSaving(true);setStatus('')
+    try{
+      const route=`${path(row.projectId)}/conversations/${encodeURIComponent(row.id)}` as const
+      if(editing.deleting)await apiClient.delete(route)
+      else await apiClient.patch(route,{title:editing.title.trim()})
+      onChanged?.(row.id,editing.deleting)
+      setEditing(null)
+    }catch(error){setStatus(error instanceof Error?error.message:'更新会话失败。')}
+    finally{setSaving(false)}
+  }
   const rows=<>
     {status&&<p role="status">{status}</p>}
     {projects.map(project=>{
       const conversations=entries.filter(row=>row.projectId===project.id)
       return conversations.length>0&&<section key={project.id} aria-label={project.name}>{(!compact||projects.length>1)&&<h3>{project.name}</h3>}
-        {conversations.map(row=><Button className="ui-button" key={row.id} title={row.title} aria-current={row.id===activeId?'true':undefined}
-          onClick={()=>{setOpen(false);onOpen(target(row))}}>{row.title}</Button>)}
+        {conversations.map(row=><div className="director-history-row" key={row.id}>
+          {editing?.id===row.id?<form onSubmit={event=>{event.preventDefault();void update(row)}}>
+            {editing.deleting?<span>删除「{row.title}」？</span>:<input aria-label="会话名称" autoFocus maxLength={80} value={editing.title} onChange={event=>setEditing({...editing,title:event.target.value})}/>}
+            <Button size="sm" disabled={saving||(!editing.deleting&&!editing.title.trim())}>{editing.deleting?'确认删除':'保存'}</Button>
+            <Button type="button" size="sm" disabled={saving} onClick={()=>setEditing(null)}>取消</Button>
+          </form>:<>
+            <Button className="ui-button director-history-name" title={row.title} aria-current={row.id===activeId?'true':undefined}
+              onClick={()=>{setOpen(false);onOpen(target(row))}}>{row.title}</Button>
+            {canManage&&<>
+              <Button variant="ghost" size="icon-sm" aria-label={`重命名：${row.title}`} onClick={()=>setEditing({id:row.id,title:row.title,deleting:false})}><Pencil size={14}/></Button>
+              <Button variant="ghost" size="icon-sm" aria-label={`删除：${row.title}`} onClick={()=>setEditing({id:row.id,title:row.title,deleting:true})}><Trash2 size={14}/></Button>
+            </>}
+          </>}
+        </div>)}
       </section>
     })}
   </>
   if(compact)return <div className="canvas-agent-history">
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root open={open} onOpenChange={value=>{setOpen(value);if(!value&&!saving)setEditing(null)}}>
       <Popover.Trigger asChild><Button type="button" variant="ghost" size="icon-sm" aria-label="对话历史" title="对话历史" onKeyDown={event=>{if(event.key===' ')event.stopPropagation()}}><History size={16} aria-hidden="true"/></Button></Popover.Trigger>
       <Popover.Portal>
         <Popover.Content className="canvas-agent-history-popover" side="bottom" align="center" sideOffset={8} collisionPadding={12} aria-label="对话历史">
@@ -140,6 +167,13 @@ export function DirectorHistory({projects,onOpen,onNew,refreshKey,activeId,compa
   </section>
 }
 
+export function DirectorSessionBar({title,onNew,disabled=false}:{title?:string;onNew?:()=>void;disabled?:boolean}){
+  return <div className="director-session-bar">
+    <span title={title}>{title||'未命名会话'}</span>
+    {onNew&&<Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={onNew}><Plus size={14}/>新对话</Button>}
+  </div>
+}
+
 function usageText(rows:Invocation[]){
   const value=(key:keyof Usage)=>{
     const known=rows.flatMap(row=>{const amount=row.usage?.[key];return typeof amount==='number'&&Number.isSafeInteger(amount)&&amount>=0?[amount]:[]})
@@ -151,8 +185,8 @@ function usageText(rows:Invocation[]){
 
 function statusLabel(run:Run){
   if(run.controlRequested)return run.controlRequested==='cancel'?'取消中':'暂停中'
-  return ({queued:'排队中',running:'执行中',completed:'已完成',failed:'失败',paused:'已暂停',cancelled:'已取消',
-    outcome_unknown:'结果待核对'} as Record<string,string>)[run.jobState]??run.status
+  return ({queued:'排队中',running:'执行中',completed:'已完成',failed:'执行失败',paused:'已暂停',cancelled:'已取消',
+    outcome_unknown:'执行中断'} as Record<string,string>)[run.jobState]??run.status
 }
 
 const Markdown = lazy(() => import('react-markdown'))
@@ -168,8 +202,8 @@ const DirectorReply = memo(function DirectorReply({text}:{text:string}){
 const contextFieldLabel:Record<ProjectContextChange['field'],string>={description:'项目描述',visualStyle:'视觉风格',constraints:'创作约束'}
 const contextValueText=(value:string|string[])=>Array.isArray(value)?value.join('\n'):value
 
-export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,compact=false,imageCount,onImageCountChange,generationType,onGenerationTypeChange,modelId,...composerOptions}:ComposerOptions&{
-  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;compact?:boolean;modelId?:string;generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number|undefined)=>void;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
+export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,compact=false,imageCount,onImageCountChange,generationType,onGenerationTypeChange,modelId,onNew,...composerOptions}:ComposerOptions&{
+  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;onNew?:()=>void;compact?:boolean;modelId?:string;generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number|undefined)=>void;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
 }){
   const saved=()=>{const pending=readDirectorSubmission(userId,scope);return pending?.conversationId===active.conversationId?pending.prompt:''}
   const [draft,setDraft]=useState(saved),[detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[busy,setBusy]=useState(false)
@@ -230,6 +264,15 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。')}
     finally{writing.current=false;setBusy(false)}
   }
+  async function rerun(id:string){
+    if(writing.current||!window.confirm('重新执行会创建独立执行记录，可能产生额外费用。继续？'))return
+    writing.current=true;setBusy(true);setError('')
+    try{
+      await apiClient.post(`${path(active.projectId)}/conversations/${encodeURIComponent(active.conversationId)}/rerun/${encodeURIComponent(id)}`,{})
+      onSubmitted(active)
+    }catch(error){setError(error instanceof Error?error.message:'重新执行失败。')}
+    finally{writing.current=false;setBusy(false)}
+  }
   async function control(id:string,action:'pause'|'cancel'|'resume'){
     setBusy(true);setError('')
     try{await apiClient.post(`${path(active.projectId)}/runs/${encodeURIComponent(id)}/control`,{action})}
@@ -260,6 +303,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
   const finalReplies=new Map((detail?.messages??[]).flatMap(message=>message.runId?[[message.runId,message] as const]:[]))
   const progressByRun=new Map(detail?.progress?.runs.map(row=>[row.runId,row]))
   return <section className={`server-director-thread ${compact?'is-compact':''}`} aria-label="当前对话">
+    {compact&&<DirectorSessionBar title={detail?.conversation.title} onNew={onNew} disabled={busy||retrying}/>}
     {readError&&<p className="server-error" role="status">{readError}</p>}
     {!detail&&!readError&&<p role="status">正在读取对话…</p>}
     {detail&&<>
@@ -269,9 +313,12 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
         const list=event.currentTarget
         followMessages.current=list.scrollHeight-list.scrollTop-list.clientHeight<32
       }}>
-        {detail.messages.map(message=>{
-          if(message.runId)return null
-          const run=detail.runs.find(row=>row.messageId===message.id)
+        {detail.messages.flatMap<{message:Message;run:Run|undefined;showUser:boolean}>(message=>{
+          if(message.runId&&detail.runs.some(row=>row.id===message.runId))return []
+          const linked=detail.runs.filter(row=>row.messageId===message.id)
+          return linked.length?linked.map((run,index)=>({message,run,showUser:index===0})):
+            [{message,run:undefined,showUser:true}]
+        }).map(({message,run,showUser})=>{
           const reply=run?finalReplies.get(run.id):message.role==='assistant'?message:undefined
           const progress=run?progressByRun.get(run.id):undefined
           const events=progress?.events??[]
@@ -288,9 +335,9 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
           const visibleMessage=contextProposal?.message??reply?.content??progress?.preview
           const state=run?(contextProposal&&!proposalResolution?'等待确认'
             :run.controlRequested==='cancel'?'正在请求取消'
-            :active?(reply?'正在保存结果':visibleMessage?'正在回答':directorPhase(events)):statusLabel(run)):undefined
-          return <Fragment key={message.id}>
-            {message.role==='user'&&<article className="is-user"><strong>你</strong><p>{message.content}</p></article>}
+            :active?(reply?'正在保存结果':visibleMessage?'正在回答':directorPhase(events)):run.jobState!=='outcome_unknown'&&run.workflowFailure?(run.workflowFailure==='partial'?'Workflow 部分完成':'Workflow 执行失败'):statusLabel(run)):undefined
+          return <Fragment key={run?.id??message.id}>
+            {showUser&&message.role==='user'&&<article className="is-user"><strong>你</strong><p>{message.content}</p></article>}
             {(run||reply)&&<article className="director-run-status" data-run-id={run?.id}>
               <strong>Game Director</strong>
               {run&&<div className="director-run-row">
@@ -303,7 +350,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 </div>
                 {controllable&&<div className="director-run-controls" role="group" aria-label="任务操作">
                   {run.jobState==='running'&&<Button type="button" variant="ghost" size="icon-xs" title="暂停" aria-label="暂停" disabled={busy} onClick={()=>void control(run.id,'pause')}><Pause/></Button>}
-                  {run.jobState==='paused'&&<Button type="button" variant="ghost" size="icon-xs" title="继续" aria-label="继续" disabled={busy} onClick={()=>void control(run.id,'resume')}><Play/></Button>}
+                  {run.recovery?.actions.includes('resume')&&<Button type="button" variant="ghost" size="icon-xs" title="继续" aria-label="继续" disabled={busy} onClick={()=>void control(run.id,'resume')}><Play/></Button>}
                   <Button type="button" variant="ghost" size="icon-xs" title="取消" aria-label="取消" disabled={busy} onClick={()=>void control(run.id,'cancel')}><Square/></Button>
                 </div>}
               </div>}
@@ -328,8 +375,10 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 {proposalErrors[proposalRunId]&&<p className="director-context-proposal-error" role="alert">{proposalErrors[proposalRunId]}</p>}
               </section>}
               {run&&<>
-                {run.jobState==='outcome_unknown'&&<p>调用结果待核对，可在任务记录中查看。</p>}
-                {run.jobState==='failed'&&<p>{run.configurationError==='STORAGE_UNAVAILABLE'?'服务端尚未连接对象存储，图片无法保存到画布。':run.configurationError==='MODEL_NOT_CONFIGURED'?'服务端尚未配置可用模型。':'可以补充信息后重试。'}</p>}
+                {run.recovery?.reason&&<p>{run.recovery.reason}</p>}
+                {canWrite&&run.recovery?.actions.includes('rerun')&&<Button variant="outline" disabled={busy||Boolean(working)} onClick={()=>void rerun(run.id)}>重新执行</Button>}
+                {canWrite&&run.recovery?.actions.includes('edit')&&<Button variant="ghost" disabled={busy||Boolean(working)||retrying} onClick={()=>setDraft(message.content)}>修改后执行</Button>}
+                {run.jobState==='failed'&&<p>{run.configurationError==='STORAGE_UNAVAILABLE'?'服务端尚未连接对象存储，图片无法保存到画布。':run.configurationError==='MODEL_NOT_CONFIGURED'?'服务端尚未配置可用模型。':'可在执行记录中查看失败位置。'}</p>}
               </>}
             </article>}
           </Fragment>

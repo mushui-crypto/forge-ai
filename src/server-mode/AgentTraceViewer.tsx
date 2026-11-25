@@ -211,6 +211,23 @@ export function AgentTraceViewer({projectId,onBack}:{projectId?:string;onBack:()
       {detail.execution.runId&&<CopyId label="Run ID" value={detail.execution.runId}/>}
       {detail.conversationId&&<CopyId label="Conversation ID" value={detail.conversationId}/>}
       <RowFacts row={detail.execution}/>
+      {detail.recovery?.reason&&<section aria-label="异常诊断">
+        <h4>异常诊断</h4>
+        <p>{detail.recovery.reason}</p>
+        {detail.incident&&<p>状态变更 {detail.incident.reason} · 第 {detail.incident.attempt} 次领取 · {detail.incident.at}</p>}
+        <p>费用 {detail.diagnostics?.some(item=>typeof item.evidence.totalTokens==='number')?'已记录 Token，用量不等于实扣费用':'未知'}</p>
+        <p>可用操作 {detail.recovery.actions.map(action=>({resume:'继续',rerun:'重新执行',edit:'修改后执行'}[action]??action)).join('、')||'无'}</p>
+        {detail.diagnostics?.length?detail.diagnostics.map(({id,evidence})=><dl key={id}>
+          {Object.entries(evidence).map(([key,value])=><div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}
+        </dl>):<p>派发及响应证据未记录。</p>}
+      </section>}
+      {!!detail.workflowNodes?.length&&<section aria-label="关联 Workflow">
+        <h4>关联 Workflow</h4>
+        <ul>{detail.workflowNodes.map(node=><li key={node.executionId+':'+node.nodeId}>
+          <code>{node.executionId} / {node.nodeId}</code> · {node.status} · 输出 {node.outputCount}
+          {node.status==='failed'&&<> · 原因 {node.reason??'未记录或不可公开'}</>}
+        </li>)}</ul>
+      </section>}
       <TraceTimeline key={detail.execution.runId??detail.execution.taskId} detail={detail}/>
     </>}
   </section>

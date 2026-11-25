@@ -1,9 +1,10 @@
+import { readTrace } from '../server/src/modules/agent-runtime/trace-read.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { decodeDirectorPlanResponse, directorDecision, directorSchema } from '../server/src/modules/agent-runtime/director-plan.ts'
 import { directorReplyPreview } from '../server/src/modules/agent-runtime/director-reply-preview.ts'
-import { TokenBoxAdapter } from '../server/src/modules/agent-runtime/tokenbox-adapter.ts'
+import { ModelProviderError, TokenBoxAdapter } from '../server/src/modules/agent-runtime/tokenbox-adapter.ts'
 import { ServerAgentRunner } from '../server/src/modules/agent-runtime/runner.ts'
 import { IdentityService } from '../server/src/modules/identity/service.ts'
 import { executionFixture, until } from './lib/p09-c02-03-fixture.mjs'
@@ -171,8 +172,20 @@ test('Director streams through the worker, durable conversation API and existing
     assert.equal((await call(owner,'/api/v1/projects/'+randomUUID()+'/conversations/'+conversationId)).status,404)
     return result
   }
-  await turn('如何设计游戏的核心循环？',decision('reply','## 设计\n反馈循环'),{expectedPreview:'## 设计'})
-  await turn('设计战士角色方案',decision('reply','战士方案\n- 盾牌'),{expectedPreview:'战士方案'})
+  const original=await turn('如何设计游戏的核心循环？',decision('reply','## 设计\n反馈循环'),{expectedPreview:'## 设计'})
+  const separate=await turn('设计战士角色方案',decision('reply','战士方案\n- 盾牌'),{expectedPreview:'战士方案'})
+  assert.equal(original.conversation.canvasId,separate.conversation.canvasId)
+  assert.notEqual(original.conversation.id,separate.conversation.id)
+  assert.equal(separate.messages[0].content,'设计战士角色方案')
+  const originalPath=root+'/conversations/'+original.conversation.id
+  assert.equal((await call(f.actors.viewer,originalPath,'PATCH',{title:'不可见的修改'})).status,404)
+  assert.equal((await call(owner,originalPath,'PATCH',{title:'核心循环讨论'})).status,200)
+  assert.equal((await call(owner,originalPath)).data.conversation.title,'核心循环讨论')
+  assert.equal((await call(owner,originalPath,'DELETE')).status,200)
+  assert.equal((await call(owner,originalPath)).status,404)
+  assert.ok(!(await call(owner,root+'/conversations')).data.conversations.some(row=>row.id===original.conversation.id))
+  assert.equal((await pool.query('SELECT 1 FROM agent_conversation_runs WHERE task_run_id=$1',[original.runs[0].id])).rowCount,1)
+  assert.equal((await call(owner,root+'/conversations/'+separate.conversation.id)).status,200)
   await turn('照这个做',decision('clarify','需要哪套参考？'),{expectedPreview:'需要哪套'})
   const proposal=await turn('更新项目描述',{...decision('context_proposal','建议更新'),contextUpdate:{...update,description:'新的游戏描述'}},{blockedPreview:'建议更新'})
   assert.match(proposal.messages[1].content,/新的游戏描述/)
@@ -192,7 +205,40 @@ test('Director streams through the worker, durable conversation API and existing
     if(originalActor===undefined)delete process.env.FORGE_KNOWLEDGE_ALLOWED_ACTOR_ID
     else process.env.FORGE_KNOWLEDGE_ALLOWED_ACTOR_ID=originalActor
   }
-  await turn('停止这条长回复',decision('reply','已收到的内容，其余稍后生成'),{expectedPreview:'已收到的内容',cancel:true})
+  const interrupted=await turn('停止这条长回复',decision('reply','已收到的内容，其余稍后生成'),{expectedPreview:'已收到的内容',cancel:true})
+  const originalRun=interrupted.runs[0]
+  assert.ok(originalRun.recovery.actions.includes('rerun'))
+  const route=root+'/conversations/'+interrupted.conversation.id
+  const key=randomUUID()
+  const rerun=await call(owner,route+'/rerun/'+originalRun.id,'POST',{},key)
+  assert.equal(rerun.status,202,JSON.stringify(rerun.error))
+  assert.notEqual(rerun.data.runId,originalRun.id)
+  assert.equal((await call(owner,route+'/rerun/'+originalRun.id,'POST',{},key)).data.runId,rerun.data.runId)
+  const restored=(await call(owner,route)).data
+  assert.equal(restored.messages.length,1)
+  assert.equal(restored.runs.length,2)
+  assert.equal(restored.runs[0].jobState,'outcome_unknown')
+  assert.equal(restored.runs[1].messageId,originalRun.messageId)
+  for(const run of restored.runs){
+    const trace=await readTrace(pool,projectId,'runs',run.id,false)
+    assert.equal(trace.execution.runId,run.id)
+  }
+  let attempts=0
+  const interruptedAgain=new ServerAgentRunner(pool,identity,{provider:{structuredStreaming:async()=>{
+    attempts++
+    throw new ModelProviderError('timeout',true)
+  }},environment:'test'})
+  assert.equal(await interruptedAgain.runOnce(projectId),true)
+  assert.equal(attempts,1)
+  const secondKey=randomUUID()
+  const next=await call(owner,route+'/rerun/'+rerun.data.runId,'POST',{},secondKey)
+  assert.equal(next.status,202,JSON.stringify(next.error))
+  assert.equal((await call(owner,route+'/rerun/'+rerun.data.runId,'POST',{},secondKey)).data.runId,next.data.runId)
+  const thirdSnapshot=(await call(owner,route)).data
+  assert.equal(thirdSnapshot.messages.length,1)
+  assert.deepEqual(thirdSnapshot.runs.map(run=>run.id),[originalRun.id,rerun.data.runId,next.data.runId])
+  assert.ok(thirdSnapshot.runs.every(run=>run.messageId===originalRun.messageId))
+  await call(owner,root+'/runs/'+next.data.runId+'/control','POST',{action:'cancel'})
   await turn('模拟流中断',decision('reply','已收到的内容，其余稍后生成'),{expectedPreview:'已收到的内容',truncated:true})
   const invalidWire={...decision('reply','无效响应片段'),message:'混有旧协议字段'}
   await turn('拒绝最终验证失败的预览',invalidWire,{expectedPreview:'无效响应片段',expectFailure:true})
@@ -211,6 +257,16 @@ test('Director streams through the worker, durable conversation API and existing
   })
   assert.ok(toolResult.progress.runs[0].events.some(item=>item.type==='workflow.query'&&item.status==='succeeded'))
   assert.ok(toolResult.progress.runs[0].events.some(item=>item.type==='workflow.completed'))
+  const faultyGraph=await f.graph(['A','B'],[['A','B','data']],{B:{fail:true}})
+  const faultyCanvas=await f.canvas(faultyGraph)
+  const faulty=await call(owner,faultyCanvas.path,'POST',f.body(faultyGraph,faultyCanvas))
+  assert.equal(faulty.status,202,JSON.stringify(faulty.error))
+  await until(async()=>(await call(owner,root+'/workflows/executions/'+faulty.data.executionId)).data?.execution.status==='failed','linked workflow fails')
+  const linkedFailure=await turn('检查工作流结果',decision('reply','已检查工作流'),{linkWorkflow:faulty.data.executionId})
+  assert.equal(linkedFailure.runs[0].workflowFailure,'partial')
+  const workflowTrace=await readTrace(pool,projectId,'runs',linkedFailure.runs[0].id,false)
+  assert.ok(workflowTrace.workflowNodes.some(node=>node.nodeId==='A'&&node.status==='succeeded'&&node.outputCount>0))
+  assert.ok(workflowTrace.workflowNodes.some(node=>node.nodeId==='B'&&node.status==='failed'&&node.reason))
   // A malformed upstream stream can contradict its initial public discriminator.
   // Its preview must disappear in the Invocation transaction before any tool starts.
   const contradicted='{"answerMode":"reply","answerText":"临时回答","contextUpdate":'+JSON.stringify(update)
@@ -237,4 +293,9 @@ test('Director streams through the worker, durable conversation API and existing
     expectFailure:true,
   })
   assert.ok(skillResult.progress.runs[0].events.some(item=>item.type==='asset_skill.execute'&&item.status==='failed'&&item.endedAt))
+  assert.deepEqual(skillResult.runs[0].recovery.actions,[])
+  assert.equal(skillResult.runs[0].steps[0].status,'succeeded')
+  const skillTrace=await readTrace(pool,projectId,'runs',skillResult.runs[0].id,false)
+  assert.ok(skillTrace.diagnostics.some(node=>node.evidence.phase==='skill_execute'&&node.evidence.completedSteps===1))
+
 })

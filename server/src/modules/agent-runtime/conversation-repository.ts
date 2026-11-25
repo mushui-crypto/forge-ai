@@ -54,8 +54,9 @@ const progressProjection=`WITH scope AS (
     WHERE i.kind='tool' OR i.kind='model' AND i.payload->>'name' IN ('director.plan','director.reply','image.generate')
     UNION ALL
     SELECT s.task_run_id,'workflow:'||e.id,'workflow.'||e.event_type,e.occurred_at,NULL::timestamptz,NULL::text
-    FROM scope s JOIN server_workflow_jobs j ON j.project_id=$1
-      AND (s.payload->'workflowExecutionIds') ? j.execution_id
+    FROM scope s JOIN workflow_executions w ON w.project_id=$1
+      AND (w.task_run_id=s.task_run_id OR (s.payload->'workflowExecutionIds') ? w.id)
+    JOIN server_workflow_jobs j ON j.project_id=w.project_id AND j.execution_id=w.id
     JOIN server_workflow_job_events e ON e.project_id=j.project_id AND e.job_id=j.id
     WHERE e.event_type IN ('claimed','waiting_approval','completed','failed','cancelled','outcome_unknown')
   )
@@ -66,7 +67,12 @@ const progressProjection=`WITH scope AS (
     AND NOT EXISTS (SELECT 1 FROM agent_conversation_replies a WHERE a.task_run_id=s.task_run_id)`
 
 const runProjection=`SELECT r.id,r.task_id AS "taskId",r.status,r.payload->'steps' AS steps,l.message_id AS "messageId",
-    j.state AS "jobState",j.control_requested AS "controlRequested",
+    j.state AS "jobState",
+    (SELECT CASE WHEN count(*) FILTER (WHERE n.status='succeeded')>0 THEN 'partial' ELSE 'failed' END
+      FROM workflow_executions w JOIN workflow_node_runs n ON n.project_id=w.project_id AND n.execution_id=w.id
+      WHERE w.project_id=r.project_id AND (w.task_run_id=r.id OR (r.payload->'workflowExecutionIds') ? w.id)
+      HAVING count(*) FILTER (WHERE n.status='failed')>0) AS "workflowFailure",
+    j.control_requested AS "controlRequested",
     CASE WHEN j.last_error IN ('STORAGE_UNAVAILABLE','MODEL_NOT_CONFIGURED') THEN j.last_error END AS "configurationError",r.payload->>'startedAt' AS "startedAt",r.completed_at AS "completedAt"
     FROM agent_conversation_runs l JOIN task_runs r ON r.id=l.task_run_id AND r.project_id=l.project_id
     LEFT JOIN server_agent_jobs j ON j.project_id=r.project_id AND j.task_run_id=r.id
@@ -84,13 +90,20 @@ export class ConversationRepository {
 
   async list(projectId:string, before?:string) {
     const rows=await this.db.query<DirectorConversation>(`SELECT ${projection} FROM agent_conversations
-      WHERE project_id=$1 AND ($2::text IS NULL OR id<$2) ORDER BY id DESC LIMIT 51`,[projectId,before??null])
+      WHERE project_id=$1 AND deleted_at IS NULL AND ($2::text IS NULL OR id<$2) ORDER BY id DESC LIMIT 51`,[projectId,before??null])
     return {conversations:rows.rows.slice(0,50),nextCursor:rows.rows.length>50?rows.rows[49]!.id:null}
   }
   async get(projectId:string,id:string,lock=false) {
     const {rows}=await this.db.query<DirectorConversation>(
-      `SELECT ${projection} FROM agent_conversations WHERE project_id=$1 AND id=$2${lock?' FOR UPDATE':''}`,[projectId,id])
+      `SELECT ${projection} FROM agent_conversations WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL${lock?' FOR UPDATE':''}`,[projectId,id])
     return rows[0]
+  }
+  async updateHistory(projectId:string,id:string,title:string|null) {
+    const {rowCount}=await this.db.query(
+      `UPDATE agent_conversations
+       SET title=COALESCE($3::text,title),deleted_at=CASE WHEN $3::text IS NULL THEN clock_timestamp() ELSE NULL END
+       WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL`,[projectId,id,title])
+    return Boolean(rowCount)
   }
   async create(projectId:string,actorId:string,canvasId:string,title:string) {
     const {rows}=await this.db.query<DirectorConversation>(
@@ -144,7 +157,7 @@ export class ConversationRepository {
         to_jsonb(ARRAY(SELECT row_to_json(r) FROM (${runProjection}) r)) AS runs,
         to_jsonb(ARRAY(SELECT row_to_json(i) FROM (${usageProjection}) i)) AS invocations,
         jsonb_build_object('version',1,'runs',ARRAY(SELECT row_to_json(p) FROM (${progressProjection}) p)) AS progress
-      FROM (SELECT ${projection} FROM agent_conversations WHERE project_id=$1 AND id=$2) c`,[projectId,conversationId])
+      FROM (SELECT ${projection} FROM agent_conversations WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL) c`,[projectId,conversationId])
     return rows[0]
   }
 
