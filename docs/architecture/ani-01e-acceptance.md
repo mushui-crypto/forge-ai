@@ -188,15 +188,15 @@ R1 Agent、Canvas、Workflow、Output 和 Asset 定向套件 79/79 通过。最�
 
 ### 真实请求
 
-| 样本与阶段 | 请求 ID | 输入 / 输出 / 总 Token | 响应头 | 结果 |
-| --- | --- | ---: | ---: | --- |
-| 长篇分析 · director.plan | `chatcmpl-b87b83f8` | 2023 / 311 / 2334 | 3.296 秒 | 结构化计划成功 |
-| 长篇分析 · director.content | `chatcmpl-f5cfe375` | 745 / 6115 / 6860 | 5.451 秒 | Provider 记录成功结束。Worker 已执行会话详情与刷新读取，随后采集查询引用不存在的 `request_id` 列并退出。最终状态、正文哈希、章节完整性与复制入口未保留为验收证据 |
-| 普通问答 · director.plan | `chatcmpl-a4a944f0` | 2006 / 205 / 2211 | 2.414 秒 | `reply`，没有已选工具，计划意图标签为 `design` |
-| 普通问答 · director.content | `chatcmpl-13461acf` | 618 / 1734 / 2352 | 2.862 秒 | 完成，2503 字符，正文增量 1697 次，持久化消息与刷新后 SHA-256 一致 |
-| 图片路由 · director.plan | `chatcmpl-0a4370d6` | 1746 / 562 / 2308 | 未记录 | 识别为 `image_generation`，选择 `project_context.get` 与 `canvas_object.generate_image`。未启动 Worker，图片请求数为 0 |
+| 样本与阶段 | 模型 / 请求 ID | 输入 / 输出 / 总 Token | 阶段耗时 / 响应头 | 结束原因 / 结果 | 费用 |
+| --- | --- | ---: | --- | --- | --- |
+| 长篇分析 · director.plan | `gpt-6.1-sol` / `chatcmpl-b87b83f8` | 2023 / 311 / 2334 | 总耗时未知（阶段窗口 <9.154 秒）/ 响应头 3.296 秒 | Provider 完成，结束原因未保留，结构化计划成功 | 未知 |
+| 长篇分析 · director.content | `gpt-6.1-sol` / `chatcmpl-f5cfe375` | 745 / 6115 / 6860 | 总耗时未知（完成时间上界 <230.943 秒）/ 响应头 5.451 秒 | Provider 记录成功结束，具体结束原因未保留。Worker 已执行会话详情与刷新读取，随后采集查询引用不存在的 `request_id` 列并退出。最终状态、正文哈希、章节完整性与复制入口未保留为验收证据 | 未知 |
+| 普通问答 · director.plan | `gpt-6.1-sol` / `chatcmpl-a4a944f0` | 2006 / 205 / 2211 | 6.848 秒 / 响应头 2.414 秒 | `stop`，`reply`，没有已选工具，计划意图标签为 `design` | 未知 |
+| 普通问答 · director.content | `gpt-6.1-sol` / `chatcmpl-13461acf` | 618 / 1734 / 2352 | 36.669 秒 / 响应头 2.862 秒 | `stop`，完成 2503 字符，正文增量 1697 次，持久化消息与刷新后 SHA-256 一致 | 未知 |
+| 图片路由 · director.plan | `gpt-6.1-sol` / `chatcmpl-0a4370d6` | 1746 / 562 / 2308 | 总耗时未知（在请求后 11.916 秒内完成计划记录）/ 响应头 2.105 秒 | 计划返回，Provider 结束原因未保留。识别为 `image_generation`，选择 `project_context.get` 与 `canvas_object.generate_image`。未启动 Worker，图片请求数为 0 | 未知 |
 
-已知 Token 合计 **16,065**。每次响应均未提供可核实费用，费用记为未知。
+全部使用 TokenBox `gpt-6.1-sol`。已知 Token 合计 **16,065**。供应商响应未提供可核实费用，逐次费用记为未知。上界仅用于说明长篇 Worker 在下一样本开始前已返回，不能代替准确调用耗时。
 
 ### 性能和证据边界
 
