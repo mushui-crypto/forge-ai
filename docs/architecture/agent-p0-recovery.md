@@ -99,6 +99,6 @@ Provider 传输夹具另外验证请求发起后无响应头、响应头后无�
 - 数据库备份位于生产主机 `/opt/forge-ai/deployment-backups/pr63-041.c04aea7cca25.wv1eae/migration/forge.before-040-041.dump`，SHA-256 校验及 `pg_restore --list` 成功。隔离恢复库成功恢复，并比较 78 张表的数据指纹、结构、迁移账本和序列。应用 040/041 后，生产及恢复库的结构、数据指纹和序列一致；数据指纹排除迁移新增的 `agent_conversations.deleted_at` 字段。历史迁移账本不变，039 校验和仍为 `06f46baedebb63177e468c1f59353be4f1348770f16f2d181b718a5b1fb09978`。新增迁移校验和：040 `0c3b7cef0ec9ff9640058b314a733cda348225263d2eece395903fc62c80151d`；041 `af281dda811553e6d96e198241d42a34944801ca45ed5663218d3a3e735a49ad`。迁移账本总数 36；没有回填历史会话。
 - 生产 API 健康检查为 `ok`；Asset Worker 健康且 3 个 Skill 已配置；关键 JS/CSS 静态资源与镜像哈希一致；Workflow 守护服务正常；验证后队列为空并恢复写入。
 - 历史 Run `ad1bb067-3dca-4104-9615-8835cb2fdfe2` 未重试或改写。数据库记录为 Run `paused`、Job/Invocation `outcome_unknown`；Invocation 记录约 120 秒、错误值 `timeout`。Provider 请求 ID、usage、任务日志和步骤记录缺失，费用未知。使用部署版服务端恢复策略读取该 Run，允许操作为 `rerun`，原因是「执行中断。原调用结果和费用可能未知。」没有继续操作。
-- 未发起付费模型调用。交互式生产 UI / Trace Viewer 未完成浏览器核验：现有 Chrome 的 FORGE 标签处于登录页，点击登录后浏览器切换到其他标签，故不将其记为通过，也不据此标记 Production Verified。生产部署及数据库/API 验证完成；完整生产 UI 验收仍待有效登录会话。
+- 未发起付费模型调用。后续完成登录态生产 UI / Trace Viewer 只读验收：刷新后历史画布恢复为一条原始用户消息，状态显示「执行中断」、Loading 结束，仅提供服务端判定的「重新执行」；未触发重新执行。Trace Viewer 显示 Run `paused`、Job/Invocation `outcome_unknown`，展开 `director.plan` 可见错误 `timeout`，开始时间 00:22:08、完成时间 00:24:08；Provider request ID、派发/响应证据、usage 与费用仍未记录。Trace 摘要执行耗时字段显示未记录，事件时间戳保留约 120 秒跨度。历史 Run 未被重试或改写，无付费模型调用。Agent P0 标记为 **Production Verified**。
 - Deferred 能力不变：显式画布输出直接重新执行、通用失败步骤重试、Provider 结果核查/对账、超时预算调整和自动重试。
 
