@@ -204,6 +204,8 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 }
 .canvas-agent-tab {
   display:flex;
+  gap:2px;
+  padding-inline-end:3px;
   align-items:center;
   border-radius:5px;
 }
@@ -213,6 +215,7 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
   background:var(--canvas-control-highlight);
 }
 .canvas-side:not([data-panel="agent"]) .canvas-agent-tab .canvas-agent-history { visibility:hidden; }
+.canvas-inspector-tabs .canvas-agent-tab > button { padding-inline-end:3px; }
 .canvas-inspector-tabs .canvas-agent-history button { width:28px; height:28px; padding:0; background:transparent; }
 .canvas-inspector-tabs .canvas-agent-history button:hover { color:#eef3f6; }
 .canvas-inspector-tabs button {

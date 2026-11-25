@@ -81,7 +81,7 @@ export class DirectorService {
         const canvasId=typeof input.canvasId==='string'
           ?(await service.canvas(projectId,input.canvasId)).document.id
           :(await service.listCanvases(projectId))[0]?.id??(await service.createCanvas(projectId)).id
-        conversation=await conversations.create(projectId,actorId,canvasId,prompt.slice(0,80))
+        conversation=await conversations.create(projectId,actorId,canvasId,Array.from(prompt.replace(/\s+/g,' ')).slice(0,24).join(''))
       }
       let referenceMaterialId:string|undefined
       let selectedModelId=modelId

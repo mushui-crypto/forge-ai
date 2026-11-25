@@ -18,7 +18,7 @@ import { Dialog, DropdownMenu } from 'radix-ui'
 import { MaterialThumbnail } from './MaterialThumbnail'
 import { displayedWorkflowNodeStatus,runStatusLabels,type RunDetail } from '@/services/workflow/canvas-execution'
 import { workflowStepErrors } from './workflow-errors'
-import { DirectorHistory, DirectorModelControl, DirectorThread, submitDirector, readDirectorSubmission, resumeDirectorTarget, clearDirectorTarget, clearDirectorSubmission, type DirectorTarget } from './Director'
+import { DirectorHistory, DirectorModelControl, DirectorSessionBar, DirectorThread, submitDirector, readDirectorSubmission, resumeDirectorTarget, clearDirectorTarget, clearDirectorSubmission, type DirectorTarget } from './Director'
 import { CreationHome, GlobalAssetLibrary, NewProjectDialog, ProjectCover, ProjectPicker, useLibraryAssets, useRecentAssets, type LibraryAsset, type WorkspaceEntry, type WorkspaceProject } from './CreationHome'
 import { readTextPromotionIntent, submitTextPromotion, textPromotionStorageKey, writeTextPromotionIntent, type PromotedAsset } from './promotion-intent'
 import type { TextExportRecord } from './TextExportPanel'
@@ -848,6 +848,7 @@ export default function ServerModeWorkspace() {
   }
   function openDirector(next:DirectorTarget){
     if(!projects.some(item=>item.id===next.projectId))return
+    if(directorTarget?.conversationId!==next.conversationId){setReferenceImage(null);setHomePrompt('')}
     if(projectId!==next.projectId)selectProject(next.projectId)
     if(tab!=='canvas'||projectId!==next.projectId)showTab('canvas',false,next)
     if(user){
@@ -1361,8 +1362,27 @@ export default function ServerModeWorkspace() {
   if(waitForCanvas&&!error)return <WorkspaceLoading/>
   if(tab==='canvas'&&canvas&&project&&!activeDeletion&&canvas.document.projectId===project.id){
     const retryCanvasChat=pendingHome?.projectId===projectId
+    const startNewConversation=()=>{
+      if(sending||assetSkillSending||submittingDirector.current||readDirectorSubmission(user.id)){
+        setError('请先完成当前消息的发送。')
+        return
+      }
+      clearDirectorTarget(user.id)
+      setDirectorTarget(null)
+      setHomePrompt('');setReferenceImage(null);setError('')
+    }
     const history=<DirectorHistory compact projects={directorProjectScope} activeId={directorTarget?.conversationId}
-      onOpen={openDirector} refreshKey={directorRevision+authEpoch}/>
+      onOpen={next=>{
+        const pending=readDirectorSubmission(user.id)
+        if(sending||assetSkillSending||submittingDirector.current||(pending&&pending.conversationId!==next.conversationId)){setError('请先完成当前消息的发送。');return}
+        openDirector(next)
+      }} canManage={canDirect&&!sending&&!assetSkillSending} canDelete={id=>readDirectorSubmission(user.id)?.conversationId!==id} onChanged={(id,deleted)=>{
+        if(deleted&&id===directorTarget?.conversationId){
+          clearDirectorTarget(user.id)
+          setDirectorTarget(null);setHomePrompt('');setReferenceImage(null)
+        }
+        setDirectorRevision(value=>value+1)
+      }} refreshKey={directorRevision+authEpoch}/>
     const currentReference=referenceImage?.canvasId===canvas.document.id?referenceImage:null
     const modelControl=<DirectorModelControl selectedModel={selectedModel} configuredModel={configuredModel}
       onChange={setModelChoice} disabled={!canDirect||retryCanvasChat}/>
@@ -1376,14 +1396,15 @@ export default function ServerModeWorkspace() {
     </>
     const composerOptions={modelControl,toolItems:aiToolItems,imageSize,onImageSizeChange:supportsImageSizeSelection(configuredModel)?setImageSize:undefined,aspectRatio,onAspectRatioChange:setAspectRatio,referenceImage:currentReference,onClearReference:()=>setReferenceImage(null)}
     const director=<div className="server-director-panel" aria-label="Game Director">
-          {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} compact modelId={selectedModel} generationType={generationType} onGenerationTypeChange={setGenerationType} imageCount={imageCount} onImageCountChange={setImageCount} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect} canManageProject={canManageProject}
+          {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} compact onNew={canDirect?startNewConversation:undefined} modelId={selectedModel} generationType={generationType} onGenerationTypeChange={setGenerationType} imageCount={imageCount} onImageCountChange={setImageCount} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect} canManageProject={canManageProject}
             onSubmitted={()=>{setReferenceImage(null);setDirectorRevision(value=>value+1)}} onCompleted={refreshDirectorCanvas}/>
-            :<div className="canvas-agent-new">
-              <p>{canDirect?'想在这个项目里做什么？':'当前项目为只读。'}</p>
+            :<><DirectorSessionBar onNew={canDirect?startNewConversation:undefined} disabled={sending||Boolean(retryCanvasChat)}/>
+            <div className="canvas-agent-new">
+              {!canDirect&&<p>当前项目为只读。</p>}
               {canDirect?<AgentComposer {...composerOptions} aspectRatio={retryCanvasChat?pendingHome.aspectRatio:aspectRatio} imageSize={retryCanvasChat?pendingHome.imageSize:imageSize} generationType={retryCanvasChat?pendingHome.generationType:generationType} onGenerationTypeChange={setGenerationType} imageCount={retryCanvasChat?pendingHome.imageCount:imageCount} onImageCountChange={setImageCount} label="新对话需求" value={retryCanvasChat?pendingHome.prompt:homePrompt} onChange={setHomePrompt} readOnly={retryCanvasChat}
                 onSend={()=>void sendDirectorPrompt(retryCanvasChat?pendingHome.prompt:homePrompt,canvas.document.id)} disabled={sending||(!retryCanvasChat&&!homePrompt.trim())}
                 sendLabel={sending?'发送中…':retryCanvasChat?'重试发送':'发送'}/>:null}
-            </div>}
+            </div></>}
     </div>
     const imageModel=agentModels?.projectId===projectId?agentModels.image:null
     const imageModelControl=<AgentOptionButton label="图像模型" value={modelChoice===imageModel&&imageModel?imageModel:'auto'} onValueChange={setModelChoice}

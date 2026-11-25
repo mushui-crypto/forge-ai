@@ -171,8 +171,20 @@ test('Director streams through the worker, durable conversation API and existing
     assert.equal((await call(owner,'/api/v1/projects/'+randomUUID()+'/conversations/'+conversationId)).status,404)
     return result
   }
-  await turn('如何设计游戏的核心循环？',decision('reply','## 设计\n反馈循环'),{expectedPreview:'## 设计'})
-  await turn('设计战士角色方案',decision('reply','战士方案\n- 盾牌'),{expectedPreview:'战士方案'})
+  const original=await turn('如何设计游戏的核心循环？',decision('reply','## 设计\n反馈循环'),{expectedPreview:'## 设计'})
+  const separate=await turn('设计战士角色方案',decision('reply','战士方案\n- 盾牌'),{expectedPreview:'战士方案'})
+  assert.equal(original.conversation.canvasId,separate.conversation.canvasId)
+  assert.notEqual(original.conversation.id,separate.conversation.id)
+  assert.equal(separate.messages[0].content,'设计战士角色方案')
+  const originalPath=root+'/conversations/'+original.conversation.id
+  assert.equal((await call(f.actors.viewer,originalPath,'PATCH',{title:'不可见的修改'})).status,404)
+  assert.equal((await call(owner,originalPath,'PATCH',{title:'核心循环讨论'})).status,200)
+  assert.equal((await call(owner,originalPath)).data.conversation.title,'核心循环讨论')
+  assert.equal((await call(owner,originalPath,'DELETE')).status,200)
+  assert.equal((await call(owner,originalPath)).status,404)
+  assert.ok(!(await call(owner,root+'/conversations')).data.conversations.some(row=>row.id===original.conversation.id))
+  assert.equal((await pool.query('SELECT 1 FROM agent_conversation_runs WHERE task_run_id=$1',[original.runs[0].id])).rowCount,1)
+  assert.equal((await call(owner,root+'/conversations/'+separate.conversation.id)).status,200)
   await turn('照这个做',decision('clarify','需要哪套参考？'),{expectedPreview:'需要哪套'})
   const proposal=await turn('更新项目描述',{...decision('context_proposal','建议更新'),contextUpdate:{...update,description:'新的游戏描述'}},{blockedPreview:'建议更新'})
   assert.match(proposal.messages[1].content,/新的游戏描述/)

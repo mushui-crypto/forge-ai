@@ -1090,6 +1090,16 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         result=await new DirectorService(pool,identity).submit({projectId,conversationId:tail[1]!,rerunId:tail[3]!,prompt:original.content,actorId:actor.userId,session,key:key!,requestId})
         status=202
       }
+      else if(tail[0]==='conversations'&&tail.length===2&&(method==='PATCH'||method==='DELETE')){
+        const id=tail[1]!,title=method==='PATCH'&&typeof body.title==='string'?body.title.trim():null
+        if(method==='PATCH'&&(!title||title.length>80||/[\r\n]/.test(title)))
+          throw new BusinessApiError(422,'VALIDATION','会话名称须为 1–80 个字符，且为单行。')
+        result=await write('agent.execute','agent-conversation',id,async(_service,_repositories,_audit,client)=>{
+          if(!await new ConversationRepository(client).updateHistory(projectId,id,title))
+            throw new BusinessApiError(404,'NOT_FOUND','对话不存在。')
+          return {id}
+        })
+      }
       else if(tail[0]==='conversations'&&tail[2]==='context-proposals'&&tail.length===4&&method==='POST'){
         const conversationId=tail[1]!,proposalRunId=tail[3]!,action=body.action
         if(!conversationId||!proposalRunId||action!=='confirm'&&action!=='cancel')throw new BusinessApiError(422,'VALIDATION','上下文草稿操作无效。')

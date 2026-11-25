@@ -84,13 +84,20 @@ export class ConversationRepository {
 
   async list(projectId:string, before?:string) {
     const rows=await this.db.query<DirectorConversation>(`SELECT ${projection} FROM agent_conversations
-      WHERE project_id=$1 AND ($2::text IS NULL OR id<$2) ORDER BY id DESC LIMIT 51`,[projectId,before??null])
+      WHERE project_id=$1 AND deleted_at IS NULL AND ($2::text IS NULL OR id<$2) ORDER BY id DESC LIMIT 51`,[projectId,before??null])
     return {conversations:rows.rows.slice(0,50),nextCursor:rows.rows.length>50?rows.rows[49]!.id:null}
   }
   async get(projectId:string,id:string,lock=false) {
     const {rows}=await this.db.query<DirectorConversation>(
-      `SELECT ${projection} FROM agent_conversations WHERE project_id=$1 AND id=$2${lock?' FOR UPDATE':''}`,[projectId,id])
+      `SELECT ${projection} FROM agent_conversations WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL${lock?' FOR UPDATE':''}`,[projectId,id])
     return rows[0]
+  }
+  async updateHistory(projectId:string,id:string,title:string|null) {
+    const {rowCount}=await this.db.query(
+      `UPDATE agent_conversations
+       SET title=COALESCE($3::text,title),deleted_at=CASE WHEN $3::text IS NULL THEN clock_timestamp() ELSE NULL END
+       WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL`,[projectId,id,title])
+    return Boolean(rowCount)
   }
   async create(projectId:string,actorId:string,canvasId:string,title:string) {
     const {rows}=await this.db.query<DirectorConversation>(
@@ -144,7 +151,7 @@ export class ConversationRepository {
         to_jsonb(ARRAY(SELECT row_to_json(r) FROM (${runProjection}) r)) AS runs,
         to_jsonb(ARRAY(SELECT row_to_json(i) FROM (${usageProjection}) i)) AS invocations,
         jsonb_build_object('version',1,'runs',ARRAY(SELECT row_to_json(p) FROM (${progressProjection}) p)) AS progress
-      FROM (SELECT ${projection} FROM agent_conversations WHERE project_id=$1 AND id=$2) c`,[projectId,conversationId])
+      FROM (SELECT ${projection} FROM agent_conversations WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL) c`,[projectId,conversationId])
     return rows[0]
   }
 
