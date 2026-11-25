@@ -14,6 +14,7 @@ const eventLabels: Record<string, [string, string?]> = {
   director_knowledge_started: ['正在检索知识'],
   director_knowledge_finished: ['已结束知识检索'],
   'director.plan': ['正在分析任务', '已生成回复或执行方案'],
+  'director.content': ['正在生成正文', '正文已生成'],
   'director.reply': ['正在回答', '已生成回复'],
   'image.generate': ['正在生成图像', '已生成图像'],
   'project_context.get': ['正在读取项目上下文', '已读取项目上下文'],
@@ -46,7 +47,7 @@ export function directorPhase(events: DirectorEvent[]) {
   // Invocation status is authoritative even when Worker and database timestamps sort differently.
   const modelCall = events.find(event =>
     event.status === 'pending' && !event.endedAt &&
-    ['director.plan', 'director.reply', 'image.generate'].includes(event.type))
+    ['director.plan', 'director.reply', 'director.content', 'image.generate'].includes(event.type))
   if (modelCall) return eventLabel(modelCall)
 
   for (let index = events.length - 1; index >= 0; index--) {

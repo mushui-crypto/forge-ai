@@ -21,9 +21,9 @@ const runStates = ['pending','running','paused','succeeded','failed','cancelled'
 const planStates = ['draft','awaiting_confirmation','confirmed','cancelled']
 const jobStates = ['queued','running','paused','completed','failed','cancelled','outcome_unknown']
 const invocationStates = ['pending','succeeded','failed','outcome_unknown']
-const modelNames = ['director.plan','director.reply','agent.next_step','image.generate','plan.mock','plan.structured']
+const modelNames = ['director.plan','director.reply','director.content','agent.next_step','image.generate','plan.mock','plan.structured']
 const jobEvents = [...jobStates,'claimed','requeued','resume','pause','cancel']
-const errors = ['rejected','not_configured','invalid_request','MODEL_INVALID_RESPONSE','NEXT_STEP_INVALID','timeout','unavailable','rate_limited','invalid_response','disabled','overloaded','unauthorized','http_error','Error','StorageError','PersistenceError','MODEL_OUTCOME_UNKNOWN','CONTROL_REQUESTED','NOT_FOUND','VALIDATION','CONFLICT','FORBIDDEN','SESSION_REVOKED','STORAGE_UNAVAILABLE','MODEL_NOT_CONFIGURED','PLAN_VALIDATION_FAILED','DIRECTOR_INTENT_INVALID','DIRECTOR_RESPONSE_INVALID','DIRECTOR_TOOL_NOT_ALLOWED','DIRECTOR_CANVAS_OUTPUT_REQUIRED','DIRECTOR_CONTEXT_UPDATE_INVALID','DIRECTOR_CONTEXT_PROPOSAL_INVALID','DIRECTOR_REPLY_INVALID','DIRECTOR_BODY_LIMIT','DIRECTOR_DELIVERY_CONFLICT']
+const errors = ['rejected','not_configured','invalid_request','MODEL_INVALID_RESPONSE','NEXT_STEP_INVALID','timeout','unavailable','rate_limited','invalid_response','disabled','overloaded','unauthorized','http_error','Error','StorageError','PersistenceError','MODEL_OUTCOME_UNKNOWN','CONTROL_REQUESTED','NOT_FOUND','VALIDATION','CONFLICT','FORBIDDEN','SESSION_REVOKED','STORAGE_UNAVAILABLE','MODEL_NOT_CONFIGURED','PLAN_VALIDATION_FAILED','DIRECTOR_INTENT_INVALID','DIRECTOR_RESPONSE_INVALID','DIRECTOR_TOOL_NOT_ALLOWED','DIRECTOR_CANVAS_OUTPUT_REQUIRED','DIRECTOR_CONTEXT_UPDATE_INVALID','DIRECTOR_CONTEXT_PROPOSAL_INVALID','DIRECTOR_REPLY_INVALID','DIRECTOR_BODY_LIMIT','DIRECTOR_CONTROL_BRIEF_LIMIT','DIRECTOR_DELIVERY_CONFLICT']
 const planModes = ['reply','clarify','execute']
 const tool = (value: unknown) => typeof value === 'string' && Object.hasOwn(serverToolSchemas,value) ? value : undefined
 
@@ -251,7 +251,7 @@ export async function readTrace(db: Db, projectId: string, kind: 'runs' | 'tasks
     const tokens = integer(call.total_tokens)
     const knownTokens = tokens!==undefined && tokens<1_000_000_000 ? tokens : undefined
     const node: TraceNode = {
-      id:call.id,phase:isTool?'tool':name==='director.reply'?'reply':'decision',at:date(call.started_at),completedAt:date(call.completed_at),
+      id:call.id,phase:isTool?'tool':(name==='director.reply'||name==='director.content')?'reply':'decision',at:date(call.started_at),completedAt:date(call.completed_at),
       status:entry(call.status,invocationStates),name,model:model(call.model),errorCode:entry(call.error_code,errors),stepId,
       ...((isTool&&!stepId || name==='image.generate'&&relatedTool.length!==1)?{association:'unconfirmed'}:{}),
       ...(relatedTool.length===1?{parentId:relatedTool[0]!.id}:{}),

@@ -37,7 +37,7 @@ const messageProjection=`WITH replies AS (
   WHERE m.project_id=$1 AND m.conversation_id=$2 ORDER BY m.created_at,m.id`
 
 const progressProjection=`WITH scope AS (
-    SELECT l.task_run_id,r.payload,j.id AS job_id FROM agent_conversation_runs l
+    SELECT l.task_run_id,r.payload,j.id AS job_id,j.state AS job_state FROM agent_conversation_runs l
     JOIN task_runs r ON r.project_id=l.project_id AND r.id=l.task_run_id
     LEFT JOIN server_agent_jobs j ON j.project_id=l.project_id AND j.task_run_id=l.task_run_id
     WHERE l.project_id=$1 AND l.conversation_id=$2
@@ -52,7 +52,7 @@ const progressProjection=`WITH scope AS (
         ELSE 'tool' END,
       i.started_at,i.completed_at,i.status
     FROM scope s JOIN agent_invocations i ON i.project_id=$1 AND i.task_run_id=s.task_run_id
-    WHERE i.kind='tool' OR i.kind='model' AND i.payload->>'name' IN ('director.plan','director.reply','image.generate')
+    WHERE i.kind='tool' OR i.kind='model' AND i.payload->>'name' IN ('director.plan','director.reply','director.content','image.generate')
     UNION ALL
     SELECT s.task_run_id,'workflow:'||e.id,'workflow.'||e.event_type,e.occurred_at,NULL::timestamptz,NULL::text
     FROM scope s JOIN workflow_executions w ON w.project_id=$1
@@ -61,7 +61,8 @@ const progressProjection=`WITH scope AS (
     JOIN server_workflow_job_events e ON e.project_id=j.project_id AND e.job_id=j.id
     WHERE e.event_type IN ('claimed','waiting_approval','completed','failed','cancelled','outcome_unknown')
   )
-  SELECT s.task_run_id AS "runId",p.content AS preview,p.updated_at AS "previewUpdatedAt",
+  SELECT s.task_run_id AS "runId",left(p.content,12000) AS preview,
+    CASE WHEN s.job_state IN ('failed','cancelled','outcome_unknown') THEN p.content END AS partial,p.updated_at AS "previewUpdatedAt",
     COALESCE((SELECT jsonb_agg(jsonb_build_object('id',e.id,'type',e.type,'at',e.at,'endedAt',e.ended,'status',e.status)
       ORDER BY e.at,e.id) FROM events e WHERE e.task_run_id=s.task_run_id),'[]') AS events
   FROM scope s LEFT JOIN agent_director_reply_previews p ON p.task_run_id=s.task_run_id

@@ -22,7 +22,7 @@ type Delivery={id:string;kind:'text'|'image'|'asset-version'|'asset-candidate';n
 type Run={deliveries?:Delivery[];workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
 type Usage={inputTokens?:number|null;outputTokens?:number|null;totalTokens?:number|null}
 type Invocation={id:string;runId:string;model:string|null;usage:Usage|null;status:string;name:string}
-type Detail={conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[];progress?:{version:1;runs:{runId:string;preview:string|null;previewUpdatedAt?:string|null;events:DirectorEvent[]}[]}}
+type Detail={conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[];progress?:{version:1;runs:{runId:string;preview:string|null;partial?:string|null;previewUpdatedAt?:string|null;events:DirectorEvent[]}[]}}
 type Submission=AgentTaskOptions&{projectId:string;conversationId?:string;canvasId?:string;prompt:string;contextObjectId?:string;quotedReplyId?:string;output?:CanvasOutputRequest;key:string}
 const path=(projectId:string)=>`/api/v1/projects/${encodeURIComponent(projectId)}` as const
 const target=(row:Conversation):DirectorTarget=>({projectId:row.projectId,conversationId:row.id,canvasId:row.canvasId})
@@ -235,8 +235,8 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     setActionStatus(added?'已关联到画布。':'当前画布无法添加引用，请检查画布保存状态。')
     return added
   }
-  async function copyReply(text:string){
-    try{await navigator.clipboard.writeText(text);setActionStatus('已复制完整回复。')}
+  async function copyReply(text:string,incomplete=false){
+    try{await navigator.clipboard.writeText(text);setActionStatus(incomplete?'已复制已有正文。':'已复制完整回复。')}
     catch{setActionStatus('复制失败，可以选中文本后手动复制。')}
   }
   const [quotedReply,setQuotedReply]=useState<string|null>(null)
@@ -342,7 +342,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
           const proposalRunId=contextProposal?.proposal.proposalRunId
           const savedResolution=proposalRunId?conversationResolutions.get(proposalRunId):undefined
           const proposalResolution=proposalRunId?proposalStates[proposalRunId]??savedResolution:undefined
-          const visibleMessage=contextProposal?.message??reply?.content??progress?.preview
+          const visibleMessage=contextProposal?.message??reply?.content??progress?.partial??progress?.preview
           const artifact=reply&&!contextProposal?readArtifactMetadata(reply.artifact):undefined
           const messageRef:ArtifactMessageReference|undefined=reply?{kind:'agent-message',conversationId:detail.conversation.id,messageId:reply.id}:undefined
           const state=run?(contextProposal&&!proposalResolution?'等待确认'
@@ -390,7 +390,10 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                   if(!canvasActions.current?.locate(delivery.canvasObjectId??delivery.id))setActionStatus('当前画布未显示这个对象。')
                 }}>定位画布</Button>}
               </div>)}
-              {interrupted&&!reply&&visibleMessage&&<p className="director-reply-incomplete">回复未完成</p>}
+              {interrupted&&!reply&&visibleMessage&&<div className="director-reply-actions">
+                <span className="director-reply-incomplete">{run?.jobState==='cancelled'?'生成已取消，回复未完成':'回复未完成'}</span>
+                <Button type="button" size="sm" variant="ghost" onClick={()=>void copyReply(visibleMessage,true)}>复制已有正文</Button>
+              </div>}
               {contextProposal&&proposalRunId&&<section className="director-context-proposal" aria-label="项目上下文替换草稿">
                 <h4>项目上下文替换草稿</h4>
                 {contextProposal.proposal.changes.map(change=><div className="director-context-change" key={change.field}>

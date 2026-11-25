@@ -2,7 +2,10 @@ import { renderDeliverySummary, validateDeliverySummary } from '../server/src/mo
 import { readTrace } from '../server/src/modules/agent-runtime/trace-read.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { AuthorizationService } from '../server/src/modules/authorization/service.ts'
+import { ServerToolRegistry } from '../server/src/modules/agent-runtime/tool-registry.ts'
+import { StorageService } from '../server/src/modules/storage/service.ts'
 import { applyDirectorChatImageRestriction, decodeDirectorPlanResponse, directorChatImageRestriction, directorDecision, directorSchema } from '../server/src/modules/agent-runtime/director-plan.ts'
 import { directorReplyPreview } from '../server/src/modules/agent-runtime/director-reply-preview.ts'
 import { ModelProviderError, TokenBoxAdapter } from '../server/src/modules/agent-runtime/tokenbox-adapter.ts'
@@ -450,4 +453,220 @@ test('Director streams through the worker, durable conversation API and existing
   const skillTrace=await readTrace(pool,projectId,'runs',skillResult.runs[0].id,false)
   assert.ok(skillTrace.diagnostics.some(node=>node.evidence.phase==='skill_execute'&&node.evidence.completedSteps===1))
 
+})
+
+const finishFrame = finish_reason => 'data: '+JSON.stringify({choices:[{delta:{},finish_reason}]})+'\n\n'
+const plainRequest = {projectId:'p',taskId:'t',prompt:'回复',context:'',schema:{},plainText:true,maxResponseChars:48000}
+
+test('Markdown stream survives more than 120 simulated seconds of effective content',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:0})
+  t.mock.method(AbortSignal,'timeout',ms=>{
+    const timer=new AbortController()
+    setTimeout(()=>timer.abort(new DOMException('Deadline reached','TimeoutError')),ms)
+    return timer.signal
+  })
+  let source,body,diagnostic
+  const seen=[]
+  const stream=new ReadableStream({start(controller){source=controller}})
+  const provider=new TokenBoxAdapter(env,async(_url,options)=>{
+    body=JSON.parse(options.body)
+    options.signal.addEventListener('abort',()=>source.error(options.signal.reason),{once:true})
+    return new Response(stream)
+  })
+  const result=provider.structuredStreaming({...plainRequest,onContent:async text=>seen.push(text),onDiagnostic:value=>{diagnostic=value}})
+  const flush=()=>new Promise(resolve=>setImmediate(resolve))
+  await flush()
+  assert.equal(body.response_format,undefined)
+  assert.equal(body.tools,undefined)
+  for(let i=0;i<4;i++){
+    t.mock.timers.tick(40_000)
+    source.enqueue(encoder.encode(frame('## 正文\n')))
+    await flush()
+    assert.equal(seen.at(-1),'## 正文\n'.repeat(i+1))
+  }
+  source.enqueue(encoder.encode(finishFrame('stop')+done))
+  source.close()
+  assert.equal((await result).result.message,'## 正文\n'.repeat(4))
+  assert.equal(diagnostic.elapsedMs,160_000)
+  assert.equal(diagnostic.contentDeltas,4)
+})
+
+test('plain SSE distinguishes header timeout, first content and effective-content idle',async()=>{
+  let diagnostic
+  const keepAlive=setTimeout(()=>{},1000)
+  const request={...plainRequest,onDiagnostic:value=>{diagnostic=value}}
+  try{
+    const headers=new TokenBoxAdapter({...env,TOKENBOX_DIRECTOR_CONTENT_HEADERS_MS:'20'},async(_url,{signal})=>
+      new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true})))
+    await assert.rejects(headers.structuredStreaming(request),error=>error.kind==='timeout')
+    assert.equal(diagnostic.timeoutBudget,'headers')
+    for(const effective of [false,true]){
+      let captured=''
+      const adapter=new TokenBoxAdapter({...env,TOKENBOX_DIRECTOR_CONTENT_FIRST_MS:'30',TOKENBOX_DIRECTOR_CONTENT_IDLE_MS:'30'},
+        async(_url,{signal})=>new Response(new ReadableStream({start(controller){
+          if(effective)controller.enqueue(encoder.encode(frame('已接收一段')))
+          const heartbeat=setInterval(()=>controller.enqueue(encoder.encode(': keepalive\n\n'+frame(''))),5)
+          signal.addEventListener('abort',()=>{clearInterval(heartbeat);controller.error(signal.reason)},{once:true})
+        }})))
+      await assert.rejects(adapter.structuredStreaming({...request,onContent:async text=>{captured=text}}),error=>error.kind==='timeout')
+      assert.equal(diagnostic.failureReason,effective?'stream_idle_timeout':'first_content_timeout')
+      assert.equal(captured,effective?'已接收一段':'')
+    }
+  }finally{clearTimeout(keepAlive)}
+})
+
+test('plain SSE keeps a bounded checkpoint and rejects length cutoff and unexpected tool fragments',async()=>{
+  const limitText='字'.repeat(48000)
+  for(const [stream,reason,expected] of [
+    [frame(limitText)+finishFrame('stop')+done,null,limitText],
+    [frame(limitText+'多')+done,'final_body_limit',limitText],
+    [frame('已有')+finishFrame('length')+done,'output_length_cutoff','已有'],
+    [frame('待过滤')+finishFrame('content_filter'),'content_filtered',''],
+    [frame('已有')+'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"unknown","arguments":"{}"}}]}}]}\n\n'+done,'unexpected_tool_call','已有'],
+    ['data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{"}}]}}]}\n\n','unexpected_tool_call',''],
+  ]){
+    let diagnostic,captured=''
+    const provider=new TokenBoxAdapter(env,async()=>new Response(stream,{headers:{'x-request-id':'fixture-request'}}))
+    const result=provider.structuredStreaming({...plainRequest,onContent:async text=>{captured=text},onDiagnostic:value=>{diagnostic=value}})
+    if(reason)await assert.rejects(result,error=>error.kind==='invalid_response'&&error.requestId==='fixture-request')
+    else assert.equal((await result).result.message,expected)
+    assert.equal(diagnostic.failureReason,reason??undefined)
+    assert.equal(captured,expected)
+  }
+})
+
+test('split Director persists independent Markdown, checkpoints interruptions and never executes tool fragments',{timeout:120000},async t=>{
+  const f=await executionFixture()
+  t.after(()=>f.close())
+  const {owner}=f.actors
+  const {pool,root,projectId,call}=f
+  const identity=new IdentityService(pool,{environment:'test',sessionTtlSeconds:3600,sessionIdleSeconds:1800})
+  const canvas=(await call(owner,root+'/canvases','POST',{})).data
+  const flag=process.env.FORGE_DIRECTOR_SEPARATE_CONTENT
+  process.env.FORGE_DIRECTOR_SEPARATE_CONTENT='true'
+  t.after(()=>{if(flag===undefined)delete process.env.FORGE_DIRECTOR_SEPARATE_CONTENT;else process.env.FORGE_DIRECTOR_SEPARATE_CONTENT=flag})
+  const long='## 机制设计\n\n'+('盾牌是主要防御动作。'.repeat(1600))
+  const metadata={type:'design',title:'战斗设计文档',summary:'盾牌机制'}
+  const imageSteps=[
+    {title:'读取项目',tool:'project_context.get',input:'{}',dependsOn:[],expectedOutput:'上下文',completionCriteria:'已读取'},
+    {title:'生成盾牌图',tool:'canvas_object.generate_image',input:JSON.stringify({documentId:canvas.id,name:'盾牌图',prompt:'银边盾牌'}),dependsOn:[0],expectedOutput:'图片',completionCriteria:'已保存'},
+  ]
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aFl0AAAAASUVORK5CYII=','base64')
+  const objects=new Map()
+  const storage=new StorageService({
+    putObject:async(key,bytes)=>{objects.set(key,Buffer.from(bytes))},
+    inspect:async key=>{
+      const bytes=objects.get(key)
+      return {header:bytes,sizeBytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')}
+    },
+  },pool)
+  const tools=new ServerToolRegistry(new AuthorizationService(),storage)
+  for(const mode of ['reply','artifact','cutoff','cancel','deferral','invalid','image','mixed']){
+    const draws=mode==='image'||mode==='mixed'
+    const content=mode==='artifact'?long.padEnd(48000,'盾'):long
+    const key=randomUUID()
+    const body={canvasId:canvas.id,prompt:mode==='deferral'?'先不生成图片，只聊盾牌配色':mode==='mixed'?'先设计盾牌，再生成概念图':draws?'生成一张盾牌图片':'请分析盾反机制'}
+    const submitted=await call(owner,root+'/conversations','POST',body,key)
+    assert.equal(submitted.status,202)
+    const {conversationId,runId}=submitted.data
+    const route=root+'/conversations/'+conversationId
+    let requests=0
+    let imageCalls=0
+    const provider=new TokenBoxAdapter({...env,TOKENBOX_IMAGE_API_KEY:'fixture-image',TOKENBOX_IMAGE_MODEL_ID:'fixture-image'},async(url,{body,signal})=>{
+      requests++
+      if(url.endsWith('/images/generations')){
+        assert.ok(draws)
+        imageCalls++
+        assert.match(JSON.parse(body).prompt,/银边盾牌/)
+        assert.equal(JSON.parse(body).n,1)
+        return Response.json({data:[{b64_json:png.toString('base64')}]})
+      }
+      assert.match(url,/\/chat\/completions$/)
+      const request=JSON.parse(body)
+      if(requests===1){
+        const fields=request.response_format.json_schema.schema.properties
+        assert.equal(fields.answerText,undefined)
+        assert.equal(fields.brief.maxLength,1000)
+        const control={
+          answerMode:draws||mode==='invalid'||mode==='deferral'?'execute':'reply',
+          brief:'说明盾牌机制',contextUpdate:update,
+          steps:mode==='invalid'?[{tool:'invalid'}]:draws||mode==='deferral'?imageSteps:[],
+          intent:mode==='mixed'?'mixed':draws||mode==='deferral'?'image_generation':
+            mode==='artifact'||mode==='cutoff'?'design':'discussion',
+          artifact:mode==='artifact'||mode==='cutoff'?metadata:null,
+        }
+        return new Response(frame(JSON.stringify(control))+done)
+      }
+      if(request.response_format?.json_schema.schema.required.includes('candidates')){
+        assert.ok(draws)
+        return new Response(frame(JSON.stringify({image:0,text:0,candidates:0,next:'none'}))+done)
+      }
+      assert.equal(request.response_format,undefined)
+      assert.equal(request.tools,undefined)
+      assert.match(request.messages[1].content,/说明盾牌机制/)
+      if(mode==='mixed')assert.match(request.messages[1].content,/银边盾牌/)
+      if(mode==='cancel')return new Response(new ReadableStream({start(controller){
+        controller.enqueue(encoder.encode(frame(long)))
+        signal.addEventListener('abort',()=>controller.error(signal.reason),{once:true})
+      }}))
+      return new Response(frame(content)+finishFrame(mode==='cutoff'?'length':'stop')+done)
+    })
+    const worker=new ServerAgentRunner(pool,identity,{provider,tools,environment:'test'})
+    const running=worker.runOnce(projectId)
+    if(mode==='cancel'){
+      await until(async()=>{const data=(await call(owner,route)).data
+        return data.progress.runs[0].preview?.length===12000},'persisted active bounded preview')
+      assert.equal((await call(owner,root+'/runs/'+runId+'/control','POST',{action:'cancel'})).status,202)
+    }
+    await running
+    const snapshot=(await call(owner,route)).data
+    assert.equal(snapshot.runs[0].deliveries.length,draws?1:0)
+    assert.equal(imageCalls,draws?1:0)
+    if(draws){
+      assert.equal(snapshot.runs[0].jobState,'completed')
+      assert.equal(snapshot.runs[0].deliveries[0].kind,'image')
+      assert.match(snapshot.messages[1].content,/已保存1 个图片产物/)
+      assert.equal(snapshot.messages[1].content.includes(long),mode==='mixed')
+      assert.equal(requests,mode==='mixed'?4:3)
+    }else if(mode==='deferral'){
+      assert.equal(snapshot.runs[0].jobState,'completed')
+      assert.match(snapshot.messages[1].content,/这轮先不生成图片/)
+      assert.equal(requests,1)
+    }else if(mode==='invalid'){
+      assert.equal(snapshot.runs[0].jobState,'failed')
+      assert.equal(requests,1)
+    }else if(mode==='cancel'||mode==='cutoff'){
+      assert.equal(snapshot.runs[0].jobState,mode==='cancel'?'cancelled':'failed')
+      assert.equal(snapshot.messages.length,1)
+      assert.equal(snapshot.progress.runs[0].partial,long)
+      assert.equal(snapshot.progress.runs[0].preview.length,12000)
+      assert.equal(requests,2)
+    }else{
+      assert.equal(snapshot.runs[0].jobState,'completed')
+      assert.equal(snapshot.messages[1].content,content)
+      assert.deepEqual(snapshot.messages[1].artifact,mode==='artifact'?metadata:null)
+      assert.equal(snapshot.progress.runs[0].preview,null)
+      assert.equal(requests,2)
+    }
+    assert.equal((await call(owner,root+'/conversations','POST',body,key)).data.runId,runId)
+    assert.equal(await worker.runOnce(projectId),false)
+  }
+})
+
+test('continuous Markdown still stops at the configured total deadline',async()=>{
+  const keepAlive=setTimeout(()=>{},1000)
+  let diagnostic
+  try{
+    const provider=new TokenBoxAdapter({...env,TOKENBOX_DIRECTOR_CONTENT_TOTAL_MS:'40'},async(_url,{signal})=>
+      new Response(new ReadableStream({start(controller){
+        const write=()=>controller.enqueue(encoder.encode(frame('正文')))
+        write()
+        const interval=setInterval(write,5)
+        signal.addEventListener('abort',()=>{clearInterval(interval);controller.error(signal.reason)},{once:true})
+      }})))
+    await assert.rejects(provider.structuredStreaming({...plainRequest,onDiagnostic:value=>{diagnostic=value}}),error=>error.kind==='timeout')
+    assert.equal(diagnostic.timeoutBudget,'total')
+    assert.equal(diagnostic.failureReason,'stream_timeout')
+    assert.ok(diagnostic.contentDeltas>1)
+  }finally{clearTimeout(keepAlive)}
 })
