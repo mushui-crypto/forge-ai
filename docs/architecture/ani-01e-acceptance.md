@@ -251,7 +251,7 @@ R3 采集器假设 `agent_invocations.request_id` 是数据库列，实际 Schem
 | 042/043/044 与远端 main | PR base 仍为 `562360a`；三项迁移编号无冲突，未新增迁移 |
 | 真实模型 / 图片请求 | 0 / 0 |
 
-`docs/architecture/ani-01e-acceptance.md` 与采集器将随 R4 commit 更新 PR。GitHub CI 尚待该提交运行；PR 继续保持 Draft。
+提交 `47753f4` 的 GitHub Actions CI #274 已通过。此处记录本地工程门禁与远端 CI 证据；PR 继续保持 Draft。
 
 ### R4-E 状态及发布判断
 
