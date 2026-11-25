@@ -330,3 +330,20 @@ R3 采集器假设 `agent_invocations.request_id` 是数据库列，实际 Schem
 R4-E Director Content 于 2026-11-25 20:21:55.598（北京时间）经 TokenBox 请求 `gpt-6.1-sol`。本地诊断记录连接耗时 2.361 秒、约 2.366 秒时发送请求，90.014 秒时触发 `response_headers_timeout`。未收到 HTTP 状态、响应头、供应商请求 ID、正文或用量。该次调用来自本地隔离 Worker，生产日志不涵盖这次请求。核对 R4 私有台账与 Trace、历史调用台账和旧用量快照，未取得该笔请求的供应商或账单证据。当前缺少含该时间窗的 TokenBox 账户级请求记录及分笔账单，供应商受理、排队、处理和费用均未知。
 
 下一步用账户、时间窗、模型和 Chat Completions 路径向供应商核对受理时间、上游派发、首响应头及计费。取得证据后再判断故障在网关、上游排队还是回包。正文协议真实长篇仍为 No-Go，暂停原样本重放与 R5。原生 Tool Calling、单请求文本与工具事件分离、首段延迟及长篇性能继续独立跟踪，兼容性先以文档和本地契约验证为主。
+
+## ANI-01F 正式发布与专项收口（2026-11-25）
+
+**主线 A 已按 A1 发布。ANI-01 专项关闭。双阶段正文协议标记为 Deferred / Disabled。**
+
+| 项目 | 已核验结果 |
+| --- | --- |
+| PR / main | PR #67 转为 Ready for Review 后合并。验收提交 `2e1ae8643e02eb435360e2474f40f6efa5f290a6`，合并提交 `1e6319a75bea79039373628e5f68ad87583de3e0`，两者 Git tree 一致。合并前两项 CI 通过，合并后 Actions run `45618039888` 通过。 |
+| 生产镜像 | `forge-ai:1e6319a75bea-media`，ID `sha256:b2c11ddceaec69884728b05b99b15569b2da5e3276c38d54579ffb85e95ec382`。API 与进程内 Director Worker 共用该版本。通过实际运行进程的环境确认 `FORGE_DIRECTOR_SEPARATE_CONTENT=false`，Director Worker 已启用。 |
+| 数据库 | 队列排空后依序应用 042 → 043 → 044，账本共 39 条，末项为 `044_director_content_checkpoint.sql`。前置备份独立恢复了 79 张 public 表。切换时再做一致性备份，独立恢复并演练迁移。78 张业务表的数据指纹、结构、序列及迁移账本验证通过，业务表计数不含迁移账本；指纹比较剔除 043 新增的空元数据列。独立恢复库已禁止连接。 |
+| 生产健康 | API 健康、匿名身份与项目 API 均返回 401、入口静态资源 SHA-256、Asset Worker 三项 Skill、媒体和 cgroup 服务通过。Chrome 冒烟过关后解除写入屏障，最终 Agent／Workflow／运行中衍生任务计数为 0／0／0。 |
+
+Chrome 使用生产发布页面和资源，隔离夹具提供 API 数据，并在 CDP 层阻断浏览器访问真实生产 API。通过自然语言默认入口、Slash Command、图片参数与轮次复位、Markdown、对话与画布分流、Artifact 和全文阅读、Canvas 折叠预览、复制与引用、刷新恢复、交付回执和 Trace Viewer。首次运行在刷新时，两种测试对象默认落在画布中心而重叠。将添加普通文本与 Artifact 浏览放入独立夹具场景后，保留真实的刷新和鼠标点击，完整复跑通过。历史数据兼容另由生产数据库恢复和数据指纹比对验证。付费模型调用 0 次。
+
+回退镜像 `forge-ai:562360a7e4e5-media` 与备份保留。需要回退时保持 042–044 和正文及 Artifact 引用，暂停写入、排空任务、统一切回旧镜像，健康检查通过再恢复入口。供应商结果未知的任务保持原状态。
+
+R4-E 的供应商响应超时、接口能力、用量和费用缺口标记为 **External Dependency**。旧协议长篇解析与请求超时列为已知限制。主线 B、R5、原生 Tool Calling、单次调用优化和长篇性能均暂缓。
