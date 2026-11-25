@@ -109,7 +109,12 @@
 .canvas-agent-history-popover h2{margin:3px 6px 8px;font-size:12px}
 .canvas-agent-history-popover .server-director-history>section{gap:3px}
 .canvas-agent-history-popover .server-director-history button{display:block;min-width:0;min-height:30px;padding:4px 8px;border-color:transparent;background:transparent;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.canvas-agent-history-popover .server-director-history button:hover,.canvas-agent-history-popover .server-director-history button[aria-current=true]{border-color:transparent;background:#303941;color:#eef3f6}
+.canvas-agent-history-popover .director-history-row:is(:hover,:focus-within){background:#303941}
+.canvas-agent-history-popover .director-history-row:has(.director-history-name[aria-current=true]){background:#303941}
+.canvas-agent-history-popover .director-history-row .director-history-name{border-color:transparent;background:transparent}
+.canvas-agent-history-popover .director-history-row .director-history-name:hover,
+.canvas-agent-history-popover .director-history-row .director-history-name[aria-current=true]{border-color:transparent;background:transparent;color:#eef3f6}
+.canvas-agent-history-popover .director-history-row-actions button:hover{border-color:transparent;background:#39434c;color:#fff}
 .canvas-server-director .canvas-agent-new{gap:12px}
 .canvas-server-director .server-director-messages{display:flex;flex:1;flex-direction:column;min-height:0;max-height:none;overscroll-behavior:contain}
 .server-director-thread.is-compact .server-director-messages article{border:0;padding:8px 0}
@@ -179,9 +184,17 @@
 .director-session-bar{display:flex;flex:none;align-items:center;gap:8px;min-width:0;height:40px;margin:-10px -12px 8px;padding:0 12px;border-bottom:1px solid var(--canvas-panel-glass-border);color:#d9e0e8;font-size:12px}
 .director-session-bar>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .director-session-bar>button{flex:none;gap:4px}
-.director-history-row{display:flex;align-items:center;gap:2px;min-width:0}
-.canvas-agent-history-popover .director-history-row>button:not(.director-history-name){display:grid;place-items:center;flex:none;width:28px;padding:0}
-.director-history-name{flex:1;text-align:left}
+.director-history-row{display:flex;align-items:center;gap:2px;min-width:0;border-radius:6px}
+.director-history-row-actions{display:flex;align-items:center;gap:2px;flex:none}
+.canvas-agent-history-popover .director-history-row-actions button{display:grid;place-items:center;flex:none;width:28px;height:28px;padding:0}
+.director-history-name{flex:1;min-width:0;text-align:left}
 .director-history-row form{display:flex;flex-wrap:wrap;align-items:center;gap:4px;width:100%;min-width:0}
+.director-history-row form button{min-height:30px;height:30px;padding-inline:8px;font-family:var(--font-sans);font-size:13px;line-height:1.45}
 .director-history-row form>span{width:100%;overflow-wrap:anywhere;font-size:12px}
 .director-history-row input{width:100%;min-width:0;padding:4px 6px;border:1px solid #414b55;border-radius:4px;background:#151a20;color:inherit;font-size:12px}
+.server-director-thread .director-rerun-button{font-family:var(--font-sans);font-size:13px;line-height:1.45;color:var(--color-accent-orange)}
+.server-director-thread .director-rerun-button:hover:not(:disabled){background:color-mix(in srgb,var(--color-accent-orange) 12%,transparent);color:var(--color-accent-orange)}
+@media(hover:hover) and (pointer:fine){
+ .director-history-row-actions{opacity:0;pointer-events:none;transition:opacity var(--duration-fast) var(--easing-standard)}
+ .director-history-row:is(:hover,:focus-within) .director-history-row-actions{opacity:1;pointer-events:auto}
+}

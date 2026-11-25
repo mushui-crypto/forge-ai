@@ -7,6 +7,13 @@ import './agent-trace.css'
 const phases = {input:'输入',plan:'规划',authorization:'授权 / 确认',decision:'模型决策',tool:'工具调用',step:'步骤状态',result:'结果',reply:'最终回复',job:'队列事件'}
 const names: Record<string,string> = {director_message:'Director 消息',task_intent:'任务意图',plan_confirmation:'已确认 Plan revision',reply_committed:'回复已提交'}
 const states: Record<string,string> = {draft:'草稿',awaiting_confirmation:'待确认',confirmed:'已确认',queued:'已入队',pending:'待处理',running:'运行中',paused:'已暂停',succeeded:'成功',completed:'已完成',failed:'失败',cancelled:'已取消',outcome_unknown:'上游结果未知'}
+const incidentReasons: Record<string,string> = {provider_outcome_unknown:'上游结果未知'}
+const diagnosticPhases: Record<string,string> = {prepare:'请求准备',waiting_response:'等待响应',response_headers:'已收到响应头',waiting_content:'等待响应正文',stream:'接收流式内容',parse:'解析响应',validate:'校验结果',persist:'保存结果'}
+const diagnosticFields: Record<string,string> = {
+  phase:'异常阶段',requestStartedAt:'本地请求发起时间',headersReceivedAt:'响应头接收时间',httpStatus:'HTTP 状态',
+  providerRequestId:'Provider 请求 ID',firstDeltaAt:'首个有效增量',lastDeltaAt:'最后有效增量',timeoutBudget:'超时类型',
+  errorType:'异常类型',errorCode:'错误编码',elapsedMs:'已记录耗时',totalTokens:'Token 用量',dispatchState:'派发状态',
+}
 const markers = ['理解错误','计划错误','结果不符合预期']
 const time = (value?: string | null) => value ? new Date(value).toLocaleString('zh-CN') : '未记录'
 const state = (value?: string | null) => value ? states[value] ?? value : '未记录'
@@ -37,25 +44,64 @@ export function TraceEntry({projectId}:{projectId:string}) {
 function CopyId({label,value}:{label:string;value:string}) {
   const [result,setResult]=useState('')
   return <div className="trace-id"><span>{label} <code>{value}</code></span>
-    <Button type="button" variant="outline" className="ui-button" onClick={()=>void navigator.clipboard.writeText(value).then(()=>setResult('已复制'),()=>setResult('复制失败，可选中 ID'))}>复制 {label}</Button>
+    <Button type="button" variant="outline" className="ui-button trace-id-copy" aria-label={`复制${label}`} onClick={()=>void navigator.clipboard.writeText(value).then(()=>setResult('已复制'),()=>setResult('复制失败，可选中 ID'))}>复制</Button>
     <span role="status">{result}</span>
   </div>
 }
 
-function RowFacts({row}:{row:TraceRow}) {
-  return <dl className="trace-facts">
-    <div><dt>执行类型</dt><dd>{row.kind==='director'?'Director':'正式 Task'}</dd></div>
-    <div><dt>Run</dt><dd>{row.runId?state(row.runStatus):'暂无 Run'}</dd></div>
-    <div><dt>Job</dt><dd>{state(row.jobStatus)}</dd></div>
-    <div><dt>Plan</dt><dd>{state(row.planStatus)}</dd></div>
-    <div><dt>创建时间</dt><dd>{time(row.createdAt)}</dd></div>
-    {isGlobalRow(row)&&<div><dt>执行开始</dt><dd>{time(row.startedAt)}</dd></div>}
-    <div><dt>执行耗时</dt><dd>{row.durationMs===null?'未记录':`${(row.durationMs/1000).toLocaleString('zh-CN')} 秒`}</dd></div>
-    <div><dt>模型</dt><dd>{row.models.join('、')||(row.runtimeMode==='mock'?'Mock · 模拟':'未记录')}</dd></div>
-    <div><dt>工具调用</dt><dd>{row.toolCalls}</dd></div>
-    <div><dt>用量</dt><dd>{usageText(row.usage)}</dd></div>
-    <div><dt>费用</dt><dd>未接入账单</dd></div>
-  </dl>
+function RowFacts({row,detailed=false}:{row:TraceRow;detailed?:boolean}) {
+  const statusFacts=[
+    <div key="kind"><dt>执行类型</dt><dd>{row.kind==='director'?'Director':'正式 Task'}</dd></div>,
+    <div key="run"><dt>Run</dt><dd>{row.runId?state(row.runStatus):'暂无 Run'}</dd></div>,
+    <div key="job"><dt>Job</dt><dd>{state(row.jobStatus)}</dd></div>,
+    <div key="plan"><dt>Plan</dt><dd>{state(row.planStatus)}</dd></div>,
+  ]
+  const runtimeFacts=[
+    <div key="created"><dt>创建时间</dt><dd>{time(row.createdAt)}</dd></div>,
+    ...(isGlobalRow(row)?[<div key="started"><dt>执行开始</dt><dd>{time(row.startedAt)}</dd></div>]:[]),
+    <div key="duration"><dt>执行耗时</dt><dd>{row.durationMs===null?'未记录':`${(row.durationMs/1000).toLocaleString('zh-CN')} 秒`}</dd></div>,
+    <div key="model"><dt>模型</dt><dd>{row.models.join('、')||(row.runtimeMode==='mock'?'Mock · 模拟':'未记录')}</dd></div>,
+    <div key="tools"><dt>工具调用</dt><dd>{row.toolCalls}</dd></div>,
+    <div key="usage"><dt>用量</dt><dd>{usageText(row.usage)}</dd></div>,
+    <div key="billing"><dt>费用</dt><dd>未接入账单</dd></div>,
+  ]
+  return detailed
+    ?<div className="trace-overview"><dl className="trace-facts trace-facts-status">{statusFacts}</dl><dl className="trace-facts trace-facts-runtime">{runtimeFacts}</dl></div>
+    :<dl className="trace-facts">{statusFacts}{runtimeFacts}</dl>
+}
+
+function DiagnosticEvidence({evidence}:{evidence:Record<string,string|number>}) {
+  return <dl className="trace-evidence-facts">{Object.entries(evidence).map(([key,value])=>{
+    const displayValue=key==='phase'&&typeof value==='string'?diagnosticPhases[value]??value
+      :key==='timeoutBudget'&&typeof value==='string'?({total:'总时限',idle:'流式空闲时限'}[value]??value)
+      :value
+    return <div key={key}><dt>{diagnosticFields[key]??key.replace(/([a-z])([A-Z])/g,'$1 $2').replaceAll('_',' ')}</dt><dd>{/(At|Time)$/.test(key)&&typeof value==='string'?time(value):<code>{displayValue}</code>}</dd></div>
+  })}</dl>
+}
+
+function TraceDiagnostics({detail}:{detail:TraceDetail}) {
+  const {recovery,diagnostics,incident}=detail
+  if(!recovery?.reason)return null
+  const hasTokenUsage=diagnostics?.some(item=>typeof item.evidence.totalTokens==='number')
+  const reasonCode=incident?.reason
+  return <section className="trace-panel trace-diagnostic" aria-label="异常诊断">
+    <header className="trace-panel-head">
+      <div><span className="trace-eyebrow">需要关注</span><h4>异常诊断</h4></div>
+      {reasonCode&&<code className="trace-reason-code" title={reasonCode}>{incidentReasons[reasonCode]??reasonCode}</code>}
+    </header>
+    <p className="trace-diagnostic-reason">{recovery.reason}</p>
+    <dl className="trace-diagnostic-facts">
+      {incident&&<div><dt>状态变化</dt><dd>{incidentReasons[incident.reason]??incident.reason}<span> · 第 {incident.attempt} 次领取 · {time(incident.at)}</span></dd></div>}
+      <div><dt>费用状态</dt><dd>{hasTokenUsage?'已记录 Token，用量不等于实扣费用':'未知'}</dd></div>
+      <div><dt>允许的操作</dt><dd>{recovery.actions.map(action=>({resume:'继续',rerun:'重新执行',edit:'修改后执行'}[action]??action)).join('、')||'无'}</dd></div>
+    </dl>
+    <details className="trace-evidence">
+      <summary>调用证据 <span>{diagnostics?.length?`${diagnostics.length} 条`:'未记录'}</span></summary>
+      {diagnostics?.length?diagnostics.map(({id,evidence})=><section className="trace-evidence-entry" key={id}>
+        <h5>模型调用 <code title={id}>{id}</code></h5><DiagnosticEvidence evidence={evidence}/>
+      </section>):<p>派发及响应证据未记录。</p>}
+    </details>
+  </section>
 }
 
 function TraceTimeline({detail}:{detail:TraceDetail}) {
@@ -95,7 +141,7 @@ function TraceTimeline({detail}:{detail:TraceDetail}) {
       </div>
     </details>
   }
-  return <>
+  return <section className="trace-timeline" aria-label="执行时间线">
     <div className="server-section-head"><h3>执行时间线</h3>
       {firstIssue&&<Button variant="outline" className="ui-button" onClick={()=>{
         if(firstIssue.parentId){const parent=document.getElementById(`trace-node-${firstIssue.parentId}`);if(parent instanceof HTMLDetailsElement)parent.open=true}
@@ -108,7 +154,7 @@ function TraceTimeline({detail}:{detail:TraceDetail}) {
     {!detail.nodes.some(node=>node.phase==='authorization')&&<p>没有授权或确认证据。</p>}
     {!detail.nodes.some(node=>node.phase==='reply')&&<p>没有最终回复证据。</p>}
     <div className="server-records">{detail.nodes.filter(node=>!node.parentId).map(node=>renderNode(node))}</div>
-  </>
+  </section>
 }
 
 const isGlobalRow = (row: TraceRow): row is GlobalTraceRow => 'projectId' in row
@@ -204,24 +250,25 @@ export function AgentTraceViewer({projectId,onBack}:{projectId?:string;onBack:()
         <Button variant="outline" className="ui-button" disabled={!page.nextCursor} onClick={()=>{if(page.nextCursor)setCursor([...cursor,page.nextCursor])}}>下一页</Button>
       </div>
     </>}
-    {detail&&<>
-      <h3>{detail.execution.title}</h3>
-      <CopyId label="项目 ID" value={detail.projectId}/>
-      <CopyId label="Task ID" value={detail.execution.taskId}/>
-      {detail.execution.runId&&<CopyId label="Run ID" value={detail.execution.runId}/>}
-      {detail.conversationId&&<CopyId label="Conversation ID" value={detail.conversationId}/>}
-      <RowFacts row={detail.execution}/>
-      {detail.recovery?.reason&&<section aria-label="异常诊断">
-        <h4>异常诊断</h4>
-        <p>{detail.recovery.reason}</p>
-        {detail.incident&&<p>状态变更 {detail.incident.reason} · 第 {detail.incident.attempt} 次领取 · {detail.incident.at}</p>}
-        <p>费用 {detail.diagnostics?.some(item=>typeof item.evidence.totalTokens==='number')?'已记录 Token，用量不等于实扣费用':'未知'}</p>
-        <p>可用操作 {detail.recovery.actions.map(action=>({resume:'继续',rerun:'重新执行',edit:'修改后执行'}[action]??action)).join('、')||'无'}</p>
-        {detail.diagnostics?.length?detail.diagnostics.map(({id,evidence})=><dl key={id}>
-          {Object.entries(evidence).map(([key,value])=><div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}
-        </dl>):<p>派发及响应证据未记录。</p>}
-      </section>}
-      {!!detail.workflowNodes?.length&&<section aria-label="关联 Workflow">
+    {detail&&<div className="trace-detail">
+      <header className="trace-detail-heading">
+        <div><span className="trace-eyebrow">执行详情</span><h3>{detail.execution.title}</h3></div>
+        <span className="trace-status">{state(detail.execution.runStatus??detail.execution.jobStatus??detail.execution.planStatus)}</span>
+      </header>
+      <TraceDiagnostics detail={detail}/>
+      <section className="trace-overview-section" aria-label="运行摘要">
+        <h4>运行摘要</h4><RowFacts row={detail.execution} detailed/>
+      </section>
+      <details className="trace-identifiers">
+        <summary>关联标识 <span>查看并复制</span></summary>
+        <div className="trace-identifiers-grid">
+          <CopyId label="项目 ID" value={detail.projectId}/>
+          <CopyId label="Task ID" value={detail.execution.taskId}/>
+          {detail.execution.runId&&<CopyId label="Run ID" value={detail.execution.runId}/>}
+          {detail.conversationId&&<CopyId label="Conversation ID" value={detail.conversationId}/>}
+        </div>
+      </details>
+      {!!detail.workflowNodes?.length&&<section className="trace-panel trace-workflow" aria-label="关联 Workflow">
         <h4>关联 Workflow</h4>
         <ul>{detail.workflowNodes.map(node=><li key={node.executionId+':'+node.nodeId}>
           <code>{node.executionId} / {node.nodeId}</code> · {node.status} · 输出 {node.outputCount}
@@ -229,6 +276,6 @@ export function AgentTraceViewer({projectId,onBack}:{projectId?:string;onBack:()
         </li>)}</ul>
       </section>}
       <TraceTimeline key={detail.execution.runId??detail.execution.taskId} detail={detail}/>
-    </>}
+    </div>}
   </section>
 }
