@@ -54,8 +54,9 @@ const progressProjection=`WITH scope AS (
     WHERE i.kind='tool' OR i.kind='model' AND i.payload->>'name' IN ('director.plan','director.reply','image.generate')
     UNION ALL
     SELECT s.task_run_id,'workflow:'||e.id,'workflow.'||e.event_type,e.occurred_at,NULL::timestamptz,NULL::text
-    FROM scope s JOIN server_workflow_jobs j ON j.project_id=$1
-      AND (s.payload->'workflowExecutionIds') ? j.execution_id
+    FROM scope s JOIN workflow_executions w ON w.project_id=$1
+      AND (w.task_run_id=s.task_run_id OR (s.payload->'workflowExecutionIds') ? w.id)
+    JOIN server_workflow_jobs j ON j.project_id=w.project_id AND j.execution_id=w.id
     JOIN server_workflow_job_events e ON e.project_id=j.project_id AND e.job_id=j.id
     WHERE e.event_type IN ('claimed','waiting_approval','completed','failed','cancelled','outcome_unknown')
   )
@@ -66,7 +67,12 @@ const progressProjection=`WITH scope AS (
     AND NOT EXISTS (SELECT 1 FROM agent_conversation_replies a WHERE a.task_run_id=s.task_run_id)`
 
 const runProjection=`SELECT r.id,r.task_id AS "taskId",r.status,r.payload->'steps' AS steps,l.message_id AS "messageId",
-    j.state AS "jobState",j.control_requested AS "controlRequested",
+    j.state AS "jobState",
+    (SELECT CASE WHEN count(*) FILTER (WHERE n.status='succeeded')>0 THEN 'partial' ELSE 'failed' END
+      FROM workflow_executions w JOIN workflow_node_runs n ON n.project_id=w.project_id AND n.execution_id=w.id
+      WHERE w.project_id=r.project_id AND (w.task_run_id=r.id OR (r.payload->'workflowExecutionIds') ? w.id)
+      HAVING count(*) FILTER (WHERE n.status='failed')>0) AS "workflowFailure",
+    j.control_requested AS "controlRequested",
     CASE WHEN j.last_error IN ('STORAGE_UNAVAILABLE','MODEL_NOT_CONFIGURED') THEN j.last_error END AS "configurationError",r.payload->>'startedAt' AS "startedAt",r.completed_at AS "completedAt"
     FROM agent_conversation_runs l JOIN task_runs r ON r.id=l.task_run_id AND r.project_id=l.project_id
     LEFT JOIN server_agent_jobs j ON j.project_id=r.project_id AND j.task_run_id=r.id

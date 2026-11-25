@@ -36,6 +36,17 @@ try{
       else if(path.endsWith('/canvases'))data={canvases:[doc]}
       else if(path.endsWith('/canvases/canvas'))data={document:doc,objects:[]}
       else if(path.endsWith('/node-manifests'))data={manifests:[],models:{}}
+      else if(path.endsWith('/agent-traces/access'))data={enabled:true}
+      else if(path.endsWith('/agent-traces/runs/run'))data={
+        projectId:'project',conversationId:'thread',truncated:false,
+        execution:{taskId:'task',runId:'run',kind:'director',title:'Director 回合',createdAt:past,durationMs:120000,
+          runStatus:'paused',jobStatus:'outcome_unknown',models:[],toolCalls:0,usage:{knownTotal:null,recorded:0,modelCalls:1}},
+        recovery:{actions:['rerun'],reason:'执行中断。原调用结果和费用可能未知。'},
+        incident:{reason:'provider_outcome_unknown',attempt:1,at:now},
+        nodes:[{id:'call',phase:'decision',name:'director.plan',status:'outcome_unknown',errorCode:'timeout',at:past}],
+        workflowNodes:[{executionId:'workflow-run',nodeId:'A',status:'succeeded',reason:null,outputCount:1},
+          {executionId:'workflow-run',nodeId:'B',status:'failed',reason:'definitive',outputCount:0}]
+      }
       else if(path.endsWith('/conversations'))data={conversations:[conversation]}
       else if(path.endsWith('/runs/run/control')){fixture.writes++;fixture.change('cancelled')}
       else if(path.endsWith('/conversations/thread')){
@@ -114,6 +125,12 @@ try{
   await browser.call('Emulation.setDeviceMetricsOverride',{width:780,height:860,deviceScaleFactor:1,mobile:false})
   await browser.wait(`${runNode}?.getBoundingClientRect().width>0 && document.documentElement.scrollWidth<=innerWidth`,'narrow panel fits')
   await capture('04-narrow')
+  await browser.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
+  await browser.navigate(new URL('?view=trace&project=project&traceRun=run',vite.resolvedUrls.local[0]).href)
+  await browser.wait("Boolean(document.querySelector('[aria-label=异常诊断]'))",'Trace incident detail')
+  await browser.wait("document.querySelector('[aria-label=\"关联 Workflow\"]')?.textContent.includes('definitive')",'linked Workflow failure')
+  assert.match(await browser.evaluate("document.querySelector('[aria-label=异常诊断]').textContent"),/费用 未知.*未记录/)
+  await browser.capture('05-trace',evidence,'[aria-label="异常诊断"]')
   console.log('Director browser acceptance passed: progress, Markdown, refresh, reconnect, stable reply, cancellation')
 }catch(error){
   if(browser)console.error(await browser.evaluate("({body:document.body.innerText.slice(0,800),mode:window.directorFixture?.mode,reads:window.directorFixture?.reads})"),browser.errors)

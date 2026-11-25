@@ -24,7 +24,7 @@ const eventLabels: Record<string, [string, string?]> = {
   'workflow.completed': ['Workflow 已完成'],
   'workflow.failed': ['Workflow 执行失败'],
   'workflow.cancelled': ['Workflow 已取消'],
-  'workflow.outcome_unknown': ['Workflow 结果待核对'],
+  'workflow.outcome_unknown': ['Workflow 执行中断'],
   'canvas_object.create_text': ['正在写入画布文本', '已写入画布文本'],
   'canvas_object.generate_image': ['正在生成画布图像', '已生成画布图像'],
   tool: ['正在调用工具', '已完成工具调用'],

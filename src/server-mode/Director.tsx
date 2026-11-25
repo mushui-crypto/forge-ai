@@ -15,7 +15,7 @@ import { parseProjectContextProposal, parseProjectContextProposalResolution, req
 export type DirectorTarget={projectId:string;conversationId:string;canvasId:string}
 type Conversation=Omit<DirectorTarget,'conversationId'>&{id:string;title:string;lastMessageAt:string}
 type Message={id:string;role:'user'|'assistant';kind:string;content:string;runId?:string|null}
-type Run={recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
+type Run={workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
 type Usage={inputTokens?:number|null;outputTokens?:number|null;totalTokens?:number|null}
 type Invocation={id:string;runId:string;model:string|null;usage:Usage|null;status:string;name:string}
 type Detail={conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[];progress?:{version:1;runs:{runId:string;preview:string|null;previewUpdatedAt?:string|null;events:DirectorEvent[]}[]}}
@@ -335,7 +335,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
           const visibleMessage=contextProposal?.message??reply?.content??progress?.preview
           const state=run?(contextProposal&&!proposalResolution?'等待确认'
             :run.controlRequested==='cancel'?'正在请求取消'
-            :active?(reply?'正在保存结果':visibleMessage?'正在回答':directorPhase(events)):statusLabel(run)):undefined
+            :active?(reply?'正在保存结果':visibleMessage?'正在回答':directorPhase(events)):run.jobState!=='outcome_unknown'&&run.workflowFailure?(run.workflowFailure==='partial'?'Workflow 部分完成':'Workflow 执行失败'):statusLabel(run)):undefined
           return <Fragment key={run?.id??message.id}>
             {showUser&&message.role==='user'&&<article className="is-user"><strong>你</strong><p>{message.content}</p></article>}
             {(run||reply)&&<article className="director-run-status" data-run-id={run?.id}>
@@ -378,7 +378,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 {run.recovery?.reason&&<p>{run.recovery.reason}</p>}
                 {canWrite&&run.recovery?.actions.includes('rerun')&&<Button variant="outline" disabled={busy||Boolean(working)} onClick={()=>void rerun(run.id)}>重新执行</Button>}
                 {canWrite&&run.recovery?.actions.includes('edit')&&<Button variant="ghost" disabled={busy||Boolean(working)||retrying} onClick={()=>setDraft(message.content)}>修改后执行</Button>}
-                {run.jobState==='failed'&&<p>{run.configurationError==='STORAGE_UNAVAILABLE'?'服务端尚未连接对象存储，图片无法保存到画布。':run.configurationError==='MODEL_NOT_CONFIGURED'?'服务端尚未配置可用模型。':'可以补充信息后重试。'}</p>}
+                {run.jobState==='failed'&&<p>{run.configurationError==='STORAGE_UNAVAILABLE'?'服务端尚未连接对象存储，图片无法保存到画布。':run.configurationError==='MODEL_NOT_CONFIGURED'?'服务端尚未配置可用模型。':'可在执行记录中查看失败位置。'}</p>}
               </>}
             </article>}
           </Fragment>

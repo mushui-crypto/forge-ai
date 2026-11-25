@@ -59,7 +59,13 @@ export class ServerAgentRunner {
     if(this.stopped)return false
     const job=await this.queue.claim(this.workerId,projectId);if(!job)return false
     const controller=new AbortController(),heartbeat=setInterval(()=>{void this.queue.heartbeat(job.id,this.workerId,job.fencing_token).then(async ok=>{if(!ok||await this.queue.controlRequested(job.id,this.workerId))controller.abort()}).catch(()=>controller.abort())},1000);heartbeat.unref()
-    try{await this.execute(job,controller.signal);await this.queue.finishExecution(job,this.workerId,'completed');return true}
+    let failedAt='execute'
+    try{
+      await this.execute(job,controller.signal)
+      failedAt='finish_execution'
+      await this.queue.finishExecution(job,this.workerId,'completed')
+      return true
+    }
     catch(error){
       if(controller.signal.aborted){const control=await this.queue.controlRequested(job.id,this.workerId);if(control){const unresolvedModel=await this.pool.query("SELECT 1 FROM agent_invocations WHERE project_id=$1 AND task_run_id=$2 AND kind='model' AND status IN ('pending','outcome_unknown') LIMIT 1",[job.project_id,job.task_run_id]);if(unresolvedModel.rowCount)await this.queue.markOutcomeUnknown(job,this.workerId,'Control arrived while a model request was in flight.');else await this.queue.finishRequestedControl(job,this.workerId)}else await this.queue.markOutcomeUnknown(job,this.workerId,'Worker lost its lease or execution was cancelled.');return true}
       if(error instanceof Error&&error.message==='CONTROL_REQUESTED'){
@@ -69,7 +75,7 @@ export class ServerAgentRunner {
       const code=error instanceof Error&&error.message==='STORAGE_UNAVAILABLE'?'STORAGE_UNAVAILABLE'
         :error instanceof ModelProviderError?`MODEL_${error.kind.toUpperCase()}`
         :error instanceof Error?error.name:'UnknownError'
-      console.error(JSON.stringify({event:'agent.run.interrupted',jobId:job.id,runId:job.task_run_id,attempt:job.attempts,errorType:error instanceof Error?error.name:typeof error,errorCode:code}))
+      console.error(JSON.stringify({event:'agent.run.interrupted',jobId:job.id,runId:job.task_run_id,attempt:job.attempts,phase:failedAt,errorType:error instanceof Error?error.name:typeof error,errorCode:code}))
       if(error&&typeof error==='object'&&'outcomeUnknown'in error)await this.queue.markOutcomeUnknown(job,this.workerId,code)
       else await this.queue.finishExecution(job,this.workerId,'failed',code)
       return true
@@ -427,8 +433,8 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
         await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...invocation,status:'succeeded',
           completedAt:new Date().toISOString(),requestId:response.requestId,model:response.usage.modelId,usage:response.usage,output})
       })
-    }catch{
-      console.error(JSON.stringify({event:'agent.invocation.commit_failed',jobId:job.id,runId:job.task_run_id,invocationId:invocation.id,diagnostic:{...diagnostic,phase:'persist'},requestId:response.requestId,usage:response.usage}))
+    }catch(error){
+      console.error(JSON.stringify({event:'agent.invocation.commit_failed',errorType:error instanceof Error?error.name:typeof error,jobId:job.id,runId:job.task_run_id,invocationId:invocation.id,diagnostic:{...diagnostic,phase:'persist'},requestId:response.requestId,usage:response.usage}))
       throw Object.assign(new Error('DIRECTOR_RESPONSE_NOT_COMMITTED'),{outcomeUnknown:true})
     }
     return output

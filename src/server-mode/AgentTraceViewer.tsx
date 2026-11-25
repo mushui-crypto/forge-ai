@@ -221,6 +221,13 @@ export function AgentTraceViewer({projectId,onBack}:{projectId?:string;onBack:()
           {Object.entries(evidence).map(([key,value])=><div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}
         </dl>):<p>派发及响应证据未记录。</p>}
       </section>}
+      {!!detail.workflowNodes?.length&&<section aria-label="关联 Workflow">
+        <h4>关联 Workflow</h4>
+        <ul>{detail.workflowNodes.map(node=><li key={node.executionId+':'+node.nodeId}>
+          <code>{node.executionId} / {node.nodeId}</code> · {node.status} · 输出 {node.outputCount}
+          {node.status==='failed'&&<> · 原因 {node.reason??'未记录或不可公开'}</>}
+        </li>)}</ul>
+      </section>}
       <TraceTimeline key={detail.execution.runId??detail.execution.taskId} detail={detail}/>
     </>}
   </section>

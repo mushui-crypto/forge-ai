@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { decodeDirectorPlanResponse, directorDecision, directorSchema } from '../server/src/modules/agent-runtime/director-plan.ts'
 import { directorReplyPreview } from '../server/src/modules/agent-runtime/director-reply-preview.ts'
-import { TokenBoxAdapter } from '../server/src/modules/agent-runtime/tokenbox-adapter.ts'
+import { ModelProviderError, TokenBoxAdapter } from '../server/src/modules/agent-runtime/tokenbox-adapter.ts'
 import { ServerAgentRunner } from '../server/src/modules/agent-runtime/runner.ts'
 import { IdentityService } from '../server/src/modules/identity/service.ts'
 import { executionFixture, until } from './lib/p09-c02-03-fixture.mjs'
@@ -223,7 +223,22 @@ test('Director streams through the worker, durable conversation API and existing
     const trace=await readTrace(pool,projectId,'runs',run.id,false)
     assert.equal(trace.execution.runId,run.id)
   }
-  await call(owner,root+'/runs/'+rerun.data.runId+'/control','POST',{action:'cancel'})
+  let attempts=0
+  const interruptedAgain=new ServerAgentRunner(pool,identity,{provider:{structuredStreaming:async()=>{
+    attempts++
+    throw new ModelProviderError('timeout',true)
+  }},environment:'test'})
+  assert.equal(await interruptedAgain.runOnce(projectId),true)
+  assert.equal(attempts,1)
+  const secondKey=randomUUID()
+  const next=await call(owner,route+'/rerun/'+rerun.data.runId,'POST',{},secondKey)
+  assert.equal(next.status,202,JSON.stringify(next.error))
+  assert.equal((await call(owner,route+'/rerun/'+rerun.data.runId,'POST',{},secondKey)).data.runId,next.data.runId)
+  const thirdSnapshot=(await call(owner,route)).data
+  assert.equal(thirdSnapshot.messages.length,1)
+  assert.deepEqual(thirdSnapshot.runs.map(run=>run.id),[originalRun.id,rerun.data.runId,next.data.runId])
+  assert.ok(thirdSnapshot.runs.every(run=>run.messageId===originalRun.messageId))
+  await call(owner,root+'/runs/'+next.data.runId+'/control','POST',{action:'cancel'})
   await turn('模拟流中断',decision('reply','已收到的内容，其余稍后生成'),{expectedPreview:'已收到的内容',truncated:true})
   const invalidWire={...decision('reply','无效响应片段'),message:'混有旧协议字段'}
   await turn('拒绝最终验证失败的预览',invalidWire,{expectedPreview:'无效响应片段',expectFailure:true})
@@ -242,6 +257,16 @@ test('Director streams through the worker, durable conversation API and existing
   })
   assert.ok(toolResult.progress.runs[0].events.some(item=>item.type==='workflow.query'&&item.status==='succeeded'))
   assert.ok(toolResult.progress.runs[0].events.some(item=>item.type==='workflow.completed'))
+  const faultyGraph=await f.graph(['A','B'],[['A','B','data']],{B:{fail:true}})
+  const faultyCanvas=await f.canvas(faultyGraph)
+  const faulty=await call(owner,faultyCanvas.path,'POST',f.body(faultyGraph,faultyCanvas))
+  assert.equal(faulty.status,202,JSON.stringify(faulty.error))
+  await until(async()=>(await call(owner,root+'/workflows/executions/'+faulty.data.executionId)).data?.execution.status==='failed','linked workflow fails')
+  const linkedFailure=await turn('检查工作流结果',decision('reply','已检查工作流'),{linkWorkflow:faulty.data.executionId})
+  assert.equal(linkedFailure.runs[0].workflowFailure,'partial')
+  const workflowTrace=await readTrace(pool,projectId,'runs',linkedFailure.runs[0].id,false)
+  assert.ok(workflowTrace.workflowNodes.some(node=>node.nodeId==='A'&&node.status==='succeeded'&&node.outputCount>0))
+  assert.ok(workflowTrace.workflowNodes.some(node=>node.nodeId==='B'&&node.status==='failed'&&node.reason))
   // A malformed upstream stream can contradict its initial public discriminator.
   // Its preview must disappear in the Invocation transaction before any tool starts.
   const contradicted='{"answerMode":"reply","answerText":"临时回答","contextUpdate":'+JSON.stringify(update)
@@ -268,4 +293,9 @@ test('Director streams through the worker, durable conversation API and existing
     expectFailure:true,
   })
   assert.ok(skillResult.progress.runs[0].events.some(item=>item.type==='asset_skill.execute'&&item.status==='failed'&&item.endedAt))
+  assert.deepEqual(skillResult.runs[0].recovery.actions,[])
+  assert.equal(skillResult.runs[0].steps[0].status,'succeeded')
+  const skillTrace=await readTrace(pool,projectId,'runs',skillResult.runs[0].id,false)
+  assert.ok(skillTrace.diagnostics.some(node=>node.evidence.phase==='skill_execute'&&node.evidence.completedSteps===1))
+
 })

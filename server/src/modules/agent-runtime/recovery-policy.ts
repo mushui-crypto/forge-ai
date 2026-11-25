@@ -33,8 +33,12 @@ export async function recoveryForRun(db:Pick<import('pg').PoolClient,'query'>,pr
   if(job?.state==='paused')return job.safe?{actions:['resume'],reason:'可从已保存的执行进度继续。'}:{actions:[],reason:'存在未解决的调用，无法安全继续。'}
   if(job?.state==='outcome_unknown'&&job.referenceMissing)return {actions:['edit'],reason:'原参考素材已不可用。请重新选择素材。'}
   if(job?.state==='outcome_unknown')return job.plain
-    ?{actions:['rerun','edit'],reason:'执行中断。原调用结果和费用可能未知。'}
-    :{actions:['edit'],reason:'执行中断。请检查任务结果和引用后修改指令再执行。'}
-  if(job?.state==='failed')return {actions:['edit'],reason:job.last_error==='STORAGE_UNAVAILABLE'?'对象存储不可用，请检查服务配置。':'任务未完成。当前执行路径不支持安全重试，请检查执行记录后修改指令。'}
+    ?{actions:['rerun'],reason:'执行中断。原调用结果和费用可能未知。'}
+    :{actions:[],reason:'执行中断。已有成果保留，当前无法从中断位置继续。'}
+  if(job?.state==='failed'){
+    if(job.last_error==='STORAGE_UNAVAILABLE')return {actions:[],reason:'对象存储不可用，请检查服务配置。'}
+    if(job.last_error==='MODEL_NOT_CONFIGURED')return {actions:['edit'],reason:'所选模型不可用，请检查模型配置后执行。'}
+    return {actions:[],reason:'当前执行路径不支持安全重试。已完成成果仍可使用。'}
+  }
   return {actions:[],reason:''}
 }
