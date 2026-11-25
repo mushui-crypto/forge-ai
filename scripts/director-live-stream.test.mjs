@@ -141,7 +141,11 @@ test('Director streams through the worker, durable conversation API and existing
       requests++
       const payload=JSON.parse(body)
       const isReply=payload.response_format.json_schema.schema.required?.length===1
-      if(isReply)onSummary?.(payload.messages[1].content)
+      if(isReply){
+        assert.match(payload.messages[0].content,/Report verified deliveries/)
+        assert.doesNotMatch(payload.messages[0].content,/Never claim that tools were executed/)
+        onSummary?.(payload.messages[1].content)
+      }else assert.match(payload.messages[0].content,/Never claim that tools were executed/)
       const data=isReply?JSON.stringify({message:finalReply}):typeof output==='string'?output:JSON.stringify(output)
       const stagedText=expectedPreview||blockedPreview
       const encodedPreview=JSON.stringify(stagedText).slice(1,-1)

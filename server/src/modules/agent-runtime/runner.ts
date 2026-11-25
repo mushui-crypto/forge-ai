@@ -452,7 +452,7 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
     try{
       const configuredBudget=Number(process.env.TOKENBOX_MAX_OUTPUT_TOKENS)
       const maxOutputTokens=Number.isSafeInteger(configuredBudget)&&configuredBudget>0?Math.min(4800,configuredBudget):4800
-      response=await this.provider.structuredStreaming({projectId:job.project_id,taskId:job.task_id,prompt,context,schema,maxResponseChars:artifactReplyLimit*6+16000,maxOutputTokens,signal,onContent,onDiagnostic:details=>{diagnostic=details},source:name,invocationId:invocation.id,
+      response=await this.provider.structuredStreaming({projectId:job.project_id,taskId:job.task_id,prompt,context,schema,verifiedDeliverySummary:name==='director.reply',maxResponseChars:artifactReplyLimit*6+16000,maxOutputTokens,signal,onContent,onDiagnostic:details=>{diagnostic=details},source:name,invocationId:invocation.id,
         beforeDispatch:()=>withTransaction(this.pool,({client})=>this.assertCurrent(client,job))})
       diagnostic.phase='validate'
       output=validate(response.result)
