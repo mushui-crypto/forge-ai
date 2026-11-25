@@ -171,6 +171,29 @@ def run_gameresearch(request, root):
     return docs, None
 
 
+def count_gameresearch(root):
+    """Count the Reader's allowlisted files without applying the result-page cap."""
+    reader = root / 'scripts' / 'agent_knowledge.py'
+    if not root.is_dir() or not reader.is_file():
+        return 0, 'READER_UNAVAILABLE'
+    env = {'PATH': '/usr/bin:/bin', 'LANG': 'en_US.UTF-8', 'HOME': '/Users/moss', 'GAMERESEARCH_ROOT': str(root)}
+    try:
+        result = subprocess.run(['/usr/bin/python3', str(reader), 'list', '--json'], cwd=str(root), env=env,
+                                capture_output=True, text=True, timeout=12, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return 0, 'READER_UNAVAILABLE'
+    if result.returncode != 0:
+        return 0, 'READER_UNAVAILABLE'
+    try:
+        rows = json.loads(result.stdout)
+    except (json.JSONDecodeError, TypeError):
+        return 0, 'READER_UNAVAILABLE'
+    if not isinstance(rows, list):
+        return 0, 'READER_UNAVAILABLE'
+    return sum(1 for row in rows if isinstance(row, dict) and isinstance(row.get('path'), str)
+               and safe_file(root, row['path']) is not None), None
+
+
 def obsidian_files(root):
     result = []
     for directory, names, files in os.walk(root, followlinks=False):
@@ -244,19 +267,14 @@ def matching_obsidian(request, root):
 
 
 def source_status(root_game, root_obsidian):
-    game_docs = []
-    game_reason = None
-    if root_game.is_dir() and (root_game / 'scripts' / 'agent_knowledge.py').is_file():
-        game_docs, game_reason = run_gameresearch({'operation': 'list'}, root_game)
-    else:
-        game_reason = 'READER_UNAVAILABLE'
+    game_count, game_reason = count_gameresearch(root_game)
     obsidian_root = obsidian_allowed_root()
     obsidian_status = {'available': bool(obsidian_root), 'documentCount': len(obsidian_files(obsidian_root)) if obsidian_root else 0}
     if not obsidian_root:
         obsidian_status['reason'] = 'NOT_CONFIGURED' if not os.environ.get('FORGE_KNOWLEDGE_OBSIDIAN_ROOT') else 'NOT_FOUND'
     return {
         'obsidian': obsidian_status,
-        'gameresearch': {'available': game_reason is None, 'documentCount': len(game_docs), **({'reason': game_reason} if game_reason else {})},
+        'gameresearch': {'available': game_reason is None, 'documentCount': game_count, **({'reason': game_reason} if game_reason else {})},
     }
 
 
