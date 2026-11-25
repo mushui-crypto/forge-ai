@@ -251,7 +251,7 @@ R3 采集器假设 `agent_invocations.request_id` 是数据库列，实际 Schem
 | 042/043/044 与远端 main | PR base 仍为 `562360a`；三项迁移编号无冲突，未新增迁移 |
 | R4-E 真实文本 / 图片请求 | 2 / 0；Plan 成功，Content 在 90 秒响应头等待超时 |
 
-提交 `47753f4` 的 GitHub Actions CI #274 已通过；验收器修正提交 `7eddd46` 的两条 GitHub checks 也已通过。本报告最终更新后的 CI 尚待新提交结果。PR 继续保持 Draft。
+提交 `47753f4` 的 GitHub Actions CI #274、提交 `7eddd46` 的两条 GitHub checks，以及 R4 最终记录提交 `61f63c2` 的两条 GitHub checks 均已通过。PR 继续保持 Draft。
 
 ### R4-E 真实长篇复验（最终 No-Go）
 
@@ -262,7 +262,7 @@ R3 采集器假设 `agent_invocations.request_id` 是数据库列，实际 Schem
 | 阶段 | 时间 | 结果 | 请求 ID | 用量 | 结束信息 / 费用 |
 | --- | --- | --- | --- | --- | --- |
 | Director Plan | 20:21:42.019 开始，20:21:55.579 完成；13.542 秒 | HTTP 200；意图 `discussion`，模式 `reply`，未选能力；终止原因为 `stop`，SSE 完成标记收到 | `chatcmpl-c191c0fe` | 输入 2,045 / 输出 299 / 总计 2,344 Token | 首次有效计划响应头约 9.8 秒；实际费用未知 |
-| Director Content | 20:21:55.586 开始，20:23:25.641 超时；约 90.014 秒 | 未收到响应头或正文；阶段为 `waiting_response`，失败原因为 `response_headers_timeout`；执行记录为 `outcome_unknown` | 未返回 | 未返回 | TokenBox 是否受理及是否计费未知；实际费用未知；未重试 |
+| Director Content | 20:21:55.586 开始，20:23:25.641 超时；约 90.014 秒 | 连接 2.361 秒、请求已发送约 2.366 秒后仍未收到响应头或正文；阶段为 `waiting_response`，失败原因为 `response_headers_timeout`；执行记录为 `outcome_unknown` | 未返回 | 未返回 | TokenBox 是否受理及是否计费未知；实际费用未知；未重试 |
 
 提交到终态耗时 103.754 秒。Plan 对本轮“聊天中的战斗节奏分析”识别为 `discussion`，采用 `reply` 且无工具派发，符合对话分析要求。校正验收器后，`discussion` 被作为本样本预期意图；此次 No-Go 原因是 Content 阶段没有返回正文，而不是意图分类不符。
 
