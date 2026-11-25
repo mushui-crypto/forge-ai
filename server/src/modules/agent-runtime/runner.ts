@@ -25,7 +25,7 @@ import { buildNextStepRequest, validateNextStepDecision, type NextStepCandidate,
 import type { AgentRunDetail, AgentInvocation } from '../../../../src/infrastructure/repository/agent-runtime-repository.ts'
 import { isProductionContextTool, mixedProductionContextPlan, serverToolSchemaVersion, validateServerToolInput, type ServerPlanDetail, type ServerToolName } from './server-tool-contract.ts'
 import { KnowledgeAdapter } from './knowledge-adapter.ts'
-import { directorKnowledgeContext, isKnowledgeRelevant } from './knowledge-context.ts'
+import { directorKnowledgeContext, isKnowledgeRelevant, knowledgeAccessAllowed } from './knowledge-context.ts'
 type DirectorToolResult={stepIndex:number;tool:ServerToolName;result:unknown}
 type RunStepPayload={id:string;title:string;status:string;inputRefs:string[];outputRefs:string[];error:string|null}
 type RuntimeRunPayload=Record<string,unknown>&{status:string;startedAt?:string;steps:RunStepPayload[];logs:{id:string;runId:string;at:string;message:string;level:string}[]}
@@ -48,7 +48,7 @@ export class ServerAgentRunner {
     this.pool=pool;this.identity=identity;this.workerId=options.workerId??`forge-${process.pid}-${randomUUID()}`;this.provider=options.provider??new TokenBoxAdapter();this.queue=new AgentJobQueue(pool);this.environment=options.environment??process.env.NODE_ENV??'development'
     const provider=createStorageProviderFromEnvironment(),storage=provider?new StorageService(provider):undefined
     this.tools=options.tools??new ServerToolRegistry(new AuthorizationService(),storage?new StorageService(provider!,pool):undefined)
-    const enabled=process.env.FORGE_KNOWLEDGE_ENABLED==='true'&&this.environment!=='production'
+    const enabled=process.env.FORGE_KNOWLEDGE_ENABLED==='true'
     const allowedActor=process.env.FORGE_KNOWLEDGE_ALLOWED_ACTOR_ID
     this.knowledge=options.knowledge??(enabled&&allowedActor?new KnowledgeAdapter():undefined)
   }
@@ -305,7 +305,7 @@ export class ServerAgentRunner {
     const requestText=scope.at(-1)?.content??''
     const imageAvailable=!(this.provider instanceof TokenBoxAdapter)||Boolean(this.tools.canStoreGeneratedAsset&&this.provider.availableModels.image)
     const imageRestriction=explicitOutput?undefined:directorChatImageRestriction(requestText,detail.director.generationType,imageAvailable)
-    const knowledge=this.knowledge&&isKnowledgeRelevant(requestText)&&process.env.FORGE_KNOWLEDGE_ENABLED==='true'&&this.environment!=='production'&&process.env.FORGE_KNOWLEDGE_ALLOWED_ACTOR_ID===job.actor_id
+    const knowledge=this.knowledge&&isKnowledgeRelevant(requestText)&&knowledgeAccessAllowed(job.actor_id)
       ?await (async()=>{
         const record=(type:'director_knowledge_started'|'director_knowledge_finished')=>withTransaction(this.pool,async({client})=>{
           await this.assertCurrent(client,job)
