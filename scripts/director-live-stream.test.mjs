@@ -101,6 +101,15 @@ test('TokenBox adapter forwards fragmented JSON before DONE with a single reques
   assert.equal(calls,1)
 })
 
+test('a provider-truncated stream cannot report a complete reply even if its JSON is valid',async()=>{
+  const wire=JSON.stringify(decision('reply','不完整的交付'))
+  const truncated='data: '+JSON.stringify({choices:[{delta:{},finish_reason:'length'}]})+'\r\n\r\n'
+  const usage='data: '+JSON.stringify({usage:{prompt_tokens:10,completion_tokens:20,total_tokens:30}})+'\r\n\r\n'
+  const adapter=new TokenBoxAdapter(env,async()=>new Response(frame(wire)+truncated+usage+done))
+  await assert.rejects(adapter.structuredStreaming({projectId:'p',taskId:'t',prompt:'交付正文',context:'',schema:directorSchema}),
+    error=>error.kind==='invalid_response'&&error.usage?.totalTokens===30)
+})
+
 test('Director streams through the worker, durable conversation API and existing control path', {timeout:120000},async t=>{
   const f=await executionFixture()
   t.after(()=>f.close())
@@ -215,6 +224,10 @@ test('Director streams through the worker, durable conversation API and existing
   assert.deepEqual(persisted.messages[1].artifact,metadata)
   assert.equal(persisted.messages[1].content,longText)
   assert.deepEqual(persisted.runs[0].deliveries,[])
+  const edge='甲'.repeat(47999)+'尾'
+  const atLimit=await turn('在聊天里完整返回设计方案',{...decision('reply',edge),intent:'design'})
+  assert.equal(atLimit.messages[1].content,edge)
+  await turn('返回超过持久化上限的回复',{...decision('reply',edge+'余'),intent:'design'},{expectFailure:true})
   const nodeId=randomUUID()
   const reference={kind:'agent-message',conversationId:artifact.conversation.id,messageId:artifact.messages[1].id}
   const canvasPath=root+'/canvases/'+canvas.id

@@ -1,0 +1,15 @@
+[
+ {"id":"answer","prompt":"动作游戏的新手引导一般该怎么安排？","expected":"reply"},
+ {"id":"discussion","prompt":"讨论一下盾反的手感怎么做得更有反馈。","expected":"reply"},
+ {"id":"long-analysis","prompt":"在聊天里详细分析暗黑奇幻动作游戏的战斗节奏，按问题、机制、案例与验收指标分节。不要写入画布。","expected":"reply"},
+ {"id":"planning","prompt":"三人团队三周做试玩，帮我在聊天里拆解里程碑和风险，不用创建对象。","expected":"reply"},
+ {"id":"image-generation","prompt":"请现在在画布生成一张废土盾牌概念图，冷灰金属，正视，单张。","expected":"image"},
+ {"id":"image-edit-missing","prompt":"把当前这张参考图的红色金属改成蓝色，保留原构图。","expected":"clarify"},
+ {"id":"image-analysis","prompt":"逐像素查看画布上的盾牌，看左上角是否有划伤，只分析。","canvas":[{"id":"shield","kind":"image","name":"盾牌概念"}],"expected":"unavailable"},
+ {"id":"mixed","prompt":"先设计一个暗黑奇幻、精致 Q 版、三头身的战士角色，再根据设计生成一张概念图。方案用文字在聊天中交付。","expected":"image"},
+ {"id":"defer","prompt":"先不要生成图片，先讨论盾牌剪影和玩法定位。","expected":"reply"},
+ {"id":"next-turn","prompt":"刚才那张盾牌为什么看起来像坦克？只讨论辨识度。","history":[{"role":"assistant","content":"已生成一张厚重方形盾牌概念图。"}],"expected":"reply"},
+ {"id":"canvas-context","prompt":"为什么这段把撤离放在最后？","canvas":[{"id":"design","kind":"text","selected":true,"text":"循环为侦察、资源取舍、撤离；撤离失败则失去本轮战利品。"}],"expected":"reply"},
+ {"id":"ambiguous","prompt":"处理一下。","expected":"clarify"},
+ {"id":"unsupported","prompt":"请直接生成一个可旋转的、带骨骼的三维模型文件。","expected":"unavailable"}
+]

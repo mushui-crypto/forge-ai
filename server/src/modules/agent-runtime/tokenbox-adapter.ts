@@ -207,6 +207,7 @@ export class TokenBoxAdapter {
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = '', content = '', complete = false
+    let rejectedFinish: 'length'|'content_filter'|undefined
     let usage: unknown = null
     let upstreamId: string | null = null
     const evidence = () => ({
@@ -234,10 +235,12 @@ export class TokenBoxAdapter {
               break
             }
             if (!data) continue
-            const event = JSON.parse(data) as { id?: unknown; choices?: { delta?: { content?: unknown } }[]; usage?: unknown }
-            if (typeof event.id === 'string') upstreamId = event.id
+            const event = JSON.parse(data) as { id?: unknown; choices?: { delta?: { content?: unknown }; finish_reason?:unknown }[]; usage?: unknown }
+            if (typeof event.id === 'string'&&event.id.trim()) upstreamId = event.id
             if (event.usage) usage = event.usage
-            const delta = event.choices?.[0]?.delta?.content
+            const choice=event.choices?.[0]
+            if(choice?.finish_reason==='length'||choice?.finish_reason==='content_filter')rejectedFinish=choice.finish_reason
+            const delta = choice?.delta?.content
             if (typeof delta === 'string' && delta.length) {
               diagnostic.lastDeltaAt=new Date().toISOString()
               diagnostic.firstDeltaAt??=diagnostic.lastDeltaAt
@@ -269,6 +272,11 @@ export class TokenBoxAdapter {
       report(diagnostic.firstDeltaAt?'stream':'waiting_content')
       throw new ModelProviderError('unavailable', true, evidence())
     }
+    if(rejectedFinish){
+      diagnostic.finishReason=rejectedFinish
+      report('parse')
+      throw new ModelProviderError('invalid_response',false,evidence())
+    }
     report('parse')
     try {
       const result: unknown = JSON.parse(content)
@@ -279,6 +287,8 @@ export class TokenBoxAdapter {
         usage: { ...usageFromResponse(usage), modelId: config.llm.modelId },
       }
     } catch {
+      diagnostic.finishReason='invalid_structured_json'
+      report('parse')
       throw new ModelProviderError('invalid_response', false, evidence())
     }
   }
