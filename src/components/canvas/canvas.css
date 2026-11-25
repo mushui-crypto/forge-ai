@@ -214,9 +214,8 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 .canvas-side[data-panel="agent"] .canvas-agent-tab {
   background:var(--canvas-control-highlight);
 }
-.canvas-side:not([data-panel="agent"]) .canvas-agent-tab .canvas-agent-history { visibility:hidden; }
-.canvas-inspector-tabs .canvas-agent-tab > button { padding-inline-end:3px; }
-.canvas-inspector-tabs .canvas-agent-history button { width:28px; height:28px; padding:0; background:transparent; }
+.canvas-agent-tab:has(.canvas-agent-history) > button { padding-inline-end:2px; }
+.canvas-inspector-tabs .canvas-agent-history button { width:24px; height:24px; min-height:24px; justify-content:flex-start; padding:0; background:transparent; }
 .canvas-inspector-tabs .canvas-agent-history button:hover { color:#eef3f6; }
 .canvas-inspector-tabs button {
   min-width:0;
@@ -540,7 +539,8 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 .canvas-agent-composer textarea{width:100%;min-height:72px;max-height:128px;resize:none;border:0;background:transparent;padding:4px;color:#edf0f2;font:inherit;font-size:13px;line-height:1.5;outline:none}
 .canvas-agent-composer textarea:focus{outline:none}
 .canvas-agent-composer textarea::placeholder{color:#acb4bc}
-.canvas-agent-empty,.canvas-agent-new>p{margin:auto 0 4px;color:#c1c9d0;font-size:13px}
+.canvas-agent-empty{margin:auto 0 4px;color:#c1c9d0;font-size:13px}
+.canvas-agent-new>p{margin:0 0 4px;color:#c1c9d0;font-size:13px}
 .canvas-agent-local-tools{flex:none;max-height:38%;overflow:auto;margin-bottom:8px;font-size:12px}
 .canvas-agent-local-tools>summary{cursor:pointer;padding:6px 0;color:#bcc6ce}
 .canvas-game-messages{min-height:0}
