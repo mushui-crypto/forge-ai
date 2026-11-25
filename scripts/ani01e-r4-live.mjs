@@ -52,9 +52,9 @@ try{
  const canvasResponse=await call(owner,root+'/canvases','POST',{})
  assert.equal(canvasResponse.status,201,JSON.stringify(canvasResponse.error))
  const canvas=canvasResponse.data
- const apiContext=(await call(owner,root+'/context')).data?.context
+ const apiContext=(await call(owner,root+'/context')).data
  const snapshotFingerprint=fingerprint({project:context.project,context:{description:apiContext?.description,visualStyle:apiContext?.visualStyle,constraints:apiContext?.constraints??[]},knowledge:[],history:[],canvasObjects:[],provider:'tokenbox',model})
- assert.equal(snapshotFingerprint,fixtureFingerprint)
+ assert.equal(snapshotFingerprint,fixtureFingerprint,JSON.stringify({apiContext:{description:apiContext?.description,visualStyle:apiContext?.visualStyle,constraints:apiContext?.constraints},expectedContext:context.context,projectName:context.project.name}))
  await appendEvidenceDurably(ledger,{event:'context_verified',at:new Date().toISOString(),projectId,canvasId:canvas.id,
   projectContextFingerprint:snapshotFingerprint,contextRevision:apiContext?.revision??null,historyMessages:0,selectedCanvasObjects:0,model,provider:'tokenbox'})
  const guardedFetch=async(url,options={})=>{
@@ -128,7 +128,7 @@ try{
  const rows=await repos.invocations.listByTask(projectId,runRecord.task_id)
  const invocations=invocationEvidence(rows,runId)
  const plan=rows.find(row=>row.task_run_id===runId&&row.payload?.name==='director.plan')?.payload
- const storedContextCheck=(await call(owner,root+'/context')).data?.context
+ const storedContextCheck=(await call(owner,root+'/context')).data
  const endingFingerprint=fingerprint({project:context.project,context:{description:storedContextCheck?.description,visualStyle:storedContextCheck?.visualStyle,constraints:storedContextCheck?.constraints??[]},knowledge:[],history:[],canvasObjects:[],provider:'tokenbox',model})
  const canvasObjectCount=(await pool.query('SELECT count(*)::int AS count FROM canvas_objects WHERE project_id=$1 AND document_id=$2',[projectId,canvas.id])).rows[0]?.count??null
  const evidence=collectCoreRunEvidence({runId,conversationId,detail,refreshed,sectionTitles,environment:{...providerEvidence,endingProjectContextFingerprint:endingFingerprint},submittedAt,firstVisibleAt,completedAt})
@@ -146,7 +146,7 @@ try{
  evidence.endsAtOriginalBodyLimit=(evidence.bodyChars??0)===48000
  evidence.projectContextUnchanged=endingFingerprint===fixtureFingerprint
  evidence.externalFee={state:'unknown'}
- evidence.coreFailures=[...evidence.coreFailures,...(evidence.intent!=='design'?['unexpected_intent']:[]),...(evidence.planMode!=='reply'?['unexpected_plan_mode']:[]),...(calls.length!==2?['expected_exactly_two_text_requests']:[]),...(calls.some(item=>!['director.plan','director.content'].includes(item.purpose))?['unexpected_provider_request']:[]),...(blockedDispatches.length?['non_text_dispatch_attempted']:[]),...(canvasObjectCount!==0?['unexpected_canvas_object']:[]),...(!evidence.projectContextUnchanged?['project_context_changed']:[])]
+ evidence.coreFailures=[...evidence.coreFailures,...(evidence.intent!=='discussion'?['unexpected_intent']:[]),...(evidence.planMode!=='reply'?['unexpected_plan_mode']:[]),...(calls.length!==2?['expected_exactly_two_text_requests']:[]),...(calls.some(item=>!['director.plan','director.content'].includes(item.purpose))?['unexpected_provider_request']:[]),...(blockedDispatches.length?['non_text_dispatch_attempted']:[]),...(canvasObjectCount!==0?['unexpected_canvas_object']:[]),...(!evidence.projectContextUnchanged?['project_context_changed']:[])]
  evidence.corePassed=evidence.coreFailures.length===0
  stage='persist_core_evidence'
  const persisted=await persistRunEvidence({ledgerPath:ledger,bodyPath,evidence})
