@@ -1,13 +1,11 @@
 import { DirectorElapsed, DirectorProgress, directorPhase, type DirectorEvent } from './DirectorProgress'
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
-import type { WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import type { CanvasOutputRequest } from '@/infrastructure/repository/canvas-generation'
 import { History, Pause, Pencil, Play, Plus, Square, Trash2 } from 'lucide-react'
 import { Popover } from 'radix-ui'
-import { AgentComposer, type GenerationType, type ComposerOptions } from '@/components/canvas/AgentComposer'
+import { AgentComposer, type AgentTaskOptions, type ComposerOptions } from '@/components/canvas/AgentComposer'
 import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { apiClient, ApiClientError } from '@/api/client'
-import {AgentOptionButton} from '@/components/canvas/AgentOptionButton'
 import { Button } from '@/components/ui/button'
 import type { WorkspaceProject } from './CreationHome'
 import { parseProjectContextProposal, parseProjectContextProposalResolution, requestedProjectContextProposalAction, type ProjectContextChange, type ProjectContextProposalResolution } from '@/agent/project-context-proposal'
@@ -19,7 +17,7 @@ type Run={workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];r
 type Usage={inputTokens?:number|null;outputTokens?:number|null;totalTokens?:number|null}
 type Invocation={id:string;runId:string;model:string|null;usage:Usage|null;status:string;name:string}
 type Detail={conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[];progress?:{version:1;runs:{runId:string;preview:string|null;previewUpdatedAt?:string|null;events:DirectorEvent[]}[]}}
-type Submission={projectId:string;conversationId?:string;canvasId?:string;prompt:string;imageCount?:number;generationType?:GenerationType;modelId?:string;aspectRatio?:string;imageSize?:WorkflowImageSize;referenceObjectId?:string;output?:CanvasOutputRequest;key:string}
+type Submission=AgentTaskOptions&{projectId:string;conversationId?:string;canvasId?:string;prompt:string;output?:CanvasOutputRequest;key:string}
 const path=(projectId:string)=>`/api/v1/projects/${encodeURIComponent(projectId)}` as const
 const target=(row:Conversation):DirectorTarget=>({projectId:row.projectId,conversationId:row.id,canvasId:row.canvasId})
 
@@ -81,12 +79,6 @@ export function clearDirectorTarget(userId:string,scope?:string){
   try{sessionStorage.removeItem(directorStorageKey('target',userId,scope))}catch{/* storage unavailable */}
 }
 
-export function DirectorModelControl({selectedModel,configuredModel,disabled,onChange}:{
-  selectedModel?:string;configuredModel?:string|null;disabled:boolean;onChange:(value:string)=>void
-}){
-  return <AgentOptionButton label="Agent 模型" value={selectedModel??'auto'} onValueChange={onChange} disabled={disabled}
-    options={[{value:'auto',label:'自动'},...(configuredModel?[{value:configuredModel,label:configuredModel}]:[])]}/>
-}
 
 export function DirectorHistory({projects,onOpen,onNew,refreshKey,activeId,compact=false,canManage=false,canDelete,onChanged}:{
   projects:WorkspaceProject[];onOpen:(target:DirectorTarget)=>void;onNew?:()=>void;refreshKey:number;activeId?:string;compact?:boolean;canManage?:boolean;canDelete?:(id:string)=>boolean;onChanged?:(id:string,deleted:boolean)=>void
@@ -212,8 +204,8 @@ const DirectorReply = memo(function DirectorReply({text}:{text:string}){
 const contextFieldLabel:Record<ProjectContextChange['field'],string>={description:'项目描述',visualStyle:'视觉风格',constraints:'创作约束'}
 const contextValueText=(value:string|string[])=>Array.isArray(value)?value.join('\n'):value
 
-export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,compact=false,imageCount,onImageCountChange,generationType,onGenerationTypeChange,modelId,onNew,...composerOptions}:ComposerOptions&{
-  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;onNew?:()=>void;compact?:boolean;modelId?:string;generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number|undefined)=>void;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
+export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,compact=false,onNew,...composerOptions}:ComposerOptions&{
+  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;onNew?:()=>void;compact?:boolean;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
 }){
   const saved=()=>{const pending=readDirectorSubmission(userId,scope);return pending?.conversationId===active.conversationId?pending.prompt:''}
   const [draft,setDraft]=useState(saved),[detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[busy,setBusy]=useState(false)
@@ -249,8 +241,8 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
   const pending=readDirectorSubmission(userId,scope)
   const retrying=pending?.conversationId===active.conversationId
   const working=detail?.runs.some(run=>['queued','running','paused'].includes(run.jobState))
-  async function send(){
-    if(writing.current||busy||!draft.trim()||working&&!retrying)return
+  async function send(options:AgentTaskOptions={}){
+    if(writing.current||busy||!(retrying?pending.prompt:draft.trim())||working&&!retrying)return false
     const pendingContextProposalId=(detail?.messages??[]).reduce((pending,message)=>{
       if(message.role!=='assistant')return pending
       const proposal=parseProjectContextProposal(message.content)?.proposal
@@ -259,19 +251,19 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     },'')
     const requestedProposalAction=requestedProjectContextProposalAction(draft)
     if(pendingContextProposalId&&requestedProposalAction){
-      if(requestedProposalAction==='confirm'&&!canManageProject){setError('只有项目所有者或管理员可以确认替换。');return}
-      if(requestedProposalAction==='cancel'&&!canWrite){setError('当前账号没有取消此草稿的权限。');return}
+      if(requestedProposalAction==='confirm'&&!canManageProject){setError('只有项目所有者或管理员可以确认替换。');return false}
+      if(requestedProposalAction==='cancel'&&!canWrite){setError('当前账号没有取消此草稿的权限。');return false}
       writing.current=true;setBusy(true);setError('')
-      try{if(await resolveContextProposal(pendingContextProposalId,requestedProposalAction))setDraft('')}
+      try{const resolved=await resolveContextProposal(pendingContextProposalId,requestedProposalAction);if(resolved)setDraft('');return resolved}
       finally{writing.current=false;setBusy(false)}
-      return
     }
     writing.current=true
     setBusy(true);setError('')
     try{
-      const next=await submitDirector(userId,{projectId:active.projectId,conversationId:active.conversationId,prompt:draft.trim(),imageCount:retrying?pending.imageCount:generationType==='text'?undefined:imageCount,generationType:retrying?pending.generationType:generationType,modelId:retrying?pending.modelId:modelId,aspectRatio:retrying?pending.aspectRatio:generationType==='image'?composerOptions.aspectRatio:undefined,imageSize:retrying?pending.imageSize:generationType==='image'&&composerOptions.onImageSizeChange?composerOptions.imageSize:undefined,referenceObjectId:retrying?pending.referenceObjectId:generationType==='image'?composerOptions.referenceImage?.id:undefined},scope)
-      setDraft('');onSubmitted(next)
-    }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。')}
+      const settings=retrying?pending:options
+      const next=await submitDirector(userId,{...settings,projectId:active.projectId,conversationId:active.conversationId,prompt:retrying?pending.prompt:draft.trim()},scope)
+      setDraft('');onSubmitted(next);return true
+    }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。');return false}
     finally{writing.current=false;setBusy(false)}
   }
   async function rerun(id:string){
@@ -394,7 +386,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
           </Fragment>
         })}
       </div>
-      {canWrite&&(compact?<AgentComposer {...composerOptions} imageSize={retrying?pending.imageSize:composerOptions.imageSize} aspectRatio={retrying?pending.aspectRatio:composerOptions.aspectRatio} generationType={retrying?pending.generationType:generationType} onGenerationTypeChange={onGenerationTypeChange} imageCount={retrying?pending.imageCount:imageCount} onImageCountChange={onImageCountChange} label="继续对话" value={draft} readOnly={retrying} onChange={setDraft} onSend={()=>void send()}
+      {canWrite&&(compact?<AgentComposer {...composerOptions} pendingOptions={retrying?pending:null} label="继续对话" value={retrying?pending.prompt:draft} readOnly={retrying} onChange={setDraft} onSend={send}
         disabled={busy||Boolean(working)&&!retrying||!draft.trim()} sendLabel={retrying?'重试发送':busy?'发送中…':'发送'}/>:<form onSubmit={event=>{event.preventDefault();void send()}}>
         <textarea aria-label="继续对话" placeholder="继续对话" value={draft} readOnly={retrying} maxLength={12000} onChange={event=>setDraft(event.target.value)}/>
         <Button className="ui-button primary" disabled={busy||Boolean(working)&&!retrying||!draft.trim()}>{retrying?'重试发送':'发送'}</Button>

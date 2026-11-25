@@ -13,7 +13,7 @@ try{
   })
   await browser.call('Page.addScriptToEvaluateOnNewDocument',{source:`(() => {
     document.cookie='forge_csrf=fixture-token; path=/'
-    const storage=sessionStorage, fixture=window.directorFixture={mode:storage.getItem('fixture-mode')||'plan',reads:0,writes:0}
+    const storage=sessionStorage, fixture=window.directorFixture={mode:storage.getItem('fixture-mode')||'plan',reads:0,writes:0,submissions:[]}
     const now=new Date().toISOString(), past=new Date(Date.now()-30000).toISOString()
     const user={id:'user',email:'fixture@example.test',displayName:'Fixture'}
     const project={id:'project',name:'战士角色方案',revision:1,role:'owner',updatedAt:now}
@@ -48,6 +48,11 @@ try{
         workflowNodes:[{executionId:'workflow-run',nodeId:'A',status:'succeeded',reason:null,outputCount:1},
           {executionId:'workflow-run',nodeId:'B',status:'failed',reason:'definitive',outputCount:0}]
       }
+      else if(path.endsWith('/agent-models'))data={text:'fixture-text',image:'gpt-image-2.6'}
+      else if(path.endsWith('/conversations/thread/messages')&&options?.method==='POST'){
+        fixture.submissions.push(JSON.parse(options.body))
+        data={projectId:'project',canvasId:'canvas',conversationId:'thread',runId:'new-run'}
+      }
       else if(path.endsWith('/conversations'))data={conversations:[conversation]}
       else if(path.endsWith('/runs/run/control')){fixture.writes++;fixture.change('cancelled')}
       else if(path.endsWith('/conversations/thread')){
@@ -75,7 +80,11 @@ try{
   })()`})
   await browser.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
   const address=new URL('?view=canvas&project=project&canvas=canvas',vite.resolvedUrls.local[0]).href
-  await browser.navigate(address)
+  async function navigate(url){
+    await browser.call('Page.navigate',{url})
+    await browser.wait(`location.href===${JSON.stringify(url)} && document.readyState!=='loading'`,'fixture navigation')
+  }
+  await navigate(address)
   const run='.server-director-thread.is-compact [data-run-id="run"]'
   const query=selector=>`document.querySelector(${JSON.stringify(selector)})`
   const runNode=query(run), progress=query(run+' details'), reply=query(run+' .director-reply')
@@ -100,15 +109,6 @@ try{
   await capture('01-execution')
   await browser.evaluate("directorFixture.change('reply'); true")
   await browser.wait(`${reply}?.querySelector('h2')?.textContent === '战士角色方案'`,'streamed Markdown')
-  assert.equal(await browser.evaluate(`${progress}.open`),false)
-  await browser.clickSelector(run+' summary')
-  assert.equal(await browser.evaluate(`${progress}.open`),true)
-  await browser.evaluate(`window.previousAgent = ${runNode}; true`)
-  await browser.call('Page.reload')
-  await browser.wait(`!window.previousAgent && Boolean(${reply})`,'saved preview after refresh')
-  await browser.evaluate(`window.previousAgent = ${runNode}; directorFixture.change('offline'); true`)
-  await browser.wait("document.querySelector('.server-error[role=status]')?.textContent.includes('重新获取')",'separate network state')
-  assert.ok(await browser.evaluate(`Boolean(${reply})`))
   const readingStyles=`(() => {
     const root=${reply}
     const style=selector=>getComputedStyle(root.querySelector(selector))
@@ -129,9 +129,19 @@ try{
     body:['14px','400','24.5px'],list:['14px','400','24.5px'],
     heading:'16px',table:'13px',code:'13px',tableScrolls:true,codeScrolls:true,fits:true,
   })
+  assert.equal(await browser.evaluate(`${progress}.open`),false)
+  await browser.clickSelector(run+' summary')
+  assert.equal(await browser.evaluate(`${progress}.open`),true)
+  await browser.evaluate(`window.previousAgent = ${runNode}; true`)
+  await browser.call('Page.reload')
+  await browser.wait(`!window.previousAgent && Boolean(${reply})`,'saved preview after refresh')
+  await browser.evaluate(`window.previousAgent = ${runNode}; directorFixture.change('offline'); true`)
+  await browser.wait("document.querySelector('.server-error[role=status]')?.textContent.includes('重新获取')",'separate network state')
+  assert.ok(await browser.evaluate(`Boolean(${reply})`))
   await browser.evaluate("const log=document.querySelector('.server-director-messages'); log.scrollTop=0; log.dispatchEvent(new Event('scroll')); true")
   await browser.evaluate("directorFixture.change('done'); true")
   await browser.wait(`${reply}?.textContent.includes('强化盾反')`,'final Markdown after reconnection')
+  assert.deepEqual(await browser.evaluate(readingStyles),streamedStyles)
   assert.equal(await browser.evaluate(`window.previousAgent === ${runNode}`),true)
   assert.equal(await browser.evaluate("document.querySelectorAll('.director-reply').length"),1)
   assert.equal(await browser.evaluate('directorFixture.writes'),0)
@@ -141,7 +151,6 @@ try{
   await browser.wait(`${reply}?.textContent.includes('强化盾反')`,'conversation is available through history')
   await capture('02-complete')
   await browser.evaluate("directorFixture.change('reply'); true")
-  assert.deepEqual(await browser.evaluate(readingStyles),streamedStyles)
   await browser.wait(`Boolean(${runNode}?.querySelector('[aria-label=取消]'))`,'existing cancel control')
   await browser.activate('取消',run+' [aria-label=取消]')
   await browser.wait(`Boolean(${runNode}?.querySelector('.director-reply-incomplete'))`,'cancelled request retains incomplete text')
@@ -181,12 +190,98 @@ try{
   await browser.evaluate("delete document.querySelector('.server-director-messages').dataset.readingMode; true")
   await capture('04-narrow')
   await browser.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
-  await browser.navigate(new URL('?view=trace&project=project&traceRun=run',vite.resolvedUrls.local[0]).href)
+  await navigate(new URL('?view=trace&project=project&traceRun=run',vite.resolvedUrls.local[0]).href)
   await browser.wait("Boolean(document.querySelector('[aria-label=异常诊断]'))",'Trace incident detail')
   await browser.wait("document.querySelector('[aria-label=\"关联 Workflow\"]')?.textContent.includes('definitive')",'linked Workflow failure')
   assert.match(await browser.evaluate("document.querySelector('[aria-label=异常诊断]').textContent"),/费用状态\s*未知.*调用证据\s*未记录/)
   await browser.capture('05-trace',evidence,'[aria-label="异常诊断"]')
-  console.log('Director browser acceptance passed: progress, Markdown, refresh, reconnect, stable reply, cancellation')
+  await browser.evaluate("directorFixture.change('done'); true")
+  await navigate(address)
+  await browser.wait(`${runNode}?.querySelector('[role=status]')?.textContent === '已完成'`,'completed run allows next turn')
+  const input='textarea[aria-label="继续对话"]'
+  const inputNode=query(input)
+  const menu=query('[role="listbox"][aria-label="快捷指令"]')
+  const params=query('.canvas-agent-options[aria-label="生成设置"]')
+  const key=async(key,windowsVirtualKeyCode)=>{
+    const event={key,windowsVirtualKeyCode,nativeVirtualKeyCode:windowsVirtualKeyCode}
+    await browser.call('Input.dispatchKeyEvent',{type:'keyDown',...event})
+    await browser.call('Input.dispatchKeyEvent',{type:'keyUp',...event})
+  }
+  const replaceInput=async value=>{
+    await browser.wait(`Boolean(${inputNode}) && !${inputNode}.readOnly`,'composer editable')
+    await browser.evaluate(`${inputNode}.focus(); ${inputNode}.select(); true`)
+    await browser.call('Input.insertText',{text:value})
+  }
+  assert.equal(await browser.evaluate(`${inputNode}.placeholder`),'描述你想完成的任务，输入 / 调用工具…')
+  assert.equal(await browser.evaluate(`Boolean(${params})`),false)
+  for(const text of ['https://forge.example/image','/image/example','正文里的 /image']){
+    await replaceInput(text)
+    assert.equal(await browser.evaluate(`Boolean(${menu})`),false)
+  }
+  await replaceInput('/')
+  await browser.wait(`${menu}?.querySelectorAll('[role=option]').length===3`,'registered commands')
+  await key('ArrowDown',40)
+  assert.match(await browser.evaluate(`${menu}.querySelector('[aria-selected=true]').textContent`),/文本创作/)
+  await key('Escape',27)
+  await browser.wait(`!${menu}`,'escape closes commands')
+  await replaceInput('/i')
+  await browser.wait(`Boolean(${menu})`,'commands reopen')
+  await browser.clickSelector('.director-session-bar > span')
+  await browser.wait(`!${menu}`,'outside click closes commands')
+  await replaceInput('/模型')
+  await browser.wait(`${menu}?.querySelectorAll('[role=option]').length===1`,'Chinese command filter')
+  await browser.evaluate(`${inputNode}.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true})); true`)
+  await key('Enter',13)
+  assert.equal(await browser.evaluate('directorFixture.submissions.length'),0)
+  assert.equal(await browser.evaluate(`Boolean(${params})`),false)
+  await browser.evaluate(`${inputNode}.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true})); true`)
+  await replaceInput('/model')
+  await browser.clickSelector('.canvas-agent-command-menu [role=option]')
+  await browser.wait(`Boolean(${params})`,'model settings via click')
+  await browser.clickSelector('[aria-label="关闭模型设置"]')
+  await replaceInput('/image 画盾牌')
+  await browser.evaluate(`${inputNode}.setSelectionRange(6,6); true`)
+  // Edit the command prefix while keeping an existing body after the caret.
+  await key('Backspace',8)
+  await browser.wait(`${menu}?.querySelectorAll('[role=option]').length===1`,'English prefix filter')
+  await key('Enter',13)
+  await browser.wait(`Boolean(${params})`,'image options via keyboard')
+  assert.match(await browser.evaluate(`${inputNode}.value`),/画盾牌/)
+  await browser.clickSelector('[aria-label="移除创作工具"]')
+  assert.equal(await browser.evaluate(`Boolean(${params})`),false)
+  assert.match(await browser.evaluate(`${inputNode}.value`),/画盾牌/)
+  await replaceInput('/image')
+  await browser.wait(`Boolean(${menu})`,'image command reopens')
+  await key('Enter',13)
+  for(const [label,option] of [['生成图片数量','2 张'],['图片分辨率','2K'],['图片比例','4:3']]){
+    await browser.clickSelector(`.canvas-agent-options [aria-label^="${label}："]`)
+    await browser.click(option,'.canvas-agent-option-popover button')
+  }
+  await replaceInput('请生成盾牌图片')
+  await key('Enter',13)
+  await browser.wait('directorFixture.submissions.length===1','image request sent')
+  assert.deepEqual(await browser.evaluate('directorFixture.submissions[0]'),{
+    prompt:'请生成盾牌图片',generationType:'image',imageCount:2,imageSize:'2048x2048',aspectRatio:'4:3',
+  })
+  await browser.wait(`!${params} && ${inputNode}.value === ''`,'next turn returns to automatic')
+  await replaceInput('只讨论盾牌的设计')
+  await key('Enter',13)
+  await browser.wait('directorFixture.submissions.length===2','automatic request sent')
+  assert.deepEqual(await browser.evaluate('directorFixture.submissions[1]'),{prompt:'只讨论盾牌的设计'})
+  await replaceInput('/text')
+  await browser.wait(`Boolean(${menu})`,'text command')
+  await key('Enter',13)
+  await replaceInput('写一段盾牌介绍')
+  await key('Enter',13)
+  await browser.wait('directorFixture.submissions.length===3','text request sent')
+  assert.deepEqual(await browser.evaluate('directorFixture.submissions[2]'),{prompt:'写一段盾牌介绍',generationType:'text'})
+  await replaceInput('/image')
+  await browser.wait(`Boolean(${menu})`,'image command before reload')
+  await key('Enter',13)
+  await browser.wait(`Boolean(${params})`,'unsubmitted image settings before reload')
+  await browser.call('Page.reload')
+  await browser.wait(`Boolean(${inputNode}) && !${params}`,'reload resets unsubmitted command')
+  console.log('Director browser acceptance passed: progress, Markdown, refresh, reconnect, stable reply, cancellation, slash commands')
 }catch(error){
   if(browser)console.error(await browser.evaluate("({body:document.body.innerText.slice(0,800),mode:window.directorFixture?.mode,reads:window.directorFixture?.reads})"),browser.errors)
   throw error

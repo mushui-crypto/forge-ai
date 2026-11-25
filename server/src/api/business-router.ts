@@ -32,7 +32,6 @@ import {claimCanvasModelOperation, finishCanvasModelOperation, recordCanvasModel
 import sharp from 'sharp'
 import { ModelProviderError, TokenBoxAdapter, isModelOutcomeUnknown } from '../modules/agent-runtime/tokenbox-adapter.ts'
 import { workflowNodeRegistry } from '../../../src/infrastructure/repository/workflow-node-registry.ts'
-import { getTokenBoxConfig } from '../../tokenbox-gateway.mjs'
 import {generateZipExport,readZipExport} from '../modules/server-mode/zip-export.ts'
 import { DirectorService } from '../modules/agent-runtime/director.ts'
 import { ConversationRepository } from '../modules/agent-runtime/conversation-repository.ts'
@@ -132,8 +131,8 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
   const storageProvider=providedStorageProvider??createStorageProviderFromEnvironment()
   const storage=storageProvider?new StorageService(storageProvider,pool):undefined
   const agentModels=()=>{
-    const {llm,image}=getTokenBoxConfig()
-    return {text:llm.configured?llm.modelId:null,image:image.configured&&storage?image.modelId:null}
+    const {text,image}=adapter.availableModels
+    return {text,image:storage?image:null}
   }
   const imageModelFor=(integration:WorkflowTextIntegration|undefined)=>storage?integration?.imageModel:undefined
   const canvasWorkflowCapability=(integration:WorkflowTextIntegration|undefined)=>integration

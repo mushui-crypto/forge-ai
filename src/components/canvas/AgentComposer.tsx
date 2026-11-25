@@ -1,59 +1,126 @@
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
-import { isWorkflowImageSize, workflowImageSizes, workflowImageQualityOptions, workflowImageRatios, workflowImageRatioOptions, type WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
-import type { ReactNode } from 'react'
+import { isWorkflowImageSize, supportsImageSizeSelection, workflowImageSizes, workflowImageQualityOptions, workflowImageRatios, workflowImageRatioOptions, type WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
+import { useId, useRef, useState, type ReactNode } from 'react'
 import { ArrowUp, Sparkles, X } from 'lucide-react'
-import { DropdownMenu } from 'radix-ui'
+import { DropdownMenu, Popover } from 'radix-ui'
 import { Button } from '@/components/ui/button'
 import { AgentOptionButton } from './AgentOptionButton'
 import { parseCanvasRatio } from '@/infrastructure/repository/canvas-generation'
+import { agentCommands, findAgentCommandQuery, type AgentCommand, type AgentModels, type GenerationType } from './agent-commands'
 
-export const defaultAgentImageRatio='16:9'
-export type GenerationType='image'|'text'
-export type ComposerOptions={
- modelControl?:ReactNode
- toolItems?:ReactNode
+const defaultAgentImageRatio='16:9'
+export type { GenerationType } from './agent-commands'
+export type AgentTaskOptions={
+ generationType?:GenerationType
+ modelId?:string
+ imageCount?:number
  imageSize?:WorkflowImageSize
- onImageSizeChange?:(value:WorkflowImageSize)=>void
  aspectRatio?:string
- onAspectRatioChange?:(value:string|undefined)=>void
+ referenceObjectId?:string
+}
+
+export type ComposerOptions={
+ commandModels?:AgentModels|null
+ pendingOptions?:AgentTaskOptions|null
+ toolItems?:ReactNode
  referenceImage?:{id:string;name:string}|null
  onClearReference?:()=>void
 }
-const generationOptions=[
- {value:'image',label:'图片'},{value:'text',label:'文本'},
- ...[['3d','3D资产'],['video','视频'],['gif','动图'],['audio','音频']].map(([value,label])=>({value,label:`${label}（TBD）`,disabled:true})),
-]
 const autoOption={value:'auto',label:'自动'}
 const imageCounts=[autoOption,...[1,2,3,4].map(count=>({value:String(count),label:`${count} 张`}))]
 const imageRatios=[autoOption,...workflowImageRatioOptions]
 
-export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,generationType,onGenerationTypeChange,imageCount,onImageCountChange,
- modelControl,toolItems,imageSize,onImageSizeChange,aspectRatio,onAspectRatioChange,referenceImage,onClearReference,generating=false,sendLabel='发送'}:ComposerOptions&{
- label:string;value:string;onChange:(value:string)=>void;onSend:()=>void;disabled:boolean;readOnly?:boolean;sendLabel?:string;generating?:boolean
- generationType?:GenerationType;onGenerationTypeChange?:(type:GenerationType)=>void;imageCount?:number;onImageCountChange?:(count:number|undefined)=>void
+export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,commandModels,pendingOptions,
+ toolItems,referenceImage,onClearReference,generating=false,sendLabel='发送'}:ComposerOptions&{
+ label:string;value:string;onChange:(value:string)=>void;onSend:(options:AgentTaskOptions)=>void|Promise<boolean>;disabled:boolean;readOnly?:boolean;sendLabel?:string;generating?:boolean
 }){
- const image=generationType!=='text',custom=aspectRatio!==undefined&&!workflowImageRatios.includes(aspectRatio)
- const invalidRatio=image&&onAspectRatioChange&&custom&&parseCanvasRatio(aspectRatio)===null
+ const [tool,setTool]=useState<AgentCommand|null>(null),[modelSettings,setModelSettings]=useState<AgentCommand|null>(null)
+ const [modelChoice,setModelChoice]=useState('auto'),[imageCount,setImageCount]=useState<number|undefined>(1)
+ const [imageSize,setImageSize]=useState<WorkflowImageSize>(),[aspectRatio,setAspectRatio]=useState<string|undefined>(defaultAgentImageRatio)
+ const [query,setQuery]=useState<ReturnType<typeof findAgentCommandQuery>>(null),[active,setActive]=useState(0)
+ const [submitting,setSubmitting]=useState(false)
+ const composing=useRef(false),textarea=useRef<HTMLTextAreaElement>(null),submitLock=useRef(false)
+ const listId=useId()
+ const enabled=commandModels!==undefined
+ const locked=Boolean(readOnly||submitting)
+ const generationType=pendingOptions?pendingOptions.generationType:tool?.generationType
+ const image=generationType==='image',ratio=pendingOptions?pendingOptions.aspectRatio:aspectRatio
+ const custom=image&&ratio!==undefined&&!workflowImageRatios.includes(ratio)
+ const invalidRatio=!pendingOptions&&custom&&parseCanvasRatio(ratio)===null
+ const configuredModel=commandModels?.[image?'image':'text']
+ const selectedModel=pendingOptions?pendingOptions.modelId:modelChoice===configuredModel?configuredModel:undefined
+ const modelOption=selectedModel??configuredModel
+ const showModel=Boolean(image||modelSettings||pendingOptions?.modelId)
+ const showSize=image&&(supportsImageSizeSelection(configuredModel)||pendingOptions?.imageSize!==undefined)
+ const matches=query&&commandModels?agentCommands.filter(command=>command.available(commandModels)&&[command.id,command.label,command.description].some(text=>text.includes(query.query))):[]
+ const menuOpen=!locked&&matches.length>0
+ function updateQuery(input:HTMLTextAreaElement){
+  if(!enabled||locked||composing.current)return
+  setQuery(findAgentCommandQuery(input.value,input.selectionStart,input.selectionEnd))
+  setActive(0)
+ }
+ function clearTool(){
+  setTool(null);setImageCount(1);setImageSize(undefined);setAspectRatio(defaultAgentImageRatio);setModelChoice('auto')
+ }
+ function pick(command:AgentCommand){
+  if(!query)return
+  if(command.kind==='settings')setModelSettings(command)
+  else if(tool?.id!==command.id){clearTool();setTool(command)}
+  onChange(value.slice(0,query.start)+value.slice(query.end))
+  const caret=query.start
+  setQuery(null)
+  requestAnimationFrame(()=>{textarea.current?.focus();textarea.current?.setSelectionRange(caret,caret)})
+ }
+ async function submit(){
+  if(disabled||invalidRatio||composing.current||menuOpen||submitLock.current)return
+  submitLock.current=true;setSubmitting(true)
+  try{
+   if(await onSend(pendingOptions??{
+    generationType,modelId:showModel?selectedModel:undefined,
+    ...(image?{imageCount,imageSize:showSize?imageSize:undefined,aspectRatio,referenceObjectId:referenceImage?.id}:{}),
+   })){
+    clearTool();setModelSettings(null);setQuery(null)
+   }
+  }finally{submitLock.current=false;setSubmitting(false)}
+ }
  return <div className="canvas-agent-composer-wrap">
-  {(modelControl||onGenerationTypeChange)&&<div className="canvas-agent-options" role="group" aria-label="生成设置">
-   {modelControl}
-   {onGenerationTypeChange&&<AgentOptionButton label="生成类型" value={generationType??'image'} disabled={readOnly} options={generationOptions}
-    onValueChange={value=>{if(value==='image'||value==='text')onGenerationTypeChange(value)}}/>}
-   {image&&onImageCountChange&&<AgentOptionButton label="生成图片数量" value={imageCount===undefined?autoOption.value:String(imageCount)} disabled={readOnly} options={imageCounts} onValueChange={value=>onImageCountChange(value===autoOption.value?undefined:Number(value))}/>}
-   {image&&onImageSizeChange&&<AgentOptionButton label="图片分辨率" value={imageSize??workflowImageSizes[0]} disabled={readOnly}
-     options={workflowImageQualityOptions} onValueChange={value=>{if(isWorkflowImageSize(value))onImageSizeChange(value)}}/>}
-   {image&&onAspectRatioChange&&<>
-    <AgentOptionButton label="图片比例" value={custom?'custom':aspectRatio??autoOption.value} disabled={readOnly} options={imageRatios}
-     onValueChange={value=>onAspectRatioChange(value===autoOption.value?undefined:value==='custom'?'':value)}/>
-   </>}
+  {(showModel||image)&&<div className="canvas-agent-options" role="group" aria-label="生成设置">
+   {showModel&&<AgentOptionButton label="Agent 模型" value={selectedModel??'auto'} disabled={locked}
+    options={[autoOption,...(modelOption?[{value:modelOption,label:modelOption}]:[])]} onValueChange={setModelChoice}/>}
+   {image&&<AgentOptionButton label="生成图片数量" value={String((pendingOptions?pendingOptions.imageCount:imageCount)??'auto')} disabled={locked} options={imageCounts} onValueChange={value=>setImageCount(value==='auto'?undefined:Number(value))}/>}
+   {showSize&&<AgentOptionButton label="图片分辨率" value={(pendingOptions?pendingOptions.imageSize:imageSize)??workflowImageSizes[0]} disabled={locked}
+    options={workflowImageQualityOptions} onValueChange={value=>{if(isWorkflowImageSize(value))setImageSize(value)}}/>}
+   {image&&<AgentOptionButton label="图片比例" value={custom?'custom':ratio??'auto'} disabled={locked} options={imageRatios}
+    onValueChange={value=>setAspectRatio(value==='auto'?undefined:value==='custom'?'':value)}/>}
   </div>}
-  {image&&onAspectRatioChange&&custom&&<input className="canvas-agent-custom-ratio" aria-label="自定义图片比例" aria-invalid={Boolean(aspectRatio&&invalidRatio)} placeholder="宽:高" title="1:4 至 4:1，例如 5:4" maxLength={9}
-     value={aspectRatio} readOnly={readOnly} onChange={event=>onAspectRatioChange(event.target.value.trim().replace('：',':'))}/>}
-  <form className="canvas-agent-composer" onSubmit={event=>{event.preventDefault();if(!disabled&&!invalidRatio)onSend()}}>
-   {image&&referenceImage&&<div className="canvas-agent-reference"><span>{referenceImage.name}</span><Button type="button" size="icon-xs" variant="ghost" disabled={readOnly} aria-label="移除参考图" onClick={onClearReference}><X size={14}/></Button></div>}
-   <textarea aria-label={label} placeholder="描述你想做的修改…" rows={2} maxLength={12000} value={value} readOnly={readOnly} onChange={event=>onChange(event.target.value)} onKeyDown={event=>{
-    if(event.key!=='Enter'||event.shiftKey||event.nativeEvent.isComposing||event.nativeEvent.keyCode===229)return
-    event.preventDefault();event.currentTarget.form?.requestSubmit()
+  {custom&&<input className="canvas-agent-custom-ratio" aria-label="自定义图片比例" aria-invalid={Boolean(ratio&&invalidRatio)} placeholder="宽:高" title="1:4 至 4:1，例如 5:4" maxLength={9}
+     value={ratio} readOnly={locked} onChange={event=>setAspectRatio(event.target.value.trim().replace('：',':'))}/>}
+  <Popover.Root open={menuOpen} onOpenChange={open=>{if(!open)setQuery(null)}} modal={false}>
+   <Popover.Anchor asChild>
+  <form className="canvas-agent-composer" onSubmit={event=>{event.preventDefault();void submit()}}>
+   {(tool||modelSettings||pendingOptions?.generationType)&&<div className="canvas-agent-command-tags">
+    {(tool||pendingOptions?.generationType)&&<span>{tool?.label??(generationType==='image'?'创建图片':'文本创作')}{!locked&&<Button type="button" size="icon-xs" variant="ghost" aria-label="移除创作工具" onClick={()=>{clearTool();textarea.current?.focus()}}><X size={14}/></Button>}</span>}
+    {modelSettings&&<span>{modelSettings.label}{!locked&&<Button type="button" size="icon-xs" variant="ghost" aria-label="关闭模型设置" onClick={()=>{setModelSettings(null);if(!image)setModelChoice('auto');textarea.current?.focus()}}><X size={14}/></Button>}</span>}
+   </div>}
+   {image&&referenceImage&&<div className="canvas-agent-reference"><span>{referenceImage.name}</span><Button type="button" size="icon-xs" variant="ghost" disabled={locked} aria-label="移除参考图" onClick={onClearReference}><X size={14}/></Button></div>}
+   <textarea ref={textarea} aria-label={label} placeholder={enabled?'描述你想完成的任务，输入 / 调用工具…':'描述你想做的修改…'} rows={2} maxLength={12000}
+    aria-autocomplete={enabled?'list':undefined} aria-controls={menuOpen?listId:undefined} aria-activedescendant={menuOpen?`${listId}-${active}`:undefined}
+    value={value} readOnly={locked} onChange={event=>{onChange(event.target.value);updateQuery(event.target)}}
+    onCompositionStart={()=>{composing.current=true;setQuery(null)}} onCompositionEnd={event=>{composing.current=false;updateQuery(event.currentTarget)}}
+    onKeyDown={event=>{
+     if(composing.current||event.nativeEvent.isComposing||event.nativeEvent.keyCode===229)return
+     if(menuOpen){
+      if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setQuery(null);return}
+      if(event.key==='ArrowDown'||event.key==='ArrowUp'){
+       event.preventDefault()
+       const next=(active+(event.key==='ArrowDown'?1:matches.length-1))%matches.length
+       setActive(next);document.getElementById(`${listId}-${next}`)?.scrollIntoView({block:'nearest'});return
+      }
+      if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();pick(matches[active]??matches[0]!);return}
+      if(event.key==='Tab')setQuery(null)
+     }
+     if(event.key!=='Enter'||event.shiftKey)return
+     event.preventDefault();event.currentTarget.form?.requestSubmit()
    }}/>
    <div className="canvas-agent-composer-footer">
     {toolItems&&<DropdownMenu.Root modal={false}>
@@ -68,8 +135,22 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,gen
       </DropdownMenu.Content>
      </DropdownMenu.Portal>
     </DropdownMenu.Root>}
-    <Button type="submit" size="icon" aria-label={sendLabel} title={sendLabel} disabled={disabled||Boolean(invalidRatio)}>{generating?<GenerationSpinner size={18}/>:<ArrowUp size={18}/>}</Button>
+    <Button type="submit" size="icon" aria-label={sendLabel} title={sendLabel} disabled={disabled||submitting||Boolean(invalidRatio)}>{generating?<GenerationSpinner size={18}/>:<ArrowUp size={18}/>}</Button>
    </div>
   </form>
+   </Popover.Anchor>
+   <Popover.Portal>
+    <Popover.Content className="canvas-agent-command-menu" side="top" sideOffset={6} align="start" collisionPadding={8}
+     onOpenAutoFocus={event=>event.preventDefault()} onCloseAutoFocus={event=>event.preventDefault()}
+     onEscapeKeyDown={event=>{if(composing.current||event.isComposing)event.preventDefault()}}>
+     <div id={listId} role="listbox" aria-label="快捷指令">
+      {matches.map((command,index)=><button id={`${listId}-${index}`} key={command.id} type="button" role="option" tabIndex={-1}
+       aria-selected={index===active} onPointerMove={()=>setActive(index)} onMouseDown={event=>event.preventDefault()} onClick={()=>pick(command)}>
+       <span><strong>{command.label}</strong><code>/{command.id}</code></span><small>{command.description}</small>
+      </button>)}
+     </div>
+    </Popover.Content>
+   </Popover.Portal>
+  </Popover.Root>
  </div>
 }

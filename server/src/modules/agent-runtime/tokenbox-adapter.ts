@@ -38,6 +38,12 @@ export class TokenBoxAdapter {
   private readonly fetchImpl:typeof fetch
   constructor(env:NodeJS.ProcessEnv=process.env,fetchImpl:typeof fetch=fetch){this.env=env;this.fetchImpl=fetchImpl}
 
+  get availableModels(){
+    if(!dispatchLimit(this.env))return {text:null,image:null}
+    const {llm,image}=getTokenBoxConfig(this.env)
+    return {text:llm.configured?llm.modelId:null,image:image.configured?image.modelId:null}
+  }
+
   private async dispatch<T extends {requestId: string | null; usage: ModelProviderError['usage']}>(input: DispatchContext, source: string, model: string, run: () => Promise<T>): Promise<T> {
     const limit = dispatchLimit(this.env)
     if (!limit) throw new ModelProviderError('disabled')

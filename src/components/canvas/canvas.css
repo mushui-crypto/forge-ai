@@ -808,6 +808,13 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 .canvas-agent-option-popover button:hover:not(:disabled),.canvas-agent-option-popover button[aria-pressed=true]{background:#303941}
 .canvas-agent-option-popover button:disabled{opacity:.55}
 .canvas-agent-custom-ratio{justify-self:end;width:68px;min-height:28px;padding:3px 6px;font-size:12px}
+.canvas-agent-command-tags{display:flex;flex-wrap:wrap;gap:4px;min-width:0}
+.canvas-agent-command-tags>span{display:inline-flex;align-items:center;gap:4px;padding-inline-start:6px;border-radius:5px;background:#303b46;color:#dce4ec;font-size:12px}
+.canvas-agent-command-menu{z-index:var(--layer-popover);width:min(var(--radix-popover-trigger-width),var(--radix-popover-content-available-width));max-height:min(248px,var(--radix-popover-content-available-height));overflow:auto;padding:4px;border:1px solid #414b55;border-radius:7px;background:#20262e;color:#edf0f3}
+.canvas-agent-command-menu [role=option]{display:grid;width:100%;gap:2px;padding:6px 8px;border-radius:4px;text-align:start;font-size:12px}
+.canvas-agent-command-menu [role=option][aria-selected=true]{background:#303941}
+.canvas-agent-command-menu [role=option]>span{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 8px}
+.canvas-agent-command-menu code,.canvas-agent-command-menu small{color:#b5bfc8;font-size:11px}
 .canvas-agent-reference{display:flex;align-items:center;gap:4px;min-width:0;max-width:100%;justify-self:start;padding-inline:6px 2px;border-radius:5px;background:#303b46;font-size:12px}
 .canvas-agent-reference span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .canvas-generation{position:absolute;z-index:2}

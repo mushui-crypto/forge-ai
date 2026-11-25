@@ -2,7 +2,7 @@ import { readTrace } from '../server/src/modules/agent-runtime/trace-read.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { decodeDirectorPlanResponse, directorDecision, directorSchema } from '../server/src/modules/agent-runtime/director-plan.ts'
+import { applyDirectorChatImageRestriction, decodeDirectorPlanResponse, directorChatImageRestriction, directorDecision, directorSchema } from '../server/src/modules/agent-runtime/director-plan.ts'
 import { directorReplyPreview } from '../server/src/modules/agent-runtime/director-reply-preview.ts'
 import { ModelProviderError, TokenBoxAdapter } from '../server/src/modules/agent-runtime/tokenbox-adapter.ts'
 import { ServerAgentRunner } from '../server/src/modules/agent-runtime/runner.ts'
@@ -15,6 +15,31 @@ const env = {FORGE_AI_ENABLED:'true',TOKENBOX_BASE_URL:'https://fixture.invalid'
 const encoder = new TextEncoder()
 const frame = content => 'data: '+JSON.stringify({choices:[{delta:{content,reasoning_content:'private'}}]})+'\r\n\r\n'
 const done = 'data: [DONE]\r\n\r\n'
+
+test('Director chat only executes an eligible image plan and can reply with the image tool selected',()=>{
+  const imagePlan={mode:'execute',message:'正在准备盾牌图',steps:[{tool:'canvas_object.generate_image'}]}
+  for(const [prompt,mode,available] of [
+    ['先别生成图片，先讨论配色','image',true],
+    ["Don't generate an image yet",'image',true],
+    ['只做文本','text',true],
+    ['生成一张盾牌图片',undefined,false],
+  ]){
+    const restriction=directorChatImageRestriction(prompt,mode,available)
+    const result=applyDirectorChatImageRestriction(imagePlan,restriction)
+    assert.equal(result.mode,'clarify')
+    assert.deepEqual(result.steps,[])
+  }
+  const allowed=directorChatImageRestriction('生成一张盾牌图片',undefined,true)
+  assert.equal(applyDirectorChatImageRestriction(imagePlan,allowed),imagePlan)
+  const reply={mode:'reply',message:'建议先确定轮廓。',steps:[]}
+  assert.equal(applyDirectorChatImageRestriction(reply,directorChatImageRestriction('先不生成图片','image',true)),reply)
+})
+test('Agent reports only enabled and configured models',()=>{
+  const adapterEnv={...env,TOKENBOX_IMAGE_API_KEY:'image-key',TOKENBOX_IMAGE_MODEL_ID:'image-model'}
+  assert.deepEqual(new TokenBoxAdapter(adapterEnv).availableModels,{text:'fixture-model',image:'image-model'})
+  assert.deepEqual(new TokenBoxAdapter({...adapterEnv,FORGE_AI_ENABLED:'false'}).availableModels,{text:null,image:null})
+  assert.deepEqual(new TokenBoxAdapter(env).availableModels,{text:'fixture-model',image:null})
+})
 
 test('public projection extracts partial text, preserving escape and Unicode boundaries',()=>{
   const text='## 战士\n- 盾牌 🛡️\n- "反击"'

@@ -1,5 +1,4 @@
 import type { ReviewPlanDetail, ReviewValidation } from '@/agent/plan-review-contract'
-import { supportsImageSizeSelection, type WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import {EmptyState} from '@/components/ui/empty-state'
 import { imagePromotionFailure } from './image-promotion-feedback'
 import {emptyDirectCanvas} from './direct-canvas-model'
@@ -13,12 +12,12 @@ import { declaredWorkflowOutputs, workflowOutputStatus } from '@/presentation/wo
 import { getMaterialPreview, getMaterialResource, invalidateMaterialPreview, setMaterialPreviewAccessScope } from '@/app/service-access/material-preview'
 import { invalidateCanvasResourceCache } from '@/app/service-access/canvas-resources'
 import { AgentOptionButton } from '@/components/canvas/AgentOptionButton'
-import { AgentComposer, defaultAgentImageRatio, type GenerationType } from '@/components/canvas/AgentComposer'
+import { AgentComposer, type AgentTaskOptions } from '@/components/canvas/AgentComposer'
 import { Dialog, DropdownMenu } from 'radix-ui'
 import { MaterialThumbnail } from './MaterialThumbnail'
 import { displayedWorkflowNodeStatus,runStatusLabels,type RunDetail } from '@/services/workflow/canvas-execution'
 import { workflowStepErrors } from './workflow-errors'
-import { DirectorHistory, DirectorModelControl, DirectorSessionBar, DirectorThread, submitDirector, readDirectorSubmission, resumeDirectorTarget, clearDirectorTarget, clearDirectorSubmission, type DirectorTarget } from './Director'
+import { DirectorHistory, DirectorSessionBar, DirectorThread, submitDirector, readDirectorSubmission, resumeDirectorTarget, clearDirectorTarget, clearDirectorSubmission, type DirectorTarget } from './Director'
 import { CreationHome, GlobalAssetLibrary, NewProjectDialog, ProjectCover, ProjectPicker, useLibraryAssets, useRecentAssets, type LibraryAsset, type WorkspaceEntry, type WorkspaceProject } from './CreationHome'
 import { readTextPromotionIntent, submitTextPromotion, textPromotionStorageKey, writeTextPromotionIntent, type PromotedAsset } from './promotion-intent'
 import type { TextExportRecord } from './TextExportPanel'
@@ -360,11 +359,7 @@ export default function ServerModeWorkspace() {
   const [newProjectOpen,setNewProjectOpen]=useState(false)
   const [agentModels,setAgentModels]=useState<{projectId:string;text:string|null;image:string|null}|null>(null)
   const [modelChoice,setModelChoice]=useState<string>('auto')
-  const [aspectRatio,setAspectRatio]=useState<string|undefined>(defaultAgentImageRatio)
-  const [imageSize,setImageSize]=useState<WorkflowImageSize>()
   const [referenceImage,setReferenceImage]=useState<{id:string;name:string;canvasId:string}|null>(null)
-  const [generationType,setGenerationType]=useState<GenerationType>('image')
-  const [imageCount,setImageCount]=useState<number|undefined>(1)
   const [homePrompt,setHomePrompt]=useState('')
   const [directorTarget,setDirectorTarget]=useState<DirectorTarget|null>(null)
   const [directorOpen,setDirectorOpen]=useState(false)
@@ -755,8 +750,8 @@ export default function ServerModeWorkspace() {
     }).catch(()=>{if(!controller.signal.aborted)setAgentModels(null)})
     return ()=>controller.abort()
   },[user,path,projectId,directorOpen])
-  const configuredModel=agentModels?.projectId===projectId?agentModels[generationType]:null
-  const selectedModel=modelChoice===configuredModel?configuredModel??undefined:undefined
+  const canvasAgentModels=agentModels?.projectId===projectId?agentModels:null
+  const selectedImageModel=modelChoice===canvasAgentModels?.image?canvasAgentModels?.image??undefined:undefined
   const submitAuth=async(event:React.FormEvent)=>{event.preventDefault();setBusy(true);setError('');try{const body=authMode==='register'?{email,password,displayName}:{email:localLogin&&email.trim().toLowerCase()==='admin'?'admin@forge.example':email,password};await apiClient.post(`/api/v1/auth/${authMode}` as `/api/v1/${string}`,body);if(authMode==='login'&&new URLSearchParams(location.search).get('next')==='admin'){location.assign('/admin');return}await refresh(true)}catch(reason){setError(reason instanceof Error?reason.message:'身份验证失败。')}finally{setBusy(false)}}
   function readActiveDraft(userId:string){
     try{return sessionStorage.getItem(`forge-server-active-draft:${userId}`)}
@@ -856,14 +851,16 @@ export default function ServerModeWorkspace() {
     }
     setDirectorTarget(next);setDirectorOpen(true);setDirectorCanvas(next)
   }
-  async function sendDirectorPrompt(prompt:string,canvasId?:string){
-    if(submittingDirector.current||!user||!canDirect||!prompt.trim())return
+  async function sendDirectorPrompt(prompt:string,canvasId?:string,options:AgentTaskOptions={}){
+    if(submittingDirector.current||!user||!canDirect||!prompt.trim())return false
     submittingDirector.current=true;setSending(true);setError('')
     try{
       const retry=pendingHome&&pendingHome.projectId===projectId
-      const next=await submitDirector(user.id,{projectId,prompt:retry?pendingHome.prompt:prompt.trim(),canvasId:retry?pendingHome.canvasId:canvasId,imageCount:retry?pendingHome.imageCount:canvasId&&generationType==='image'?imageCount:undefined,generationType:retry?pendingHome.generationType:canvasId?generationType:undefined,modelId:retry?pendingHome.modelId:canvasId?selectedModel:undefined,aspectRatio:retry?pendingHome.aspectRatio:canvasId&&generationType==='image'?aspectRatio:undefined,imageSize:retry?pendingHome.imageSize:canvasId&&generationType==='image'&&supportsImageSizeSelection(configuredModel)?imageSize:undefined,output:retry?pendingHome.output:undefined,referenceObjectId:retry?pendingHome.referenceObjectId:generationType==='image'&&referenceImage?.canvasId===canvasId?referenceImage?.id:undefined})
+      const next=await submitDirector(user.id,{...(retry?pendingHome:options),projectId,
+        prompt:retry?pendingHome.prompt:prompt.trim(),canvasId:retry?pendingHome.canvasId:canvasId})
       setHomePrompt('');setReferenceImage(null);openDirector(next);setDirectorRevision(value=>value+1)
-    }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。')}
+      return true
+    }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。');return false}
     finally{submittingDirector.current=false;setSending(false)}
   }
   const onAssetSkillSelection=useCallback((source:CanvasAssetSkillSource|null)=>setAssetSkillSource(source),[])
@@ -892,7 +889,7 @@ export default function ServerModeWorkspace() {
       try{
         const active=directorTarget?.projectId===projectId&&directorTarget.canvasId===canvas.document.id?directorTarget:undefined
         const next=await submitDirector(user.id,{projectId,canvasId:canvas.document.id,conversationId:active?.conversationId,prompt,
-          generationType:'image',imageCount:1,modelId:selectedModel})
+          generationType:'image',imageCount:1,modelId:selectedImageModel})
         setReferenceImage(null);openDirector(next);setDirectorRevision(value=>value+1)
       }finally{submittingDirector.current=false;setSending(false)}
     }catch(reason){setError(reason instanceof Error?reason.message:'AI 资产处理请求失败。')}
@@ -1384,8 +1381,6 @@ export default function ServerModeWorkspace() {
         setDirectorRevision(value=>value+1)
       }} refreshKey={directorRevision+authEpoch}/>
     const currentReference=referenceImage?.canvasId===canvas.document.id?referenceImage:null
-    const modelControl=<DirectorModelControl selectedModel={selectedModel} configuredModel={configuredModel}
-      onChange={setModelChoice} disabled={!canDirect||retryCanvasChat}/>
     const assetSkillSourceReady=assetSkillSource?.projectId===projectId&&assetSkillSource.canvasId===canvas.document.id
     const aiToolItems=<>
       {!assetSkillSourceReady&&canDirect&&<DropdownMenu.Label className="canvas-tool-menu-hint">先选中画布中的项目图片</DropdownMenu.Label>}
@@ -1394,15 +1389,16 @@ export default function ServerModeWorkspace() {
         {option.label}
       </DropdownMenu.Item>)}
     </>
-    const composerOptions={modelControl,toolItems:aiToolItems,imageSize,onImageSizeChange:supportsImageSizeSelection(configuredModel)?setImageSize:undefined,aspectRatio,onAspectRatioChange:setAspectRatio,referenceImage:currentReference,onClearReference:()=>setReferenceImage(null)}
+    const composerOptions={commandModels:canvasAgentModels,toolItems:aiToolItems,referenceImage:currentReference,onClearReference:()=>setReferenceImage(null)}
     const director=<div className="server-director-panel" aria-label="Game Director">
-          {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} compact onNew={canDirect?startNewConversation:undefined} modelId={selectedModel} generationType={generationType} onGenerationTypeChange={setGenerationType} imageCount={imageCount} onImageCountChange={setImageCount} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect} canManageProject={canManageProject}
+          {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} compact onNew={canDirect?startNewConversation:undefined} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect} canManageProject={canManageProject}
             onSubmitted={()=>{setReferenceImage(null);setDirectorRevision(value=>value+1)}} onCompleted={refreshDirectorCanvas}/>
             :<><DirectorSessionBar onNew={canDirect?startNewConversation:undefined} disabled={sending||Boolean(retryCanvasChat)}/>
             <div className="canvas-agent-new">
               {!canDirect&&<p>当前项目为只读。</p>}
-              {canDirect?<AgentComposer {...composerOptions} aspectRatio={retryCanvasChat?pendingHome.aspectRatio:aspectRatio} imageSize={retryCanvasChat?pendingHome.imageSize:imageSize} generationType={retryCanvasChat?pendingHome.generationType:generationType} onGenerationTypeChange={setGenerationType} imageCount={retryCanvasChat?pendingHome.imageCount:imageCount} onImageCountChange={setImageCount} label="新对话需求" value={retryCanvasChat?pendingHome.prompt:homePrompt} onChange={setHomePrompt} readOnly={retryCanvasChat}
-                onSend={()=>void sendDirectorPrompt(retryCanvasChat?pendingHome.prompt:homePrompt,canvas.document.id)} disabled={sending||(!retryCanvasChat&&!homePrompt.trim())}
+              {canDirect?<AgentComposer key={`${projectId}:${canvas.document.id}`} {...composerOptions} pendingOptions={retryCanvasChat?pendingHome:null}
+                label="新对话需求" value={retryCanvasChat?pendingHome.prompt:homePrompt} onChange={setHomePrompt} readOnly={retryCanvasChat}
+                onSend={options=>sendDirectorPrompt(retryCanvasChat?pendingHome.prompt:homePrompt,canvas.document.id,options)} disabled={sending||(!retryCanvasChat&&!homePrompt.trim())}
                 sendLabel={sending?'发送中…':retryCanvasChat?'重试发送':'发送'}/>:null}
             </div></>}
     </div>
