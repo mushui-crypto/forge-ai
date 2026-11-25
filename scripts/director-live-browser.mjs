@@ -53,16 +53,21 @@ try{
         fixture.reads++
         if(fixture.mode==='offline')throw new TypeError('offline')
         const complete=fixture.mode==='done', cancelled=fixture.mode==='cancelled'
-        const preview=['reply','cancelled'].includes(fixture.mode)?partial:null
+        const failed=['failed','workflow-failed'].includes(fixture.mode), paused=fixture.mode==='paused'
+        const preview=['reply','cancelled','failed','workflow-failed'].includes(fixture.mode)?partial:null
         const messages=[{id:'prompt',role:'user',kind:'prompt',content:prompt}]
         if(complete)messages.push({id:'final',runId:'run',role:'assistant',kind:'reply',content:partial+'- 最终建议：强化盾反。'})
         const events=[
           {id:'plan',type:'director.plan',at:past,status:fixture.mode==='plan'?'pending':'succeeded'},
           {id:'claim',type:'claimed',at:past,status:null},
           {id:'ctx',type:'director_context_read',at:past,status:null},
-          ...(fixture.mode==='plan'?[]:[{id:'reply',type:'director.reply',at:now,status:complete?'succeeded':cancelled?'outcome_unknown':'pending'}]),
+          ...(fixture.mode==='plan'?[]:[{id:'reply',type:'director.reply',at:now,status:complete?'succeeded':cancelled?'outcome_unknown':failed?'failed':'pending'}]),
         ]
-        data={conversation,messages,runs:[{id:'run',messageId:'prompt',jobState:complete?'completed':cancelled?'outcome_unknown':'running',steps:[],startedAt:past,completedAt:complete||cancelled?now:null}],invocations:[],progress:{version:1,runs:[{runId:'run',preview,events}]}}
+        const jobState=complete?'completed':cancelled?'outcome_unknown':paused?'paused':failed?'failed':'running'
+        const recovery=cancelled?{actions:['rerun'],reason:'执行中断。原调用结果和费用可能未知。'}
+          :paused?{actions:['resume'],reason:'可从已保存的执行进度继续。'}
+          :failed?{actions:[],reason:'当前执行路径不支持安全重试。已完成成果仍可使用。'}:{actions:[],reason:''}
+        data={conversation,messages,runs:[{id:'run',messageId:'prompt',jobState,workflowFailure:fixture.mode==='workflow-failed'?'partial':null,recovery,steps:[],startedAt:past,completedAt:complete||cancelled||paused||failed?now:null}],invocations:[],progress:{version:1,runs:[{runId:'run',preview,events}]}}
       }
       return Response.json({data,error:null,meta:{}})
     }
@@ -121,7 +126,26 @@ try{
   assert.equal(await browser.evaluate('directorFixture.writes'),1)
   assert.match(await browser.evaluate(`${runNode}.textContent`),/执行中断/)
   assert.match(await browser.evaluate(`${reply}.textContent`),/盾|战士/)
+  await browser.clickSelector(run+' .director-progress summary')
+  const interruptedProgress=await browser.evaluate(`${runNode}.querySelector('.director-progress').textContent`)
+  assert.match(interruptedProgress,/执行中断/)
+  assert.doesNotMatch(interruptedProgress,/结果待核对|结果待确认|正在核查|等待新的执行更新/)
   await capture('03-interrupted')
+  await browser.evaluate("directorFixture.change('failed'); true")
+  await browser.call('Page.reload')
+  await browser.wait(`Boolean(${runNode}) && ${runNode}.querySelector('[role=status]')?.textContent === '执行失败'`,'non-retryable failure status')
+  assert.match(await browser.evaluate(`${runNode}.textContent`),/当前执行路径不支持安全重试/)
+  assert.equal(await browser.evaluate(`${runNode}.querySelectorAll('button').length`),0)
+  assert.ok(await browser.evaluate(`Boolean(${reply})`))
+  await browser.evaluate("directorFixture.change('paused'); true")
+  await browser.call('Page.reload')
+  await browser.wait(`Boolean(${runNode}) && ${runNode}.querySelector('[role=status]')?.textContent === '已暂停'`,'paused status')
+  assert.equal(await browser.evaluate(`Boolean(${runNode}.querySelector('[aria-label="继续"]'))`),true)
+  await browser.evaluate("directorFixture.change('workflow-failed'); true")
+  await browser.call('Page.reload')
+  await browser.wait(`Boolean(${runNode}) && ${runNode}.querySelector('[role=status]')?.textContent === 'Workflow 部分完成'`,'partial Workflow status')
+  assert.match(await browser.evaluate(`${runNode}.textContent`),/已完成成果仍可使用/)
+  assert.equal(await browser.evaluate(`${runNode}.querySelectorAll('button').length`),0)
   await browser.call('Emulation.setDeviceMetricsOverride',{width:780,height:860,deviceScaleFactor:1,mobile:false})
   await browser.wait(`${runNode}?.getBoundingClientRect().width>0 && document.documentElement.scrollWidth<=innerWidth`,'narrow panel fits')
   await capture('04-narrow')

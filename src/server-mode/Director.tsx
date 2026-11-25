@@ -185,7 +185,7 @@ function usageText(rows:Invocation[]){
 
 function statusLabel(run:Run){
   if(run.controlRequested)return run.controlRequested==='cancel'?'取消中':'暂停中'
-  return ({queued:'排队中',running:'执行中',completed:'已完成',failed:'失败',paused:'已暂停',cancelled:'已取消',
+  return ({queued:'排队中',running:'执行中',completed:'已完成',failed:'执行失败',paused:'已暂停',cancelled:'已取消',
     outcome_unknown:'执行中断'} as Record<string,string>)[run.jobState]??run.status
 }
 

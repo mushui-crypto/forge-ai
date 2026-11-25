@@ -18,23 +18,25 @@ test('hard-stopped Director workers only resume from a durable safe checkpoint',
     const {conversationId,runId}=result.data
     const route=root+'/conversations/'+conversationId
     const events=[]
+    const stderr=[]
     const child=fork(new URL('./lib/director-crash-worker.mjs',import.meta.url),[],{
-      stdio:['ignore','ignore','inherit','ipc'],execArgv:['--experimental-strip-types'],
+      stdio:['ignore','ignore','pipe','ipc'],execArgv:['--experimental-strip-types'],
     })
     child.on('message',event=>events.push(event))
-    const exited=once(child,'exit')
+    child.stderr.on('data',chunk=>stderr.push(String(chunk)))
+    const closed=once(child,'close')
     child.send({connectionString:pool.options.connectionString,projectId,stage})
     const fault=stage.startsWith('fail_')
     try{
       if(fault){
-        assert.deepEqual(await exited,[0,null])
+        assert.deepEqual(await closed,[0,null])
         assert.ok(events.includes('fault'),stage)
       }else await until(async()=>stage==='partial'
         ?(await call(owner,route)).data?.progress.runs[0]?.preview==='公开片段'
         :events.includes('checkpoint'),'worker checkpoint '+stage)
     }finally{
       if(!fault)child.kill('SIGKILL')
-      await exited
+      if(!fault)await closed
     }
     await pool.query("UPDATE server_agent_jobs SET lease_expires_at=now()-interval '1 second' WHERE project_id=$1 AND task_run_id=$2",[projectId,runId])
     let dispatched=0
@@ -45,6 +47,7 @@ test('hard-stopped Director workers only resume from a durable safe checkpoint',
     await new ServerAgentRunner(pool,new IdentityService(pool,config),{provider,environment:'test'}).runOnce(projectId)
     const {status,data}=await call(owner,route)
     assert.equal(status,200)
+    const jobId=(await pool.query('SELECT id FROM server_agent_jobs WHERE project_id=$1 AND task_run_id=$2',[projectId,runId])).rows[0].id
     assert.equal(events.filter(event=>event==='dispatch').length,stage==='before'?0:1)
     assert.equal(dispatched,stage==='before'?1:0)
     const recoverable=stage==='before'||stage==='reply'
@@ -53,5 +56,11 @@ test('hard-stopped Director workers only resume from a durable safe checkpoint',
     assert.equal(data.messages.filter(message=>message.role==='assistant').length,recoverable||stage==='fail_status'?1:0)
     assert.equal(data.progress.runs[0].preview,stage==='partial'||stage==='result'||stage==='fail_invocation'||stage==='fail_reply'?'公开片段':null)
     assert.equal(data.runs[0].recovery.actions.includes('resume'),false)
+    if(expected==='outcome_unknown')assert.ok(data.runs[0].recovery.actions.includes('rerun'),stage)
+    else assert.equal(data.runs[0].recovery.actions.includes('rerun'),false,stage)
+    if(fault){
+      const diagnostics=stderr.join('').split('\n').flatMap(line=>{try{return[JSON.parse(line)]}catch{return[]}})
+      assert.ok(diagnostics.some(item=>item.event==='agent.run.interrupted'&&item.jobId===jobId&&item.runId===runId),stage)
+    }
   }
 })

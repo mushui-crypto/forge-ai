@@ -38,7 +38,7 @@ const eventLabels: Record<string, [string, string?]> = {
 function eventLabel(event: DirectorEvent) {
   const [active, complete] = eventLabels[event.type] ?? ['执行步骤']
   if (event.status === 'failed') return `${active.replace(/^正在/, '')}失败`
-  if (event.status === 'outcome_unknown') return `${active.replace(/^正在/, '')}结果待核对`
+  if (event.status === 'outcome_unknown') return event.type.startsWith('workflow.') ? 'Workflow 执行中断' : '执行中断'
   return event.status === 'succeeded' ? complete ?? active : active
 }
 
