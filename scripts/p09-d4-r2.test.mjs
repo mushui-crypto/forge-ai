@@ -90,7 +90,7 @@ test('D4-R2 HTTP, PostgreSQL, real worker and Invocation persistence', {skip:!ur
       step('Read context','project_context.get',{},[]),
       step('Add note','canvas_object.create_text',{documentId:first.canvasId,text:'Moon Forge',x:30,y:30,width:220,height:100},[0]),
     ]),usage:{prompt_tokens:20,completion_tokens:6,total_tokens:26}},
-    {result:{message:'Added Moon Forge.'},usage:null},
+    {result:{image:0,text:1,candidates:0,next:'none'},usage:null},
     {result:planResponse('context_proposal','我草拟了一版项目简介，请确认是否替换。',[],{description:'一座围绕月炉建立的边境城镇。',visualStyle:null,constraints:null}),usage:{prompt_tokens:18,completion_tokens:12,total_tokens:30}},
     {result:planResponse('execute','Unsafe write',[
       step('Read context','project_context.get',{},[]),
@@ -116,7 +116,7 @@ test('D4-R2 HTTP, PostgreSQL, real worker and Invocation persistence', {skip:!ur
   detail=(await request(thread,owner)).data
   assert.equal(detail.runs.length,2)
   assert.ok(detail.runs.every(run=>run.jobState==='completed'))
-  assert.equal(detail.messages.at(-1).content,'Added Moon Forge.')
+  assert.equal(detail.messages.at(-1).content,'已保存1 个文本产物。')
   assert.equal(detail.invocations.length,3)
   assert.equal(detail.invocations[2].usage.totalTokens,null)
   assert.match(JSON.stringify(calls[1]),/Which title/)
@@ -124,6 +124,7 @@ test('D4-R2 HTTP, PostgreSQL, real worker and Invocation persistence', {skip:!ur
   assert.equal((await request(route+'/conversations',owner,{prompt},key)).data.runId,first.runId)
   assert.equal(await worker.drain(10,defaultProject.id),0)
   assert.equal(calls.length,3)
+  assert.deepEqual((await request(thread,owner)).data.invocations,detail.invocations)
 
   const proposalTurn=await request(thread+'/messages',owner,{prompt:'根据当前项目设定生成项目简介，并提出替换建议。'})
   assert.equal(proposalTurn.status,202)
