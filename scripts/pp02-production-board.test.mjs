@@ -203,7 +203,7 @@ test('PP-02 scoped Director, three game briefs, Artifact conversion, editable dr
       assert.ok(await (async()=>{for(let i=0;i<100;i++){if((await read())[0].draft.board.groups[0].collapsed)return true;await new Promise(resolve=>setTimeout(resolve,25))}})(),'collapse persisted')
       const external=(await read())[0]
       assert.equal((await f.call(owner,path,'POST',{action:'patch',planId:p.id,expectedDraftVersion:external.draft_version,ops:[{action:'group.layout',id:g.id,collapsed:true}]})).status,200)
-      await clickSelector(stage+' button[aria-label="展开阶段"]')
+      await browser.activate('展开阶段',stage+' button[aria-label="展开阶段"]')
       await wait(`document.querySelector('${stage} [role="alert"]')?.textContent.includes('规划已更新')`,'scoped version conflict')
       assert.equal(await evaluate(`document.querySelector('${stage} button[aria-expanded]').getAttribute('aria-expanded')`),'false')
       const initialVersion=(await read())[0].draft_version
@@ -222,8 +222,8 @@ test('PP-02 scoped Director, three game briefs, Artifact conversion, editable dr
       }throw Error('rapid toggles were not persisted')})()
       await evaluate('location.reload();true')
       await wait('Boolean(document.querySelector('+JSON.stringify(stage+' button[aria-label="展开阶段"]')+'))','restored collapse')
-      await clickSelector(stage+' button[aria-label="展开阶段"]')
-      await clickSelector('[data-task="'+task.id+'"]')
+      await browser.activate('展开阶段',stage+' button[aria-label="展开阶段"]')
+      await browser.activate(task.title,'[data-task="'+task.id+'"]')
       await wait('Boolean(document.querySelector(".pp-dialog"))','task reader')
       await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true})
       await capture('task-390',process.env.FORGE_PP02_EVIDENCE_DIR,'.pp-dialog')

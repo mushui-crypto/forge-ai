@@ -1,0 +1,38 @@
+{
+  "provider": "in-process fixture",
+  "planId": "aa085481-e86e-402a-a477-3cfe7c319d6c",
+  "revision": 1,
+  "taskId": "b4593699-f732-48ae-a46d-87f8ffdd342e",
+  "runId": "7add4340-7282-43a0-8d3d-5001a0e8f1ef",
+  "artifact": {
+    "id": "97e097ae-a674-4c3a-bed7-079c71f02ab7",
+    "kind": "artifact",
+    "name": "战士侧视规格",
+    "preview": "# 战士侧视规格\n\n剑柄固定于主手挂点。左右朝向以肩线为轴镜像，保留剑尖朝前的轮廓。",
+    "materialId": null
+  },
+  "invocations": [
+    {
+      "id": "7aeebc74-e9b9-41c4-89a8-33216b65ae54",
+      "name": "director.plan",
+      "model": "fixture",
+      "runId": "7add4340-7282-43a0-8d3d-5001a0e8f1ef",
+      "usage": {
+        "modelId": "fixture",
+        "inputTokens": 0,
+        "totalTokens": 0,
+        "outputTokens": 0
+      },
+      "intent": "design",
+      "status": "succeeded"
+    }
+  ],
+  "afterApproval": "已完成",
+  "downstream": {
+    "taskId": "addab555-7820-40c4-97f8-ce5b26a5d362",
+    "runId": "e9454a1b-25a2-41a4-92d5-9a1a988c568c",
+    "receivedApprovedText": true,
+    "state": "制作失败",
+    "outputCount": 0
+  }
+}
