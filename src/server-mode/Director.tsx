@@ -19,13 +19,35 @@ export type DirectorTarget={projectId:string;conversationId:string;canvasId:stri
 type Conversation=Omit<DirectorTarget,'conversationId'>&{id:string;title:string;lastMessageAt:string}
 type Message={id:string;role:'user'|'assistant';kind:string;content:string;runId?:string|null;artifact?:unknown}
 type Delivery={id:string;kind:'text'|'image'|'asset-version'|'asset-candidate';name:string|null;version?:number|null;canvasObjectId?:string|null}
-type Run={deliveries?:Delivery[];workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
+type Run={continueFrom?:string|null;failureReason?:string|null;deliveries?:Delivery[];workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
 type Usage={inputTokens?:number|null;outputTokens?:number|null;totalTokens?:number|null}
-type Invocation={id:string;runId:string;model:string|null;usage:Usage|null;status:string;name:string}
+type Invocation={intent?:string|null;id:string;runId:string;model:string|null;usage:Usage|null;status:string;name:string}
 type Detail={conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[];progress?:{version:1;runs:{runId:string;preview:string|null;partial?:string|null;previewUpdatedAt?:string|null;events:DirectorEvent[]}[]}}
 type Submission=AgentTaskOptions&{projectId:string;conversationId?:string;canvasId?:string;prompt:string;contextObjectId?:string;quotedReplyId?:string;output?:CanvasOutputRequest;key:string}
 const path=(projectId:string)=>`/api/v1/projects/${encodeURIComponent(projectId)}` as const
 const target=(row:Conversation):DirectorTarget=>({projectId:row.projectId,conversationId:row.id,canvasId:row.canvasId})
+
+const failureReasons:Record<string,string>={
+  user_cancelled:'用户已取消本次生成。',worker_interrupted:'执行 Worker 已中断。',
+  stream_timeout:'达到本次生成的总时限。', stream_idle_timeout:'等待下一段正文超时。',
+  response_headers_timeout:'等待模型服务响应超时。', first_content_timeout:'等待首段正文超时。',
+  output_length_cutoff:'已达到模型的输出长度上限。', missing_stream_terminator:'模型服务提前结束了响应。',
+  stream_interrupted:'模型响应连接中断。', LEASE_LOST:'执行 Worker 已中断。', final_body_limit:'正文已达到长度上限。',
+}
+
+function isProductionBrief(text:string,artifact:ReturnType<typeof readArtifactMetadata>,intent?:string|null){
+  if(text.trim().length<120||intent&&['answer','discussion','clarification','unsupported','image_analysis'].includes(intent))return false
+  const structured=/^\s*(?:#{1,6} |第.{1,8}[章节]|[-*] |\d+[.)、] |\|)/m.test(text)
+  if(!structured)return false
+  if(artifact?.type==='design'||artifact?.type==='production')return true
+  const productionSections=[
+    /核心玩法|核心循环|gameplay|core loop/i,
+    /美术需求|资产清单|制作任务|实现步骤|制作流程|art direction|asset list|implementation steps/i,
+    /验收|里程碑|交付|milestone|deliverable/i,
+  ].filter(pattern=>pattern.test(text)).length
+  const namedPlan=/(游戏策划|制作规划|制作方案|游戏设计文档|game design document|production plan)/i.test(text)
+  return productionSections>0&&(namedPlan||productionSections>=2&&(Boolean(artifact)||/^#{1,6} .+/m.test(text)))
+}
 
 function validId(value:unknown):value is string{
   return typeof value==='string'&&value.length>0&&value.length<=160
@@ -182,6 +204,7 @@ function usageText(rows:Invocation[]){
 }
 
 function statusLabel(run:Run){
+  if(run.failureReason==='user_cancelled')return '已取消'
   if(run.controlRequested)return run.controlRequested==='cancel'?'取消中':'暂停中'
   return ({queued:'排队中',running:'执行中',completed:'已完成',failed:'执行失败',paused:'已暂停',cancelled:'已取消',
     outcome_unknown:'执行中断'} as Record<string,string>)[run.jobState]??run.status
@@ -278,13 +301,13 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。');return false}
     finally{writing.current=false;setBusy(false)}
   }
-  async function rerun(id:string){
-    if(writing.current||!window.confirm('重新执行会创建独立执行记录，可能产生额外费用。继续？'))return
+  async function rerun(id:string,action:'rerun'|'continue'='rerun'){
+    if(writing.current||action==='rerun'&&!window.confirm('重新执行会创建独立执行记录，可能产生额外费用。继续？'))return
     writing.current=true;setBusy(true);setError('')
     try{
-      await apiClient.post(`${path(active.projectId)}/conversations/${encodeURIComponent(active.conversationId)}/rerun/${encodeURIComponent(id)}`,{})
+      await apiClient.post(`${path(active.projectId)}/conversations/${encodeURIComponent(active.conversationId)}/${action}/${encodeURIComponent(id)}`,{})
       onSubmitted(active)
-    }catch(error){setError(error instanceof Error?error.message:'重新执行失败。')}
+    }catch(error){setError(error instanceof Error?error.message:action==='continue'?'继续生成失败。':'重新执行失败。')}
     finally{writing.current=false;setBusy(false)}
   }
   async function control(id:string,action:'pause'|'cancel'|'resume'){
@@ -310,10 +333,18 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
   const followMessages=useRef(true)
   useLayoutEffect(()=>{const list=messagesRef.current;if(compact&&list&&followMessages.current)list.scrollTop=list.scrollHeight},[compact,detail])
   const invocations=detail?.invocations??[]
+  const planIntent=new Map(invocations.filter(row=>row.intent).map(row=>[row.runId,row.intent]))
   const conversationResolutions=new Map((detail?.messages??[]).flatMap(message=>{
     const resolution=message.role==='assistant'?parseProjectContextProposalResolution(message.content)?.resolution:null
     return resolution?[[resolution.proposalRunId,resolution] as const]:[]
   }))
+  const rootByAttempt=new Map<string,string>()
+  const visibleRuns=new Map<string,Run>()
+  for(const run of detail?.runs??[]){
+    const root=run.continueFrom?(rootByAttempt.get(run.continueFrom)??run.continueFrom):run.id
+    rootByAttempt.set(run.id,root)
+    visibleRuns.set(root,run)
+  }
   const finalReplies=new Map((detail?.messages??[]).flatMap(message=>message.runId?[[message.runId,message] as const]:[]))
   const progressByRun=new Map(detail?.progress?.runs.map(row=>[row.runId,row]))
   return <section className={`server-director-thread ${compact?'is-compact':''}`} aria-label="当前对话">
@@ -329,7 +360,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
       }}>
         {detail.messages.flatMap<{message:Message;run:Run|undefined;showUser:boolean}>(message=>{
           if(message.runId&&detail.runs.some(row=>row.id===message.runId))return []
-          const linked=detail.runs.filter(row=>row.messageId===message.id)
+          const linked=Array.from(visibleRuns.values()).filter(row=>row.messageId===message.id)
           return linked.length?linked.map((run,index)=>({message,run,showUser:index===0})):
             [{message,run:undefined,showUser:true}]
         }).map(({message,run,showUser})=>{
@@ -349,10 +380,12 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
           const visibleMessage=contextProposal?.message??reply?.content??progress?.partial??progress?.preview
           const artifact=reply&&!contextProposal?readArtifactMetadata(reply.artifact):undefined
           const messageRef:ArtifactMessageReference|undefined=reply?{kind:'agent-message',conversationId:detail.conversation.id,messageId:reply.id}:undefined
+          const partial=Boolean(interrupted&&!reply&&visibleMessage)
+          const failureDetail=run?.failureReason?failureReasons[run.failureReason]:undefined
           const state=run?(contextProposal&&!proposalResolution?'等待确认'
-            :run.controlRequested==='cancel'?'正在请求取消'
-            :active?(reply?'正在保存结果':visibleMessage?'正在回答':directorPhase(events)):run.jobState!=='outcome_unknown'&&run.workflowFailure?(run.workflowFailure==='partial'?'Workflow 部分完成':'Workflow 执行失败'):run.deliveries?.length&&interrupted?'部分产物已交付':statusLabel(run)):undefined
-          return <Fragment key={run?.id??message.id}>
+            :run.controlRequested==='cancel'&&active?'正在请求取消'
+            :active&&run.continueFrom?'正在续写':active?(reply?'正在保存结果':visibleMessage?'正在回答':directorPhase(events)):run.jobState!=='outcome_unknown'&&run.workflowFailure?(run.workflowFailure==='partial'?'Workflow 部分完成':'Workflow 执行失败'):run.deliveries?.length&&interrupted?'部分产物已交付':statusLabel(run)):undefined
+          return <Fragment key={run?rootByAttempt.get(run.id):message.id}>
             {showUser&&message.role==='user'&&<article className="is-user"><strong className="director-message-author">你</strong><p className="director-message-text director-plain-text">{message.content}</p></article>}
             {(run||reply)&&<article className="director-run-status" data-run-id={run?.id}>
               <strong className="director-message-author">Game Director</strong>
@@ -383,7 +416,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 {canWrite&&<Button type="button" size="sm" variant="ghost" disabled={busy||retrying} onClick={()=>quoteReply(reply.id)}>引用回复</Button>}
                 <Button type="button" size="sm" variant="ghost" onClick={event=>openReading({reference:messageRef!,title:'完整回复',text:visibleMessage},event.currentTarget)}>完整阅读</Button>
               </div>}
-              {reply&&visibleMessage&&canWrite&&!contextProposal&&<Button type="button" size="sm" variant="ghost" disabled={Boolean(working)||busy||retrying} onClick={()=>void send({},reply.id)}>转换为制作画布</Button>}
+              {reply?.kind==='reply'&&visibleMessage&&canWrite&&!contextProposal&&(!run||run.jobState==='completed')&&isProductionBrief(visibleMessage,artifact,run?planIntent.get(run.id):undefined)&&<Button type="button" size="sm" variant="ghost" disabled={Boolean(working)||busy||retrying} onClick={()=>void send({},reply.id)}>转换为制作画布</Button>}
               {run?.deliveries?.map((delivery,index)=><div className="director-reply-actions" key={delivery.id} aria-label={delivery.kind==='text'?'文本产物':delivery.kind==='image'?'图片产物':'资产产物'}>
                 <span>{delivery.name??(delivery.kind==='text'?'画布文本':delivery.kind==='image'?'画布图片':'资产')}{run.deliveries!.length>1?` ${index+1}`:''}{delivery.version!=null?` · v${delivery.version}`:''}{delivery.kind==='asset-candidate'?' · 候选':''}</span>
                 {canvasActions&&delivery.kind==='text'&&<Button type="button" size="sm" variant="ghost" onClick={event=>{
@@ -395,10 +428,16 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                   if(!canvasActions.current?.locate(delivery.canvasObjectId??delivery.id))setActionStatus('当前画布未显示这个对象。')
                 }}>定位画布</Button>}
               </div>)}
-              {interrupted&&!reply&&visibleMessage&&<div className="director-reply-actions">
-                <span className="director-reply-incomplete">{run?.jobState==='cancelled'?'生成已取消，回复未完成':'回复未完成'}</span>
-                <Button type="button" size="sm" variant="ghost" onClick={()=>void copyReply(visibleMessage,true)}>复制已有正文</Button>
-              </div>}
+              {partial&&run&&visibleMessage&&<section className="director-recovery" aria-label="回复恢复">
+                <strong className="director-reply-incomplete">回复未完成</strong>
+                <p>已生成的内容已保留。</p>
+                <div className="director-reply-actions" role="group" aria-label="恢复操作">
+                  {canWrite&&visibleMessage.length<48000&&<Button type="button" size="sm" variant="outline" disabled={busy||Boolean(working)||retrying} onClick={()=>void rerun(run.id,'continue')}>继续生成</Button>}
+                  {canWrite&&run.recovery?.actions.includes('rerun')&&<Button type="button" size="sm" variant="ghost" disabled={busy||Boolean(working)||retrying} onClick={()=>void rerun(run.id)}>重新执行</Button>}
+                  <Button type="button" size="sm" variant="ghost" onClick={()=>void copyReply(visibleMessage,true)}>复制正文</Button>
+                </div>
+                {(failureDetail||run.recovery?.reason)&&<details><summary>中断详情</summary><p>{[failureDetail,run.recovery?.reason].filter(Boolean).join(' ')}</p></details>}
+              </section>}
               {contextProposal&&proposalRunId&&<section className="director-context-proposal" aria-label="项目上下文替换草稿">
                 <h4>项目上下文替换草稿</h4>
                 {contextProposal.proposal.changes.map(change=><div className="director-context-change" key={change.field}>
@@ -417,10 +456,10 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 {proposalErrors[proposalRunId]&&<p className="director-context-proposal-error" role="alert">{proposalErrors[proposalRunId]}</p>}
               </section>}
               {run&&<>
-                {run.recovery?.reason&&<p className="director-run-note">{run.recovery.reason}</p>}
-                {canWrite&&run.recovery?.actions.includes('rerun')&&<Button type="button" className="director-rerun-button" variant="ghost" size="sm" disabled={busy||Boolean(working)} onClick={()=>void rerun(run.id)}>重新执行</Button>}
+                {!partial&&run.recovery?.reason&&<p className="director-run-note">{run.recovery.reason}</p>}
+                {!partial&&canWrite&&run.recovery?.actions.includes('rerun')&&<Button type="button" className="director-rerun-button" variant="ghost" size="sm" disabled={busy||Boolean(working)} onClick={()=>void rerun(run.id)}>重新执行</Button>}
                 {canWrite&&run.recovery?.actions.includes('edit')&&<Button variant="ghost" disabled={busy||Boolean(working)||retrying} onClick={()=>setDraft(message.content)}>修改后执行</Button>}
-                {run.jobState==='failed'&&<p className="director-run-note">{run.configurationError==='STORAGE_UNAVAILABLE'?'服务端尚未连接对象存储，图片无法保存到画布。':run.configurationError==='MODEL_NOT_CONFIGURED'?'服务端尚未配置可用模型。':'可在执行记录中查看失败位置。'}</p>}
+                {!partial&&run.jobState==='failed'&&<p className="director-run-note">{run.configurationError==='STORAGE_UNAVAILABLE'?'服务端尚未连接对象存储，图片无法保存到画布。':run.configurationError==='MODEL_NOT_CONFIGURED'?'服务端尚未配置可用模型。':'可在执行记录中查看失败位置。'}</p>}
               </>}
             </article>}
           </Fragment>

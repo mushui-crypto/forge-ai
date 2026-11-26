@@ -1108,13 +1108,13 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           }))}
         }
       }
-      else if(tail[0]==='conversations'&&tail.length===4&&tail[2]==='rerun'&&method==='POST'){
+      else if(tail[0]==='conversations'&&tail.length===4&&['rerun','continue'].includes(tail[2]!)&&method==='POST'){
         await authorization.authorizeProject(pool,actor.userId,projectId,'agent.execute')
         const {rows:[original]}=await pool.query<{content:string}>(`
           SELECT m.content FROM agent_conversation_runs r JOIN agent_messages m ON m.id=r.message_id
           WHERE r.project_id=$1 AND r.conversation_id=$2 AND r.task_run_id=$3`,[projectId,tail[1]!,tail[3]!])
         if(!original)throw new BusinessApiError(404,'NOT_FOUND','原始执行不存在。')
-        result=await new DirectorService(pool,identity).submit({projectId,conversationId:tail[1]!,rerunId:tail[3]!,prompt:original.content,actorId:actor.userId,session,key:key!,requestId})
+        result=await new DirectorService(pool,identity).submit({projectId,conversationId:tail[1]!,...(tail[2]==='continue'?{continueFrom:tail[3]!}:{rerunId:tail[3]!}),prompt:original.content,actorId:actor.userId,session,key:key!,requestId})
         status=202
       }
       else if(tail[0]==='conversations'&&tail.length===2&&(method==='PATCH'||method==='DELETE')){

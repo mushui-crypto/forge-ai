@@ -12,8 +12,12 @@ export const safeResumePredicate = `NOT EXISTS (
 )`
 
 export async function recoveryForRun(db:Pick<import('pg').PoolClient,'query'>,projectId:string,runId:string):Promise<AgentRecovery>{
-  const {rows:[job]}=await db.query<{state:string;safe:boolean;plain:boolean;referenceMissing:boolean;assetVersionMissing:boolean;last_error:string|null}>(`
+  const {rows:[job]}=await db.query<{state:string;safe:boolean;plain:boolean;checkpoint:boolean;referenceMissing:boolean;assetVersionMissing:boolean;last_error:string|null}>(`
     SELECT j.state,j.last_error,
+      EXISTS(SELECT 1 FROM agent_director_reply_previews p WHERE p.task_run_id=j.task_run_id AND p.content<>''
+        AND (j.state='cancelled' OR EXISTS(SELECT 1 FROM agent_invocations i
+          WHERE i.project_id=j.project_id AND i.task_run_id=j.task_run_id AND i.status='failed'
+          AND i.payload->'diagnostic'->>'failureReason'='output_length_cutoff'))) AS checkpoint,
       (d.payload->'director'->>'referenceMaterialId' IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM material_metadata m WHERE m.project_id=j.project_id
           AND m.material_id=d.payload->'director'->>'referenceMaterialId' AND m.storage_key IS NOT NULL
@@ -47,6 +51,8 @@ export async function recoveryForRun(db:Pick<import('pg').PoolClient,'query'>,pr
   if(job?.state==='outcome_unknown')return job.plain
     ?{actions:['rerun'],reason:'执行中断。原调用结果和费用可能未知。'}
     :{actions:[],reason:'执行中断。已有成果保留，当前无法从中断位置继续。'}
+  if(job?.plain&&job.checkpoint&&!job.referenceMissing&&!job.assetVersionMissing&&['failed','cancelled'].includes(job.state))
+    return {actions:['rerun'],reason:'重新执行会从原始需求开始，产生新的调用记录。'}
   if(job?.state==='failed'){
     if(job.last_error==='STORAGE_UNAVAILABLE')return {actions:[],reason:'对象存储不可用，请检查服务配置。'}
     if(job.last_error==='MODEL_NOT_CONFIGURED')return {actions:['edit'],reason:'所选模型不可用，请检查模型配置后执行。'}

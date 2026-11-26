@@ -19,7 +19,7 @@ export class DirectorService {
   private readonly identity:IdentityService
   constructor(pool:Pool,identity:IdentityService) { this.pool=pool;this.identity=identity }
 
-  async submit(input:{projectId:string;conversationId?:string;rerunId?:string;canvasId?:unknown;prompt:unknown;productionSource?:unknown;imageCount?:unknown;generationType?:unknown;modelId?:unknown;referenceObjectId?:unknown;contextObjectId?:unknown;quotedReplyId?:unknown;aspectRatio?:unknown;imageSize?:unknown;output?:unknown;actorId:string;session:AuthenticatedSession;key:string;requestId:string}) {
+  async submit(input:{projectId:string;conversationId?:string;rerunId?:string;continueFrom?:string;canvasId?:unknown;prompt:unknown;productionSource?:unknown;imageCount?:unknown;generationType?:unknown;modelId?:unknown;referenceObjectId?:unknown;contextObjectId?:unknown;quotedReplyId?:unknown;aspectRatio?:unknown;imageSize?:unknown;output?:unknown;actorId:string;session:AuthenticatedSession;key:string;requestId:string}) {
     const {projectId,actorId}=input
     const prompt=typeof input.prompt==='string'?input.prompt.trim():''
     if(!prompt||prompt.length>12000||input.canvasId!==undefined&&(typeof input.canvasId!=='string'||!input.canvasId||input.canvasId.length>160))
@@ -64,7 +64,7 @@ export class DirectorService {
       output.sourceId.length>160||output.targetId!==undefined&&(typeof output.targetId!=='string'||!output.targetId||output.targetId.length>160)||typeof output.x!=='number'||!Number.isFinite(output.x)||
       output.retryRunId!==undefined&&(!output.targetId||typeof output.retryRunId!=='string'||!output.retryRunId||output.retryRunId.length>160)||output.replaceRunId!==undefined&&(!output.targetId||typeof output.replaceRunId!=='string'||!output.replaceRunId||output.replaceRunId.length>160||!Number.isSafeInteger(output.expectedCanvasRevision))||output.expectedCanvasRevision!==undefined&&(!output.targetId||!Number.isSafeInteger(output.expectedCanvasRevision))||typeof output.y!=='number'||!Number.isFinite(output.y)||!generationType||imageCount!==1))
       throw new AgentRuntimeError(422,'VALIDATION','生成输出需要来源图层、有效位置和生成类型。')
-    const digest=createHash('sha256').update(JSON.stringify([input.conversationId??null,input.canvasId??null,prompt,...(productionSource?[{productionSource}]:[]),...(imageCount===1?[]:[imageCount]),...(generationType?[generationType]:[]),...(modelId?[modelId]:[]),...(referenceObjectId?[referenceObjectId]:[]),...(aspectRatio?[aspectRatio]:[]),...(imageSize?[{imageSize}]:[]),...(contextObjectId?[{contextObjectId}]:[]),...(quotedReplyId?[{quotedReplyId}]:[]),...(input.rerunId?[{rerunId:input.rerunId}]:[]),...(output?[[output.sourceId,output.x,output.y,...(output.targetId?[output.targetId]:[]),...(output.retryRunId?[output.retryRunId]:[]),...(output.replaceRunId?[output.replaceRunId]:[]),...(output.expectedCanvasRevision!==undefined?[output.expectedCanvasRevision]:[])]]:[])])).digest('hex')
+    const digest=createHash('sha256').update(JSON.stringify([input.conversationId??null,input.canvasId??null,prompt,...(productionSource?[{productionSource}]:[]),...(imageCount===1?[]:[imageCount]),...(generationType?[generationType]:[]),...(modelId?[modelId]:[]),...(referenceObjectId?[referenceObjectId]:[]),...(aspectRatio?[aspectRatio]:[]),...(imageSize?[{imageSize}]:[]),...(contextObjectId?[{contextObjectId}]:[]),...(quotedReplyId?[{quotedReplyId}]:[]),...(input.continueFrom?[{continueFrom:input.continueFrom}]:[]),...(input.rerunId?[{rerunId:input.rerunId}]:[]),...(output?[[output.sourceId,output.x,output.y,...(output.targetId?[output.targetId]:[]),...(output.retryRunId?[output.retryRunId]:[]),...(output.replaceRunId?[output.replaceRunId]:[]),...(output.expectedCanvasRevision!==undefined?[output.expectedCanvasRevision]:[])]]:[])])).digest('hex')
     const serviceKey=`GameDirector:${actorId}`,operation='conversation.submit'
     return withTransaction(this.pool,async({client})=>{
       await this.identity.lockActiveSession(client,input.session)
@@ -176,7 +176,23 @@ export class DirectorService {
       })():undefined
       let messageId:string
       let assetVersionIds:string[]|undefined
-      if(input.rerunId){
+      let checkpoint:string|undefined
+      if(input.continueFrom){
+        // The conversation row is locked above. A terminal attempt can have only one successor.
+        const {rows:[source]}=await client.query<{message_id:string;content:string}>(`
+          SELECT l.message_id,p.content FROM agent_conversation_runs l
+          JOIN agent_director_reply_previews p USING(task_run_id)
+          JOIN server_agent_jobs j USING(project_id,task_run_id)
+          WHERE l.project_id=$1 AND l.conversation_id=$2 AND l.task_run_id=$3
+            AND j.state IN ('failed','outcome_unknown','cancelled') AND length(p.content)>0
+            AND NOT EXISTS(SELECT 1 FROM agent_conversation_replies a WHERE a.task_run_id=l.task_run_id)
+            AND NOT EXISTS(SELECT 1 FROM agent_conversation_runs child JOIN agent_run_details d USING(project_id,task_run_id)
+              WHERE child.conversation_id=l.conversation_id AND d.payload->'director'->>'continueFrom'=l.task_run_id)`,
+          [projectId,conversation.id,input.continueFrom])
+        if(!source||source.content.length>=48000)throw new AgentRuntimeError(409,'RECOVERY_NOT_ALLOWED','此版本的正文无法继续生成，请刷新会话。')
+        messageId=source.message_id
+        checkpoint=source.content
+      }else if(input.rerunId){
         const {rows:[original]}=await client.query<{message_id:string;content:string;versions:string[];material_id:string|null;production_source:string|null;context_id:string|null;quote_id:string|null}>(`
           SELECT r.message_id,m.content,d.payload->'director'->>'referenceMaterialId' AS material_id,d.payload->'director'->>'productionSource' AS production_source, d.payload->'director'->>'contextObjectId' AS context_id, d.payload->'director'->>'quotedReplyId' AS quote_id,
             ARRAY(SELECT entry->'version'->>'id' FROM jsonb_array_elements(COALESCE(t.payload->'contextSnapshot'->'assets','[]')) entry) AS versions
@@ -218,7 +234,7 @@ export class DirectorService {
       await repos.tasks.saveRun(projectId,run)
       await repos.agentRunDetails.save(projectId,task.id,runId,{
         schemaVersion:1,projectId,taskId:task.id,taskRunId:runId,createdAt:at,runtimeMode:'tokenbox',
-        director:{...(productionSource?{productionSource}:{}),conversationId:conversation.id,canvasId:conversation.canvasId,imageCount,generationType,modelId:selectedModelId,...(contextObjectId?{contextObjectId}:{}),...(quotedReplyId?{quotedReplyId}:{}),...(selectedImageSize?{imageSize:selectedImageSize}:{}),...(aspectRatio?{aspectRatio}:{}),...(referenceMaterialId?{referenceMaterialId}:{}),...(generation?{generation}:{}),...(fixedInputs?{fixedInputs}:{})},
+        director:{...(input.continueFrom?{continueFrom:input.continueFrom}:{}),...(productionSource?{productionSource}:{}),conversationId:conversation.id,canvasId:conversation.canvasId,imageCount,generationType,modelId:selectedModelId,...(contextObjectId?{contextObjectId}:{}),...(quotedReplyId?{quotedReplyId}:{}),...(selectedImageSize?{imageSize:selectedImageSize}:{}),...(aspectRatio?{aspectRatio}:{}),...(referenceMaterialId?{referenceMaterialId}:{}),...(generation?{generation}:{}),...(fixedInputs?{fixedInputs}:{})},
       })
       if((generation?.targetObjectId||input.rerunId)&&referenceMaterialId){
         const available=await client.query(`SELECT 1 FROM material_metadata WHERE project_id=$1 AND material_id=$2
@@ -228,6 +244,7 @@ export class DirectorService {
           VALUES($1,$2,$3,'agent_run',$4,$5)`,[randomUUID(),projectId,referenceMaterialId,runId,{role:'generation_input',targetObjectId:generation?.targetObjectId}])
       }
       await conversations.linkRun(projectId,conversation.id,messageId,runId)
+      if(checkpoint)await conversations.saveReplyPreview(projectId,runId,checkpoint)
       await new AgentJobQueue(this.pool).enqueue(client,{id:randomUUID(),projectId,taskId:task.id,taskRunId:runId,
         sessionId:input.session.id,actorId,idempotencyKey:`director:${serviceKey}:${input.key}`,payloadHash:digest})
       const result={projectId,conversationId:conversation.id,canvasId:conversation.canvasId,messageId,taskId:task.id,runId}

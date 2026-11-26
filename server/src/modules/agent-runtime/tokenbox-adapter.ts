@@ -166,7 +166,7 @@ export class TokenBoxAdapter {
   }
 
   /** Structured streaming keeps the same schema contract while consuming TokenBox SSE deltas server-side. */
-  private async requestStructuredStream(input:{projectId:string;taskId:string;prompt:string;context:string;schema:Record<string,unknown>;maxOutputTokens?:number;maxResponseChars?:number;verifiedDeliverySummary?:boolean;plainText?:boolean;signal?:AbortSignal;onContent?:(content:string,done:boolean)=>Promise<void>;onDiagnostic?:(details:Record<string,string|number>)=>void}):Promise<StructuredResult>{
+  private async requestStructuredStream(input:{projectId:string;taskId:string;prompt:string;context:string;schema:Record<string,unknown>;maxOutputTokens?:number;maxResponseChars?:number;verifiedDeliverySummary?:boolean;plainText?:boolean;signal?:AbortSignal;directorText?:boolean;onContent?:(content:string,done:boolean)=>Promise<void>;onDiagnostic?:(details:Record<string,string|number>)=>void}):Promise<StructuredResult>{
     const config=getTokenBoxConfig(this.env)
     if(!config.llm.configured)throw new ModelProviderError('not_configured')
     const maxOutputTokens=this.outputTokenLimit(input.maxOutputTokens)
@@ -181,17 +181,25 @@ export class TokenBoxAdapter {
       const ms = Number(value)
       return Number.isInteger(ms) && ms > 0 && ms <= (input.plainText?600_000:2_147_483_647) ? ms : fallback
     }
-    const totalTimeout = AbortSignal.timeout(input.plainText
-      ?timeoutMs(this.env.TOKENBOX_DIRECTOR_CONTENT_TOTAL_MS,240_000)
-      :timeoutMs(this.env.TOKENBOX_STRUCTURED_STREAM_TIMEOUT_MS))
-    const headersTimeout=input.plainText?AbortSignal.timeout(timeoutMs(this.env.TOKENBOX_DIRECTOR_CONTENT_HEADERS_MS,90_000)):undefined
-    const progressTimeout = new AbortController()
-    const idleMs = input.plainText?timeoutMs(this.env.TOKENBOX_DIRECTOR_CONTENT_IDLE_MS,45_000):timeoutMs(this.env.TOKENBOX_STRUCTURED_STREAM_IDLE_TIMEOUT_MS)
-    const firstMs = input.plainText?timeoutMs(this.env.TOKENBOX_DIRECTOR_CONTENT_FIRST_MS,90_000):idleMs
-    const signal = AbortSignal.any([totalTimeout,progressTimeout.signal,...(input.signal?[input.signal]:[])])
-    // The header timer applies only until fetch resolves. It must not abort an active response.
-    const abortHeaders=()=>progressTimeout.abort(headersTimeout?.reason)
-    headersTimeout?.addEventListener('abort',abortHeaders,{once:true})
+    const directorText=Boolean(input.directorText||input.plainText)
+    const totalTimeout=directorText?undefined:AbortSignal.timeout(timeoutMs(this.env.TOKENBOX_STRUCTURED_STREAM_TIMEOUT_MS))
+    const progressTimeout=new AbortController()
+    const legacyIdle=this.env.TOKENBOX_STRUCTURED_STREAM_IDLE_TIMEOUT_MS
+    const idleMs=directorText
+      ?timeoutMs(this.env.TOKENBOX_DIRECTOR_CONTENT_IDLE_MS||(input.plainText?undefined:legacyIdle),input.plainText?45_000:60_000)
+      :timeoutMs(legacyIdle)
+    const firstMs=directorText?timeoutMs(this.env.TOKENBOX_DIRECTOR_CONTENT_FIRST_MS,input.plainText?90_000:120_000):idleMs
+    const signal=AbortSignal.any([progressTimeout.signal,...(totalTimeout?[totalTimeout]:[]),...(input.signal?[input.signal]:[])])
+    const connectMs=timeoutMs(this.env.TOKENBOX_DIRECTOR_CONNECT_MS,30_000)
+    let connectTimer:ReturnType<typeof setTimeout>|undefined
+    let timeoutBudget:'connect'|'headers'|'first_content'|'idle'|undefined
+    const expire=(budget:NonNullable<typeof timeoutBudget>)=>{
+      if(signal.aborted)return
+      timeoutBudget=budget
+      progressTimeout.abort(new DOMException('Deadline reached','TimeoutError'))
+    }
+    const headerTimer=directorText?setTimeout(()=>expire('headers'),
+      timeoutMs(this.env.TOKENBOX_DIRECTOR_CONTENT_HEADERS_MS,input.plainText?90_000:120_000)):undefined
     const started=Date.now()
     const diagnostic:Record<string,string|number>={requestBytes:Buffer.byteLength(requestBody),promptChars:input.prompt.length,contextChars:input.context.length,phase:'waiting_response',requestStartedAt:new Date().toISOString()}
     const report=(phase:string,error?:unknown)=>{
@@ -208,8 +216,13 @@ export class TokenBoxAdapter {
     let connectingAt:number|undefined
     const beforeConnect=channel('undici:client:beforeConnect'),connected=channel('undici:client:connected')
     const created=channel('undici:request:create'),sent=channel('undici:request:bodySent')
-    const noteConnectionStart=()=>{if(transport.getStore())connectingAt=Date.now()}
-    const noteConnected=()=>{if(transport.getStore()&&connectingAt!==undefined)diagnostic.connectionMs=Date.now()-connectingAt}
+    const noteConnectionStart=()=>{
+      if(!transport.getStore())return
+      connectingAt=Date.now()
+      clearTimeout(connectTimer)
+      if(directorText)connectTimer=setTimeout(()=>expire('connect'),connectMs)
+    }
+    const noteConnected=()=>{if(transport.getStore()&&connectingAt!==undefined){clearTimeout(connectTimer);diagnostic.connectionMs=Date.now()-connectingAt}}
     const noteRequest=(event:unknown)=>{if(transport.getStore())requests.add((event as {request:object}).request)}
     const noteSent=(event:unknown)=>{if(requests.has((event as {request:object}).request))diagnostic.requestSentMs=Date.now()-started}
     beforeConnect.subscribe(noteConnectionStart);connected.subscribe(noteConnected);created.subscribe(noteRequest);sent.subscribe(noteSent)
@@ -219,15 +232,16 @@ export class TokenBoxAdapter {
         body: requestBody, signal,
       }))
     } catch (error) {
-      diagnostic.failureReason=totalTimeout.aborted||headersTimeout?.aborted?'response_headers_timeout':'provider_transport_error'
-      if(totalTimeout.aborted)diagnostic.timeoutBudget='total'
-      else if(headersTimeout?.aborted)diagnostic.timeoutBudget='headers'
+      const connectFailed=error instanceof Error&&(error.cause as {code?:string}|undefined)?.code==='UND_ERR_CONNECT_TIMEOUT'
+      const budget=totalTimeout?.aborted?'total':timeoutBudget??(connectFailed?'connect':undefined)
+      diagnostic.failureReason=budget==='connect'?'connection_timeout':budget?'response_headers_timeout':'provider_transport_error'
+      if(budget)diagnostic.timeoutBudget=budget
       report('waiting_response',error)
-      throw new ModelProviderError(totalTimeout.aborted || headersTimeout?.aborted || (error instanceof Error && error.name === 'TimeoutError') ? 'timeout' : 'unavailable', true)
+      throw new ModelProviderError(budget||error instanceof Error&&error.name==='TimeoutError'?'timeout':'unavailable',true)
     }finally{
       beforeConnect.unsubscribe(noteConnectionStart);connected.unsubscribe(noteConnected);created.unsubscribe(noteRequest);sent.unsubscribe(noteSent)
       transport.disable()
-      headersTimeout?.removeEventListener('abort',abortHeaders)
+      clearTimeout(connectTimer);clearTimeout(headerTimer)
     }
     diagnostic.headersReceivedAt=new Date().toISOString()
     diagnostic.httpStatus=response.status
@@ -251,22 +265,27 @@ export class TokenBoxAdapter {
     })
 
     let progressTimer:ReturnType<typeof setTimeout>
-    const resetProgressTimer=(ms:number)=>{
+    const resetProgressTimer=(ms:number,budget:'first_content'|'idle')=>{
       clearTimeout(progressTimer)
-      progressTimer=setTimeout(()=>progressTimeout.abort(),ms)
+      progressTimer=setTimeout(()=>expire(budget),ms)
     }
-    resetProgressTimer(firstMs)
+    const cancelRead=()=>{void reader.cancel(signal.reason).catch(()=>{})}
+    signal.addEventListener('abort',cancelRead,{once:true})
+    resetProgressTimer(firstMs,'first_content')
     try {
       while (!complete) {
         signal.throwIfAborted()
         const { done, value } = await reader.read()
+        signal.throwIfAborted()
         if (done) break
+        const priorLength=content.length
         buffer += decoder.decode(value, { stream: true })
         buffer = buffer.replace(/\r\n/g, '\n')
         let boundary: number
         while (!complete && (boundary = buffer.indexOf('\n\n')) >= 0) {
           const block = buffer.slice(0, boundary)
           buffer = buffer.slice(boundary + 2)
+          if(/^event:[ \t]*(?:ping|heartbeat|keep-?alive)[ \t]*$/im.test(block))continue
           for (const line of block.split('\n')) {
             if (!line.startsWith('data:')) continue
             const data = line.slice(5).trim()
@@ -276,7 +295,7 @@ export class TokenBoxAdapter {
               break
             }
             if (!data) continue
-            const event = JSON.parse(data) as { id?: unknown; choices?: { delta?: { content?: unknown; tool_calls?:unknown; function_call?:unknown }; finish_reason?:unknown }[]; usage?: unknown }
+            const event = JSON.parse(data) as { id?: unknown; choices?: { delta?: { content?: unknown; reasoning_content?:unknown; tool_calls?:unknown; function_call?:unknown }; finish_reason?:unknown }[]; usage?: unknown }
             if (typeof event.id === 'string'&&event.id.trim()) upstreamId = event.id
             if (event.usage) usage = event.usage
             const choice=event.choices?.[0]
@@ -293,14 +312,26 @@ export class TokenBoxAdapter {
               throw new ModelProviderError('invalid_response')
             }
             const delta = choice?.delta?.content
-            if (typeof delta === 'string' && delta.length) {
+            const reasoning=choice?.delta?.reasoning_content
+            const reasoningProgress=directorText&&typeof reasoning==='string'&&Boolean(reasoning.trim())
+            const bodyProgress=typeof delta==='string'&&(directorText?Boolean(delta.trim()):delta.length>0)
+            if(bodyProgress||reasoningProgress){
+              diagnostic.firstProgressMs??=Date.now()-started
+              resetProgressTimer(idleMs,'idle')
+              if(reasoningProgress){
+                diagnostic.reasoningDeltas=Number(diagnostic.reasoningDeltas??0)+1
+                if(!bodyProgress)report('stream')
+              }
+            }
+            if (bodyProgress&&typeof delta==='string') {
               diagnostic.lastDeltaAt=new Date().toISOString()
               diagnostic.firstDeltaAt??=diagnostic.lastDeltaAt
               diagnostic.firstTokenMs??=Date.now()-started
               diagnostic.contentDeltas=Number(diagnostic.contentDeltas??0)+1
               diagnostic.contentChars=content.length+delta.length
               report('stream')
-              resetProgressTimer(idleMs)
+            }
+            if(typeof delta==='string'&&delta.length){
               const limit=input.maxResponseChars??65536
               if(content.length+delta.length>limit){
                 if(input.plainText)content=(content+delta.slice(0,limit-content.length)).replace(/[\uD800-\uDBFF]$/u,'')
@@ -311,21 +342,22 @@ export class TokenBoxAdapter {
             }
           }
         }
-        if (input.onContent && content && (!input.plainText||rejectedFinish!=='content_filter')) await input.onContent(content, complete)
+        if (input.onContent && content && (content.length!==priorLength||complete) && (!input.plainText||rejectedFinish!=='content_filter')) await input.onContent(content, complete)
       }
       if (!complete && input.onContent && content && (!input.plainText||rejectedFinish!=='content_filter')) await input.onContent(content, true)
     } catch (error) {
-      if(totalTimeout.aborted)diagnostic.timeoutBudget='total'
-      else if(progressTimeout.signal.aborted)diagnostic.timeoutBudget=diagnostic.firstDeltaAt?'idle':'first_content'
-      diagnostic.failureReason??=error instanceof SyntaxError?'invalid_sse_json':totalTimeout.aborted?'stream_timeout':progressTimeout.signal.aborted?(diagnostic.firstDeltaAt?'stream_idle_timeout':'first_content_timeout'):'stream_interrupted'
-      report(diagnostic.firstDeltaAt?'stream':'waiting_content',error)
+      if(totalTimeout?.aborted)diagnostic.timeoutBudget='total'
+      else if(timeoutBudget)diagnostic.timeoutBudget=timeoutBudget
+      diagnostic.failureReason??=error instanceof SyntaxError?'invalid_sse_json':totalTimeout?.aborted?'stream_timeout':timeoutBudget==='idle'?'stream_idle_timeout':timeoutBudget==='first_content'?'first_content_timeout':'stream_interrupted'
+      report(diagnostic.firstProgressMs!==undefined?'stream':'waiting_content',error)
       if (input.onContent && content && (!input.plainText||rejectedFinish!=='content_filter')) await input.onContent(content, true)
       if (error instanceof SyntaxError || error instanceof ModelProviderError) {
         throw new ModelProviderError('invalid_response', false, evidence())
       }
-      const timedOut = totalTimeout.aborted || progressTimeout.signal.aborted || (error instanceof Error && error.name === 'TimeoutError')
+      const timedOut = totalTimeout?.aborted || progressTimeout.signal.aborted || (error instanceof Error && error.name === 'TimeoutError')
       throw new ModelProviderError(timedOut ? 'timeout' : 'unavailable', true, evidence())
     } finally {
+      signal.removeEventListener('abort',cancelRead)
       clearTimeout(progressTimer!)
       void reader.cancel().catch(() => {})
       reader.releaseLock()
@@ -338,7 +370,7 @@ export class TokenBoxAdapter {
     }
     if (!complete) {
       diagnostic.failureReason='missing_stream_terminator'
-      report(diagnostic.firstDeltaAt?'stream':'waiting_content')
+      report(diagnostic.firstProgressMs!==undefined?'stream':'waiting_content')
       throw new ModelProviderError('unavailable', true, evidence())
     }
     if(input.plainText){

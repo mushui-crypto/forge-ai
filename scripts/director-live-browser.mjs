@@ -40,7 +40,7 @@ try{
     window.fetch=async(url,options)=>{
       const path=new URL(url,location.href).pathname
       if(!path.startsWith('/api/v1/'))return base(url,options)
-      let data={items:[],assets:[],drafts:[],bindings:[],definitions:[],executions:[],runs:[]}
+      let data={plans:[],items:[],assets:[],drafts:[],bindings:[],definitions:[],executions:[],runs:[]}
       if(path.endsWith('/auth/me'))data={user}
       else if(path.endsWith('/projects'))data={projects:[project]}
       else if(path.endsWith('/canvases'))data={canvases:[doc]}
@@ -75,19 +75,20 @@ try{
         fixture.submissions.push(JSON.parse(options.body))
         data={projectId:'project',canvasId:'canvas',conversationId:'thread',runId:'new-run'}
       }
+      else if(path.endsWith('/continue/run')&&options?.method==='POST'){fixture.writes++;fixture.change('resuming');data={runId:'next'}}
       else if(path.endsWith('/conversations'))data={conversations:[conversation]}
       else if(path.endsWith('/runs/run/control')){fixture.writes++;fixture.change('cancelled')}
       else if(path.endsWith('/conversations/thread')){
         fixture.reads++
         if(fixture.mode==='offline')throw new TypeError('offline')
-        const complete=['done','artifact','r4-real'].includes(fixture.mode), cancelled=fixture.mode==='cancelled'
+        const complete=['done','artifact','r4-real','clarification','game-plan'].includes(fixture.mode), cancelled=fixture.mode==='cancelled'
         const failed=['failed','workflow-failed','partial-delivery'].includes(fixture.mode), paused=fixture.mode==='paused'
         const preview=['reply','cancelled','failed','workflow-failed'].includes(fixture.mode)?partial:null
         const savedPartial=fixture.mode==='failed'?partial+'继续保存的正文。'.repeat(1800)+'完整读取到结尾。':null
         const messages=[{id:'prompt',role:'user',kind:'prompt',content:prompt}]
-        if(complete)messages.push({id:'final',runId:'run',role:'assistant',kind:'reply',
+        if(complete)messages.push({id:'final',runId:'run',role:'assistant',kind:fixture.mode==='clarification'?'clarification':'reply',
           ...(fixture.mode==='artifact'?{artifact:{type:'design',title:'盾牌设计文档',summary:'核心循环与反馈'},content:partial+'## 验收清单\\n\\n'+('完整段落。'.repeat(3000))+'保留结尾。'}
-            :fixture.mode==='r4-real'?{content:fixture.r4Reply}:{content:partial+'- 最终建议：强化盾反。'})})
+            :fixture.mode==='game-plan'?{artifact:{type:'design',title:'回声港 · 游戏策划',summary:'探索循环、制作任务与交付验收'},content:'# 回声港 · 游戏策划\\n\\n## 核心循环\\n玩家在雾港规划航线、收集信标，带回物资后升级船只。每次出航的风险和返航收益由潮汐共同决定。\\n\\n## 资产清单\\n首关需要港口场景、两艘船、三种信标，以及启航和返航的音效。\\n\\n## 交付验收\\n玩家能在十分钟内完成一次往返，理解潮汐预警，结算后保留升级与物资。'}:fixture.mode==='clarification'?{content:'请补充上一条策划正文，我才能从第十二章继续。'}:fixture.mode==='r4-real'?{content:fixture.r4Reply}:{content:partial+'- 最终建议：强化盾反。'})})
         const events=[
           {id:'plan',type:'director.plan',at:past,status:fixture.mode==='plan'?'pending':'succeeded'},
           {id:'claim',type:'claimed',at:past,status:null},
@@ -98,13 +99,27 @@ try{
         const recovery=cancelled?{actions:['rerun'],reason:'执行中断。原调用结果和费用可能未知。'}
           :paused?{actions:['resume'],reason:'可从已保存的执行进度继续。'}
           :failed?{actions:[],reason:'当前执行路径不支持安全重试。已完成成果仍可使用。'}:{actions:[],reason:''}
-        data={conversation,messages,runs:[{id:'run',messageId:'prompt',jobState,workflowFailure:fixture.mode==='workflow-failed'?'partial':null,recovery,deliveries:complete||fixture.mode==='partial-delivery'?[{id:savedText.id,kind:'text',name:'废土设计'}]:[],steps:[],startedAt:past,completedAt:complete||cancelled||paused||failed?now:null}],invocations:[],progress:{version:1,runs:[{runId:'run',preview,partial:savedPartial,events}]}}
+        data={conversation,messages,runs:[{id:'run',messageId:'prompt',jobState,failureReason:cancelled?'stream_timeout':null,workflowFailure:fixture.mode==='workflow-failed'?'partial':null,recovery,deliveries:complete||fixture.mode==='partial-delivery'?[{id:savedText.id,kind:'text',name:'废土设计'}]:[],steps:[],startedAt:past,completedAt:complete||cancelled||paused||failed?now:null}],invocations:[],progress:{version:1,runs:[{runId:'run',preview,partial:savedPartial,events}]}}
+        if(['resuming','resumed'].includes(fixture.mode)){
+          const finished=fixture.mode==='resumed'
+          const content=partial+'续写的段落。'
+          data.runs[0].jobState='outcome_unknown'
+          data.runs.push({id:'next',continueFrom:'run',messageId:'prompt',steps:[],jobState:finished?'completed':'running',startedAt:now})
+          data.progress.runs.push({runId:'next',partial:content,preview:content,events:[]})
+          if(finished)messages.push({id:'final',runId:'next',role:'assistant',kind:'reply',content})
+        }
+
       }
       return Response.json({data,error:null,meta:{}})
     }
   })()`})
   await browser.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
   const address=new URL('?view=canvas&project=project&canvas=canvas',vite.resolvedUrls.local[0]).href
+  async function reload(){
+    const previous=await browser.evaluate('performance.timeOrigin')
+    await browser.call('Page.reload')
+    await browser.wait(`performance.timeOrigin!==${previous} && document.readyState!=='loading'`,'new fixture document')
+  }
   async function navigate(url){
     await browser.call('Page.navigate',{url})
     await browser.wait(`location.href===${JSON.stringify(url)} && document.readyState!=='loading'`,'fixture navigation')
@@ -158,7 +173,7 @@ try{
   await browser.clickSelector(run+' summary')
   assert.equal(await browser.evaluate(`${progress}.open`),true)
   await browser.evaluate(`window.previousAgent = ${runNode}; true`)
-  await browser.call('Page.reload')
+  await reload()
   await browser.wait(`!window.previousAgent && Boolean(${reply})`,'saved preview after refresh')
   await browser.evaluate(`window.previousAgent = ${runNode}; directorFixture.change('offline'); true`)
   await browser.wait("document.querySelector('.server-error[role=status]')?.textContent.includes('重新获取')",'separate network state')
@@ -186,30 +201,55 @@ try{
   const interruptedProgress=await browser.evaluate(`${runNode}.querySelector('.director-progress').textContent`)
   assert.match(interruptedProgress,/执行中断/)
   assert.doesNotMatch(interruptedProgress,/结果待核对|结果待确认|正在核查|等待新的执行更新/)
+  await browser.clickSelector(run+' .director-recovery summary')
+  await browser.capture('recovery-desktop',evidence,run+' .director-recovery')
+  assert.equal(await browser.evaluate(`Boolean(${runNode}.querySelector('.director-recovery')) && !${runNode}.textContent.includes('转换为制作画布')`),true)
+  await browser.call('Emulation.setDeviceMetricsOverride',{width:780,height:860,deviceScaleFactor:1,mobile:false})
+  await browser.capture('recovery-narrow',evidence,run+' .director-recovery')
+  await browser.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
   await capture('03-interrupted')
+  await browser.click('继续生成',run+' button')
+  await browser.wait("document.querySelector('[data-run-id=next]')?.textContent.includes('正在续写')",'continuation in the same message')
+  assert.equal(await browser.evaluate("document.querySelectorAll('.director-run-status').length"),1)
+  await reload()
+  await browser.wait("document.querySelector('[data-run-id=next]')?.textContent.includes('续写的段落。')",'resumed body survives refresh')
+  await browser.capture('resuming',evidence,'[data-run-id=next] .director-run-timing')
+  await browser.evaluate("directorFixture.change('resumed'); true")
+  await browser.wait("document.querySelector('[data-run-id=next] [role=status]')?.textContent==='已完成'",'completed continuation')
+  assert.equal(await browser.evaluate("document.querySelectorAll('.director-run-status').length"),1)
+  await browser.evaluate("directorFixture.change('game-plan'); true")
+  await reload()
+  await browser.wait(`${runNode}?.textContent.includes('转换为制作画布')`,'completed design offers conversion')
+  await browser.capture('conversion-plan',evidence,'.artifact-card-main')
+
+  await browser.evaluate("directorFixture.change('clarification'); true")
+  await reload()
+  await browser.wait(`${runNode}?.textContent.includes('请补充上一条策划正文')`,'clarification rendered')
+  assert.equal(await browser.evaluate(`${runNode}.textContent.includes('转换为制作画布')`),false)
+  await browser.capture('clarification',evidence,run+' .director-reply')
   await browser.evaluate("directorFixture.change('failed'); true")
-  await browser.call('Page.reload')
+  await reload()
   await browser.wait(`Boolean(${runNode}) && ${runNode}.querySelector('[role=status]')?.textContent === '执行失败'`,'non-retryable failure status')
   assert.match(await browser.evaluate(`${runNode}.textContent`),/当前执行路径不支持安全重试/)
   assert.match(await browser.evaluate(`${reply}.textContent`),/完整读取到结尾/)
-  assert.equal(await browser.evaluate(`${runNode}.querySelectorAll('button').length`),1)
-  await browser.click('复制已有正文',run+' button')
+  assert.equal(await browser.evaluate(`${runNode}.querySelectorAll('button').length`),2)
+  await browser.click('复制正文',run+' button')
   await browser.wait("document.querySelector('.server-director-thread.is-compact').textContent.includes('已复制')",'copy interrupted body')
   assert.match(await browser.evaluate('window.directorFixture.clipboard'),/完整读取到结尾。$/)
   await browser.evaluate("directorFixture.change('paused'); true")
-  await browser.call('Page.reload')
+  await reload()
   await browser.wait(`Boolean(${runNode}) && ${runNode}.querySelector('[role=status]')?.textContent === '已暂停'`,'paused status')
   assert.equal(await browser.evaluate(`Boolean(${runNode}.querySelector('[aria-label="继续"]'))`),true)
   await browser.evaluate("directorFixture.change('partial-delivery'); true")
   await browser.wait(`${runNode}?.querySelector('[role=status]')?.textContent === '部分产物已交付'`,'partial run keeps verified result')
   assert.match(await browser.evaluate(`${runNode}.textContent`),/废土设计/)
-  await browser.call('Page.reload')
+  await reload()
   await browser.wait(`${runNode}?.querySelector('[role=status]')?.textContent === '部分产物已交付'`,'verified partial result persists across refresh')
   await browser.evaluate("directorFixture.change('workflow-failed'); true")
-  await browser.call('Page.reload')
+  await reload()
   await browser.wait(`Boolean(${runNode}) && ${runNode}.querySelector('[role=status]')?.textContent === 'Workflow 部分完成'`,'partial Workflow status')
   assert.match(await browser.evaluate(`${runNode}.textContent`),/已完成成果仍可使用/)
-  assert.equal(await browser.evaluate(`${runNode}.querySelectorAll('button').length`),1)
+  assert.equal(await browser.evaluate(`${runNode}.querySelectorAll('button').length`),2)
   await browser.call('Emulation.setDeviceMetricsOverride',{width:780,height:860,deviceScaleFactor:1,mobile:false})
   await browser.wait(`Boolean(${reply}?.querySelector('table')) && ${runNode}?.getBoundingClientRect().width>0 && document.documentElement.scrollWidth<=innerWidth`,'narrow panel fits')
   assert.deepEqual(await browser.evaluate(readingStyles),streamedStyles)
@@ -231,6 +271,7 @@ try{
   await browser.evaluate("directorFixture.change('done'); true")
   await navigate(address)
   await browser.wait(`${runNode}?.querySelector('[role=status]')?.textContent === '已完成'`,'completed run allows next turn')
+  assert.equal(await browser.evaluate(`${runNode}.textContent.includes('转换为制作画布')`),false)
   const input='textarea[aria-label="继续对话"]'
   const inputNode=query(input)
   const menu=query('[role="listbox"][aria-label="快捷指令"]')
@@ -290,6 +331,7 @@ try{
     await browser.clickSelector(`.canvas-agent-options [aria-label^="${label}："]`)
     await browser.click(option,'.canvas-agent-option-popover button')
   }
+  await browser.wait("!document.querySelector('.canvas-agent-option-popover')",'image options closed')
   await replaceInput('请生成盾牌图片')
   await key('Enter',13)
   await browser.wait('directorFixture.submissions.length===1','image request sent')
@@ -312,7 +354,7 @@ try{
   await browser.wait(`Boolean(${menu})`,'image command before reload')
   await key('Enter',13)
   await browser.wait(`Boolean(${params})`,'unsubmitted image settings before reload')
-  await browser.call('Page.reload')
+  await reload()
   await browser.wait(`Boolean(${inputNode}) && !${params}`,'reload resets unsubmitted command')
   await browser.wait(`${reply}?.textContent.includes('强化盾反')`,'restored reply and delivery')
   await browser.click('复制',run+' button')
@@ -353,22 +395,23 @@ try{
   await browser.click('引用内容','.artifact-toolbar button')
   await browser.wait("!document.querySelector('.artifact-reader') && document.body.textContent.includes('已引用回复')",'Artifact quote has a reference chip')
   assert.equal(await browser.evaluate(`${inputNode}.value`),'')
-  await browser.call('Page.reload')
+  await reload()
   await browser.wait("Boolean(document.querySelector('.artifact-card-main'))",'Artifact restored after refresh')
   const linkedNodeId=await browser.evaluate("JSON.parse(sessionStorage.getItem('fixture-canvas-objects')).find(o=>o.content.artifactReference)?.id")
   const linkedPreview=`[data-canvas-object-id="${linkedNodeId}"] .canvas-artifact-preview`
-  await browser.clickSelector(linkedPreview+' button[aria-expanded="false"]')
+  // Both attachments were added at the same viewport center. Address the linked node by keyboard.
+  await browser.activate('预览',linkedPreview+' button[aria-expanded="false"]')
   await browser.wait(`${query(linkedPreview+' p')}?.textContent.includes('战士角色方案')`,'Canvas preview reads the source after reload')
-  await browser.clickSelector(linkedPreview+' button[aria-expanded="true"]')
+  await browser.activate('收起',linkedPreview+' button[aria-expanded="true"]')
   assert.equal(await browser.evaluate(`Boolean(${query(linkedPreview+' p')})`),false)
-  await browser.click('完整阅读',linkedPreview+' button')
+  await browser.activate('完整阅读',linkedPreview+' button:last-of-type')
   await browser.wait("document.querySelector('.artifact-reader .director-reply')?.textContent.endsWith('保留结尾。')",'Canvas reader resolves the same full source')
   await browser.click('关闭','.artifact-toolbar button')
   if(realReply!==null){
     const tailLine=realReply.split(/\r?\n/).filter(line=>line.trim()).at(-1)?.replace(/^#{1,6}\s*|^[\s>*+-]+/,'').replace(/[*_`~]/g,'').trim().slice(0,100)
     assert.ok(tailLine,'Actual reply must have a readable final line')
     await browser.evaluate("directorFixture.change('r4-real'); true")
-    await browser.call('Page.reload')
+    await reload()
     await browser.wait(`${reply}?.textContent.includes(${JSON.stringify(tailLine)})`,'persisted R4 reply renders through the end after refresh')
     await browser.click('复制',run+' button')
     assert.equal(await browser.evaluate('directorFixture.clipboard'),realReply,'copy preserves the exact persisted R4 body')
@@ -393,7 +436,7 @@ try{
     const ancestors=[]
     for(let element=button;element&&ancestors.length<8;element=element.parentElement){const s=getComputedStyle(element);ancestors.push({tag:element.tagName,className:String(element.className||''),rect:rect(element),display:s.display,visibility:s.visibility,pointerEvents:s.pointerEvents,zIndex:s.zIndex,overflow:s.overflow})}
     const body=window.directorFixture?.r4Reply?'[persisted R4 body: '+window.directorFixture.r4Reply.length+' characters]':document.body.innerText.slice(0,800)
-    return {body,mode:window.directorFixture?.mode,reads:window.directorFixture?.reads,
+    return {body,focus:document.activeElement?.tagName,composer:document.querySelector('textarea')?.value,notice:document.querySelector('.server-error')?.textContent,disabled:document.querySelector('.canvas-agent-composer-wrap button[type=submit]')?.disabled,mode:window.directorFixture?.mode,reads:window.directorFixture?.reads,
       viewport:{width:innerWidth,height:innerHeight,scrollWidth:document.documentElement.scrollWidth},lastPointCheck:window.__fixturePointMiss,id,
       objectExists:Boolean(object),objectRect:rect(object),previewExists:Boolean(preview),previewRect:rect(preview),buttonExists:Boolean(button),buttonRect:rect(button),hit:hit?{tag:hit.tagName,className:String(hit.className||''),text:hit.textContent?.slice(0,120)}:null,ancestors}
   })()`),browser.errors)

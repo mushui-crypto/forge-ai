@@ -1,13 +1,14 @@
 import { renderDeliverySummary, validateDeliverySummary } from '../server/src/modules/agent-runtime/director-delivery-summary.ts'
 import { readTrace } from '../server/src/modules/agent-runtime/trace-read.ts'
 import test from 'node:test'
+import { channel } from 'node:diagnostics_channel'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { AuthorizationService } from '../server/src/modules/authorization/service.ts'
 import { ServerToolRegistry } from '../server/src/modules/agent-runtime/tool-registry.ts'
 import { StorageService } from '../server/src/modules/storage/service.ts'
 import { applyDirectorChatImageRestriction, decodeDirectorPlanResponse, directorChatImageRestriction, directorDecision, directorSchema } from '../server/src/modules/agent-runtime/director-plan.ts'
-import { directorReplyPreview } from '../server/src/modules/agent-runtime/director-reply-preview.ts'
+import { appendDirectorSuffix, directorReplyPreview } from '../server/src/modules/agent-runtime/director-reply-preview.ts'
 import { ModelProviderError, TokenBoxAdapter } from '../server/src/modules/agent-runtime/tokenbox-adapter.ts'
 import { ServerAgentRunner } from '../server/src/modules/agent-runtime/runner.ts'
 import { IdentityService } from '../server/src/modules/identity/service.ts'
@@ -17,7 +18,8 @@ const update = {description:null,visualStyle:null,constraints:null}
 const decision = (answerMode,answerText,steps=[]) => ({answerMode,answerText,contextUpdate:update,steps})
 const env = {FORGE_AI_ENABLED:'true',TOKENBOX_BASE_URL:'https://fixture.invalid',TOKENBOX_LLM_API_KEY:'fixture-key',TOKENBOX_LLM_MODEL_ID:'fixture-model'}
 const encoder = new TextEncoder()
-const frame = content => 'data: '+JSON.stringify({choices:[{delta:{content,reasoning_content:'private'}}]})+'\r\n\r\n'
+const deltaFrame = delta => 'data: '+JSON.stringify({choices:[{delta}]})+'\r\n\r\n'
+const frame = content => deltaFrame({content})
 const done = 'data: [DONE]\r\n\r\n'
 
 test('Director chat only executes an eligible image plan and can reply with the image tool selected',()=>{
@@ -163,6 +165,7 @@ test('Director streams through the worker, durable conversation API and existing
     let staged=false
     class ProbeAdapter extends TokenBoxAdapter {
       structuredStreaming(input){
+        if(input.onContent)assert.equal(input.directorText,true,'public Director replies use progress deadlines')
         return super.structuredStreaming({...input,onContent:async (content,done)=>{
           await input.onContent?.(content,done)
           if(blockedPreview&&content.includes(blockedPreview))staged=true
@@ -229,6 +232,8 @@ test('Director streams through the worker, durable conversation API and existing
       await running
     }
     const result=(await call(owner,route)).data
+    const lease=(await pool.query('SELECT lease_owner,lease_expires_at FROM server_agent_jobs WHERE task_run_id=$1',[runId])).rows[0]
+    assert.deepEqual(lease,{lease_owner:null,lease_expires_at:null})
     assert.equal(requests-before,finalReply||receiptSummary||summaryUnavailable?2:1)
     if(cancel||truncated){
       assert.equal(result.runs[0].jobState,'outcome_unknown')
@@ -478,7 +483,7 @@ test('Markdown stream survives more than 120 simulated seconds of effective cont
   await flush()
   assert.equal(body.response_format,undefined)
   assert.equal(body.tools,undefined)
-  for(let i=0;i<4;i++){
+  for(let i=0;i<16;i++){
     t.mock.timers.tick(40_000)
     source.enqueue(encoder.encode(frame('## 正文\n')))
     await flush()
@@ -486,9 +491,9 @@ test('Markdown stream survives more than 120 simulated seconds of effective cont
   }
   source.enqueue(encoder.encode(finishFrame('stop')+done))
   source.close()
-  assert.equal((await result).result.message,'## 正文\n'.repeat(4))
-  assert.equal(diagnostic.elapsedMs,160_000)
-  assert.equal(diagnostic.contentDeltas,4)
+  assert.equal((await result).result.message,'## 正文\n'.repeat(16))
+  assert.equal(diagnostic.elapsedMs,640_000)
+  assert.equal(diagnostic.contentDeltas,16)
 })
 
 test('plain SSE distinguishes header timeout, first content and effective-content idle',async()=>{
@@ -653,20 +658,185 @@ test('split Director persists independent Markdown, checkpoints interruptions an
   }
 })
 
-test('continuous Markdown still stops at the configured total deadline',async()=>{
-  const keepAlive=setTimeout(()=>{},1000)
-  let diagnostic
-  try{
-    const provider=new TokenBoxAdapter({...env,TOKENBOX_DIRECTOR_CONTENT_TOTAL_MS:'40'},async(_url,{signal})=>
-      new Response(new ReadableStream({start(controller){
-        const write=()=>controller.enqueue(encoder.encode(frame('正文')))
-        write()
-        const interval=setInterval(write,5)
-        signal.addEventListener('abort',()=>{clearInterval(interval);controller.error(signal.reason)},{once:true})
+test('structured Director advances on content and private reasoning through 650 seconds',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:0})
+  const deadlines=[]
+  t.mock.method(AbortSignal,'timeout',ms=>{
+    deadlines.push(ms)
+    const controller=new AbortController()
+    setTimeout(()=>controller.abort(),ms)
+    return controller.signal
+  })
+  let source,diagnostic,recorded='',released=0
+  const provider=new TokenBoxAdapter({...env,FORGE_AI_MAX_CONCURRENT:'1',TOKENBOX_STRUCTURED_STREAM_TIMEOUT_MS:'120000'},async()=>
+    new Response(new ReadableStream({start(c){source=c},cancel(){released++}})))
+  const request={...plainRequest,plainText:false,directorText:true,schema:directorSchema,
+    onContent:async wire=>{recorded=directorReplyPreview(wire,true)},onDiagnostic:value=>{diagnostic=value}}
+  const result=provider.structuredStreaming(request)
+  const flush=()=>new Promise(resolve=>setImmediate(resolve))
+  await flush()
+  const text='第十二章 · 战斗规则'
+  const wire=JSON.stringify(decision('reply',text))
+  const split=wire.indexOf(text)+text.length
+  for(let i=0;i<13;i++){
+    t.mock.timers.tick(50_000)
+    source.enqueue(encoder.encode(i===0?frame(wire.slice(0,split)):deltaFrame({reasoning_content:'private token'})))
+    await flush()
+    assert.equal(recorded,text)
+  }
+  source.enqueue(encoder.encode(frame(wire.slice(split))+finishFrame('stop')+done))
+  const finished=await result
+  assert.equal(finished.result.answerText,text)
+  assert.equal(diagnostic.elapsedMs,650_000)
+  assert.equal(diagnostic.reasoningDeltas,12)
+  assert.doesNotMatch(JSON.stringify(diagnostic),/private token/)
+  assert.deepEqual(deadlines,[])
+  assert.equal(released,1)
+  const cancel=new AbortController()
+  const stopped=provider.structuredStreaming({...request,signal:cancel.signal})
+  const rejected=assert.rejects(stopped,error=>error.kind==='unavailable')
+  await flush()
+  source.enqueue(encoder.encode(frame(wire.slice(0,split))))
+  await flush()
+  cancel.abort()
+  await rejected
+  assert.equal(recorded,text)
+  assert.equal(released,2)
+
+  const again=provider.structuredStreaming(request)
+  await flush()
+  source.enqueue(encoder.encode(frame(wire)+done))
+  await again
+  assert.equal(released,3)
+})
+
+test('Director connection deadline ends on connection and header deadline ends on headers',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:0})
+  const flush=()=>new Promise(resolve=>setImmediate(resolve))
+  for(const connected of [false,true]){
+    let diagnostic,source
+    const provider=new TokenBoxAdapter({...env,TOKENBOX_DIRECTOR_CONNECT_MS:'30',TOKENBOX_DIRECTOR_CONTENT_HEADERS_MS:'120'},
+      async(_url,{signal})=>{
+        channel('undici:client:beforeConnect').publish({})
+        if(connected){
+          await new Promise(resolve=>setTimeout(resolve,20))
+          channel('undici:client:connected').publish({})
+          await new Promise(resolve=>setTimeout(resolve,50))
+          return new Response(new ReadableStream({start(c){source=c}}))
+        }
+        return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))
+      })
+    const result=provider.structuredStreaming({...plainRequest,onDiagnostic:value=>{diagnostic=value}})
+    await flush()
+    if(!connected){
+      const failed=assert.rejects(result,error=>error.kind==='timeout')
+      t.mock.timers.tick(31)
+      await failed
+      assert.equal(diagnostic.failureReason,'connection_timeout')
+    }else{
+      t.mock.timers.tick(20);await flush()
+      t.mock.timers.tick(50);await flush()
+      t.mock.timers.tick(100)
+      source.enqueue(encoder.encode(frame('完成')+done))
+      assert.equal((await result).result.message,'完成')
+    }
+  }
+})
+
+test('comments, heartbeat events, empty deltas, whitespace and usage never renew progress',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:0})
+  for(const hasProgress of [false,true]){
+    let source,diagnostic
+    const provider=new TokenBoxAdapter({...env,TOKENBOX_DIRECTOR_CONTENT_FIRST_MS:'60000',TOKENBOX_DIRECTOR_CONTENT_IDLE_MS:'60000'},
+      async(_url,{signal})=>new Response(new ReadableStream({start(c){
+        source=c;signal.addEventListener('abort',()=>c.error(signal.reason),{once:true})
       }})))
-    await assert.rejects(provider.structuredStreaming({...plainRequest,onDiagnostic:value=>{diagnostic=value}}),error=>error.kind==='timeout')
-    assert.equal(diagnostic.timeoutBudget,'total')
-    assert.equal(diagnostic.failureReason,'stream_timeout')
-    assert.ok(diagnostic.contentDeltas>1)
-  }finally{clearTimeout(keepAlive)}
+    const result=provider.structuredStreaming({...plainRequest,plainText:false,directorText:true,onDiagnostic:value=>{diagnostic=value}})
+    const rejected=assert.rejects(result,error=>error.kind==='timeout')
+    await new Promise(resolve=>setImmediate(resolve))
+    if(hasProgress)source.enqueue(encoder.encode(deltaFrame({reasoning_content:'processing'})))
+    await new Promise(resolve=>setImmediate(resolve))
+    for(let i=0;i<5;i++){
+      t.mock.timers.tick(10000)
+      source.enqueue(encoder.encode(': ping\n\nevent: ping\ndata: ping\n\n'+deltaFrame({content:' ',reasoning_content:'  '})+'data: {"usage":{}}\n\n'))
+      await new Promise(resolve=>setImmediate(resolve))
+    }
+    t.mock.timers.tick(10000)
+    await rejected
+    assert.equal(diagnostic.timeoutBudget,hasProgress?'idle':'first_content')
+    assert.equal(diagnostic.elapsedMs,60000)
+  }
+})
+
+test('structured Director resumes two interrupted checkpoints as text-only invocations',async t=>{
+  const f=await executionFixture()
+  t.after(()=>f.close())
+  const {pool,projectId,root,call,actors:{owner,viewer}}=f
+  const identity=new IdentityService(pool,{environment:'test',sessionTtlSeconds:3600,sessionIdleSeconds:1800})
+  const prefix='# 游戏策划\n\n## 第一章\n'+'核心循环与反馈。'.repeat(1800)+'\n\n## 第十二章\n等待命中的判定'
+  const prompt='撰写完整游戏策划，并列出需要制作的图像。'
+  const original=(await call(owner,root+'/conversations','POST',{prompt})).data
+  const route=root+'/conversations/'+original.conversationId
+  let requests=0
+  const execute=async (wire,complete,inspect,finishReason)=>{
+    const provider=new TokenBoxAdapter(env,async(_url,options)=>{
+      requests++
+      inspect?.(JSON.parse(options.body))
+      return new Response(frame(wire)+(finishReason?finishFrame(finishReason):'')+(complete||finishReason?done:''))
+    })
+    await new ServerAgentRunner(pool,identity,{provider,environment:'test'}).runOnce(projectId)
+  }
+  await execute(JSON.stringify(decision('reply',prefix)).split('","contextUpdate"')[0],false)
+  const read=async()=>(await call(owner,route)).data
+  assert.equal((await read()).progress.runs[0].partial,prefix)
+  await call(owner,route+'/messages','POST',{prompt:'上一条停在哪里？'})
+  const follow=await read()
+  assert.equal(follow.runs.length,2)
+  await execute(JSON.stringify(decision('reply','第十二章的命中判定。')),true,payload=>{
+    const context=payload.messages[1].content
+    for(const expected of [prompt,'未完成正文','等待命中的判定','missing_stream_terminator'])assert.ok(context.includes(expected),expected)
+  })
+  let parent=original.runId
+  let expected=prefix
+  for(const [fragment,complete] of [['需要两帧。',false],['\n\n## 验收\n命中反馈。',true]]){
+    const url=route+'/continue/'+parent
+    assert.equal((await call(viewer,url,'POST',{})).status,404)
+    const key=randomUUID()
+    const attempts=await Promise.all([call(owner,url,'POST',{},key),call(owner,url,'POST',{})])
+    assert.deepEqual(attempts.map(item=>item.status).sort(),[202,409])
+    const next=attempts.find(item=>item.status===202).data.runId
+    if(attempts[0].status===202)assert.equal((await call(owner,url,'POST',{},key)).data.runId,next)
+    expected+=fragment
+    const wire=JSON.stringify({message:fragment})
+    await execute(complete?wire:wire.slice(0,-2),complete,payload=>{
+      assert.deepEqual(payload.response_format.json_schema.schema.required,['message'])
+      assert.equal(payload.tools,undefined)
+      assert.ok(payload.messages[1].content.includes(prompt))
+    },complete?'stop':'length')
+    const detail=await read()
+    const attempt=detail.runs.find(r=>r.id===next)
+    assert.equal(attempt.continueFrom,parent)
+    if(!complete){assert.equal(attempt.failureReason,'output_length_cutoff');assert.ok(attempt.recovery.actions.includes('rerun'))}
+    assert.equal(complete?detail.messages.find(m=>m.runId===next).content:detail.progress.runs.find(r=>r.runId===next).partial,expected)
+    assert.equal((await call(owner,url,'POST',{})).status,409)
+    parent=next
+  }
+  assert.equal(requests,4)
+  const snapshot=await read()
+  assert.equal(snapshot.messages.length,4)
+  assert.equal(snapshot.invocations.length,4)
+  assert.equal(new Set(snapshot.invocations.map(i=>i.id)).size,4)
+  assert.equal(snapshot.invocations.find(i=>i.runId===original.runId).usage,null)
+  const trace=(await call(owner,root+'/agent-traces/runs/'+parent)).data
+  assert.ok(trace.diagnostics.some(item=>item.evidence.continueFrom===snapshot.runs.find(r=>r.id===parent).continueFrom))
+  assert.equal(snapshot.progress.runs.find(row=>row.runId===original.runId).partial,prefix)
+  assert.equal((await pool.query("SELECT count(*)::int n FROM agent_invocations WHERE project_id=$1 AND kind='tool'",[projectId])).rows[0].n,0)
+})
+
+test('continuation keeps Markdown boundaries and skips replayed chapters',()=>{
+  const prefix='# 游戏策划\n\n## 第一章\n探索。\n\n## 第二章\n命中判定需要连续两帧'
+  assert.equal(appendDirectorSuffix(prefix,'命中判定需要连续两帧。'),prefix+'。')
+  assert.equal(appendDirectorSuffix(prefix,'\n\n## 第三章\n掉落。'),prefix+'\n\n## 第三章\n掉落。')
+  assert.equal(appendDirectorSuffix(prefix,'## 第一章\n重复生成的内容。\n## 第三章\n掉落。'),prefix+'\n\n## 第三章\n掉落。')
+  assert.equal(appendDirectorSuffix(prefix,'## 第一章\n重复生成的内容。'),prefix)
 })

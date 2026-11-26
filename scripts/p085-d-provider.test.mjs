@@ -101,7 +101,7 @@ test('structured timeout diagnostics distinguish response, first content and idl
   const {TokenBoxAdapter}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
   const started=setInterval(()=>{},1000)
   try {
-    for(const [scenario,phase,budget] of [['headers','waiting_response','total'],['body','waiting_content','idle'],['delta','stream','idle']]){
+    for(const [scenario,phase,budget] of [['headers','waiting_response','total'],['body','waiting_content','first_content'],['delta','stream','idle']]){
       let evidence
       const adapter=new TokenBoxAdapter({...env,TOKENBOX_STRUCTURED_STREAM_TIMEOUT_MS:'120',TOKENBOX_STRUCTURED_STREAM_IDLE_TIMEOUT_MS:'25'},
         async (_url,{signal})=>{
