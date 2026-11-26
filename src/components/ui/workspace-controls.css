@@ -34,3 +34,8 @@
 .app-shell .workspace-field-display{
   background:var(--control-fill-inactive);
 }
+
+.workspace-text-control { appearance:none; width:100%; color:var(--foreground); background:var(--raised); border:1px solid var(--line); border-radius:6px; padding:8px 10px; }
+.workspace-text-control:focus-visible { outline:2px solid var(--orange); outline-offset:-1px; }
+.workspace-text-control:disabled { opacity:.65; }
+.workspace-disclosure[data-state="open"] > svg:first-child { transform:rotate(90deg); }

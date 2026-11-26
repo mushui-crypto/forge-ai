@@ -1,5 +1,8 @@
+import {Input,Textarea} from '@/components/ui/text-field'
+import {Disclosure} from '@/components/ui/disclosure'
 import {MaterialThumbnail} from '@/server-mode/MaterialThumbnail'
-import {PlanAssetPicker} from './PlanAssetPicker'
+import {ProductionTaskRuns} from '@/server-mode/ProductionTaskRuns'
+import {PlanAssetPicker,PlanWorkflowPicker} from './PlanAssetPicker'
 import {useEffect,useRef,useState} from 'react'
 import {Dialog} from 'radix-ui'
 import {ChevronDown,ChevronRight,GripVertical,Pencil,Plus} from 'lucide-react'
@@ -12,30 +15,38 @@ import {ProductionResults} from '@/server-mode/ProductionResults'
 import './production-board.css'
 
 type Op=Record<string,unknown>
-type Selected={planId:string;taskId?:string;addTo?:string}
+type Selected={planId:string;taskId?:string;addTo?:string;version?:number}
 const message=(e:unknown)=>e instanceof Error?e.message:'保存失败，请重试。'
 
-export function ProductionBoard({projectId,canvasId,zoom,canEdit}:{projectId:string;canvasId:string;zoom:number;canEdit:boolean}){
+export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans}:{onPlans:(plans:CanvasPlan[])=>void;projectId:string;canvasId:string;zoom:number;canEdit:boolean}){
   const base=`/api/v1/projects/${encodeURIComponent(projectId)}/production-plans` as const
   const path=`${base}/canvas/${encodeURIComponent(canvasId)}` as const
   const [plans,setPlans]=useState<CanvasPlan[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false)
   const [selected,setSelected]=useState<Selected|null>(null),[epoch,setEpoch]=useState(0)
   useEffect(()=>{
+    const refresh=(event:Event)=>{
+      const scope=(event as CustomEvent).detail
+      if(scope?.projectId===projectId&&scope.canvasId===canvasId)setEpoch(n=>n+1)
+    }
+    window.addEventListener('forge-production-plan-refresh',refresh)
+    return ()=>window.removeEventListener('forge-production-plan-refresh',refresh)
+  },[projectId,canvasId])
+  useEffect(()=>{
     const abort=new AbortController()
     let timer:ReturnType<typeof setTimeout>
     async function read(){
       try{const data=await apiClient.get<{plans:CanvasPlan[]}>(path,abort.signal)
-        if(!abort.signal.aborted)setPlans(data.plans)
+        if(!abort.signal.aborted){setPlans(data.plans);onPlans(data.plans)}
       }catch(e){if(!abort.signal.aborted){setPlans([]);setError(message(e))}}
-      finally{if(!abort.signal.aborted)timer=setTimeout(read,4000)}
+      finally{if(!abort.signal.aborted)timer=setTimeout(read,20000)}
     }
     void read()
     return ()=>{abort.abort();clearTimeout(timer)}
-  },[path,epoch])
-  async function save(plan:CanvasPlan,ops:Op[]){
+  },[path,epoch,onPlans])
+  async function save(plan:CanvasPlan,ops:Op[],version=plan.draft_version){
     if(busy)return false
     setBusy(true);setError('')
-    try{await apiClient.post(path,{action:'patch',planId:plan.id,expectedDraftVersion:plan.draft_version,ops});return true}
+    try{await apiClient.post(path,{action:'patch',planId:plan.id,expectedDraftVersion:version,ops});return true}
     catch(e){setError(message(e));return false}
     finally{setEpoch(n=>n+1);setBusy(false)}
   }
@@ -50,36 +61,45 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit}:{projectId:str
   return <div className="pp-board"  onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
     {error&&<p className="pp-error" role="alert">{error} <Button onClick={()=>{setError('');setEpoch(n=>n+1)}}>重新读取</Button></p>}
     {plans.map(p=><div key={p.id} data-production-plan={p.id}>
-      <button className="pp-overview" style={{left:p.draft.board.x,top:p.draft.board.y}} onClick={()=>setSelected({planId:p.id})}>
+      <Button variant="ghost" className="pp-overview" style={{left:p.draft.board.x+50,top:p.draft.board.y+68}} onClick={()=>setSelected({planId:p.id})}>
         <strong>{p.title}</strong><span>{p.draft.board.goal}</span><small>阅读完整规划 ↗</small>
-      </button>
+      </Button>
       {p.draft.board.groups.map(group=><Stage key={group.id} projectId={projectId} plan={p} group={group} zoom={zoom} canEdit={canEdit&&!busy}
-        onOpen={setSelected} save={ops=>save(p,ops)}/>)}
+        onOpen={target=>setSelected({...target,version:p.draft_version})} save={ops=>save(p,ops)}/>)}
     </div>)}
     <Dialog.Root open={Boolean(plan)} onOpenChange={v=>{if(!v)setSelected(null)}}>
       {plan&&<Dialog.Portal><Dialog.Overlay className="director-reading-overlay"/><Dialog.Content className="pp-dialog" aria-describedby={undefined}>
         <header><Dialog.Title>{selected?.addTo?'添加任务':task?.title??plan.title}</Dialog.Title><Dialog.Close asChild><Button variant="ghost">关闭</Button></Dialog.Close></header>
         {error&&<p role="alert">{error}</p>}
         {selected?.addTo?<TaskForm disabled={busy} onSave={async fields=>{
-          if(await save(plan,[{action:'task.add',id:crypto.randomUUID(),groupId:selected.addTo,...fields}]))setSelected(null)
+          if(await save(plan,[{action:'task.add',id:crypto.randomUUID(),groupId:selected.addTo,...fields}],selected?.version))setSelected(null)
         }}/>:task?<><TaskForm key={task.id} task={task} disabled={busy||!canEdit} onSave={async fields=>{
-          if(await save(plan,[{action:'task.update',id:task.id,...fields}]))setSelected(null)
+          if(await save(plan,[{action:'task.update',id:task.id,...fields}],selected?.version))setSelected(null)
         }}/>
+          {canEdit&&<PlanWorkflowPicker projectId={projectId} reference={task.workflowRef} onChange={async reference=>{
+            if(busy)return
+            setBusy(true);setError('')
+            try{await apiClient.post(path,{action:'patch',planId:plan.id,expectedDraftVersion:plan.draft_version,workflow:{taskId:task.id,reference}})}
+            catch(e){setError(message(e))}finally{setBusy(false);setEpoch(n=>n+1)}
+          }}/>}
+          {task.kind==='workflow'&&plan.results?.[task.id]?.matchesHead&&<ProductionTaskRuns projectId={projectId} taskTitle={task.title} current
+            path={`${base}/${encodeURIComponent(plan.id)}/revisions/${plan.head_revision}/tasks/${encodeURIComponent(task.id)}/runs`}/>}
           {task.dependsOn.length>0&&<p>前置任务 · {task.dependsOn.map(id=>plan.draft.tasks.find(t=>t.id===id)?.title).join('、')}</p>}
           {plan.draft.board.pins?.filter(p=>p.taskId===task.id).map(p=><p key={p.versionId}>{p.name} v{p.versionNumber} · 原规划 v{p.planRevision} {p.primary?' · 主要成果':<Button disabled={busy} onClick={()=>void pin(p.assetId,p.versionId)}>设为主要成果</Button>}</p>)}
+          {plan.draft.board.assetSelections?.some(s=>s.taskId===task.id)&&<Disclosure title="主要成果选择历史"><ol>{plan.draft.board.assetSelections.filter(s=>s.taskId===task.id).map(s=><li key={s.revision}>选择 v{s.revision} · 规划 v{s.planRevision} · {plan.draft.board.pins?.find(p=>p.versionId===s.versionId)?.name} v{plan.draft.board.pins?.find(p=>p.versionId===s.versionId)?.versionNumber}</li>)}</ol></Disclosure>}
           {task.kind==='manual'&&plan.results?.[task.id]?.matchesHead&&<PlanAssetPicker projectId={projectId} disabled={busy||!canEdit} onChoose={pin}/>}
           {task.kind==='manual'&&plan.results?.[task.id]?.matchesHead&&plan.results[task.id].status!=='已完成'&&<Button disabled={busy||!canEdit} onClick={async()=>{
             setBusy(true);try{await apiClient.post(`${base}/${plan.id}/revisions/${plan.head_revision}/tasks/${encodeURIComponent(task.id)}/completion`,{});setEpoch(n=>n+1)}
             catch(e){setError(message(e))}finally{setBusy(false)}
           }}>确认任务完成</Button>}
           {plan.results?.[task.id]?.primary&&<p>主要成果来自规划 v{plan.results[task.id].primary!.planRevision} · 选择 v{plan.results[task.id].primary!.selectionRevision}</p>}
-          {task.kind==='workflow'&&plan.results?.[task.id]?.primary&&plan.results[task.id].primary!.planRevision!==plan.head_revision&&<ProductionResults projectId={projectId} current={false}
-            path={`${base}/${plan.id}/revisions/${plan.results[task.id].primary!.planRevision}/tasks/${encodeURIComponent(task.id)}/results`}/>}
+          {plan.results?.[task.id]?.historyRevisions.filter(rev=>rev!==plan.head_revision).map(rev=><section key={rev}><h3>规划 v{rev} 成果</h3><ProductionResults projectId={projectId} current={false}
+            path={`${base}/${plan.id}/revisions/${rev}/tasks/${encodeURIComponent(task.id)}/results`}/></section>)}
           {task.kind==='workflow'&&plan.results?.[task.id]?.published&&plan.head_revision&&canEdit&&<ProductionResults projectId={projectId} current
             path={`${base}/${encodeURIComponent(plan.id)}/revisions/${plan.head_revision}/tasks/${encodeURIComponent(task.id)}/results`}/>}
         </>:<><p>{plan.draft.board.goal}</p>{plan.draft.board.groups.map(g=><section key={g.id}><h3>{g.title}</h3><p>{g.description}</p>
           <ul>{plan.draft.tasks.filter(t=>t.groupId===g.id).map(t=><li key={t.id}><b>{t.title}</b> · {t.instructions} <small>{t.completionCriteria}</small></li>)}</ul></section>)}
-          <details><summary>原始需求全文</summary><DirectorReply text={plan.draft.board.source}/></details>
+          <Disclosure title="原始需求全文"><DirectorReply text={plan.draft.board.source}/></Disclosure>
           {canEdit&&<Button disabled={busy} onClick={async()=>{
             setBusy(true);setError('')
             try{const planPath=`${base}/${encodeURIComponent(plan.id)}` as const
@@ -101,15 +121,15 @@ function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen}:{projectId:stri
   const [renaming,rename]=useState(false),[delta,setDelta]=useState<{x:number;y:number}|null>(null)
   const drag=useRef<{x:number;y:number}|null>(null)
   const tasks=plan.draft.tasks.filter(t=>t.groupId===g.id)
-  return <section className="pp-stage" data-stage={g.id} style={{left:g.x+(delta?.x??0),top:g.y+(delta?.y??0)}}>
-    <header><button className="pp-handle" aria-label={`移动${g.title}`} disabled={!canEdit}
+  return <section className="pp-stage" data-stage={g.id} style={{left:g.x+50+(delta?.x??0),top:g.y+68+(delta?.y??0)}}>
+    <header><Button variant="ghost" size="icon-xs" className="pp-handle" aria-label={`移动${g.title}`} disabled={!canEdit}
       onKeyDown={e=>{const steps:Record<string,number[]>={ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]}
         const d=steps[e.key];if(d){e.preventDefault();void save([{action:'group.layout',id:g.id,x:g.x+d[0],y:g.y+d[1]}])}}}
       onPointerDown={e=>{drag.current={x:e.clientX,y:e.clientY};e.currentTarget.setPointerCapture(e.pointerId)}}
       onPointerMove={e=>{if(drag.current)setDelta({x:(e.clientX-drag.current.x)/zoom,y:(e.clientY-drag.current.y)/zoom})}}
       onPointerUp={e=>{if(drag.current){const dx=e.clientX-drag.current.x,dy=e.clientY-drag.current.y
         if(dx||dy)void save([{action:'group.layout',id:g.id,x:g.x+dx/zoom,y:g.y+dy/zoom}])}drag.current=null;setDelta(null)}}
-      onPointerCancel={()=>{drag.current=null;setDelta(null)}}><GripVertical size={16}/></button>
+      onPointerCancel={()=>{drag.current=null;setDelta(null)}}><GripVertical size={16}/></Button>
       <InlineName fill value={g.title} edit={renaming?{label:'阶段名称',maxLength:160,onCancel:()=>rename(false),onCommit:title=>{rename(false);if(title.trim()&&title!==g.title)void save([{action:'group.update',id:g.id,title}])}}:undefined}/>
       {canEdit&&<Button variant="ghost" size="icon-xs" aria-label="重命名阶段" onClick={()=>rename(true)}><Pencil/></Button>}
       <Button disabled={!canEdit} variant="ghost" size="icon-xs" aria-label={g.collapsed?'展开阶段':'收起阶段'} aria-expanded={!g.collapsed} onClick={()=>void save([{action:'group.layout',id:g.id,collapsed:!g.collapsed}])}>{g.collapsed?<ChevronRight/>:<ChevronDown/>}</Button>
@@ -117,14 +137,14 @@ function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen}:{projectId:stri
     <div className="pp-progress">{tasks.filter(t=>plan.results?.[t.id]?.status==='已完成').length} / {tasks.length} 已完成</div>
     {!g.collapsed&&<div className="pp-tasks">{tasks.map(t=>{const pin=plan.draft.board.pins?.find(p=>p.taskId===t.id&&p.primary),result=plan.results?.[t.id]
       const material=pin?.materialId??result?.primary?.materialId
-      return <button key={t.id} data-task={t.id} onClick={()=>onOpen({planId:plan.id,taskId:t.id})}><strong>{t.title}</strong><span>{t.instructions}</span><small>{result?.status??'待制作'}</small>{material&&<MaterialThumbnail projectId={projectId} materialId={material}/>}<small>{pin?`${pin.name} v${pin.versionNumber}`:result?.primary?.label}</small></button>})}
+      return <Button variant="ghost" key={t.id} data-task={t.id} onClick={()=>onOpen({planId:plan.id,taskId:t.id})}><strong>{t.title}</strong><span>{t.instructions}</span><small>{result?.status??'待制作'}</small>{material&&<MaterialThumbnail projectId={projectId} materialId={material}/>}<small>{pin?`${pin.name} v${pin.versionNumber}`:result?.primary?.label}</small></Button>})}
       {canEdit&&<Button variant="ghost" size="sm" onClick={()=>onOpen({planId:plan.id,addTo:g.id})}><Plus/>添加任务</Button>}</div>}
   </section>
 }
 
 function TaskForm({task,disabled,onSave}:{task?:ProductionTask;disabled:boolean;onSave:(v:Record<string,string>)=>Promise<void>}){
   return <form onSubmit={e=>{e.preventDefault();void onSave(Object.fromEntries([...new FormData(e.currentTarget)].map(([k,v])=>[k,String(v)])))}}>
-    {([['title','名称',160],['instructions','需求',2400],['expectedOutput','预期成果',200],['completionCriteria','完成条件',200]] as const).map(([key,label,limit])=><label key={key}>{label}<textarea required name={key} maxLength={limit} defaultValue={task?.[key]} disabled={disabled}/></label>)}
+    {([['title','名称',160],['instructions','需求',2400],['expectedOutput','预期成果',200],['completionCriteria','完成条件',200]] as const).map(([key,label,limit])=><label key={key}>{label}{key==='title'?<Input required name={key} maxLength={limit} defaultValue={task?.[key]} disabled={disabled}/>:<Textarea rows={key==='instructions'?3:2} required name={key} maxLength={limit} defaultValue={task?.[key]} disabled={disabled}/>}</label>)}
     {!disabled&&<Button type="submit">保存任务</Button>}
   </form>
 }
