@@ -43,5 +43,8 @@ export type PlanRevision = {
 }
 
 export type PlanGroup = {id:string; title:string; description:string; parentGroupId:null; x:number; y:number; collapsed:boolean}
-export type CanvasPlan = {id:string; title:string; draft_version:number; head_revision:number|null; draft:Draft & {board:PlanBoard}}
-export type PlanBoard = {canvasId:string; source:string; goal:string; groups:PlanGroup[]; x:number; y:number}
+export type CanvasPlan = {results?:Record<string,TaskResultState>;id:string; title:string; draft_version:number; head_revision:number|null; draft:Draft & {board:PlanBoard}}
+export type PlanBoard = {pins?:AssetPin[];retiredTaskIds?:string[];canvasId:string; source:string; goal:string; groups:PlanGroup[]; x:number; y:number}
+
+export type AssetPin={taskId:string;assetId:string;versionId:string;versionNumber:number;name:string;materialId:string|null;planRevision:number;requirements:string;primary:boolean}
+export type TaskResultState={status:string;published:boolean;matchesHead:boolean;primary?:{planRevision:number;selectionRevision:number;outputId:string;materialId:string|null;label:string}}

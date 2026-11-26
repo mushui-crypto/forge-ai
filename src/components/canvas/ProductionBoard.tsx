@@ -1,3 +1,5 @@
+import {MaterialThumbnail} from '@/server-mode/MaterialThumbnail'
+import {PlanAssetPicker} from './PlanAssetPicker'
 import {useEffect,useRef,useState} from 'react'
 import {Dialog} from 'radix-ui'
 import {ChevronDown,ChevronRight,GripVertical,Pencil,Plus} from 'lucide-react'
@@ -39,13 +41,19 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit}:{projectId:str
   }
   const plan=plans.find(p=>p.id===selected?.planId)
   const task=plan?.draft.tasks.find(t=>t.id===selected?.taskId)
-  return <div className="pp-board" onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
+  async function pin(assetId:string,versionId:string){
+    if(!plan||!task||busy)return
+    setBusy(true);setError('')
+    try{await apiClient.post(path,{action:'patch',planId:plan.id,expectedDraftVersion:plan.draft_version,pin:{taskId:task.id,assetId,versionId}})}
+    catch(e){setError(message(e))}finally{setBusy(false);setEpoch(n=>n+1)}
+  }
+  return <div className="pp-board"  onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
     {error&&<p className="pp-error" role="alert">{error} <Button onClick={()=>{setError('');setEpoch(n=>n+1)}}>重新读取</Button></p>}
     {plans.map(p=><div key={p.id} data-production-plan={p.id}>
       <button className="pp-overview" style={{left:p.draft.board.x,top:p.draft.board.y}} onClick={()=>setSelected({planId:p.id})}>
         <strong>{p.title}</strong><span>{p.draft.board.goal}</span><small>阅读完整规划 ↗</small>
       </button>
-      {p.draft.board.groups.map(group=><Stage key={group.id} plan={p} group={group} zoom={zoom} canEdit={canEdit&&!busy}
+      {p.draft.board.groups.map(group=><Stage key={group.id} projectId={projectId} plan={p} group={group} zoom={zoom} canEdit={canEdit&&!busy}
         onOpen={setSelected} save={ops=>save(p,ops)}/>)}
     </div>)}
     <Dialog.Root open={Boolean(plan)} onOpenChange={v=>{if(!v)setSelected(null)}}>
@@ -58,7 +66,16 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit}:{projectId:str
           if(await save(plan,[{action:'task.update',id:task.id,...fields}]))setSelected(null)
         }}/>
           {task.dependsOn.length>0&&<p>前置任务 · {task.dependsOn.map(id=>plan.draft.tasks.find(t=>t.id===id)?.title).join('、')}</p>}
-          {task.kind==='workflow'&&plan.head_revision&&canEdit&&<ProductionResults projectId={projectId} current
+          {plan.draft.board.pins?.filter(p=>p.taskId===task.id).map(p=><p key={p.versionId}>{p.name} v{p.versionNumber} · 原规划 v{p.planRevision} {p.primary?' · 主要成果':<Button disabled={busy} onClick={()=>void pin(p.assetId,p.versionId)}>设为主要成果</Button>}</p>)}
+          {task.kind==='manual'&&plan.results?.[task.id]?.matchesHead&&<PlanAssetPicker projectId={projectId} disabled={busy||!canEdit} onChoose={pin}/>}
+          {task.kind==='manual'&&plan.results?.[task.id]?.matchesHead&&plan.results[task.id].status!=='已完成'&&<Button disabled={busy||!canEdit} onClick={async()=>{
+            setBusy(true);try{await apiClient.post(`${base}/${plan.id}/revisions/${plan.head_revision}/tasks/${encodeURIComponent(task.id)}/completion`,{});setEpoch(n=>n+1)}
+            catch(e){setError(message(e))}finally{setBusy(false)}
+          }}>确认任务完成</Button>}
+          {plan.results?.[task.id]?.primary&&<p>主要成果来自规划 v{plan.results[task.id].primary!.planRevision} · 选择 v{plan.results[task.id].primary!.selectionRevision}</p>}
+          {task.kind==='workflow'&&plan.results?.[task.id]?.primary&&plan.results[task.id].primary!.planRevision!==plan.head_revision&&<ProductionResults projectId={projectId} current={false}
+            path={`${base}/${plan.id}/revisions/${plan.results[task.id].primary!.planRevision}/tasks/${encodeURIComponent(task.id)}/results`}/>}
+          {task.kind==='workflow'&&plan.results?.[task.id]?.published&&plan.head_revision&&canEdit&&<ProductionResults projectId={projectId} current
             path={`${base}/${encodeURIComponent(plan.id)}/revisions/${plan.head_revision}/tasks/${encodeURIComponent(task.id)}/results`}/>}
         </>:<><p>{plan.draft.board.goal}</p>{plan.draft.board.groups.map(g=><section key={g.id}><h3>{g.title}</h3><p>{g.description}</p>
           <ul>{plan.draft.tasks.filter(t=>t.groupId===g.id).map(t=><li key={t.id}><b>{t.title}</b> · {t.instructions} <small>{t.completionCriteria}</small></li>)}</ul></section>)}
@@ -80,7 +97,7 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit}:{projectId:str
   </div>
 }
 
-function Stage({plan,group:g,zoom,canEdit,save,onOpen}:{plan:CanvasPlan;group:PlanGroup;zoom:number;canEdit:boolean;save:(ops:Op[])=>Promise<boolean>;onOpen:(s:Selected)=>void}){
+function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen}:{projectId:string;plan:CanvasPlan;group:PlanGroup;zoom:number;canEdit:boolean;save:(ops:Op[])=>Promise<boolean>;onOpen:(s:Selected)=>void}){
   const [renaming,rename]=useState(false),[delta,setDelta]=useState<{x:number;y:number}|null>(null)
   const drag=useRef<{x:number;y:number}|null>(null)
   const tasks=plan.draft.tasks.filter(t=>t.groupId===g.id)
@@ -97,8 +114,10 @@ function Stage({plan,group:g,zoom,canEdit,save,onOpen}:{plan:CanvasPlan;group:Pl
       {canEdit&&<Button variant="ghost" size="icon-xs" aria-label="重命名阶段" onClick={()=>rename(true)}><Pencil/></Button>}
       <Button disabled={!canEdit} variant="ghost" size="icon-xs" aria-label={g.collapsed?'展开阶段':'收起阶段'} aria-expanded={!g.collapsed} onClick={()=>void save([{action:'group.layout',id:g.id,collapsed:!g.collapsed}])}>{g.collapsed?<ChevronRight/>:<ChevronDown/>}</Button>
     </header>
-    <div className="pp-progress">{tasks.length} 项任务</div>
-    {!g.collapsed&&<div className="pp-tasks">{tasks.map(t=><button key={t.id} data-task={t.id} onClick={()=>onOpen({planId:plan.id,taskId:t.id})}><strong>{t.title}</strong><span>{t.instructions}</span><small>待制作</small></button>)}
+    <div className="pp-progress">{tasks.filter(t=>plan.results?.[t.id]?.status==='已完成').length} / {tasks.length} 已完成</div>
+    {!g.collapsed&&<div className="pp-tasks">{tasks.map(t=>{const pin=plan.draft.board.pins?.find(p=>p.taskId===t.id&&p.primary),result=plan.results?.[t.id]
+      const material=pin?.materialId??result?.primary?.materialId
+      return <button key={t.id} data-task={t.id} onClick={()=>onOpen({planId:plan.id,taskId:t.id})}><strong>{t.title}</strong><span>{t.instructions}</span><small>{result?.status??'待制作'}</small>{material&&<MaterialThumbnail projectId={projectId} materialId={material}/>}<small>{pin?`${pin.name} v${pin.versionNumber}`:result?.primary?.label}</small></button>})}
       {canEdit&&<Button variant="ghost" size="sm" onClick={()=>onOpen({planId:plan.id,addTo:g.id})}><Plus/>添加任务</Button>}</div>}
   </section>
 }

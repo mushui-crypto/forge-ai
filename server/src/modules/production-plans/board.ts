@@ -1,3 +1,4 @@
+import {requirements,resultStates} from './board-results.ts'
 import {randomUUID,createHash} from 'node:crypto'
 import type {PoolClient} from 'pg'
 import type {CanvasPlan,PlanGroup,ProductionTask} from '../../../../src/production/domain.ts'
@@ -11,9 +12,11 @@ const str=(v:unknown,max:number)=>typeof v==='string'&&v.trim()&&v.length<=max?v
 const list=(v:unknown,max:number)=>Array.isArray(v)&&v.length<=max?v:invalid('列表无效。')
 const xy=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=1e7?v:invalid('位置无效。')
 const digest=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
-export async function canvasPlans(db:PoolClient,project:string,canvas:string):Promise<CanvasPlan[]> {
-  return (await db.query<CanvasPlan>(`SELECT id,title,draft_version,head_revision,draft FROM production_plans
+export async function canvasPlans(db:PoolClient,project:string,canvas:string,actor?:string):Promise<CanvasPlan[]> {
+  const plans=(await db.query<CanvasPlan>(`SELECT id,title,draft_version,head_revision,draft FROM production_plans
     WHERE project_id=$1 AND draft->'board'->>'canvasId'=$2 ORDER BY created_at,id`,[project,canvas])).rows
+  if(actor)for(const p of plans)p.results=await resultStates(db,project,actor,p)
+  return plans
 }
 
 function newGroup(id:string,name:unknown,description:unknown,x:number,y:number):PlanGroup {
@@ -62,7 +65,7 @@ export function applyBoardOps(plan:CanvasPlan,raw:unknown){
         if(!group)return invalid('阶段不存在。')
         groups.splice(groups.indexOf(group),1);break
       case 'task.add':
-        if(task)invalid('任务已存在。')
+        if(task||plan.draft.board.retiredTaskIds?.includes(id))invalid('任务标识已使用。')
         tasks.push({id,title:str(op.title,160),groupId:str(op.groupId,160),instructions:str(op.instructions,2400),
           completionCriteria:str(op.completionCriteria,200),expectedOutput:str(op.expectedOutput,200),kind:'manual',required:true,phase:'production',workflowRef:null,dependsOn:[]});break
       case 'task.update':
@@ -85,6 +88,7 @@ export function applyBoardOps(plan:CanvasPlan,raw:unknown){
         break
       case 'task.remove':
         if(!task)return invalid('任务不存在。')
+        ;(plan.draft.board.retiredTaskIds??=[]).push(task.id)
         tasks.splice(tasks.indexOf(task),1);break
       default:invalid('不支持的规划变更。')
     }
@@ -113,7 +117,22 @@ export async function boardCommand(db:PoolClient,repos:PostgresRepositorySet,pro
       WHERE project_id=$1 AND id=$2 AND draft->'board'->>'canvasId'=$3 FOR UPDATE`,[project,planId,canvas])
     if(!plan)throw new ProductionPlanError(404,'NOT_FOUND','找不到此画布中的规划。')
     if(plan.draft_version!==body.expectedDraftVersion)conflict()
-    applyBoardOps(plan,body.ops)
+    if(body.pin!==undefined){
+      const input=obj(body.pin),task=plan.draft.tasks.find(t=>t.id===input.taskId)
+      if(!task||task.kind!=='manual'||!plan.head_revision)return invalid('请先发布人工任务。')
+      const {rows:[rev]}=await db.query('SELECT snapshot FROM production_plan_revisions WHERE project_id=$1 AND plan_id=$2 AND revision=$3',[project,planId,plan.head_revision])
+      const published=rev?.snapshot.tasks.find((t:ProductionTask)=>t.id===task.id)
+      if(!published||requirements(published)!==requirements(task))return invalid('请先发布当前任务要求。')
+      const {rows:[v]}=await db.query(`SELECT a.payload->>'name' AS name,v.material_ref->>'id' AS material,v.payload->>'versionNumber' AS number FROM asset_versions v JOIN assets a ON a.project_id=v.project_id AND a.id=v.asset_id
+        WHERE v.project_id=$1 AND v.asset_id=$2 AND v.id=$3 AND a.deleted_at IS NULL FOR SHARE OF a,v`,[project,str(input.assetId,160),str(input.versionId,160)])
+      if(!v)throw new ProductionPlanError(404,'NOT_FOUND','资产版本不可用。')
+      const pins=plan.draft.board.pins??=[]
+      if(pins.filter(p=>p.taskId===task.id).length>=24&&!pins.some(p=>p.taskId===task.id&&p.versionId===input.versionId))return invalid('最多关联 24 个成果。')
+      for(const pin of pins)if(pin.taskId===task.id)pin.primary=false
+      const existing=pins.find(p=>p.taskId===task.id&&p.versionId===input.versionId)
+      if(existing)existing.primary=true
+      else pins.push({taskId:task.id,assetId:String(input.assetId),versionId:String(input.versionId),versionNumber:Number(v.number),name:v.name,materialId:v.material,planRevision:plan.head_revision,requirements:requirements(task),primary:true})
+    }else applyBoardOps(plan,body.ops)
     await db.query('UPDATE production_plans SET draft=$3,draft_version=draft_version+1,updated_at=now() WHERE project_id=$1 AND id=$2',[project,planId,plan.draft])
   }else return invalid('未知命令。')
   const result={planId}
