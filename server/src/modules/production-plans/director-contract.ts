@@ -7,9 +7,9 @@ function operation(action:string,fields:Record<string,unknown>){
 }
 export const patchSchema={type:'object',additionalProperties:false,required:['planId','ops'],properties:{planId:string,ops:{
   type:'array',minItems:1,maxItems:30,items:{anyOf:[
-    operation('group.add',{title:string,description:string}),operation('group.update',{title:string,description:string}),
-    operation('group.remove',{}),operation('task.remove',{}),operation('task.move',{groupId:string}),
+    operation('group.add',{title:string,description:string}),operation('group.update',{title:string}),operation('group.update',{description:string}),
+    operation('group.remove',{}),operation('task.remove',{}),operation('task.move',{groupId:string,beforeId:{anyOf:[string,{type:'null'}]}}),
     operation('task.dependencies',{dependsOn:{type:'array',items:string,maxItems:79}}),
-    operation('task.update',{title:string,instructions:string,expectedOutput:string,completionCriteria:string}),
+    ...['title','instructions','expectedOutput','completionCriteria'].map(field=>operation('task.update',{[field]:string})),
     operation('task.add',{title:string,groupId:string,instructions:string,expectedOutput:string,completionCriteria:string}),
   ]}}}}

@@ -141,3 +141,12 @@ export function routeDirectorConversation(decision:DirectorDecision,{imageRestri
   const routed=applyDirectorChatImageRestriction(decision,intent==='canvas_text'?'text':imageRestriction)
   return routed===decision?routed:{...routed,proposedCapabilities}
 }
+
+// A planner classification alone cannot authorize a canvas mutation. Only inspect the latest
+// instruction; the contents of an attached Artifact never participate in this check.
+export function productionCanvasWriteIntent(request:string,kind:'production_canvas_create'|'production_canvas_patch'){
+  const instruction=request.trim()
+  if(/[?？]$/.test(instruction)||/(?:暂时不|先不|不要|别|无需|不用).{0,12}(?:写入|创建|建立|修改|转换|建画布)|(?:是否|能否|如何|怎么|可不可以).{0,12}(?:建|改|转|删)|\b(?:do not|don't|how (?:do|can)|should (?:we|I))\b/iu.test(instruction))return false
+  if(kind==='production_canvas_create')return /(?:建|创|生成|转|放|拆|整理|制作|写|铺|列|添加).{0,30}画布|画布.{0,16}(?:建|创|生成|拆|列出)|\b(?:make|build|create|convert|put|map|break)\b[^.!?]{0,120}\bcanvas\b/iu.test(instruction)
+  return /(?:增|加|删|移|补|调|改|重命名|拆|合并|重排|更新|排序|换|取消)|\b(?:add|remove|delete|move|change|rename|revise|update|reorder|set)\b/iu.test(instruction)
+}

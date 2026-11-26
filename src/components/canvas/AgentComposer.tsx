@@ -1,7 +1,7 @@
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import { isWorkflowImageSize, supportsImageSizeSelection, workflowImageSizes, workflowImageQualityOptions, workflowImageRatios, workflowImageRatioOptions, type WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import { useId, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, Sparkles, X } from 'lucide-react'
+import { ArrowUp, FileInput, Sparkles, X } from 'lucide-react'
 import { DropdownMenu, Popover } from 'radix-ui'
 import { Button } from '@/components/ui/button'
 import { AgentOptionButton } from './AgentOptionButton'
@@ -11,6 +11,7 @@ import { agentCommands, findAgentCommandQuery, type AgentCommand, type AgentMode
 const defaultAgentImageRatio='16:9'
 export type { GenerationType } from './agent-commands'
 export type AgentTaskOptions={
+ productionSource?:string
  generationType?:GenerationType
  modelId?:string
  imageCount?:number
@@ -40,6 +41,9 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
  const [query,setQuery]=useState<ReturnType<typeof findAgentCommandQuery>>(null),[active,setActive]=useState(0)
  const [submitting,setSubmitting]=useState(false)
  const composing=useRef(false),textarea=useRef<HTMLTextAreaElement>(null),submitLock=useRef(false)
+ const fileInput=useRef<HTMLInputElement>(null)
+ const [sourceFile,setSourceFile]=useState<{name:string;text:string}|null>(null)
+ const [importError,setImportError]=useState('')
  const listId=useId()
  const enabled=commandModels!==undefined
  const locked=Boolean(readOnly||submitting)
@@ -76,10 +80,10 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
   submitLock.current=true;setSubmitting(true)
   try{
    if(await onSend(pendingOptions??{
-    generationType,modelId:showModel?selectedModel:undefined,
+    ...(sourceFile?{productionSource:sourceFile.text}:{}),generationType,modelId:showModel?selectedModel:undefined,
     ...(image?{imageCount,imageSize:showSize?imageSize:undefined,aspectRatio,referenceObjectId:referenceImage?.id}:{}),
    })){
-    clearTool();setModelSettings(null);setQuery(null)
+    clearTool();setModelSettings(null);setQuery(null);setSourceFile(null)
    }
   }finally{submitLock.current=false;setSubmitting(false)}
  }
@@ -122,7 +126,19 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
      if(event.key!=='Enter'||event.shiftKey)return
      event.preventDefault();event.currentTarget.form?.requestSubmit()
    }}/>
+   {sourceFile&&<div className="canvas-agent-reference"><span>{sourceFile.name}</span><Button type="button" size="icon-xs" variant="ghost" aria-label="移除策划文本" onClick={()=>setSourceFile(null)}><X/></Button></div>}
+   {importError&&<small role="alert">{importError}</small>}
    <div className="canvas-agent-composer-footer">
+    {enabled&&!image&&<><input hidden type="file" accept=".txt,.md,text/plain,text/markdown" ref={fileInput} onChange={async e=>{
+      const file=e.target.files?.[0];e.target.value='';if(!file)return
+      try{if(file.size>192000)throw Error('策划文本最多 48,000 字。')
+        const text=(await file.text()).trim()
+        if(!text||text.length>48000||text.includes('\u0000'))throw Error('请选择 1 至 48,000 字的纯文本或 Markdown 文件。')
+        clearTool();setSourceFile({name:file.name,text});setImportError('')
+        if(!value.trim())onChange('将导入的策划文本转换为制作画布。')
+      }catch(cause){setImportError(cause instanceof Error?cause.message:'文件读取失败。')}
+    }}/><Button type="button" variant="ghost" size="icon-sm" disabled={locked} title="导入策划文本" aria-label="导入策划文本" onClick={()=>fileInput.current?.click()}><FileInput size={16}/></Button></>}
+
     {toolItems&&<DropdownMenu.Root modal={false}>
      <DropdownMenu.Trigger asChild>
       <Button type="button" variant="ghost" size="icon-sm" className="canvas-agent-tools-trigger" aria-label="AI 资产处理" title="AI 资产处理">

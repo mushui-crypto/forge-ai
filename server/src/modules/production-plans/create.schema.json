@@ -1,5 +1,4 @@
 {
-  "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -11,7 +10,10 @@
   ],
   "properties": {
     "schemaVersion": {
-      "const": 1
+      "type": "integer",
+      "enum": [
+        1
+      ]
     },
     "title": {
       "type": "string",
@@ -124,15 +126,15 @@
               "pattern": "\\S"
             },
             "minItems": 0,
-            "maxItems": 79,
-            "uniqueItems": true
+            "maxItems": 79
           },
           "phase": {
             "enum": [
               "planning",
               "production",
               "delivery"
-            ]
+            ],
+            "type": "string"
           }
         }
       },

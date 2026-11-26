@@ -140,7 +140,8 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
     }
 
     const draftImage=/^\/api\/v1\/canvas-drafts\/[0-9a-f-]{36}\/image$/.test(requestUrl.pathname)
-    const maxBodyBytes=draftImage?Math.max(config.maxBodyBytes,3*1024*1024):config.maxBodyBytes
+    const directorText=request.method==='POST'&&/^\/api\/v1\/projects\/[^/]+\/conversations(?:\/[^/]+\/messages)?$/.test(requestUrl.pathname)
+    const maxBodyBytes=directorText?Math.max(config.maxBodyBytes,256*1024):draftImage?Math.max(config.maxBodyBytes,3*1024*1024):config.maxBodyBytes
     const declaredLength = Number(request.headers['content-length'] || 0)
     if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
       send(response, 413, apiFailure('PAYLOAD_TOO_LARGE', 'Request body exceeds the configured limit.', requestId), requestId)
