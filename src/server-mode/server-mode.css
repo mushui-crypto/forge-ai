@@ -256,3 +256,11 @@
  .director-history-row-actions{opacity:0;pointer-events:none;transition:opacity var(--duration-fast) var(--easing-standard)}
  .director-history-row:is(:hover,:focus-within) .director-history-row-actions{opacity:1;pointer-events:auto}
 }
+
+.director-recovery{display:grid;justify-items:start;gap:8px;margin-block:16px;color:var(--director-secondary-color);font:var(--director-meta-size)/1.5 var(--director-font)}
+.director-recovery .director-reply-incomplete,.director-recovery p,.director-recovery .director-reply-actions{margin:0}
+.director-recovery .director-reply-incomplete{color:var(--director-heading-color);font-size:14px}
+.director-recovery .director-reply-actions{gap:8px}
+.director-recovery .director-reply-actions button{min-height:36px;padding-inline:7px}
+.director-recovery summary{cursor:pointer}
+.director-recovery details p{margin-block-start:6px}

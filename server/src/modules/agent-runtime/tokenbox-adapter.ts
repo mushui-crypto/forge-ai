@@ -166,7 +166,7 @@ export class TokenBoxAdapter {
   }
 
   /** Structured streaming keeps the same schema contract while consuming TokenBox SSE deltas server-side. */
-  private async requestStructuredStream(input:{projectId:string;taskId:string;prompt:string;context:string;schema:Record<string,unknown>;maxOutputTokens?:number;maxResponseChars?:number;verifiedDeliverySummary?:boolean;plainText?:boolean;signal?:AbortSignal;onContent?:(content:string,done:boolean)=>Promise<void>;onDiagnostic?:(details:Record<string,string|number>)=>void}):Promise<StructuredResult>{
+  private async requestStructuredStream(input:{projectId:string;taskId:string;prompt:string;context:string;schema:Record<string,unknown>;maxOutputTokens?:number;maxResponseChars?:number;verifiedDeliverySummary?:boolean;plainText?:boolean;signal?:AbortSignal;longReply?:boolean;onContent?:(content:string,done:boolean)=>Promise<void>;onDiagnostic?:(details:Record<string,string|number>)=>void}):Promise<StructuredResult>{
     const config=getTokenBoxConfig(this.env)
     if(!config.llm.configured)throw new ModelProviderError('not_configured')
     const maxOutputTokens=this.outputTokenLimit(input.maxOutputTokens)
@@ -183,10 +183,10 @@ export class TokenBoxAdapter {
     }
     const totalTimeout = AbortSignal.timeout(input.plainText
       ?timeoutMs(this.env.TOKENBOX_DIRECTOR_CONTENT_TOTAL_MS,240_000)
-      :timeoutMs(this.env.TOKENBOX_STRUCTURED_STREAM_TIMEOUT_MS))
-    const headersTimeout=input.plainText?AbortSignal.timeout(timeoutMs(this.env.TOKENBOX_DIRECTOR_CONTENT_HEADERS_MS,90_000)):undefined
+      :timeoutMs(this.env.TOKENBOX_STRUCTURED_STREAM_TIMEOUT_MS,input.longReply?360_000:120_000))
+    const headersTimeout=input.plainText||input.longReply?AbortSignal.timeout(timeoutMs(this.env.TOKENBOX_DIRECTOR_CONTENT_HEADERS_MS,90_000)):undefined
     const progressTimeout = new AbortController()
-    const idleMs = input.plainText?timeoutMs(this.env.TOKENBOX_DIRECTOR_CONTENT_IDLE_MS,45_000):timeoutMs(this.env.TOKENBOX_STRUCTURED_STREAM_IDLE_TIMEOUT_MS)
+    const idleMs = input.plainText?timeoutMs(this.env.TOKENBOX_DIRECTOR_CONTENT_IDLE_MS,45_000):timeoutMs(this.env.TOKENBOX_STRUCTURED_STREAM_IDLE_TIMEOUT_MS,input.longReply?45_000:120_000)
     const firstMs = input.plainText?timeoutMs(this.env.TOKENBOX_DIRECTOR_CONTENT_FIRST_MS,90_000):idleMs
     const signal = AbortSignal.any([totalTimeout,progressTimeout.signal,...(input.signal?[input.signal]:[])])
     // The header timer applies only until fetch resolves. It must not abort an active response.

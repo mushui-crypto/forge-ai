@@ -10,7 +10,7 @@ const states: Record<string,string> = {draft:'草稿',awaiting_confirmation:'待
 const incidentReasons: Record<string,string> = {provider_outcome_unknown:'上游结果未知'}
 const diagnosticPhases: Record<string,string> = {prepare:'请求准备',waiting_response:'等待响应',response_headers:'已收到响应头',waiting_content:'等待响应正文',stream:'接收流式内容',parse:'解析响应',validate:'校验结果',persist:'保存结果'}
 const diagnosticFields: Record<string,string> = {
-  phase:'异常阶段',requestStartedAt:'本地请求发起时间',headersReceivedAt:'响应头接收时间',httpStatus:'HTTP 状态',
+  continueFrom:'续写来源 Run',phase:'异常阶段',requestStartedAt:'本地请求发起时间',headersReceivedAt:'响应头接收时间',httpStatus:'HTTP 状态',
   providerRequestId:'Provider 请求 ID',firstDeltaAt:'首个有效增量',lastDeltaAt:'最后有效增量',timeoutBudget:'超时类型',
   contentDeltas:'有效正文增量数',contentChars:'已接收正文字符数',connectionMs:'新连接耗时 (ms)',requestSentMs:'发送请求耗时 (ms)',providerHeadersWaitMs:'请求发送后等待响应头 (ms)',streamTerminator:'流式终止标记',failureReason:'失败阶段原因',finishReason:'供应商结束原因',headersMs:'响应头耗时 (ms)',firstTokenMs:'首段正文耗时 (ms)',streamMs:'正文流式耗时 (ms)',requestBytes:'请求字节数',promptChars:'提示字符数',contextChars:'上下文字符数',
   intent:'识别意图',decision:'处理方式',selectedCapabilities:'执行的能力',proposedCapabilities:'计划提出的能力',routeReason:'路由原因',deliveryCount:'验证的画布产物数',imageCandidates:'可选图片候选数',

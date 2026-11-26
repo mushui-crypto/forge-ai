@@ -7,7 +7,7 @@ import { AuthorizationService } from '../server/src/modules/authorization/servic
 import { ServerToolRegistry } from '../server/src/modules/agent-runtime/tool-registry.ts'
 import { StorageService } from '../server/src/modules/storage/service.ts'
 import { applyDirectorChatImageRestriction, decodeDirectorPlanResponse, directorChatImageRestriction, directorDecision, directorSchema } from '../server/src/modules/agent-runtime/director-plan.ts'
-import { directorReplyPreview } from '../server/src/modules/agent-runtime/director-reply-preview.ts'
+import { appendDirectorSuffix, directorReplyPreview } from '../server/src/modules/agent-runtime/director-reply-preview.ts'
 import { ModelProviderError, TokenBoxAdapter } from '../server/src/modules/agent-runtime/tokenbox-adapter.ts'
 import { ServerAgentRunner } from '../server/src/modules/agent-runtime/runner.ts'
 import { IdentityService } from '../server/src/modules/identity/service.ts'
@@ -669,4 +669,77 @@ test('continuous Markdown still stops at the configured total deadline',async()=
     assert.equal(diagnostic.failureReason,'stream_timeout')
     assert.ok(diagnostic.contentDeltas>1)
   }finally{clearTimeout(keepAlive)}
+})
+
+test('structured Director resumes two interrupted checkpoints as text-only invocations',async t=>{
+  const f=await executionFixture()
+  t.after(()=>f.close())
+  const {pool,projectId,root,call,actors:{owner,viewer}}=f
+  const identity=new IdentityService(pool,{environment:'test',sessionTtlSeconds:3600,sessionIdleSeconds:1800})
+  const prefix='# 游戏策划\n\n## 第一章\n'+'核心循环与反馈。'.repeat(1800)+'\n\n## 第十二章\n等待命中的判定'
+  const prompt='撰写完整游戏策划，并列出需要制作的图像。'
+  const original=(await call(owner,root+'/conversations','POST',{prompt})).data
+  const route=root+'/conversations/'+original.conversationId
+  let requests=0
+  const execute=async (wire,complete,inspect,finishReason)=>{
+    const provider=new TokenBoxAdapter(env,async(_url,options)=>{
+      requests++
+      inspect?.(JSON.parse(options.body))
+      return new Response(frame(wire)+(finishReason?finishFrame(finishReason):'')+(complete||finishReason?done:''))
+    })
+    await new ServerAgentRunner(pool,identity,{provider,environment:'test'}).runOnce(projectId)
+  }
+  await execute(JSON.stringify(decision('reply',prefix)).split('","contextUpdate"')[0],false)
+  const read=async()=>(await call(owner,route)).data
+  assert.equal((await read()).progress.runs[0].partial,prefix)
+  await call(owner,route+'/messages','POST',{prompt:'上一条停在哪里？'})
+  const follow=await read()
+  assert.equal(follow.runs.length,2)
+  await execute(JSON.stringify(decision('reply','第十二章的命中判定。')),true,payload=>{
+    const context=payload.messages[1].content
+    for(const expected of [prompt,'未完成正文','等待命中的判定','missing_stream_terminator'])assert.ok(context.includes(expected),expected)
+  })
+  let parent=original.runId
+  let expected=prefix
+  for(const [fragment,complete] of [['需要两帧。',false],['\n\n## 验收\n命中反馈。',true]]){
+    const url=route+'/continue/'+parent
+    assert.equal((await call(viewer,url,'POST',{})).status,404)
+    const key=randomUUID()
+    const attempts=await Promise.all([call(owner,url,'POST',{},key),call(owner,url,'POST',{})])
+    assert.deepEqual(attempts.map(item=>item.status).sort(),[202,409])
+    const next=attempts.find(item=>item.status===202).data.runId
+    if(attempts[0].status===202)assert.equal((await call(owner,url,'POST',{},key)).data.runId,next)
+    expected+=fragment
+    const wire=JSON.stringify({message:fragment})
+    await execute(complete?wire:wire.slice(0,-2),complete,payload=>{
+      assert.deepEqual(payload.response_format.json_schema.schema.required,['message'])
+      assert.equal(payload.tools,undefined)
+      assert.ok(payload.messages[1].content.includes(prompt))
+    },complete?'stop':'length')
+    const detail=await read()
+    const attempt=detail.runs.find(r=>r.id===next)
+    assert.equal(attempt.continueFrom,parent)
+    if(!complete){assert.equal(attempt.failureReason,'output_length_cutoff');assert.ok(attempt.recovery.actions.includes('rerun'))}
+    assert.equal(complete?detail.messages.find(m=>m.runId===next).content:detail.progress.runs.find(r=>r.runId===next).partial,expected)
+    assert.equal((await call(owner,url,'POST',{})).status,409)
+    parent=next
+  }
+  assert.equal(requests,4)
+  const snapshot=await read()
+  assert.equal(snapshot.messages.length,4)
+  assert.equal(snapshot.invocations.length,4)
+  assert.equal(new Set(snapshot.invocations.map(i=>i.id)).size,4)
+  assert.equal(snapshot.invocations.find(i=>i.runId===original.runId).usage,null)
+  const trace=(await call(owner,root+'/agent-traces/runs/'+parent)).data
+  assert.ok(trace.diagnostics.some(item=>item.evidence.continueFrom===snapshot.runs.find(r=>r.id===parent).continueFrom))
+  assert.equal(snapshot.progress.runs.find(row=>row.runId===original.runId).partial,prefix)
+  assert.equal((await pool.query("SELECT count(*)::int n FROM agent_invocations WHERE project_id=$1 AND kind='tool'",[projectId])).rows[0].n,0)
+})
+
+test('continuation keeps Markdown boundaries and skips replayed chapters',()=>{
+  const prefix='# 游戏策划\n\n## 第一章\n探索。\n\n## 第二章\n命中判定需要连续两帧'
+  assert.equal(appendDirectorSuffix(prefix,'命中判定需要连续两帧。'),prefix+'。')
+  assert.equal(appendDirectorSuffix(prefix,'\n\n## 第三章\n掉落。'),prefix+'\n\n## 第三章\n掉落。')
+  assert.equal(appendDirectorSuffix(prefix,'## 第一章\n重复生成的内容。\n## 第三章\n掉落。'),prefix+'\n\n## 第三章\n掉落。')
+  assert.equal(appendDirectorSuffix(prefix,'## 第一章\n重复生成的内容。'),prefix)
 })

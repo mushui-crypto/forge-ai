@@ -301,6 +301,7 @@ export async function readTrace(db: Db, projectId: string, kind: 'runs' | 'tasks
   const diagnostics=row.run_id?(await db.query(`
     SELECT id, payload->'diagnostic' || jsonb_strip_nulls(jsonb_build_object(
       'providerRequestId',left(payload->>'requestId',160),
+      'continueFrom',left(payload->'input'->>'continueFrom',160),
       'errorCode',left(coalesce(payload->>'errorCode',payload->>'error'),80),
       'elapsedMs',round(extract(epoch FROM (completed_at-started_at))*1000),
       'totalTokens',usage->'totalTokens'

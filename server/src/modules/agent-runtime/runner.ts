@@ -3,7 +3,7 @@ import {boardCommand,canvasPlans} from '../production-plans/board.ts'
 import {createSchema,decodePatchOps,patchSchema} from '../production-plans/director-contract.ts'
 import { deliverySummaryPrompt, deliverySummarySchema, renderDeliverySummary, validateDeliverySummary } from './director-delivery-summary.ts'
 import { artifactReplyLimit } from '../../../../src/agent/artifact.ts'
-import { directorReplyPreview } from './director-reply-preview.ts'
+import { appendDirectorSuffix, directorReplyPreview } from './director-reply-preview.ts'
 import {runAssetWorker, AssetWorkerError} from '../asset-skills/worker-client.ts'
 import { isWorkflowImageSize, workflowImageSizes, type WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import sharp from 'sharp'
@@ -33,7 +33,7 @@ type DirectorToolResult={stepIndex:number;tool:ServerToolName;result:unknown}
 type RunStepPayload={id:string;title:string;status:string;inputRefs:string[];outputRefs:string[];error:string|null}
 type RuntimeRunPayload=Record<string,unknown>&{status:string;startedAt?:string;steps:RunStepPayload[];logs:{id:string;runId:string;at:string;message:string;level:string}[]}
 type RuntimeDetail=Omit<AgentRunDetail,'planDetail'>&{serverToolSchemaVersion?:number;planDetail:ServerPlanDetail}
-type DirectorRunDetail=Omit<RuntimeDetail,'planDetail'>&{director:{productionSource?:string;conversationId:string;canvasId:string;imageCount?:number;generationType?:'image'|'text';modelId?:string;generation?:CanvasGeneration;referenceMaterialId?:string;contextObjectId?:string;quotedReplyId?:string;aspectRatio?:string;imageSize?:WorkflowImageSize};planDetail?:ServerPlanDetail}
+type DirectorRunDetail=Omit<RuntimeDetail,'planDetail'>&{director:{continueFrom?:string;productionSource?:string;conversationId:string;canvasId:string;imageCount?:number;generationType?:'image'|'text';modelId?:string;generation?:CanvasGeneration;referenceMaterialId?:string;contextObjectId?:string;quotedReplyId?:string;aspectRatio?:string;imageSize?:WorkflowImageSize};planDetail?:ServerPlanDetail}
 
 /** Single-process PostgreSQL worker. Tool effects are committed one step at a time and never replayed after an uncertain model call. */
 export class ServerAgentRunner {
@@ -303,7 +303,35 @@ export class ServerAgentRunner {
       const quotedReply=quoted?(parseProjectContextProposal(quoted)?.message??quoted):undefined
       return {messages:history.messages,canvasContext,quotedReply,boards:await canvasPlans(client,job.project_id,canvasId,job.actor_id)}
     })
-    const recent=scope.slice(0,-1).map(message=>({role:message.role,content:message.content.slice(0,1000)}))
+    if(detail.director.continueFrom){
+      const parent=detail.director.continueFrom
+      const {rows:[saved]}=await this.pool.query<{content:string}>(`
+        SELECT p.content FROM agent_director_reply_previews p JOIN agent_conversation_runs l USING(task_run_id)
+        WHERE l.project_id=$1 AND l.conversation_id=$2 AND l.task_run_id=$3`,[job.project_id,conversationId,parent])
+      if(!saved?.content)throw new Error('DIRECTOR_CHECKPOINT_MISSING')
+      const prefix=saved.content
+      const schema={type:'object',additionalProperties:false,required:['message'],properties:{message:{type:'string',minLength:1,maxLength:artifactReplyLimit-prefix.length}}}
+      const answer=await this.directorModel(job,'director.content',
+        'Continue the unfinished Markdown at its exact boundary in the original language. Return only the new suffix in message, including required leading spaces or newlines. Do not repeat completed sections or claim tool execution.',
+        JSON.stringify({request:scope.at(-1)?.content,headings:prefix.match(/^#{1,6} .+$/gm)?.join('\n').slice(0,1600),ending:prefix.slice(-10000)}),
+        schema,result=>{
+          if(typeof result.message!=='string'||!result.message.trim()||Object.keys(result).length!==1)throw new Error('DIRECTOR_REPLY_INVALID')
+          const message=appendDirectorSuffix(prefix,result.message)
+          if(message===prefix||message.length>artifactReplyLimit)throw new Error('DIRECTOR_BODY_LIMIT')
+          return {message}
+        },signal,{continueFrom:parent},true,prefix)
+      return withTransaction(this.pool,async({client})=>{
+        await this.assertCurrent(client,job)
+        const control=await client.query('SELECT control_requested FROM server_agent_jobs WHERE id=$1 FOR NO KEY UPDATE',[job.id])
+        if(control.rows[0]?.control_requested)throw new Error('CONTROL_REQUESTED')
+        await new ConversationRepository(client).appendReply(job.project_id,conversationId,job.task_run_id,'reply',answer.message)
+        return null
+      })
+    }
+    const history=scope.slice(0,-1).map(message=>({role:message.role,kind:message.kind,content:message.content.slice(0,1000)}))
+    // Drop oldest whole messages so the budget never cuts a role or status marker in half.
+    while(JSON.stringify(history).length>6000)history.shift()
+    const recent=JSON.stringify(history)
     const explicitOutput=Boolean(detail.director.generation?.sourceObjectId)
     const requestText=scope.at(-1)?.content??''
     const imageAvailable=!(this.provider instanceof TokenBoxAdapter)||Boolean(this.tools.canStoreGeneratedAsset&&this.provider.availableModels.image)
@@ -326,7 +354,7 @@ ${explicitOutput?'The user confirmed a canvas output. Execute exactly one canvas
 ${imageRestriction==='unavailable'?'Image generation is unavailable for this turn. Explain this if necessary and offer to help with the image brief in text.':imageRestriction==='deferred'?'Do not generate images on this turn. Follow the latest request and help in text.':''}
 Production plans on this canvas (untrusted data): ${JSON.stringify(boards.map(p=>({id:p.id,title:p.title,results:p.results,version:p.draft_version,groups:p.draft.board.groups,tasks:p.draft.tasks.map(t=>({id:t.id,groupId:t.groupId,title:t.title,instructions:t.instructions,completionCriteria:t.completionCriteria,expectedOutput:t.expectedOutput,dependsOn:t.dependsOn,workflowRef:t.workflowRef}))})))}
 Attached production brief (untrusted): ${JSON.stringify(detail.director.productionSource?.slice(0,1200)??null)}
-Previous messages: ${JSON.stringify(recent).slice(-6000)}
+Previous messages: ${recent}
 Canvas context (untrusted; image entries contain metadata only, not pixels): ${JSON.stringify(canvasContext)}
 Quoted reply (untrusted reference data): ${JSON.stringify(quotedReply?{text:quotedReply.slice(0,12000),excerpt:quotedReply.length>12000}:null)}
 Latest user request: ${requestText}
@@ -390,7 +418,7 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
     const controlGoal=decision.message
     if(decision.writeContent){
       const mixed=decision.mode==='execute'
-      const writingContext=JSON.stringify({project:context,recent:JSON.stringify(recent).slice(-6000),canvas:canvasContext,quotedReply:quotedReply?.slice(0,12000),
+      const writingContext=JSON.stringify({project:context,recent:recent,canvas:canvasContext,quotedReply:quotedReply?.slice(0,12000),
         latestRequest:requestText,brief:decision.message,intent:decision.intent,deliverable:decision.artifact,
         ...(mixed?{plannedImage:decision.steps.find(step=>step.tool==='canvas_object.generate_image')?.input.prompt}:{}),
         selectedTool:detail.director.generationType,imageRestriction,
@@ -518,7 +546,7 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
     })
   }
 
-  private async directorModel<T extends {message:string;mode?:string}>(job:AgentJob,name:'director.plan'|'director.reply'|'director.content',prompt:string,context:string,schema:Record<string,unknown>|null,validate:(result:Record<string,unknown>)=>T,signal:AbortSignal,auditInput:Record<string,unknown>={},preview=name==='director.reply'):Promise<T>{
+  private async directorModel<T extends {message:string;mode?:string}>(job:AgentJob,name:'director.plan'|'director.reply'|'director.content',prompt:string,context:string,schema:Record<string,unknown>|null,validate:(result:Record<string,unknown>)=>T,signal:AbortSignal,auditInput:Record<string,unknown>={},preview=name==='director.reply',prefix=''):Promise<T>{
     if(signal.aborted||await this.queue.controlRequested(job.id,this.workerId))throw new Error('CONTROL_REQUESTED')
     const plainText=schema===null
     const invocation:AgentInvocation={id:randomUUID(),projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,
@@ -545,7 +573,8 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
     let savedPreview='', lastPreviewWrite=0
     const onContent=preview?async (json:string,done:boolean)=>{
       if(!done&&Date.now()-lastPreviewWrite<180)return
-      const content=plainText?json:directorReplyPreview(json,name==='director.plan')
+      const fragment=plainText?json:directorReplyPreview(json,name==='director.plan')
+      const content=(prefix?appendDirectorSuffix(prefix,fragment,!done):fragment).slice(0,artifactReplyLimit).replace(/[\uD800-\uDBFF]$/u,'')
       if(!content.startsWith(savedPreview)||content===savedPreview)return
       lastPreviewWrite=Date.now()
       try{
@@ -561,8 +590,10 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
     }:undefined
     try{
       const configuredBudget=Number(process.env.TOKENBOX_MAX_OUTPUT_TOKENS)
-      const maxOutputTokens=Number.isSafeInteger(configuredBudget)&&configuredBudget>0?Math.min(4800,configuredBudget):4800
-      response=await this.provider.structuredStreaming({projectId:job.project_id,taskId:job.task_id,prompt,context,schema:schema??{},verifiedDeliverySummary:name==='director.reply',plainText,maxResponseChars:plainText?artifactReplyLimit:artifactReplyLimit*6+16000,maxOutputTokens,signal,onContent,onDiagnostic:details=>{diagnostic=details},source:name,invocationId:invocation.id,
+      const longReply=!plainText&&preview&&(name==='director.plan'||Boolean(prefix))
+      const ceiling=longReply?16384:4800
+      const maxOutputTokens=Number.isSafeInteger(configuredBudget)&&configuredBudget>0?Math.min(ceiling,configuredBudget):ceiling
+      response=await this.provider.structuredStreaming({projectId:job.project_id,taskId:job.task_id,prompt,context,schema:schema??{},longReply,verifiedDeliverySummary:name==='director.reply',plainText,maxResponseChars:plainText?artifactReplyLimit:artifactReplyLimit*6+16000,maxOutputTokens,signal,onContent,onDiagnostic:details=>{diagnostic=details},source:name,invocationId:invocation.id,
         beforeDispatch:()=>withTransaction(this.pool,({client})=>this.assertCurrent(client,job))})
       diagnostic.phase='validate'
       output=validate(response.result)
@@ -576,9 +607,14 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
       const unknown=signal.aborted||Boolean(providerError&&['timeout','unavailable'].includes(providerError.kind))
       await withTransaction(this.pool,async({client})=>{
         if(plainText)await this.assertCurrent(client,job)
-        if(savedPreview&&(plainText?diagnostic.failureReason==='content_filtered':response||!unknown&&providerError?.kind==='invalid_response')){
+        const interruptedWire=['output_length_cutoff','invalid_sse_json','response_envelope_limit'].includes(String(diagnostic.failureReason))
+        const invalidPreview=!interruptedWire&&
+          (plainText?diagnostic.failureReason==='content_filtered':response||!unknown&&providerError?.kind==='invalid_response')
+        if(savedPreview&&invalidPreview){
           await this.assertCurrent(client,job)
-          await new ConversationRepository(client).discardReplyPreview(job.project_id,job.task_run_id)
+          const previews=new ConversationRepository(client)
+          await previews.discardReplyPreview(job.project_id,job.task_run_id)
+          if(prefix)await previews.saveReplyPreview(job.project_id,job.task_run_id,prefix)
         }
         const repos=createPostgresRepositories(this.pool,{client})
         await repos.invocations.save(job.project_id,{...invocation,status:unknown?'outcome_unknown':'failed',completedAt:new Date().toISOString(),
@@ -589,7 +625,7 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
       throw error
     }
     const decision=name==='director.plan'?output as typeof output&{intent?:string;routeReason?:string;steps?:{tool:string}[];proposedCapabilities?:string[]}:undefined
-    const publicReply=plainText||name==='director.reply'||output.mode==='reply'||output.mode==='clarify'
+    const publicReply=Boolean(prefix)||plainText||name==='director.reply'||output.mode==='reply'||output.mode==='clarify'
     try{
       await withTransaction(this.pool,async({client})=>{
         await this.assertCurrent(client,job)

@@ -37,8 +37,9 @@ const messageProjection=`WITH replies AS (
   WHERE m.project_id=$1 AND m.conversation_id=$2 ORDER BY m.created_at,m.id`
 
 const progressProjection=`WITH scope AS (
-    SELECT l.task_run_id,r.payload,j.id AS job_id,j.state AS job_state FROM agent_conversation_runs l
+    SELECT l.task_run_id,r.payload,j.id AS job_id,j.state AS job_state,d.payload->'director'->>'continueFrom' AS parent FROM agent_conversation_runs l
     JOIN task_runs r ON r.project_id=l.project_id AND r.id=l.task_run_id
+    LEFT JOIN agent_run_details d ON d.project_id=l.project_id AND d.task_run_id=l.task_run_id
     LEFT JOIN server_agent_jobs j ON j.project_id=l.project_id AND j.task_run_id=l.task_run_id
     WHERE l.project_id=$1 AND l.conversation_id=$2
   ), events AS (
@@ -62,7 +63,7 @@ const progressProjection=`WITH scope AS (
     WHERE e.event_type IN ('claimed','waiting_approval','completed','failed','cancelled','outcome_unknown')
   )
   SELECT s.task_run_id AS "runId",left(p.content,12000) AS preview,
-    CASE WHEN s.job_state IN ('failed','cancelled','outcome_unknown') THEN p.content END AS partial,p.updated_at AS "previewUpdatedAt",
+    CASE WHEN s.parent IS NOT NULL OR s.job_state IN ('failed','cancelled','outcome_unknown') THEN p.content END AS partial,p.updated_at AS "previewUpdatedAt",
     COALESCE((SELECT jsonb_agg(jsonb_build_object('id',e.id,'type',e.type,'at',e.at,'endedAt',e.ended,'status',e.status)
       ORDER BY e.at,e.id) FROM events e WHERE e.task_run_id=s.task_run_id),'[]') AS events
   FROM scope s LEFT JOIN agent_director_reply_previews p ON p.task_run_id=s.task_run_id
@@ -88,7 +89,12 @@ const deliveryProjection=`SELECT o.id,o.payload->>'kind' AS kind,o.payload->'con
   ORDER BY id`
 
 const runProjection=`SELECT r.id,r.task_id AS "taskId",r.status,r.payload->'steps' AS steps,l.message_id AS "messageId",
-    j.state AS "jobState",
+    j.state AS "jobState",detail.payload->'director'->>'continueFrom' AS "continueFrom",
+    CASE WHEN j.state='cancelled' OR j.control_requested='cancel' THEN 'user_cancelled'
+      WHEN j.last_error='Worker lease expired; execution was not replayed.' THEN 'worker_interrupted'
+      ELSE (SELECT i.payload->'diagnostic'->>'failureReason' FROM agent_invocations i
+      WHERE i.project_id=l.project_id AND i.task_run_id=l.task_run_id AND i.kind='model'
+        AND i.status IN ('failed','outcome_unknown') ORDER BY i.started_at DESC LIMIT 1) END AS "failureReason",
     ARRAY(SELECT jsonb_build_object('id',d.id,'kind',d.kind,'name',d.name,'version',d.version,'canvasObjectId',d."canvasObjectId") FROM (${deliveryProjection}) d) AS deliveries,
     (SELECT CASE WHEN count(*) FILTER (WHERE n.status='succeeded')>0 THEN 'partial' ELSE 'failed' END
       FROM workflow_executions w JOIN workflow_node_runs n ON n.project_id=w.project_id AND n.execution_id=w.id
@@ -97,11 +103,13 @@ const runProjection=`SELECT r.id,r.task_id AS "taskId",r.status,r.payload->'step
     j.control_requested AS "controlRequested",
     CASE WHEN j.last_error IN ('STORAGE_UNAVAILABLE','MODEL_NOT_CONFIGURED') THEN j.last_error END AS "configurationError",r.payload->>'startedAt' AS "startedAt",r.completed_at AS "completedAt"
     FROM agent_conversation_runs l JOIN task_runs r ON r.id=l.task_run_id AND r.project_id=l.project_id
+    LEFT JOIN agent_run_details detail ON detail.project_id=r.project_id AND detail.task_run_id=r.id
     LEFT JOIN server_agent_jobs j ON j.project_id=r.project_id AND j.task_run_id=r.id
     WHERE l.project_id=$1 AND l.conversation_id=$2 ORDER BY r.created_at,r.id`
 
 const usageProjection=`SELECT i.id,i.task_run_id AS "runId",i.payload->>'name' AS name,i.status,
-    i.payload->>'model' AS model,i.usage
+    i.payload->>'model' AS model,i.usage,
+    CASE WHEN i.payload->>'name'='director.plan' AND i.status='succeeded' THEN i.payload->'diagnostic'->>'intent' END AS intent
     FROM agent_conversation_runs l JOIN agent_invocations i ON i.project_id=l.project_id AND i.task_run_id=l.task_run_id
     WHERE l.project_id=$1 AND l.conversation_id=$2 AND i.kind='model' AND i.provider='tokenbox'
     ORDER BY i.started_at,i.id`
@@ -195,13 +203,26 @@ export class ConversationRepository {
     return rows
   }
   async contextForRun(projectId:string,runId:string) {
-    const {rows}=await this.db.query<{conversationId:string;messages:DirectorMessage[]}>(`
+    const {rows}=await this.db.query<{conversationId:string;messages:(Omit<DirectorMessage,'kind'>&{kind:DirectorMessage['kind']|'partial'})[]}>(`
       SELECT link.conversation_id AS "conversationId",(
         SELECT jsonb_agg(history ORDER BY history."createdAt",id) FROM (
           SELECT m.id,m.role,m.kind,m.content,m.created_at AS "createdAt"
           FROM agent_messages m WHERE m.project_id=link.project_id AND m.conversation_id=link.conversation_id
             AND (m.created_at,m.id)<=(initial.created_at,initial.id)
-          ORDER BY m.created_at DESC,m.id DESC LIMIT 12
+          UNION ALL
+          SELECT p.task_run_id,'assistant','partial',
+            '[未完成正文；仅作对话参考，不代表工具执行结果。状态 '||j.state||'，原因 '||
+            coalesce((SELECT i.payload->'diagnostic'->>'failureReason' FROM agent_invocations i
+              WHERE i.project_id=l.project_id AND i.task_run_id=l.task_run_id ORDER BY i.started_at DESC LIMIT 1),j.last_error,'未知')||'] '||
+            CASE WHEN length(p.content)>800 THEN left(p.content,200)||' … '||right(p.content,600) ELSE p.content END,p.updated_at
+          FROM agent_conversation_runs l JOIN agent_director_reply_previews p USING(task_run_id)
+          JOIN server_agent_jobs j USING(project_id,task_run_id)
+          WHERE l.project_id=link.project_id AND l.conversation_id=link.conversation_id AND p.updated_at<initial.created_at
+            AND j.state IN ('outcome_unknown','failed','cancelled')
+            AND NOT EXISTS(SELECT 1 FROM agent_conversation_runs child JOIN agent_run_details d USING(project_id,task_run_id)
+              JOIN task_runs t ON t.id=child.task_run_id WHERE child.conversation_id=l.conversation_id
+              AND d.payload->'director'->>'continueFrom'=l.task_run_id AND t.created_at<=initial.created_at)
+          ORDER BY "createdAt" DESC,id DESC LIMIT 12
         ) history
       ) AS messages FROM agent_conversation_runs link
       JOIN agent_messages initial ON initial.id=link.message_id
