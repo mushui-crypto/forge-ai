@@ -21,7 +21,7 @@ async function verify(attempt){
   try{
     browser.onEvent('Network.requestWillBeSent',e=>{
       const path=new URL(e.request.url).pathname
-      if(path.startsWith('/api/v1/')){firstApi=true;pending.set(e.requestId,{path,at:e.timestamp})}
+      if(path.startsWith('/api/v1/')){firstApi=true;pending.set(e.requestId,{path,at:e.timestamp,started:performance.now()})}
     })
     browser.onEvent('Network.responseReceived',e=>{
       const req=pending.get(e.requestId)
@@ -68,6 +68,10 @@ async function verify(attempt){
     assert.deepEqual(failures,[])
     console.log(JSON.stringify({view,attempt,ms:Math.round(performance.now()-start),page:await browser.evaluate('document.readyState'),result:'passed'}))
   }catch(error){
+    for(const request of pending.values()){
+      const ms=Math.round(performance.now()-request.started)
+      if(ms>=15000)failures.push({path:request.path,ms,error:'request still outstanding'})
+    }
     console.error(JSON.stringify({view,attempt,stage:"browser failure",pending:[...pending.values()].map(r=>r.path),page:await browser.evaluate('({state:document.readyState,title:document.title,resources:performance.getEntriesByType("resource").map(r=>({path:new URL(r.name).pathname,ms:Math.round(r.duration)})).slice(-12)})').catch(()=>null),exceptions:browser.errors}))
     if(failures.length)throw new Error('Business request failed: '+JSON.stringify(failures),{cause:error})
     throw error

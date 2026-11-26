@@ -39,9 +39,10 @@ def probe(origin, cookie, case):
              '-D', str(headers), '-o', str(body), '-w', times, origin + '/api/v1/' + path],
             input='header = "Cookie: ' + cookie + '"\n', capture_output=True, text=True)
         status, dns, connect, tls, first, total = result.stdout.split()
-        fields = dict(line.lower().split(': ', 1) for line in headers.read_text().splitlines() if ': ' in line)
+        lines = headers.read_text(errors='replace').splitlines() if headers.exists() else []
+        fields = dict(line.lower().split(': ', 1) for line in lines if ': ' in line)
         record.update(status=int(status), request_id=fields.get('x-request-id'), curl_exit=result.returncode,
-                      dns_ms=round(float(dns)*1000, 2), tcp_ms=round((float(connect)-float(dns))*1000, 2),
+                      dns_ms=round(float(dns)*1000, 2), tcp_ms=round((float(connect)-float(dns))*1000, 2) if float(connect) else None,
                       tls_ms=round((float(tls)-float(connect))*1000, 2) if float(tls) else None,
                       ttfb_ms=round(float(first)*1000, 2), total_ms=round(float(total)*1000, 2),
                       upstream=fields.get('server-timing'))
