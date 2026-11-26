@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'vite'
+import {installDirectorFixture} from './lib/director-browser-fixture.mjs'
 import { openChrome } from './lib/workflow-fixture-chrome.mjs'
 
 const realReply=process.env.FORGE_DIRECTOR_R4_BODY_FILE?await readFile(process.env.FORGE_DIRECTOR_R4_BODY_FILE,'utf8'):null
 assert.equal(realReply===null||realReply.length>0,true,'R4 browser fixture must contain the persisted reply')
-const realReplyLiteral=JSON.stringify(realReply)
+
 const vite=await createServer({server:{host:'127.0.0.1',port:0,watch:null,hmr:false}})
 const evidence=process.env.FORGE_DIRECTOR_EVIDENCE_DIR
 let browser
@@ -15,104 +16,7 @@ try{
   browser.onEvent('Runtime.consoleAPICalled',event=>{
     if(event.type==='error')console.error(event.args.map(arg=>arg.description??arg.value).join(' '))
   })
-  await browser.call('Page.addScriptToEvaluateOnNewDocument',{source:`(() => {
-    document.cookie='forge_csrf=fixture-token; path=/'
-    const storage=sessionStorage, fixture=window.directorFixture={mode:storage.getItem('fixture-mode')||'plan',reads:0,writes:0,submissions:[],r4Reply:${realReplyLiteral}}
-    Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{fixture.clipboard=value}}})
-    const now=new Date().toISOString(), past=new Date(Date.now()-30000).toISOString()
-    const user={id:'user',email:'fixture@example.test',displayName:'Fixture'}
-    const project={id:'project',name:'战士角色方案',revision:1,role:'owner',updatedAt:now}
-    const doc={id:'canvas',projectId:project.id,revision:1,objectIds:[],createdAt:now,updatedAt:now}
-    const savedText={id:'design-note',projectId:'project',documentId:'canvas',kind:'text',revision:1,position:{x:60,y:60},size:{width:320,height:160},
-      content:{name:'废土设计',text:'## 已保存的正文'},source:{kind:'task',taskId:'task',taskRunId:'run'},references:[]}
-    const objects=JSON.parse(storage.getItem('fixture-canvas-objects')||'null')??[savedText]
-    doc.objectIds=objects.map(object=>object.id)
-    const prompt='为当前游戏设计战士角色。\\n'+('覆盖定位、轮廓、技能和战斗反馈。'.repeat(45))
-    const conversation={id:'thread',projectId:'project',canvasId:'canvas',title:prompt.slice(0,80)}
-    const readingSample=['- 列表正文','  1. 嵌套正文','','| 字段 | 内容 |','| --- | --- |','| 长标识符 | '+ 'long_identifier_'.repeat(40)+' |','','~~~','code_'.repeat(90),'~~~','',''].join('\\n')
-    const partial='## 战士角色方案\\n\\n**定位**：守护型近战。\\n\\n'+('前线保护与反击的节奏设计。\\n\\n'.repeat(45))+readingSample
-    if(!storage.getItem('fixture-seeded')){
-      storage.setItem('forge-director-target:user',JSON.stringify({projectId:'project',canvasId:'canvas',conversationId:'thread'}))
-      storage.setItem('fixture-seeded','yes')
-    }
-    fixture.change=mode=>{fixture.mode=mode;storage.setItem('fixture-mode',mode)}
-    const base=window.fetch.bind(window)
-    window.fetch=async(url,options)=>{
-      const path=new URL(url,location.href).pathname
-      if(!path.startsWith('/api/v1/'))return base(url,options)
-      let data={plans:[],items:[],assets:[],drafts:[],bindings:[],definitions:[],executions:[],runs:[]}
-      if(path.endsWith('/auth/me'))data={user}
-      else if(path.endsWith('/projects'))data={projects:[project]}
-      else if(path.endsWith('/canvases'))data={canvases:[doc]}
-      else if(path.endsWith('/canvases/canvas')){
-        if(options?.method==='PATCH'){
-          const patch=JSON.parse(options.body)
-          fixture.canvasPatch=patch
-          const byId=new Map(objects.map(object=>[object.id,object]))
-          for(const id of patch.deleteIds??[])byId.delete(id)
-          for(const object of patch.upsert)byId.set(object.id,object)
-          objects.splice(0,objects.length,...patch.objectIds.map(id=>byId.get(id)))
-          doc.revision++
-          doc.objectIds=patch.objectIds
-          storage.setItem('fixture-canvas-objects',JSON.stringify(objects))
-        }
-        data={document:doc,objects}
-      }
-      else if(path.endsWith('/node-manifests'))data={manifests:[],models:{}}
-      else if(path.endsWith('/agent-traces/access'))data={enabled:true}
-      else if(path.endsWith('/agent-traces/runs/run'))data={
-        projectId:'project',conversationId:'thread',truncated:false,
-        execution:{taskId:'task',runId:'run',kind:'director',title:'Director 回合',createdAt:past,durationMs:120000,
-          runStatus:'paused',jobStatus:'outcome_unknown',models:[],toolCalls:0,usage:{knownTotal:null,recorded:0,modelCalls:1}},
-        recovery:{actions:['rerun'],reason:'执行中断。原调用结果和费用可能未知。'},
-        incident:{reason:'provider_outcome_unknown',attempt:1,at:now},
-        nodes:[{id:'call',phase:'decision',name:'director.plan',status:'outcome_unknown',errorCode:'timeout',at:past}],
-        workflowNodes:[{executionId:'workflow-run',nodeId:'A',status:'succeeded',reason:null,outputCount:1},
-          {executionId:'workflow-run',nodeId:'B',status:'failed',reason:'definitive',outputCount:0}]
-      }
-      else if(path.endsWith('/agent-models'))data={text:'fixture-text',image:'gpt-image-2.6'}
-      else if(path.endsWith('/conversations/thread/messages')&&options?.method==='POST'){
-        fixture.submissions.push(JSON.parse(options.body))
-        data={projectId:'project',canvasId:'canvas',conversationId:'thread',runId:'new-run'}
-      }
-      else if(path.endsWith('/continue/run')&&options?.method==='POST'){fixture.writes++;fixture.change('resuming');data={runId:'next'}}
-      else if(path.endsWith('/conversations'))data={conversations:[conversation]}
-      else if(path.endsWith('/runs/run/control')){fixture.writes++;fixture.change('cancelled')}
-      else if(path.endsWith('/conversations/thread')){
-        fixture.reads++
-        if(fixture.mode==='offline')throw new TypeError('offline')
-        const complete=['done','artifact','r4-real','clarification','game-plan'].includes(fixture.mode), cancelled=fixture.mode==='cancelled'
-        const failed=['failed','workflow-failed','partial-delivery'].includes(fixture.mode), paused=fixture.mode==='paused'
-        const preview=['reply','cancelled','failed','workflow-failed'].includes(fixture.mode)?partial:null
-        const savedPartial=fixture.mode==='failed'?partial+'继续保存的正文。'.repeat(1800)+'完整读取到结尾。':null
-        const messages=[{id:'prompt',role:'user',kind:'prompt',content:prompt}]
-        if(complete)messages.push({id:'final',runId:'run',role:'assistant',kind:fixture.mode==='clarification'?'clarification':'reply',
-          ...(fixture.mode==='artifact'?{artifact:{type:'design',title:'盾牌设计文档',summary:'核心循环与反馈'},content:partial+'## 验收清单\\n\\n'+('完整段落。'.repeat(3000))+'保留结尾。'}
-            :fixture.mode==='game-plan'?{artifact:{type:'design',title:'回声港 · 游戏策划',summary:'探索循环、制作任务与交付验收'},content:'# 回声港 · 游戏策划\\n\\n## 核心循环\\n玩家在雾港规划航线、收集信标，带回物资后升级船只。每次出航的风险和返航收益由潮汐共同决定。\\n\\n## 资产清单\\n首关需要港口场景、两艘船、三种信标，以及启航和返航的音效。\\n\\n## 交付验收\\n玩家能在十分钟内完成一次往返，理解潮汐预警，结算后保留升级与物资。'}:fixture.mode==='clarification'?{content:'请补充上一条策划正文，我才能从第十二章继续。'}:fixture.mode==='r4-real'?{content:fixture.r4Reply}:{content:partial+'- 最终建议：强化盾反。'})})
-        const events=[
-          {id:'plan',type:'director.plan',at:past,status:fixture.mode==='plan'?'pending':'succeeded'},
-          {id:'claim',type:'claimed',at:past,status:null},
-          {id:'ctx',type:'director_context_read',at:past,status:null},
-          ...(fixture.mode==='plan'?[]:[{id:'reply',type:'director.reply',at:now,status:complete?'succeeded':cancelled?'outcome_unknown':failed?'failed':'pending'}]),
-        ]
-        const jobState=complete?'completed':cancelled?'outcome_unknown':paused?'paused':failed?'failed':'running'
-        const recovery=cancelled?{actions:['rerun'],reason:'执行中断。原调用结果和费用可能未知。'}
-          :paused?{actions:['resume'],reason:'可从已保存的执行进度继续。'}
-          :failed?{actions:[],reason:'当前执行路径不支持安全重试。已完成成果仍可使用。'}:{actions:[],reason:''}
-        data={conversation,messages,runs:[{id:'run',messageId:'prompt',jobState,failureReason:cancelled?'stream_timeout':null,workflowFailure:fixture.mode==='workflow-failed'?'partial':null,recovery,deliveries:complete||fixture.mode==='partial-delivery'?[{id:savedText.id,kind:'text',name:'废土设计'}]:[],steps:[],startedAt:past,completedAt:complete||cancelled||paused||failed?now:null}],invocations:[],progress:{version:1,runs:[{runId:'run',preview,partial:savedPartial,events}]}}
-        if(['resuming','resumed'].includes(fixture.mode)){
-          const finished=fixture.mode==='resumed'
-          const content=partial+'续写的段落。'
-          data.runs[0].jobState='outcome_unknown'
-          data.runs.push({id:'next',continueFrom:'run',messageId:'prompt',steps:[],jobState:finished?'completed':'running',startedAt:now})
-          data.progress.runs.push({runId:'next',partial:content,preview:content,events:[]})
-          if(finished)messages.push({id:'final',runId:'next',role:'assistant',kind:'reply',content})
-        }
-
-      }
-      return Response.json({data,error:null,meta:{}})
-    }
-  })()`})
+  await installDirectorFixture(browser,realReply)
   await browser.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
   const address=new URL('?view=canvas&project=project&canvas=canvas',vite.resolvedUrls.local[0]).href
   async function reload(){
