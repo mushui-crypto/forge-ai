@@ -143,6 +143,7 @@ test('PP-02 scoped Director, three game briefs, Artifact conversion, editable dr
   assert.equal(p.results[task.id].primary.outputId,attempt.outputs[0].id,'v1 remains effective while v2 is reviewed')
   const rejectV2=await f.call(owner,taskRoute+'/results/review','POST',{expectedRevision:1,decision:'reject',outputId:pendingAttempt.outputs[0].id,reason:'保留 v1 的已确认标准'},crypto.randomUUID())
   assert.equal(rejectV2.status,200,JSON.stringify(rejectV2.error))
+  assert.equal((await read())[0].results[task.id].reviewRevision,2,'next review uses the rejection revision')
   assert.equal((await read())[0].results[task.id].primary.outputId,attempt.outputs[0].id,'rejecting v2 does not revoke v1')
   const approveV2=await f.call(owner,taskRoute+'/results/review','POST',{expectedRevision:2,decision:'approve',choices:[{outputId:pendingAttempt.outputs[0].id,role:'primary'}],reason:'确认 v2'},crypto.randomUUID())
   assert.equal(approveV2.status,200,JSON.stringify(approveV2.error))

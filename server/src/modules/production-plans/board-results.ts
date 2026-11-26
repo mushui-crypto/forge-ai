@@ -11,6 +11,10 @@ export async function resultStates(db:PoolClient,project:string,_actor:string,p:
   if(!p.head_revision)return states
   const args=[project,p.id,p.head_revision],taskIds=p.draft.tasks.map(task=>task.id)
   const reviews=await currentTaskReviews(db,project,p.id,p.head_revision,taskIds)
+  // Optimistic writes follow the latest decision in this revision, including a rejected candidate.
+  const {rows:reviewHeads}=await db.query<{task_id:string;revision:number}>(`SELECT task_id,max(revision) revision
+    FROM production_task_review_revisions WHERE project_id=$1 AND plan_id=$2 AND plan_revision=$3 GROUP BY task_id`,args)
+  const reviewVersions=new Map(reviewHeads.map(row=>[row.task_id,row.revision]))
   const {rows:completedRows}=await db.query<{task_id:string}>(`SELECT task_id FROM production_manual_task_completions WHERE project_id=$1 AND plan_id=$2 AND plan_revision=$3
     UNION SELECT l.task_id FROM production_task_executions l JOIN workflow_executions e ON e.project_id=l.project_id AND e.id=l.execution_id
     JOIN server_workflow_jobs j ON j.project_id=l.project_id AND j.execution_id=l.execution_id
@@ -80,8 +84,8 @@ export async function resultStates(db:PoolClient,project:string,_actor:string,p:
       published:Boolean(current),matchesHead:!!current&&JSON.stringify(current)===JSON.stringify(task)}
     const pendingReviewCount=pendingByTask.get(task.id)??0
     if(pendingReviewCount)state.pendingReviewCount=pendingReviewCount
+    state.reviewRevision=reviewVersions.get(task.id)??0
     if(reviewed){
-      state.reviewRevision=reviewed.revision
       if(reviewed.output_id)state.primary={planRevision:reviewed.plan_revision,selectionRevision:reviewed.revision,
         outputId:reviewed.output_id,materialId:reviewed.material_id,label:reviewed.preview??reviewed.title??'主要成果'}
     }else{

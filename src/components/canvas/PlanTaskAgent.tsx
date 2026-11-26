@@ -46,7 +46,7 @@ export function PlanTaskAgent({projectId,plan,task,onPublish,onLocate,onRefresh}
   async function review(output:TaskOutput,decision:'approve'|'reject'){
     if(decision==='reject'&&!window.confirm(`拒绝「${output.name??output.kind}」这个候选？此前确认的成果仍保持有效。`))return
     await action(async()=>{
-      const keyName=['pp08-review',projectId,plan.id,plan.head_revision,task.id,output.id,decision].join(':')
+      const keyName=['pp08-review',projectId,plan.id,plan.head_revision,task.id,output.id,decision,state?.reviewRevision??0].join(':')
       const key=sessionStorage.getItem(keyName)??crypto.randomUUID()
       sessionStorage.setItem(keyName,key)
       try{await apiClient.post(`${base}/production-plans/${encodeURIComponent(plan.id)}/revisions/${plan.head_revision}/tasks/${encodeURIComponent(task.id)}/results/review`,
