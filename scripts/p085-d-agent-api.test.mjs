@@ -222,8 +222,8 @@ test('P08.5-D Task and Plan APIs persist Server Mode state and keep Mock explici
     :input.operation==='related'?{ok:true,operation:'related',documents:[{title:'动作与战斗',path:'18-玩法理论/理论卡片/动作与战斗.md',content:'相关理论摘要。',source:'GameResearch Markdown',updatedAt:'2026-11-23T13:53:55+08:00'}]}
     :{ok:true,operation:'read',documents:[{title:'动作与战斗',path:input.path,content:'反馈应即时、清晰且有层级；研究状态为 synthesized，仍需人工验证。',source:'GameResearch Markdown',updatedAt:'2026-11-23T13:53:55+08:00'}]}}}
   const {KnowledgeAdapter}=await import('../server/src/modules/agent-runtime/knowledge-adapter.ts'),knowledge=realReader?new KnowledgeAdapter():fixtureKnowledge
-  const directorKnowledgeContexts=[]
-  const knowledgeProvider={structuredStreaming:async input=>{directorKnowledgeContexts.push(input.context);return{result:{mode:'reply',message:input.context.includes('KNOWLEDGE SOURCE UNAVAILABLE')?'本次本地知识源不可用，但我可以继续回答一般问题。':'核心循环中的反馈应及时、清晰并有层级；这项结论仍待验证。[K1] 来源：18-玩法理论/理论卡片/动作与战斗.md（2026-11-23）',steps:[]},requestId:'g03-b-mock-provider',usage:{modelId:'test-only',inputTokens:0,outputTokens:0,totalTokens:0}}}}
+  const directorKnowledgeContexts=[],directorRequests=[]
+  const knowledgeProvider={structuredStreaming:async input=>{directorKnowledgeContexts.push(input.context);directorRequests.push(input);return{result:{mode:'reply',message:input.context.includes('KNOWLEDGE SOURCE UNAVAILABLE')?'本次本地知识源不可用，但我可以继续回答一般问题。':'核心循环中的反馈应及时、清晰并有层级；这项结论仍待验证。[K1] 来源：18-玩法理论/理论卡片/动作与战斗.md（2026-11-23）',steps:[]},requestId:'g03-b-mock-provider',usage:{modelId:'test-only',inputTokens:0,outputTokens:0,totalTokens:0}}}}
   try{
     const knowledgeRunner=new ServerAgentRunner(pool,identity,{provider:knowledgeProvider,knowledge,environment:'test'});assert.equal(await knowledgeRunner.runOnce(project.id),true)
     if(!realReader)assert.deepEqual(knowledgeCalls.map(call=>call.operation),['search','read'])
@@ -235,7 +235,9 @@ test('P08.5-D Task and Plan APIs persist Server Mode state and keep Mock explici
     assert.equal(JSON.stringify(knowledgeInvocation.input).includes('反馈应即时、清晰且有层级'),false,'full private Markdown content must not enter persisted Trace data')
     const knowledgeTurnBResponse=await request(`${path}/conversations`,{method:'POST',body:{canvasId:canvas.id,prompt:'如何设计游戏的核心循环与失败反馈？'},cookie:actor.cookie,csrf:actor.csrf})
     assert.equal(knowledgeTurnBResponse.status,202);const knowledgeTurnB=(await knowledgeTurnBResponse.json()).data
-    assert.equal(await knowledgeRunner.runOnce(project.id),true);assert.match(directorKnowledgeContexts[1],/"operation":"related"/);assert.match(directorKnowledgeContexts[1],/核心循环/)
+    assert.equal(await knowledgeRunner.runOnce(project.id),true);assert.match(directorKnowledgeContexts[1],/"operation":"related"/);assert.match(directorRequests[1].prompt,/如何设计游戏的核心循环与失败反馈？/)
+    assert.equal(directorRequests[1].projectId,project.id)
+    if(!realReader)assert.match(directorKnowledgeContexts[1],/相关理论摘要。/)
     const answeredB=(await (await request(`${path}/conversations/${knowledgeTurnB.conversationId}`,{cookie:actor.cookie})).json()).data
     assert.match(answeredB.messages.at(-1).content,/\[K1\]/);assert.match(answeredB.messages.at(-1).content,/18-玩法理论\/理论卡片\/动作与战斗\.md/)
     const invocationB=(await pool.query("SELECT payload FROM agent_invocations WHERE project_id=$1 AND task_run_id=$2 AND kind='model' AND payload->>'name'='director.plan'",[project.id,knowledgeTurnB.runId])).rows[0]?.payload
