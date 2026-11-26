@@ -116,8 +116,10 @@ export function applyDirectorChatImageRestriction(decision:DirectorDecision,rest
   return {mode:'clarify',message,steps:[],intent:decision.intent,routeReason:restriction==='unavailable'?'CAPABILITY_UNAVAILABLE':'IMAGE_RESTRICTED'}
 }
 
-export function routeDirectorConversation(decision:DirectorDecision,{imageRestriction,hasReference}:{imageRestriction:ReturnType<typeof directorChatImageRestriction>;hasReference:boolean}):DirectorDecision{
+export function routeDirectorConversation(decision:DirectorDecision,{imageRestriction,hasReference,request=''}:{request?:string;imageRestriction:ReturnType<typeof directorChatImageRestriction>;hasReference:boolean}):DirectorDecision{
   const {intent,steps}=decision
+  const planningSurface=/(?:制作|生产|规划)画布|(?:策划|规划|简案|制作需求).{0,30}(?:拆|转|建|写|放).{0,12}画布|production (?:plan|canvas)|planning canvas/iu.test(request)
+  if(planningSurface&&steps.length)return {...decision,mode:'clarify',message:'请确认要写入制作画布的规划内容。',steps:[]}
   if(intent?.startsWith('production_canvas_')&&steps.length)return {...decision,mode:'clarify',message:'请确认要修改的制作规划。',steps:[]}
   if(decision.artifact&&intent&&!['design','planning','canvas_text','mixed'].includes(intent)){
     const {artifact,...reply}=decision

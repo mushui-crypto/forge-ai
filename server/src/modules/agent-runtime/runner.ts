@@ -346,7 +346,7 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
           const writes=decision.steps.filter(step=>step.tool==='canvas_object.generate_image'||step.tool==='canvas_object.create_text')
           if(writes.length!==1||writes[0]?.tool!==expected)throw new Error('DIRECTOR_CANVAS_OUTPUT_REQUIRED')
         }
-        const routed=explicitOutput?decision:routeDirectorConversation(decision,{imageRestriction,hasReference:Boolean(detail.director.referenceMaterialId)})
+        const routed=explicitOutput?decision:routeDirectorConversation(decision,{request:requestText,imageRestriction,hasReference:Boolean(detail.director.referenceMaterialId)})
         return {...routed,writeContent:controlOnly&&routed.message===decision.message&&
           (routed.mode==='reply'||routed.mode==='clarify'||routed.mode==='execute'&&routed.intent==='mixed')}
       },signal,knowledge?{knowledge:knowledge.summary}:undefined,!explicitOutput&&!controlOnly)

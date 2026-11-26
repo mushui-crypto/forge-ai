@@ -222,6 +222,8 @@ export class ProductionPlans {
         title = string(body.title,'计划名称',160,true)
         const brief = parseBrief(body.brief)
         const tasks = parseProductionTasks(body.tasks,false)
+        if (draft.board && (tasks.length!==draft.tasks.length||tasks.some(task=>!draft.tasks.some(previous=>previous.id===task.id))))
+          return invalid('请通过制作画布增删任务，以保留成果关联。')
         if (draft.board && tasks.some(task=>!draft.board!.groups.some(group=>group.id===task.groupId)))
           return invalid('请在制作画布中添加或移动任务。')
         const addedMaterials = brief.materialIds.filter(materialId=>!draft.brief.materialIds.includes(materialId))

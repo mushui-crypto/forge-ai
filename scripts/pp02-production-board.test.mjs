@@ -97,6 +97,8 @@ test('PP-02 scoped Director, three game briefs, Artifact conversion, editable dr
   const illegal=await f.call(owner,path,'POST',{action:'patch',planId:p.id,expectedDraftVersion:p.draft_version,ops:[{action:'group.update',id:g.id,title:'应回滚'},{action:'task.dependencies',id:task.id,dependsOn:[task.id]}]})
   assert.equal(illegal.status,422)
   assert.deepEqual((await read())[0].draft,p.draft)
+  const legacyRemoval=await f.call(owner,base+'/'+p.id+'/draft','PATCH',{expectedDraftVersion:p.draft_version,title:p.title,brief:p.draft.brief,tasks:[]})
+  assert.equal(legacyRemoval.status,422)
   const protectedRemoval=await f.call(owner,path,'POST',{action:'patch',planId:p.id,expectedDraftVersion:p.draft_version,ops:[{action:'task.remove',id:task.id}]})
   assert.equal(protectedRemoval.status,409)
   assert.deepEqual((await read())[0].draft,p.draft)
