@@ -67,7 +67,14 @@ export async function saveTaskReview(db:PoolClient,repos:PostgresRepositorySet,s
     FROM production_task_outputs WHERE project_id=$1 AND plan_id=$2 AND plan_revision=$3 AND task_id=$4 AND id=ANY($5::text[])
     ORDER BY id FOR SHARE`,[...keyOf(scope),ids]):{rows:[] as {id:string;task_run_id:string;material_id:string|null}[]}
   if(outputs.length!==ids.length)return fail(422,'INVALID_PRODUCTION_OUTPUT','成果不属于当前任务版本。')
-  for(const row of outputs)await readProductionTaskOutput(db,scope,row.id,row.task_run_id,actorId)
+  for(const row of outputs){
+    try{await readProductionTaskOutput(db,scope,row.id,row.task_run_id,actorId)}
+    catch(error){
+      if([404,409].includes((error as {status?:number})?.status??0))
+        return fail(422,'INVALID_PRODUCTION_OUTPUT','成果素材不可用或无法读取。')
+      throw error
+    }
+  }
   const materials=[...new Set(outputs.flatMap(row=>row.material_id?[row.material_id]:[]))]
   if(materials.length){
     const locked=await db.query(`SELECT material_id FROM material_metadata WHERE project_id=$1 AND material_id=ANY($2::text[])
@@ -79,9 +86,16 @@ export async function saveTaskReview(db:PoolClient,repos:PostgresRepositorySet,s
     (project_id,plan_id,plan_revision,task_id,revision,previous_revision,actor_id,created_at,decision,subject_output_id,reason)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
   [...keyOf(scope),revision,previousRevision,actorId,createdAt,decision,subject,reason.trim()])
-  for(const choice of sorted)await db.query(`INSERT INTO production_task_review_items
-    (project_id,plan_id,plan_revision,task_id,revision,output_id,role) VALUES($1,$2,$3,$4,$5,$6,$7)`,
-  [...keyOf(scope),revision,choice.outputId,choice.role])
+  for(const choice of sorted){
+    await db.query(`INSERT INTO production_task_review_items
+      (project_id,plan_id,plan_revision,task_id,revision,output_id,role) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+    [...keyOf(scope),revision,choice.outputId,choice.role])
+    const materialId=outputs.find(output=>output.id===choice.outputId)?.material_id
+    if(materialId)await db.query(`INSERT INTO material_references
+      (id,project_id,material_id,owner_type,owner_id,payload) VALUES($1,$2,$3,'production_task_result_selection',$4,$5)`,
+    [randomUUID(),scope.projectId,materialId,scope.planId,{planId:scope.planId,planRevision:scope.planRevision,taskId:scope.taskId,
+      selectionRevision:revision,outputId:choice.outputId,role:choice.role}])
+  }
   const result={revision,previousRevision,actorId,createdAt,decision,subjectOutputId:subject,reason:reason.trim(),choices:sorted}
   await repos.journal.recordReceipt(scope.projectId,{id:randomUUID(),service,operationName:operation,actorId,idempotencyKey,payloadHash,resultSnapshot:result,committedAt:createdAt})
   return result

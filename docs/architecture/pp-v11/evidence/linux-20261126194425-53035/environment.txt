@@ -1,0 +1,9 @@
+candidate_commit=e6fe00e5677dae6e9cde4c9758539c090e9e6a24
+working_tree=modified
+package_lock_sha256=bdf7627c347c969c877a487b8ec36f296e185a5ce29c0d99cdfa8b4a9a90a9fc
+docker_os=linux
+docker_arch=aarch64
+linux_kernel=6.12.76-linuxkit
+docker_cgroup_version=2
+test_base=forge-local-workflow-chromium:media
+test_image_id=sha256:6e22e9629af540a13ae697d0343cfcae64bc9f5184c5f307cb0cef3f323a278c

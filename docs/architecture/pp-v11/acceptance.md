@@ -29,12 +29,28 @@ FORGE_AI_ENABLED=false FORGE_V11_BROWSER=true FORGE_V11_EVIDENCE_DIR=docs/archit
 
 运行生产协议的模拟 Worker 仅访问本机 API，凭据与响应由测试生成。[桌面截图](evidence/batch-desktop.png) · [390px 截图](evidence/batch-390.png)
 
+### Linux 媒体隔离复现
+
+复用 P0-02/PR #33 的一次性 Docker LinuxKit 隔离布局、Workflow Output Phase B 的 cgroup v2 用例，以及 PR #44 / E01 已验证的私有 cgroup 子树修复。无需改变媒体隔离模块或放宽测试断言：
+
+```sh
+scripts/pp-v11-linux-acceptance.sh
+```
+
+脚本优先使用已有 `forge-local-workflow-chromium:media` LinuxKit 镜像；没有时可通过 `FORGE_V11_LINUX_BASE_IMAGE` 指定 Linux Node 镜像。它按当前 lockfile 重装依赖，启动隔离 PostgreSQL 17 与 RustFS，使用内部 Docker 网络、私有 cgroup namespace 和一次性特权测试容器。测试容器将自身移入 `supervisor` 后委派 `memory`/`pids` 控制器；解码器子树设为 512 MiB、零 swap、96 PIDs，媒体解码器自身仍受 256 MiB、零 swap、32 PIDs 的产品限制。数据库、对象存储和 API 端口均不发布到宿主机。
+
+脚本固定执行 P09-D、P0-03A、Workflow Output Phase B（`FORGE_OUTPUT_PHASE_B_REQUIRE_MEDIA=true`）及 V1.1 单任务/素材 Worker 模拟验收。环境、内网、cgroup 配置、各套件完整 TAP、容器日志、数据库连接数和结束时资源快照保存在每次运行新建的证据目录。D03 历史 checkout 继续复用 QA-BASELINE-01 的 Git 固定 SHA 夹具；在宿主机设置现有隔离测试数据库后单独运行 D03 测试，因为 LinuxKit 媒体容器不另装第二份 Git 实现。
+
+2026-11-26 验收使用 Docker Desktop LinuxKit arm64、Linux 6.12.76、cgroup v2。P09-D 13/13、P0-03A 2/2、Phase B 16/16（先前 3 个 cgroup 子场景不再跳过）、V1.1 批次与 Asset Worker 2/2 全部通过。D03-A/B/C/D 历史迁移 4/4 通过。Docker 结束时测试容器 16.59 MiB、PostgreSQL 46.45 MiB、RustFS 26.27 MiB；这些是结束瞬时用量，不代表峰值。完整证据见 [LinuxKit 验收](evidence/linux-20261126194425-53035/)。
+
+Linux 专项发现 PP-08 追加式审查迁移后，确认图片成果没有写入素材历史引用，且审查时图片对象缺失会泄漏底层 409。修复后，无法读取的候选按 `422 INVALID_PRODUCTION_OUTPUT` 拒绝；确认的每个图片成果以 `production_task_result_selection` 追加素材引用。新增 048 对旧审查历史幂等回填，保持 045–047 原迁移不变。P09-D 进一步删除并重放该引用迁移两次，确认历史引用恰好恢复一条且素材继续受保护。D03-A/C/D 预期列表已纳入 048。
+
 ## 迁移、发布与回滚
 
-1. 核对生产数据库备份及恢复点，记录已应用迁移和历史 Workflow、计划、成果计数。在副本上依次应用 045、046、047，校验项目外键、旧 Workflow 关联、Agent Attempt 回填、成果来源和审查历史。
+1. 核对生产数据库备份及恢复点，记录已应用迁移和历史 Workflow、计划、成果计数。在副本上依次应用 045–048，校验项目外键、旧 Workflow 关联、Agent Attempt 回填、成果来源、审查历史和已确认媒体引用。
 2. 先发布支持逐次授权协议的素材 Worker，再发布兼容 API 和前端。保持正式批次开关关闭，先做业务读取门禁。单任务、阶段和多选控制、冻结输入与进度实现见提交 `7c26560`。Worker 关闭等待、上传后的项目资源刷新和编辑器重开修复见 `e83994f`。保留原 Director 正文协议配置。
 3. 在隔离环境配置 `FORGE_PRODUCTION_BATCH_ENABLED=true`，关闭 Fixture，验证单 Item、并发 2、逐次派发限额、跨阶段人工确认及结果未知路径。真实模型容量与实际价格需另行授权核实。
-4. 发布前核对在途 PR。#72 在核查基线上可干净集成；#73 与本分支的三个 D03 期望迁移列表重叠，集成时须保留 045–047 与固定历史 checkout；#74 与浏览器验收脚本重叠，须协调变更并复跑。当前均未合并进此分支。
+4. 发布前核对在途 PR。#72 在核查基线上可干净集成；#73 与本分支的三个 D03 期望迁移列表及固定历史 checkout 重叠，集成时须保留 045–048；#74 与浏览器验收脚本重叠，须协调变更并复跑。核查时三项 PR 都尚未合并。
 5. 回滚时先暂停现存批次、核对并保存已派发调用与未知结果，然后关闭正式批次开关、停止新派发。保留已应用数据库迁移和新执行证据。切回旧 API 前在副本验证其能读取现有 Agent 行；需要数据库时间点恢复时单独核对和保全备份后的所有业务写入。
 
 ## 验收边界
@@ -51,6 +67,8 @@ FORGE_AI_ENABLED=false FORGE_V11_BROWSER=true FORGE_V11_EVIDENCE_DIR=docs/archit
 | UI 与 impeccable 检查 | 1440×960 桌面及 390×844 窄屏，真实 Chrome。空格切换任务，Enter 打开项目 Select，End 选择并发 2 并提交选择。检查横向溢出、控制台错误，逐张检查截图，将窄屏并发标签改为单行并对齐预算字段。 |
 | 专用数据库补测 | G01-B2、G01-B3、G02-B 共 3 项通过。W01 为 4 通过；W02 为 2 通过、1 项上传子场景因该套件未配置 S3 跳过；W03 为 2 通过。Workflow Output Phase B 为 13 通过，3 项 Linux 媒体隔离子场景跳过。 |
 | 独立 Phase C 浏览器门禁 | 独立空数据库和真实 Chrome 复测 6 项通过。原测试假定刷新总会回到项目列表，且在旧预览面板中查找正文。现等待新文档就绪，在实际 Artifact 阅读器验证同一份已提交正文，并按主线提交 d7848007 的图标按钮设计检查 24×24 尺寸。维持固定 Workflow Revision、图片设置、依赖变更、迭代失败和未知结果的断言。 |
-| 当前环境条件 | 默认跳过的 12 项包括 3 项显式测试库、5 项专用数据库、2 项 Workflow Output 专用数据库、2 项 Linux 解码隔离。专用环境结果单列。P0-03A、P09-D 与 Linux 解码隔离场景没有本次通过证据。 |
+| 当前环境条件 | 默认全仓仍有 12 项条件性跳过：3 项显式测试库、5 项专用数据库、2 项 Workflow Output 专用数据库、2 项需要 Linux 解码隔离。它们没有被记作通过；P0-03A、P09-D 和 Phase B 媒体场景另在 Linux 隔离环境执行并单列证据。 |
 
-**本地集成 Go，生产发布 No-Go。** 默认全仓、正式批次专项及独立 Workflow 浏览器门禁已通过。发布前仍需在具有委派 cgroup 的 Linux 环境补齐媒体套件，在部署副本核对 Worker 协议、数据库恢复、容量和最终候选与在途 PR 的集成结果。本次没有实施合并或部署。
+**本地及 Linux 媒体集成 Go，生产发布 No-Go。** 除已有的 805 项回归、正式批次和 Workflow 浏览器验收外，LinuxKit 媒体隔离、Asset Worker、私有存储和图片成果链路已完成，无条件跳过的媒体子场景现已执行。D03-A/B/C/D 针对 048 的历史升级验证全部通过。
+
+远端 main 仍为 `1aced0117b7edc7067538bc46cf970c1cc1f04d4`。相关 PR #72、#73、#74 均保持打开；查询时各自两个 CI check 成功且无待处理状态。尚未在部署副本执行 Worker 协议/容量、数据库恢复和生产浏览器门禁，也未将这些 PR 与 V1.1 合成集成 PR。生产 QA 凭据和只读服务/数据核验程序不在本工作区，当前不能形成候选镜像的生产证据，因此不合并、不部署、不开放 Production Batch，也不标记 Production Verified。原生产配置与《魂契》数据未读取或修改；没有使用付费模型。
