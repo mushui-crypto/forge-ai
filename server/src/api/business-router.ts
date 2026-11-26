@@ -1,3 +1,4 @@
+import {canvasPlans,boardCommand} from '../modules/production-plans/board.ts'
 import { readArtifactMessageReference } from '../../../src/agent/artifact.ts'
 import { recoveryForRun } from '../modules/agent-runtime/recovery-policy.ts'
 import { isAgentTraceEnabled } from '../config/env.ts'
@@ -293,7 +294,18 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       }
       else if(tail[0]==='production-plans'){
         const [,planId,resource,version]=tail
-        if(method==='GET'&&planId&&(resource==='draft'&&version==='lineage'&&tail.length===4||
+        if(planId==='canvas'&&resource&&tail.length===3){
+          if(method==='GET'){
+            await read('production-plan.read')
+            await read('canvas.read','canvases',resource)
+            result={plans:await canvasPlans(readTransaction!,projectId,resource)}
+          }else if(method==='POST'){
+            result=await write('production-plan.write','production-canvas',resource,async(_svc,repos,_audit,client)=>{
+              await authorization.authorizeProject(client,actor.userId,projectId,'canvas.write',true)
+              return boardCommand(client,repos,projectId,resource,actor.userId,key!,body)
+            })
+          }else throw new BusinessApiError(405,'METHOD_NOT_ALLOWED','不支持此操作。')
+        }else if(method==='GET'&&planId&&(resource==='draft'&&version==='lineage'&&tail.length===4||
           resource==='revisions'&&tail[4]==='lineage'&&tail.length===5)){
           const role=await read('production-plan.read')
           if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','Plan lineage unavailable.')
