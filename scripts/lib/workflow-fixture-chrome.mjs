@@ -34,12 +34,12 @@ export async function saveTextWorkflowEditor(browser,prompt){
   await browser.wait('!document.querySelector(".workflow-canvas-editor")','Workflow saved and editor closed')
 }
 
-export async function openChrome(){
+export async function openChrome({headed=false}={}){
   const chrome=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome'].find(file=>file&&existsSync(file))
   assert.ok(chrome,'Chrome executable required')
   const profile=await mkdtemp(join(tmpdir(),'forge-fixture-chrome-'))
   const platformArgs=process.platform==='darwin'?['--use-mock-keychain']:[]
-  const child=spawn(chrome,['--headless=new','--no-first-run','--no-default-browser-check','--disable-background-networking',...platformArgs,
+  const child=spawn(chrome,[...(headed?[]:['--headless=new']),'--no-first-run','--no-default-browser-check','--disable-background-networking',...platformArgs,
     '--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{stdio:['ignore','ignore','pipe']})
   let socket
   async function close(){
