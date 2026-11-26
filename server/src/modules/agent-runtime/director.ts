@@ -1,4 +1,4 @@
-import {freezeTask} from '../production-plans/agent-task.ts'
+import {freezeTask,recordAgentAttempt} from '../production-plans/agent-task.ts'
 import { recoveryForRun } from './recovery-policy.ts'
 import { isWorkflowImageSize, supportsImageSizeSelection, type WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import { canvasInputSeparator, collectCanvasInputs } from './canvas-inputs.ts'
@@ -257,6 +257,8 @@ export class DirectorService {
         schemaVersion:1,projectId,taskId:task.id,taskRunId:runId,createdAt:at,runtimeMode:'tokenbox',
         director:{...(productionTask?{productionTask}:{}),...(input.continueFrom?{continueFrom:input.continueFrom}:{}),...(productionSource?{productionSource}:{}),conversationId:conversation.id,canvasId:conversation.canvasId,imageCount,generationType,modelId:selectedModelId,...(contextObjectId?{contextObjectId}:{}),...(quotedReplyId?{quotedReplyId}:{}),...(selectedImageSize?{imageSize:selectedImageSize}:{}),...(aspectRatio?{aspectRatio}:{}),...(referenceMaterialId?{referenceMaterialId}:{}),...(generation?{generation}:{}),...(fixedInputs?{fixedInputs}:{})},
       })
+      if(productionTask)await recordAgentAttempt(client,{projectId,planId:productionTask.planId,planRevision:productionTask.revision,
+        taskId:productionTask.taskId,taskRunId:runId,actorId,createdAt:at})
       if((generation?.targetObjectId||input.rerunId||productionTask)&&referenceMaterialId){
         const available=await client.query(`SELECT 1 FROM material_metadata WHERE project_id=$1 AND material_id=$2
           AND storage_key IS NOT NULL AND payload->>'storageState' IN ('verified','referenced') FOR UPDATE`,[projectId,referenceMaterialId])

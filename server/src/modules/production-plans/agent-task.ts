@@ -6,7 +6,7 @@ import {ProductionPlanError} from './service.ts'
 import {satisfiedDependencies} from './executions.ts'
 
 export async function taskAttempts(db:PoolClient,project:string,planId:string){
-  const {rows}=await db.query<TaskAttempt>(`SELECT r.id AS "runId",s.contract->>'taskId' AS "taskId",(s.contract->>'revision')::int AS revision,
+  const {rows}=await db.query<TaskAttempt>(`SELECT r.id AS "runId",attempt.task_id AS "taskId",attempt.plan_revision AS revision,
     l.conversation_id AS "conversationId",j.state,j.last_error AS error,
     COALESCE((SELECT jsonb_agg(result) FROM (
       SELECT m.id,'artifact' AS kind,m.artifact_metadata->>'title' AS name,left(m.content,220) AS preview,NULL::text AS "materialId"
@@ -16,12 +16,21 @@ export async function taskAttempts(db:PoolClient,project:string,planId:string){
       FROM (${deliveryProjection}) d LEFT JOIN canvas_objects o ON o.project_id=$1 AND o.id=d.id
       LEFT JOIN asset_versions v ON v.project_id=$1 AND v.id=d.id
     ) result),'[]'::jsonb) AS outputs
-    FROM agent_run_details detail CROSS JOIN LATERAL (SELECT detail.payload->'director'->'productionTask' AS contract) s
-    JOIN task_runs r ON r.project_id=$1 AND r.id=detail.task_run_id
-    JOIN agent_conversation_runs l ON l.project_id=$1 AND l.task_run_id=r.id
-    JOIN server_agent_jobs j ON j.project_id=$1 AND j.task_run_id=r.id
-    WHERE detail.project_id=$1 AND s.contract->>'planId'=$2 ORDER BY r.created_at DESC,r.id`,[project,planId])
+    FROM production_task_executions attempt
+    JOIN task_runs r ON r.project_id=attempt.project_id AND r.id=attempt.task_run_id
+    JOIN agent_run_details detail ON detail.project_id=attempt.project_id AND detail.task_run_id=attempt.task_run_id
+    JOIN agent_conversation_runs l ON l.project_id=attempt.project_id AND l.task_run_id=r.id
+    JOIN server_agent_jobs j ON j.project_id=attempt.project_id AND j.task_run_id=r.id
+    WHERE attempt.project_id=$1 AND attempt.plan_id=$2 AND attempt.run_kind='agent'
+    ORDER BY r.created_at DESC,r.id`,[project,planId])
   return rows
+}
+
+export async function recordAgentAttempt(db:PoolClient,input:{projectId:string;planId:string;planRevision:number;taskId:string;taskRunId:string;actorId:string;createdAt:string}){
+  await db.query(`INSERT INTO production_task_executions
+    (project_id,plan_id,plan_revision,task_id,execution_id,task_run_id,workflow_definition_id,workflow_revision,actor_id,created_at,run_kind)
+    VALUES($1,$2,$3,$4,NULL,$5,NULL,NULL,$6,$7,'agent')`,
+  [input.projectId,input.planId,input.planRevision,input.taskId,input.taskRunId,input.actorId,input.createdAt])
 }
 
 export async function freezeTask(db:PoolClient,project:string,canvas:string,actor:string,prompt:string,reference:unknown){

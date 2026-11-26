@@ -98,6 +98,9 @@ test('PP-02 scoped Director, three game briefs, Artifact conversion, editable dr
   assert.equal(result.attempts.length,1)
   const [attempt]=result.attempts
   assert.equal(attempt.outputs[0].preview,spec)
+  const linkedAttempt=await f.pool.query(`SELECT run_kind,plan_revision,task_id,execution_id,actor_id
+    FROM production_task_executions WHERE project_id=$1 AND task_run_id=$2`,[f.projectId,attempt.runId])
+  assert.deepEqual(linkedAttempt.rows[0],{run_kind:'agent',plan_revision:1,task_id:task.id,execution_id:null,actor_id:owner.user.id})
   const conversation=(await f.call(owner,f.root+'/conversations/'+attempt.conversationId)).data
   assert.equal(conversation.messages.at(-1).content,spec)
   assert.equal(conversation.invocations.filter(i=>i.runId===attempt.runId).length,1)

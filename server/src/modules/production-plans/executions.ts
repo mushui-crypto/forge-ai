@@ -14,11 +14,18 @@ export const unresolved = `(j.state='outcome_unknown' OR j.recovery_state='outco
 const outstanding = `(j.state NOT IN ('completed','failed','cancelled') OR ${unresolved})`
 
 export async function productionOutstandingTasks(db:DbExecutor,projectId:string,planId:string,taskId?:string){
-  const {rows}=await db.query<{task_id:string;unknown:boolean}>(`SELECT l.task_id,bool_or(${unresolved}) "unknown"
-    FROM production_task_executions l
+  const {rows}=await db.query<{task_id:string;unknown:boolean}>(`SELECT task_id,bool_or(unknown) "unknown" FROM (
+    SELECT l.task_id,(j.state='outcome_unknown' OR EXISTS (SELECT 1 FROM agent_invocations i
+      WHERE i.project_id=l.project_id AND i.task_run_id=l.task_run_id AND i.status IN ('pending','outcome_unknown'))) unknown
+    FROM production_task_executions l JOIN server_agent_jobs j ON j.project_id=l.project_id AND j.task_run_id=l.task_run_id
+    WHERE l.run_kind='agent' AND l.project_id=$1 AND l.plan_id=$2 AND ($3::text IS NULL OR l.task_id=$3)
+      AND (j.state NOT IN ('completed','failed','cancelled') OR j.state='outcome_unknown' OR EXISTS (SELECT 1 FROM agent_invocations i
+        WHERE i.project_id=l.project_id AND i.task_run_id=l.task_run_id AND i.status IN ('pending','outcome_unknown')))
+    UNION ALL
+    SELECT l.task_id,${unresolved} unknown FROM production_task_executions l
     JOIN server_workflow_jobs j ON j.project_id=l.project_id AND j.execution_id=l.execution_id
-    WHERE l.project_id=$1 AND l.plan_id=$2 AND ($3::text IS NULL OR l.task_id=$3) AND ${outstanding}
-    GROUP BY l.task_id`,[projectId,planId,taskId??null])
+    WHERE l.run_kind='workflow' AND l.project_id=$1 AND l.plan_id=$2 AND ($3::text IS NULL OR l.task_id=$3) AND ${outstanding}
+  ) active GROUP BY task_id`,[projectId,planId,taskId??null])
   return rows
 }
 
