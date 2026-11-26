@@ -1,3 +1,4 @@
+import {resultStates} from '../server/src/modules/production-plans/board-results.ts'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import {once} from 'node:events'
@@ -108,7 +109,15 @@ test('D03-D scopes candidates to successful published single and batch Run slots
   assert.equal((await expect(200,path(unknownTask)+'/runs')).runs[0].outputCount,1)
   assert.deepEqual(await read(unknownTask),[])
 
+  const sourceOutput=(await read(singleTask))[0]
+  await expect(200,path(singleTask)+'/results/selection','POST',{expectedRevision:0,choices:[{outputId:sourceOutput.outputId,role:'primary'}]})
   await expect(201,plan+'/revisions','POST',{expectedDraftVersion:4})
+  const projected=await resultStates(pool,f.projectId,owner.user.id,{id,head_revision:2,draft:{board:{},tasks:[{...singleTask,instructions:'Require another balance pass.'},multiTask]}})
+  assert.equal(projected[singleTask.id].primary.outputId,sourceOutput.outputId)
+  assert.equal(projected[singleTask.id].primary.planRevision,1)
+  assert.equal(projected[singleTask.id].primary.selectionRevision,1)
+  assert.equal(projected[singleTask.id].status,'待复核')
+  assert.equal(projected[multiTask.id].primary,undefined,'explicit clear remains cleared')
   assert.deepEqual((await expect(200,path(multiTask,2)+'/results/selection')).versions,[])
   await expect(422,path(multiTask,2)+'/results/selection','POST',{expectedRevision:0,choices:firstChoice})
   await expect(409,path()+'/results/selection','POST',{expectedRevision:5,choices:firstChoice})

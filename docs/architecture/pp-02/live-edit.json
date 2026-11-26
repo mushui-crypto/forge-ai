@@ -1,0 +1,18 @@
+{
+  "title": "战士规格",
+  "before": "左右朝向及挂点有标注。",
+  "after": "面向左右两个方向时均可辨识武器轮廓。",
+  "unchangedTasks": 5,
+  "calls": [
+    {
+      "source": "director.plan",
+      "model": "gpt-6.1-sol",
+      "tokens": 3305
+    },
+    {
+      "source": "director.content",
+      "model": "gpt-6.1-sol",
+      "tokens": 1719
+    }
+  ]
+}
