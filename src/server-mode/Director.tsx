@@ -383,7 +383,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 {canWrite&&<Button type="button" size="sm" variant="ghost" disabled={busy||retrying} onClick={()=>quoteReply(reply.id)}>引用回复</Button>}
                 <Button type="button" size="sm" variant="ghost" onClick={event=>openReading({reference:messageRef!,title:'完整回复',text:visibleMessage},event.currentTarget)}>完整阅读</Button>
               </div>}
-              {reply&&visibleMessage&&canWrite&&!contextProposal&&(artifact||visibleMessage.length>300)&&<Button type="button" size="sm" variant="ghost" disabled={Boolean(working)||busy||retrying} onClick={()=>void send({},reply.id)}>转换为制作画布</Button>}
+              {reply&&visibleMessage&&canWrite&&!contextProposal&&<Button type="button" size="sm" variant="ghost" disabled={Boolean(working)||busy||retrying} onClick={()=>void send({},reply.id)}>转换为制作画布</Button>}
               {run?.deliveries?.map((delivery,index)=><div className="director-reply-actions" key={delivery.id} aria-label={delivery.kind==='text'?'文本产物':delivery.kind==='image'?'图片产物':'资产产物'}>
                 <span>{delivery.name??(delivery.kind==='text'?'画布文本':delivery.kind==='image'?'画布图片':'资产')}{run.deliveries!.length>1?` ${index+1}`:''}{delivery.version!=null?` · v${delivery.version}`:''}{delivery.kind==='asset-candidate'?' · 候选':''}</span>
                 {canvasActions&&delivery.kind==='text'&&<Button type="button" size="sm" variant="ghost" onClick={event=>{
