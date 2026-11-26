@@ -1,6 +1,6 @@
 # 开发路线
 
-**当前研发状态 · 2026-11-26**　Agent 长文本恢复及分阶段超时策略已合并 main。生产浏览器门禁未通过，已回滚至 Production Plan V1。保留《魂契》原会话，真实续写待恢复功能上线后由用户触发。[AG-REC-02 发布记录](../architecture/ag-rec-02/README.md)
+**当前研发状态 · 2026-11-26**　Agent 长文本恢复和分阶段超时策略已上线，原会话支持主动续写。[AG-REC-03 发布证据](../architecture/ag-rec-03/README.md)
 
 Production Plan V1 已通过生产验收并正式交付。研发主线回到《魂契》R1 全程 AI 制作。运行时预览与角色动画仍按各自后续阶段验收。[发布记录与回滚方案](../architecture/pp-03/README.md)
 
