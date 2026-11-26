@@ -16,3 +16,9 @@
 .pp-dialog .workspace-disclosure{margin-block:8px;color:var(--cyan)}
 .pp-dialog form>button{justify-self:start}.pp-dialog :focus-visible,.pp-board button:focus-visible{outline:2px solid var(--orange);outline-offset:-2px}
 .pp-stage .pp-handle{flex:none}.pp-layer-plan .workspace-disclosure{display:flex;align-items:center;gap:5px}
+.pp-tasks[data-rows]{gap:8px;grid-auto-rows:144px}
+.pp-tasks[data-rows]>button[data-task]{min-width:0;align-content:start;overflow:hidden}
+.pp-tasks[data-rows] strong,.pp-tasks[data-rows] small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pp-tasks[data-rows] img{max-height:54px;object-fit:contain}
+.pp-tasks[data-rows]>button:last-child:not([data-task]){align-self:center;justify-self:center}
+.pp-stage-error{margin:6px 12px;color:var(--text)}

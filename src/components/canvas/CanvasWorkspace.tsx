@@ -478,6 +478,7 @@ export type DirectorCanvasActions={
  addArtifact:(reference:ArtifactMessageReference,title:string)=>boolean
  locate:(id:string)=>boolean
  readText:(id:string)=>string|undefined
+ locatePlan:(id:string)=>boolean
  selectedContextId:()=>string|undefined
 }
 
@@ -1745,6 +1746,12 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    const added=previous?.canvas===canvasId?plans.filter(p=>!previous.ids.has(p.id)):[]
    knownBoardIds.current={canvas:canvasId,ids:new Set(plans.map(p=>p.id))}
    setBoardPlans(plans)
+   const linked=plans.find(p=>location.hash==='#plan-'+encodeURIComponent(p.id))
+   if(linked){
+     history.replaceState(history.state,'',location.pathname+location.search)
+     fitSelection({...linked.draft.board,width:308,height:140},'layer')
+     return
+   }
    const latest=added.at(-1)
    if(latest){
      const b=latest.draft.board
@@ -1842,6 +1849,12 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    return true
   },
   readText:id=>objectsRef.current.find(item=>item.id===id)?.text,
+  locatePlan:id=>{
+    const b=boardPlans.find(p=>p.id===id)?.draft.board
+    if(!b)return false
+    fitSelection({x:b.x,y:b.y,width:308,height:140},'layer')
+    return true
+  },
   selectedContextId:()=>selectedObjects.length===1&&!selectedObjects[0]!.id.startsWith('draft:')
    &&['text','image'].includes(selectedObjects[0]!.domainKind??'')?selectedObjects[0]!.id:undefined,
  }))

@@ -126,8 +126,23 @@ test('PP-02 scoped Director, three game briefs, Artifact conversion, editable dr
       await clickSelector('button[title="收起属性"]')
       await capture('canvas',process.env.FORGE_PP02_EVIDENCE_DIR,'.pp-overview')
       const stage='[data-stage="'+g.id+'"]'
-      await clickSelector(stage+' button[aria-label="收起阶段"]')
+      const measure=await evaluate(`(async()=>{
+        const stage=document.querySelector(${JSON.stringify(stage)})
+        const other=[...document.querySelectorAll('.pp-stage')].find(el=>el!==stage)
+        const icon=other.querySelector('[aria-label="重命名阶段"] svg')
+        const original=window.fetch
+        window.fetch=async(...args)=>{
+          if(String(args[0]).includes('/production-plans/canvas/'))await new Promise(resolve=>setTimeout(resolve,100))
+          return original(...args)
+        }
+        const start=performance.now()
+        stage.querySelector('[aria-label="收起阶段"]').click()
+        while(stage.querySelector('[data-task]')&&performance.now()-start<3000)await new Promise(requestAnimationFrame)
+        return {firstFrameMs:performance.now()-start,unrelatedIconPreserved:icon===other.querySelector('[aria-label="重命名阶段"] svg')}
+      })()`)
+      console.log('PP04 collapse',measure)
       await wait('!document.querySelector('+JSON.stringify(stage+' [data-task]')+')','collapsed')
+      assert.ok(await (async()=>{for(let i=0;i<100;i++){if((await read())[0].draft.board.groups[0].collapsed)return true;await new Promise(resolve=>setTimeout(resolve,25))}})(),'collapse persisted')
       await evaluate('location.reload();true')
       await wait('Boolean(document.querySelector('+JSON.stringify(stage+' button[aria-label="展开阶段"]')+'))','restored collapse')
       await clickSelector(stage+' button[aria-label="展开阶段"]')
@@ -161,4 +176,20 @@ test('stage and task patches preserve identities and resolve the final dependenc
   assert.deepEqual(p.draft.tasks.map(t=>[t.id,t.groupId,t.dependsOn]),[['one','b',[]],['two','b',['one']]])
   applyBoardOps(p,[{action:'task.remove',id:'one'},{action:'task.dependencies',id:'two',dependsOn:[]}])
   assert.throws(()=>applyBoardOps(p,[add('one','b')]))
+})
+
+test('explicit layout preserves manually placed legacy tasks, dependencies and pins until requested',async()=>{
+  const {applyBoardOps}=await import('../server/src/modules/production-plans/board.ts')
+  const plan={id:'plan',draft:{board:{x:25,y:42,groups:[],pins:[{versionId:'fixed'}]},tasks:[]}}
+  applyBoardOps(plan,['g1','g2'].map(id=>({action:'group.add',id,title:id,description:id})))
+  applyBoardOps(plan,[{action:'group.layout',id:'g1',x:721,y:18,collapsed:true}])
+  assert.equal(plan.draft.board.groups[0].x,721)
+  const before=structuredClone(plan.draft)
+  applyBoardOps(plan,[{action:'board.arrange',id:'plan'}])
+  const [first,second]=plan.draft.board.groups
+  assert.equal(first.collapsed,true)
+  assert.equal(first.x,second.x)
+  assert.ok(second.y>first.y)
+  assert.deepEqual(plan.draft.board.pins,before.board.pins)
+  assert.deepEqual(plan.draft.tasks,before.tasks)
 })

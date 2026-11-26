@@ -10,6 +10,7 @@ import {apiClient} from '@/api/client'
 import {Button} from '@/components/ui/button'
 import {InlineName} from '@/components/ui/inline-name'
 import {DirectorReply} from '@/components/artifact/DirectorReply'
+import {stageGeometry} from '@/production/domain'
 import type {CanvasPlan,PlanGroup,ProductionTask} from '@/production/domain'
 import {ProductionResults} from '@/server-mode/ProductionResults'
 import './production-board.css'
@@ -23,6 +24,21 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans}:{onPla
   const path=`${base}/canvas/${encodeURIComponent(canvasId)}` as const
   const [plans,setPlans]=useState<CanvasPlan[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false)
   const [selected,setSelected]=useState<Selected|null>(null),[epoch,setEpoch]=useState(0)
+  const latest=useRef<CanvasPlan[]>([])
+  const layoutWrites=useRef(Promise.resolve())
+  function collapse(planId:string,groupId:string,collapsed:boolean){
+    const write=layoutWrites.current.then(async()=>{
+      const current=latest.current.find(p=>p.id===planId)
+      if(!current)throw Error('规划已不可用。')
+      const result=await apiClient.post<{draftVersion:number}>(path,{action:'patch',planId,expectedDraftVersion:current.draft_version,ops:[{action:'group.layout',id:groupId,collapsed}]})
+      const next=latest.current.map(p=>p.id!==planId||p.draft_version>result.draftVersion?p:{...p,draft_version:result.draftVersion,draft:{...p.draft,board:{...p.draft.board,groups:p.draft.board.groups.map(g=>g.id===groupId?{...g,collapsed}:g)}}})
+      latest.current=next
+      setPlans(next)
+      onPlans(next)
+    })
+    layoutWrites.current=write.catch(()=>{setEpoch(n=>n+1)})
+    return write
+  }
   useEffect(()=>{
     const refresh=(event:Event)=>{
       const scope=(event as CustomEvent).detail
@@ -36,8 +52,8 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans}:{onPla
     let timer:ReturnType<typeof setTimeout>
     async function read(){
       try{const data=await apiClient.get<{plans:CanvasPlan[]}>(path,abort.signal)
-        if(!abort.signal.aborted){setPlans(data.plans);onPlans(data.plans)}
-      }catch(e){if(!abort.signal.aborted){setPlans([]);setError(message(e))}}
+        if(!abort.signal.aborted){const next=data.plans.map(p=>latest.current.find(local=>local.id===p.id&&local.draft_version>p.draft_version)??p);latest.current=next;setPlans(next);onPlans(next)}
+      }catch(e){if(!abort.signal.aborted){setError(message(e))}}
       finally{if(!abort.signal.aborted)timer=setTimeout(read,20000)}
     }
     void read()
@@ -64,7 +80,7 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans}:{onPla
       <Button variant="ghost" className="pp-overview" style={{left:p.draft.board.x+50,top:p.draft.board.y+68}} onClick={()=>setSelected({planId:p.id})}>
         <strong>{p.title}</strong><span>{p.draft.board.goal}</span><small>阅读完整规划 ↗</small>
       </Button>
-      {p.draft.board.groups.map(group=><Stage key={group.id} projectId={projectId} plan={p} group={group} zoom={zoom} canEdit={canEdit&&!busy}
+      {p.draft.board.groups.map(group=><Stage key={group.id} projectId={projectId} plan={p} group={group} zoom={zoom} canEdit={canEdit} collapse={value=>collapse(p.id,group.id,value)}
         onOpen={target=>setSelected({...target,version:p.draft_version})} save={ops=>save(p,ops)}/>)}
     </div>)}
     <Dialog.Root open={Boolean(plan)} onOpenChange={v=>{if(!v)setSelected(null)}}>
@@ -99,6 +115,7 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans}:{onPla
             path={`${base}/${encodeURIComponent(plan.id)}/revisions/${plan.head_revision}/tasks/${encodeURIComponent(task.id)}/results`}/>}
         </>:<><p>{plan.draft.board.goal}</p>{plan.draft.board.groups.map(g=><section key={g.id}><h3>{g.title}</h3><p>{g.description}</p>
           <ul>{plan.draft.tasks.filter(t=>t.groupId===g.id).map(t=><li key={t.id}><b>{t.title}</b> · {t.instructions} <small>{t.completionCriteria}</small></li>)}</ul></section>)}
+          {canEdit&&<Button disabled={busy} onClick={()=>void save(plan,[{action:'board.arrange',id:plan.id}])}>重新排列</Button>}
           <Disclosure title="原始需求全文"><DirectorReply text={plan.draft.board.source}/></Disclosure>
           {canEdit&&<Button disabled={busy} onClick={async()=>{
             setBusy(true);setError('')
@@ -117,11 +134,21 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans}:{onPla
   </div>
 }
 
-function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen}:{projectId:string;plan:CanvasPlan;group:PlanGroup;zoom:number;canEdit:boolean;save:(ops:Op[])=>Promise<boolean>;onOpen:(s:Selected)=>void}){
+function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,collapse}:{collapse:(value:boolean)=>Promise<void>;projectId:string;plan:CanvasPlan;group:PlanGroup;zoom:number;canEdit:boolean;save:(ops:Op[])=>Promise<boolean>;onOpen:(s:Selected)=>void}){
   const [renaming,rename]=useState(false),[delta,setDelta]=useState<{x:number;y:number}|null>(null)
   const drag=useRef<{x:number;y:number}|null>(null)
   const tasks=plan.draft.tasks.filter(t=>t.groupId===g.id)
-  return <section className="pp-stage" data-stage={g.id} style={{left:g.x+50+(delta?.x??0),top:g.y+68+(delta?.y??0)}}>
+  const [pending,setPending]=useState<boolean|null>(null),[failure,setFailure]=useState('')
+  const sequence=useRef(0)
+  const collapsed=pending??g.collapsed
+  async function toggle(){
+    const value=!collapsed,id=++sequence.current
+    setPending(value);setFailure('')
+    try{await collapse(value)}catch(e){if(sequence.current===id)setFailure(message(e))}
+    finally{if(sequence.current===id)setPending(null)}
+  }
+  const geometry=plan.draft.board.layout==='rows'?stageGeometry(tasks.length):null
+  return <section className="pp-stage" data-stage={g.id} style={{width:geometry?.width,left:g.x+50+(delta?.x??0),top:g.y+68+(delta?.y??0)}}>
     <header><Button variant="ghost" size="icon-xs" className="pp-handle" aria-label={`移动${g.title}`} disabled={!canEdit}
       onKeyDown={e=>{const steps:Record<string,number[]>={ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]}
         const d=steps[e.key];if(d){e.preventDefault();void save([{action:'group.layout',id:g.id,x:g.x+d[0],y:g.y+d[1]}])}}}
@@ -132,10 +159,11 @@ function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen}:{projectId:stri
       onPointerCancel={()=>{drag.current=null;setDelta(null)}}><GripVertical size={16}/></Button>
       <InlineName fill value={g.title} edit={renaming?{label:'阶段名称',maxLength:160,onCancel:()=>rename(false),onCommit:title=>{rename(false);if(title.trim()&&title!==g.title)void save([{action:'group.update',id:g.id,title}])}}:undefined}/>
       {canEdit&&<Button variant="ghost" size="icon-xs" aria-label="重命名阶段" onClick={()=>rename(true)}><Pencil/></Button>}
-      <Button disabled={!canEdit} variant="ghost" size="icon-xs" aria-label={g.collapsed?'展开阶段':'收起阶段'} aria-expanded={!g.collapsed} onClick={()=>void save([{action:'group.layout',id:g.id,collapsed:!g.collapsed}])}>{g.collapsed?<ChevronRight/>:<ChevronDown/>}</Button>
+      <Button disabled={!canEdit} variant="ghost" size="icon-xs" aria-label={collapsed?'展开阶段':'收起阶段'} aria-expanded={!collapsed} onClick={()=>void toggle()}>{collapsed?<ChevronRight/>:<ChevronDown/>}</Button>
     </header>
     <div className="pp-progress">{tasks.filter(t=>plan.results?.[t.id]?.status==='已完成').length} / {tasks.length} 已完成</div>
-    {!g.collapsed&&<div className="pp-tasks">{tasks.map(t=>{const pin=plan.draft.board.pins?.find(p=>p.taskId===t.id&&p.primary),result=plan.results?.[t.id]
+    {failure&&<p role="alert" className="pp-stage-error">{failure}</p>}
+    {!collapsed&&<div className="pp-tasks" data-rows={geometry?true:undefined} style={{gridTemplateColumns:geometry?`repeat(${geometry.columns}, minmax(0,1fr))`:undefined}}>{tasks.map(t=>{const pin=plan.draft.board.pins?.find(p=>p.taskId===t.id&&p.primary),result=plan.results?.[t.id]
       const material=pin?.materialId??result?.primary?.materialId
       return <Button variant="ghost" key={t.id} data-task={t.id} onClick={()=>onOpen({planId:plan.id,taskId:t.id})}><strong>{t.title}</strong><span>{t.instructions}</span><small>{result?.status??'待制作'}</small>{material&&<MaterialThumbnail projectId={projectId} materialId={material}/>}<small>{pin?`${pin.name} v${pin.versionNumber}`:result?.primary?.label}</small></Button>})}
       {canEdit&&<Button variant="ghost" size="sm" onClick={()=>onOpen({planId:plan.id,addTo:g.id})}><Plus/>添加任务</Button>}</div>}

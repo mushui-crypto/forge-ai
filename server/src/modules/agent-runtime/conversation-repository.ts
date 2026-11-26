@@ -89,6 +89,7 @@ const deliveryProjection=`SELECT o.id,o.payload->>'kind' AS kind,o.payload->'con
   ORDER BY id`
 
 const runProjection=`SELECT r.id,r.task_id AS "taskId",r.status,r.payload->'steps' AS steps,l.message_id AS "messageId",
+    CASE WHEN EXISTS(SELECT 1 FROM agent_messages m WHERE m.project_id=l.project_id AND m.id=l.message_id AND m.content='将引用的完整策划转换为制作画布。') THEN detail.payload->'director'->>'quotedReplyId' END AS "conversionSourceId",
     j.state AS "jobState",detail.payload->'director'->>'continueFrom' AS "continueFrom",
     CASE WHEN j.state='cancelled' OR j.control_requested='cancel' THEN 'user_cancelled'
       WHEN j.last_error='Worker lease expired; execution was not replayed.' THEN 'worker_interrupted'
@@ -183,6 +184,8 @@ export class ConversationRepository {
       conversation:DirectorConversation; messages:DirectorMessage[]; runs:unknown[]; invocations:unknown[];
       progress:{version:1;runs:unknown[]}
     }>(`SELECT row_to_json(c) AS conversation,
+        (SELECT jsonb_object_agg(p.draft->'board'->>'sourceMessageId',p.id) FROM production_plans p
+          WHERE p.project_id=$1 AND p.draft->'board'->>'canvasId'=c."canvasId" AND p.draft->'board'->>'sourceMessageId' IS NOT NULL) AS "convertedPlans",
         to_jsonb(ARRAY(SELECT row_to_json(m) FROM (${messageProjection}) m)) AS messages,
         to_jsonb(ARRAY(SELECT row_to_json(r) FROM (${runProjection}) r)) AS runs,
         to_jsonb(ARRAY(SELECT row_to_json(i) FROM (${usageProjection}) i)) AS invocations,
