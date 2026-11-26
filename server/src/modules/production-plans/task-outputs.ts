@@ -1,4 +1,3 @@
-import {randomUUID} from 'node:crypto'
 import type {PoolClient} from 'pg'
 import type {DbExecutor} from '../../persistence/postgres.ts'
 import {readOutputContent} from '../workflow-runtime/output-reader.ts'

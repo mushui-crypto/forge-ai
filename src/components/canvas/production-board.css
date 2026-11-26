@@ -26,6 +26,19 @@
 .pp-task-card{display:flex;flex-direction:column;min-width:0;overflow:hidden;background:var(--raised,#282e34);border:1px solid var(--line);border-radius:6px}
 .pp-task-card>button[data-task]{width:100%;flex:1;border:0;border-radius:0;min-height:0;justify-content:stretch}
 .pp-task-action{align-self:start;margin:0 8px 5px}
-.pp-agent-output{display:grid;gap:6px;margin-block:10px;justify-items:start}
-.pp-agent-output p{margin:0}
+.pp-agent-task{display:grid;gap:var(--space-3);min-width:0;padding-block:var(--space-2)}
+.pp-agent-controls,.pp-agent-output-actions{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2) var(--space-3)}
+.pp-agent-controls p{margin:0}
+.pp-agent-review-notice{margin:0;padding:var(--space-2) var(--space-3);border-inline-start:2px solid var(--orange);color:var(--text);line-height:1.5}
+.pp-agent-run-meta{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:var(--space-2) var(--space-4);padding-block:var(--space-2)}
+.pp-agent-run-meta details{min-width:0;color:var(--text)}
+.pp-agent-run-meta summary{cursor:pointer;color:var(--orange)}
+.pp-agent-run-meta p{margin:var(--space-2) 0;overflow-wrap:anywhere}
+.pp-agent-output{display:grid;gap:var(--space-3);justify-items:start;min-width:0;padding-block:var(--space-3);border-top:1px solid var(--line)}
+.pp-agent-output-heading{display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--space-2) var(--space-3);max-width:100%}
+.pp-agent-output-heading strong,.pp-agent-output p{overflow-wrap:anywhere}
+.pp-agent-output-heading span{font-size:12px;color:var(--cyan)}
+.pp-agent-output p{max-width:72ch;margin:0;line-height:1.6}
+.pp-agent-reading{display:grid;justify-items:start;gap:var(--space-3);min-width:0}
 .pp-dialog [aria-label="Agent 制作"] .director-reply{padding:10px 0}
+@media(max-width:520px){.pp-agent-output-actions{align-items:stretch;width:100%}.pp-agent-output-actions [data-slot=button]{flex:1 1 100%;justify-content:center}.pp-agent-run-meta{align-items:flex-start;flex-direction:column}}

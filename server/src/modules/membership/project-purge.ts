@@ -29,7 +29,8 @@ export async function deleteProjectRows(client: PoolClient, projectId: string, o
   await client.query('SET CONSTRAINTS workflow_canvas_outputs_current_result DEFERRED')
   // Drop project-owned junctions and evidence before their parent cascades.
   for (const table of [
-    'production_task_outputs', 'production_task_selection_items', 'production_batch_items',
+    'production_task_review_items', 'production_task_review_revisions', 'production_task_outputs',
+    'production_task_selection_items', 'production_batch_items',
     'workflow_canvas_output_results', 'workflow_canvas_outputs',
     'workflow_output_card_version_items', 'workflow_output_card_draft_items',
     'workflow_output_card_versions', 'workflow_output_cards', 'workflow_output_card_canvas_sources',

@@ -112,26 +112,51 @@ test('PP-02 scoped Director, three game briefs, Artifact conversion, editable dr
   assert.equal((await f.call(f.actors.viewer,taskRoute+'/runs/'+attempt.runId+'/outputs/'+attempt.outputs[0].id+'/content')).status,404)
   const approve=await f.call(owner,path,'POST',{action:'patch',planId:p.id,expectedDraftVersion:p.draft_version,approveOutput:{taskId:task.id,runId:attempt.runId,outputId:attempt.outputs[0].id}})
   assert.equal(approve.status,200,JSON.stringify(approve.error))
-  assert.equal((await read())[0].draft.board.approvedOutputs[0].outputId,attempt.outputs[0].id)
+  const reviews=(await f.call(owner,taskRoute+'/results/review')).data
+  assert.equal(reviews.current.decision,'approve')
+  assert.equal(reviews.current.choices[0].outputId,attempt.outputs[0].id)
 
   assert.equal((await f.call(owner,base+'/'+p.id+'/revisions/1/tasks/'+task.id+'/completion','POST',{})).status,200)
   assert.equal((await read())[0].results[task.id].status,'已完成')
   const dependent=first.tasks.find(t=>t.dependsOn.length===1&&t.dependsOn[0]===task.id)
   const dependentRun=await submitTask('执行当前选中的制作任务。',{...ref,taskId:dependent.id})
   assert.equal(dependentRun.status,202,JSON.stringify(dependentRun.error))
-  bodies=[{mode:'reply',intent:'answer',message:'已处理。',steps:[]}]
+  const downstreamText='# 战士任务交付\n\n依据已确认规格完成了动作清单。'
+  bodies=[{mode:'reply',intent:'design',message:downstreamText,steps:[],artifact:{type:'production',title:'战士任务交付',summary:'下游任务候选'}}]
   await worker.runOnce(f.projectId)
   assert.ok(seenPrompts.at(-1).includes('剑柄固定于主手挂点'))
-  const noOutput=(await read())[0].results[dependent.id]
-  assert.equal(noOutput.status,'制作失败')
-  assert.deepEqual(noOutput.attempts[0].outputs,[])
-  assert.equal((await read())[0].results[task.id].attempts.length,1)
+  const downstreamResult=(await read())[0].results[dependent.id]
+  assert.equal(downstreamResult.status,'待确认')
+  assert.equal(downstreamResult.attempts[0].outputs[0].preview,downstreamText)
+  const downstreamRoute=base+'/'+p.id+'/revisions/1/tasks/'+dependent.id
+  const downstreamApproved=await f.call(owner,downstreamRoute+'/results/review','POST',{expectedRevision:0,decision:'approve',choices:[{outputId:downstreamResult.attempts[0].outputs[0].id,role:'primary'}]},crypto.randomUUID())
+  assert.equal(downstreamApproved.status,200,JSON.stringify(downstreamApproved.error))
+
+  const secondCandidate=await submitTask('执行当前选中的制作任务。',ref,crypto.randomUUID())
+  assert.equal(secondCandidate.status,202,JSON.stringify(secondCandidate.error))
+  const specV2='# 战士侧视规格 v2\n\n剑柄固定于主手挂点。增加冲刺状态下的武器轮廓校验。'
+  bodies=[{mode:'reply',intent:'design',message:specV2,steps:[],artifact:{type:'production',title:'战士侧视规格 v2',summary:'更新后的角色挂点与轮廓'}}]
+  await worker.runOnce(f.projectId)
+  p=(await read())[0]
+  const pendingAttempt=p.results[task.id].attempts.find(item=>item.runId===secondCandidate.data.runId)
+  assert.ok(pendingAttempt.outputs[0])
+  assert.equal(p.results[task.id].primary.outputId,attempt.outputs[0].id,'v1 remains effective while v2 is reviewed')
+  const rejectV2=await f.call(owner,taskRoute+'/results/review','POST',{expectedRevision:1,decision:'reject',outputId:pendingAttempt.outputs[0].id,reason:'保留 v1 的已确认标准'},crypto.randomUUID())
+  assert.equal(rejectV2.status,200,JSON.stringify(rejectV2.error))
+  assert.equal((await read())[0].results[task.id].primary.outputId,attempt.outputs[0].id,'rejecting v2 does not revoke v1')
+  const approveV2=await f.call(owner,taskRoute+'/results/review','POST',{expectedRevision:2,decision:'approve',choices:[{outputId:pendingAttempt.outputs[0].id,role:'primary'}],reason:'确认 v2'},crypto.randomUUID())
+  assert.equal(approveV2.status,200,JSON.stringify(approveV2.error))
+  const afterV2=(await read())[0]
+  assert.equal(afterV2.results[task.id].primary.outputId,pendingAttempt.outputs[0].id)
+  assert.equal(afterV2.results[dependent.id].primary.outputId,downstreamResult.attempts[0].outputs[0].id,'completed downstream output is retained')
+  assert.equal(afterV2.results[dependent.id].status,'待复核','completed downstream output is flagged after its confirmed input changes')
+  assert.equal((await read())[0].results[task.id].attempts.length,2)
   if(process.env.FORGE_PP02_EVIDENCE_DIR){
     const folder=process.env.FORGE_PP02_EVIDENCE_DIR
     await mkdir(folder,{recursive:true})
     await writeFile(join(folder,'execution.json'),JSON.stringify({provider:'in-process fixture',planId:p.id,revision:1,taskId:task.id,runId:attempt.runId,
       artifact:attempt.outputs[0],invocations:conversation.invocations.filter(i=>i.runId===attempt.runId),afterApproval:(await read())[0].results[task.id].status,
-      downstream:{taskId:dependent.id,runId:noOutput.attempts[0].runId,receivedApprovedText:true,state:noOutput.status,outputCount:noOutput.attempts[0].outputs.length}},null,2)+'\n')
+      downstream:{taskId:dependent.id,runId:downstreamResult.attempts[0].runId,receivedApprovedText:true,state:afterV2.results[dependent.id].status,outputCount:downstreamResult.attempts[0].outputs.length}},null,2)+'\n')
   }
   // Seed version records with synthetic metadata through the existing Asset service.
   const assetData={name:'战士剪影稿',type:'concept',source:{kind:'manual'},material:{id:crypto.randomUUID(),uri:'fixture:warrior',mediaType:'text/plain',mock:true},

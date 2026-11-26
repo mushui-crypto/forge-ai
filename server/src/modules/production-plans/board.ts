@@ -1,5 +1,5 @@
 import {stageGeometry} from '../../../../src/production/domain.ts'
-import {manualCompletion} from './executions.ts'
+import {saveTaskReview} from './task-reviews.ts'
 import {taskAttempts} from './agent-task.ts'
 import {requirements,resultStates} from './board-results.ts'
 import {randomUUID,createHash} from 'node:crypto'
@@ -137,7 +137,7 @@ export async function boardCommand(db:PoolClient,repos:PostgresRepositorySet,pro
   const service='ProductionPlanCanvas',receipt=digest([actor,key]),hash=digest([canvas,body])
   const old=await repos.journal.findReceipt(project,service,'write',receipt)
   if(old){if(old.payload_hash!==hash)conflict();return old.result_snapshot}
-  let planId:string,draftVersion:number|undefined
+  let planId:string,draftVersion:number|undefined,reviewOnly=false
   if(body.action==='create'){
     const neighbors=await canvasPlans(db,project,canvas)
     const previous=typeof body.sourceMessageId==='string'&&neighbors.find(p=>p.draft.board.sourceMessageId===body.sourceMessageId)
@@ -161,10 +161,12 @@ export async function boardCommand(db:PoolClient,repos:PostgresRepositorySet,pro
       const current=plan.draft.tasks.find(t=>t.id===attempt.taskId)
       const head=(await db.query('SELECT snapshot FROM production_plan_revisions WHERE project_id=$1 AND plan_id=$2 AND revision=$3',[project,planId,attempt.revision])).rows[0]
       if(!current||JSON.stringify(head?.snapshot.tasks.find((t:ProductionTask)=>t.id===attempt.taskId))!==JSON.stringify(current))return invalid('请先发布当前任务。')
-      await manualCompletion(db,{projectId:project,planId,planRevision:attempt.revision,taskId:attempt.taskId},actor)
-      const approvals=plan.draft.board.approvedOutputs??=[]
-      for(const pin of plan.draft.board.pins??[])if(pin.taskId===attempt.taskId)pin.primary=false
-      approvals.push({taskId:attempt.taskId,revision:attempt.revision,runId:attempt.runId,outputId:output.id})
+      const scope={projectId:project,planId,planRevision:attempt.revision,taskId:attempt.taskId}
+      const {rows:[latest]}=await db.query<{revision:number}>(`SELECT coalesce(max(revision),0) revision FROM production_task_review_revisions
+        WHERE project_id=$1 AND plan_id=$2 AND plan_revision=$3 AND task_id=$4`,[project,planId,attempt.revision,attempt.taskId])
+      await saveTaskReview(db,repos,scope,actor,key,{expectedRevision:latest!.revision,decision:'approve',
+        choices:[{outputId:output.id,role:'primary'}],reason:'确认并设为主要成果'})
+      reviewOnly=true
     }else if(body.pin!==undefined){
       const input=obj(body.pin),task=plan.draft.tasks.find(t=>t.id===input.taskId)
       if(!task||task.kind!=='manual'||!plan.head_revision)return invalid('请先发布人工任务。')
@@ -214,8 +216,8 @@ export async function boardCommand(db:PoolClient,repos:PostgresRepositorySet,pro
         added.forEach((group,index)=>{group.x=start+index*340})
       }
     }
-    draftVersion=plan.draft_version+1
-    await db.query('UPDATE production_plans SET draft=$3,draft_version=draft_version+1,updated_at=now() WHERE project_id=$1 AND id=$2',[project,planId,plan.draft])
+    draftVersion=reviewOnly?plan.draft_version:plan.draft_version+1
+    if(!reviewOnly)await db.query('UPDATE production_plans SET draft=$3,draft_version=draft_version+1,updated_at=now() WHERE project_id=$1 AND id=$2',[project,planId,plan.draft])
   }else return invalid('未知命令。')
   const result={planId,draftVersion}
   await repos.journal.recordReceipt(project,{id:randomUUID(),service,operationName:'write',idempotencyKey:receipt,payloadHash:hash,resultSnapshot:result,actorId:actor,committedAt:new Date().toISOString()})

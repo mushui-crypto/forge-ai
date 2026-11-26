@@ -18,6 +18,7 @@ import { ProductionProposalPreview } from '../modules/agent-runtime/production-p
 import { readProposalRequest } from '../modules/agent-runtime/proposal-contract.ts'
 import {productionCandidates,saveSelection,selectionHistory} from '../modules/production-plans/results.ts'
 import {readProductionTaskOutput} from '../modules/production-plans/task-outputs.ts'
+import {saveTaskReview,taskReviewHistory} from '../modules/production-plans/task-reviews.ts'
 import {controlBatch,listBatches,prepareBatch} from '../modules/production-plans/batches.ts'
 import {manualCompletion,productionExecutionHistory} from '../modules/production-plans/executions.ts'
 import {fixtureStartConfirmation,prepareProductionFixture,productionFixtureOptions,saveFixtureConfirmation,startProductionFixture} from '../modules/production-plans/fixture-execution.ts'
@@ -377,9 +378,18 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
               if(raw!==null&&(!/^[1-9]\d*$/.test(raw)||Number(raw)>2147483647))
                 throw new BusinessApiError(422,'VALIDATION','选择历史页码无效。')
               result=await selectionHistory(readTransaction!,scope,raw===null?null:Number(raw))
+            }else if(method==='GET'&&tail.length===8&&command==='review'){
+              await read('production-plan.read')
+              const raw=new URL(request.url||path,'http://localhost').searchParams.get('before')
+              if(raw!==null&&(!/^[1-9]\d*$/.test(raw)||Number(raw)>2147483647))
+                throw new BusinessApiError(422,'VALIDATION','审查历史页码无效。')
+              result=await taskReviewHistory(readTransaction!,scope,raw===null?null:Number(raw))
             }else if(method==='POST'&&tail.length===8&&command==='selection'){
               result=await write('production-plan.write','production-task-selection',scope.taskId,(_svc,repos,_audit,client)=>
                 saveSelection(client,repos,scope,actor.userId,key!,body))
+            }else if(method==='POST'&&tail.length===8&&command==='review'){
+              result=await write('production-plan.write','production-task-review',scope.taskId,(_svc,repos,_audit,client)=>
+                saveTaskReview(client,repos,scope,actor.userId,key!,body))
             }else throw new BusinessApiError(404,'NOT_FOUND','制作任务成果接口不存在。')
           }else if(operation==='completion'&&tail.length===7&&method==='GET'){
             await read('workflow.execute')

@@ -3,6 +3,7 @@ import {missingTaskCapability,type CanvasPlan,type TaskAttempt} from '../../../.
 import {AuthorizationService} from '../authorization/service.ts'
 import {ProductionPlanError} from './service.ts'
 import {satisfiedDependencies} from './executions.ts'
+import {currentTaskReviews} from './task-review-state.ts'
 
 export async function taskAttempts(db:PoolClient,project:string,planId:string){
   const {rows}=await db.query<TaskAttempt>(`SELECT r.id AS "runId",attempt.task_id AS "taskId",attempt.plan_revision AS revision,
@@ -57,18 +58,38 @@ export async function freezeTask(db:PoolClient,project:string,canvas:string,acto
     throw new ProductionPlanError(409,'TASK_ACTIVE','已有执行正在进行或等待核对。')
   const ids=[task.id,...task.dependsOn]
   const pins=plan.draft.board.pins?.filter(p=>p.primary&&ids.includes(p.taskId))??[]
-  const upstream=task.dependsOn.flatMap(taskId=>{
-    const selection=plan.draft.board.approvedOutputs?.filter(p=>p.revision===revision&&p.taskId===taskId).at(-1)
-    if(!selection)return []
-    const output=attempts.find(a=>a.runId===selection.runId)?.outputs.find(o=>o.id===selection.outputId)
-    if(!output)throw new ProductionPlanError(409,'UPSTREAM_UNAVAILABLE','已确认的前置成果不可读取。')
-    return [{...selection,output}]
+  const reviews=await currentTaskReviews(db,project,plan.id,revision,task.dependsOn)
+  const upstreamIds=reviews.flatMap(row=>row.compatible&&row.decision==='approve'&&row.output_id?[row.output_id]:[])
+  const legacy=task.dependsOn.flatMap(taskId=>plan.draft.board.approvedOutputs?.filter(item=>item.taskId===taskId).at(-1)??[])
+  const {rows:reviewOutputs}=upstreamIds.length?await db.query<{id:string;task_id:string;plan_revision:number;source_kind:string;title:string|null;preview:string|null;material_id:string|null;task_run_id:string}>(
+    `SELECT id,task_id,plan_revision,source_kind,title,preview,material_id,task_run_id FROM production_task_outputs
+      WHERE project_id=$1 AND plan_id=$2 AND id=ANY($3::text[])`,[project,plan.id,upstreamIds]):{rows:[] as {id:string;task_id:string;plan_revision:number;source_kind:string;title:string|null;preview:string|null;material_id:string|null;task_run_id:string}[]}
+  const upstream=reviews.flatMap(review=>{
+    if(!review.compatible||review.decision!=='approve'||!review.output_id)return []
+    const ref=reviewOutputs.find(row=>row.id===review.output_id)
+    if(!ref)throw new ProductionPlanError(409,'UPSTREAM_UNAVAILABLE','已确认的前置成果不可读取。')
+    return [{taskId:review.task_id,revision:review.plan_revision,outputId:ref.id,output:{id:ref.id,kind:ref.source_kind,name:ref.title,preview:ref.preview,materialId:ref.material_id}}]
   })
+  for(const item of legacy){
+    if(upstream.some(row=>row.taskId===item.taskId))continue
+    const output=attempts.find(run=>run.runId===item.runId)?.outputs.find(row=>row.id===item.outputId)
+    if(!output)throw new ProductionPlanError(409,'UPSTREAM_UNAVAILABLE','已确认的前置成果不可读取。')
+    upstream.push({...item,output})
+  }
+  const textIds=upstream.map(row=>row.outputId)
   const texts=await db.query<{id:string;text:string}>(`SELECT id,left(content,6000) AS text FROM agent_messages WHERE project_id=$1 AND id=ANY($2::text[])
     UNION ALL SELECT id,left(payload->'content'->>'text',6000) FROM canvas_objects WHERE project_id=$1 AND document_id=$3 AND id=ANY($2::text[])`,
-    [project,upstream.map(p=>p.outputId),canvas])
-  const workflowOutputs=(await db.query(`SELECT DISTINCT ON(task_id) task_id,execution_id,output_id,material_id FROM production_task_selection_items
-    WHERE project_id=$1 AND plan_id=$2 AND plan_revision=$3 AND task_id=ANY($4::text[]) AND role='primary' ORDER BY task_id,revision DESC`,[project,plan.id,revision,task.dependsOn])).rows
+    [project,textIds,canvas])
+  const workflowOutputs=(await db.query(`SELECT DISTINCT ON(task_id) task_id,workflow_execution_id execution_id,workflow_output_id output_id,material_id
+    FROM production_task_outputs WHERE project_id=$1 AND plan_id=$2 AND plan_revision<=$3 AND task_id=ANY($4::text[])
+      AND source_kind='workflow_output' AND id=ANY($5::text[]) ORDER BY task_id,plan_revision DESC,created_at DESC`,
+    [project,plan.id,revision,task.dependsOn,upstreamIds])).rows
+  const legacyWorkflowOutputs=(await db.query(`SELECT DISTINCT ON(task_id) task_id,execution_id,output_id,material_id FROM production_task_selection_items
+    WHERE project_id=$1 AND plan_id=$2 AND plan_revision<=$3 AND task_id=ANY($4::text[]) AND role='primary'
+      AND NOT EXISTS(SELECT 1 FROM production_task_outputs o WHERE o.project_id=production_task_selection_items.project_id
+        AND o.plan_id=production_task_selection_items.plan_id AND o.task_id=production_task_selection_items.task_id
+        AND o.id=production_task_selection_items.output_id)
+    ORDER BY task_id,revision DESC`,[project,plan.id,revision,task.dependsOn])).rows
   return {planId:plan.id,taskId:task.id,revision,source:head.board.source,brief:head.brief,stage:head.board.groups.find(g=>g.id===task.groupId)?.title,task:published,
-    dependencies:head.tasks.filter(t=>task.dependsOn.includes(t.id)),pins,upstream:upstream.map(p=>({...p,text:texts.rows.find(row=>row.id===p.outputId)?.text})),workflowOutputs}
+    dependencies:head.tasks.filter(t=>task.dependsOn.includes(t.id)),pins,upstream:upstream.map(p=>({...p,text:texts.rows.find(row=>row.id===p.outputId)?.text})),workflowOutputs:[...workflowOutputs,...legacyWorkflowOutputs]}
 }

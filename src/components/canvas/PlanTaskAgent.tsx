@@ -43,21 +43,44 @@ export function PlanTaskAgent({projectId,plan,task,onPublish,onLocate,onRefresh}
       }else onLocate(output.id)
     })
   }
-  return <section aria-label="Agent 制作">
-    {!state?.matchesHead?<Button onClick={onPublish}>核对并发布任务</Button>
-      :missing||state.blocked?<p>{state.blocked??'缺少执行能力：'+missing}</p>
-      :!task.workflowRef&&<Button disabled={busy||pending} onClick={()=>void submit()}>{pending?'等待执行结果':current?'重新制作候选':'交给 Agent 制作'}</Button>}
+  async function review(output:TaskOutput,decision:'approve'|'reject'){
+    if(decision==='reject'&&!window.confirm(`拒绝「${output.name??output.kind}」这个候选？此前确认的成果仍保持有效。`))return
+    await action(async()=>{
+      const keyName=['pp08-review',projectId,plan.id,plan.head_revision,task.id,output.id,decision].join(':')
+      const key=sessionStorage.getItem(keyName)??crypto.randomUUID()
+      sessionStorage.setItem(keyName,key)
+      try{await apiClient.post(`${base}/production-plans/${encodeURIComponent(plan.id)}/revisions/${plan.head_revision}/tasks/${encodeURIComponent(task.id)}/results/review`,
+        decision==='approve'?{expectedRevision:state?.reviewRevision??0,decision,choices:[{outputId:output.id,role:'primary'}],reason:'确认并设为主要成果'}:
+          {expectedRevision:state?.reviewRevision??0,decision,outputId:output.id,reason:'拒绝此候选'},key)}
+      catch(e){if(e instanceof ApiClientError&&[401,403,404,409,422].includes(e.status))sessionStorage.removeItem(keyName);throw e}
+    })
+  }
+  return <section className="pp-agent-task" aria-label="Agent 制作">
+    {state?.pendingReviewCount&&<p className="pp-agent-review-notice">{state.pendingReviewCount} 项新成果待审查。当前已确认成果继续有效。</p>}
+    <div className="pp-agent-controls">
+      {!state?.matchesHead?<Button onClick={onPublish}>核对并发布任务</Button>
+        :missing||state.blocked?<p>{state.blocked??'缺少执行能力：'+missing}</p>
+        :!task.workflowRef&&<Button disabled={busy||pending} onClick={()=>void submit()}>{pending?'等待执行结果':current?'重新制作候选':'交给 Agent 制作'}</Button>}
+    </div>
     {error&&<p role="alert">{error}</p>}
     {history.map(a=><Disclosure key={a.runId} title={`规划 v${a.revision} · ${a.outputs.length} 项成果`}>
-      <a href={traceLocation(projectId,{kind:'runs',id:a.runId})}>查看执行记录与用量</a>
-      {a.error&&<p>{a.error}</p>}
+      <div className="pp-agent-run-meta">
+        <a href={traceLocation(projectId,{kind:'runs',id:a.runId})}>查看执行记录与用量</a>
+        {a.error&&<details><summary>执行失败详情</summary><p>{a.error}</p></details>}
+      </div>
       {a.state==='completed'&&!a.outputs.length&&<p>本次执行没有可确认的成果。</p>}
-      {a.outputs.map(o=><div className="pp-agent-output" key={o.id}><strong>{o.name??o.kind}</strong>{o.materialId&&<MaterialThumbnail projectId={projectId} materialId={o.materialId}/>}
+      {a.outputs.map(o=><div className="pp-agent-output" key={o.id}><div className="pp-agent-output-heading"><strong>{o.name??o.kind}</strong>
+        {state?.primary?.outputId===o.id&&<span>当前确认成果</span>}</div>{o.materialId&&<MaterialThumbnail projectId={projectId} materialId={o.materialId}/>}
         {o.preview&&<p>{o.preview}</p>}
-        {['artifact','text','image'].includes(o.kind)&&<Button onClick={()=>void read(a,o)}>{o.kind==='artifact'?'阅读正文':'定位画布节点'}</Button>}
-        {a.state==='completed'&&state?.matchesHead&&a.revision===plan.head_revision&&<Button disabled={busy} onClick={()=>void action(()=>apiClient.post(`${base}/production-plans/canvas/${encodeURIComponent(canvasId)}`,{action:'patch',planId:plan.id,expectedDraftVersion:plan.draft_version,approveOutput:{taskId:task.id,runId:a.runId,outputId:o.id}}))}>确认并设为主要成果</Button>}
+        <div className="pp-agent-output-actions">
+          {['artifact','text','image'].includes(o.kind)&&<Button onClick={()=>void read(a,o)}>{o.kind==='artifact'?'阅读正文':'定位画布节点'}</Button>}
+          {a.state==='completed'&&state?.matchesHead&&a.revision===plan.head_revision&&state.primary?.outputId!==o.id&&<>
+            <Button disabled={busy} onClick={()=>void review(o,'approve')}>确认并设为主要成果</Button>
+            <Button variant="ghost" disabled={busy} onClick={()=>void review(o,'reject')}>拒绝候选</Button>
+          </>}
+        </div>
       </div>)}
     </Disclosure>)}
-    {reading&&<><Button onClick={()=>setReading('')}>关闭正文</Button><DirectorReply text={reading}/></>}
+    {reading&&<div className="pp-agent-reading"><Button onClick={()=>setReading('')}>关闭正文</Button><DirectorReply text={reading}/></div>}
   </section>
 }

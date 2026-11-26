@@ -26,6 +26,7 @@ export type ProductionTask = {
   title: string
   instructions: string
   kind: 'manual' | 'workflow'
+  reviewRequired?:boolean
   required: boolean
   dependsOn: string[]
   workflowRef: WorkflowRef | null
@@ -48,7 +49,7 @@ export type AssetSelection={requirements?:string;taskId:string;revision:number;p
 export type PlanBoard = {approvedOutputs?:{taskId:string;revision:number;runId:string;outputId:string}[];layout?:'rows';sourceMessageId?:string;assetSelections?:AssetSelection[];pins?:AssetPin[];retiredTaskIds?:string[];canvasId:string; source:string; goal:string; groups:PlanGroup[]; x:number; y:number}
 
 export type AssetPin={taskId:string;assetId:string;versionId:string;versionNumber:number;name:string;materialId:string|null;planRevision:number;requirements:string;primary:boolean}
-export type TaskResultState={attempts?:TaskAttempt[];blocked?:string;historyRevisions:number[];status:string;published:boolean;matchesHead:boolean;primary?:{planRevision:number;selectionRevision:number;outputId:string;materialId:string|null;label:string}}
+export type TaskResultState={attempts?:TaskAttempt[];blocked?:string;historyRevisions:number[];status:string;published:boolean;matchesHead:boolean;reviewRevision?:number;pendingReviewCount?:number;primary?:{planRevision:number;selectionRevision:number;outputId:string;materialId:string|null;label:string}}
 
 export function stageGeometry(taskCount:number) {
   const columns=Math.min(3,taskCount+1)

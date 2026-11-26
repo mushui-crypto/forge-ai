@@ -4,6 +4,7 @@ import type {DbExecutor} from '../../persistence/postgres.ts'
 import {AuthorizationService} from '../authorization/service.ts'
 import type {WorkflowExecution} from '../../../../src/infrastructure/repository/domain.ts'
 import {WorkflowExecutionApiError} from '../workflow-runtime/api.ts'
+import {currentTaskReviews} from './task-review-state.ts'
 
 export type ProductionTaskScope = {projectId:string;planId:string;planRevision:number;taskId:string}
 
@@ -36,10 +37,15 @@ export async function satisfiedDependencies(db:DbExecutor,scope:Omit<ProductionT
     SELECT l.task_id FROM production_task_executions l
     JOIN workflow_executions e ON e.project_id=l.project_id AND e.id=l.execution_id
     JOIN server_workflow_jobs j ON j.project_id=l.project_id AND j.execution_id=l.execution_id
+    JOIN production_plan_revisions v ON v.project_id=l.project_id AND v.plan_id=l.plan_id AND v.revision=l.plan_revision
     WHERE l.project_id=$1 AND l.plan_id=$2 AND l.plan_revision=$3 AND l.task_id=ANY($4::text[])
-      AND e.status='succeeded' AND j.state='completed' AND NOT ${unresolved}`,
+      AND e.status='succeeded' AND j.state='completed' AND NOT ${unresolved}
+      AND coalesce((SELECT (t->>'reviewRequired')::boolean FROM jsonb_array_elements(v.snapshot->'tasks') t WHERE t->>'id'=l.task_id),false)=false`,
     [scope.projectId,scope.planId,scope.planRevision,ids])
-  return rows.length===ids.length
+  const reviews=await currentTaskReviews(db,scope.projectId,scope.planId,scope.planRevision,ids)
+  const completed=new Set([...rows.map(row=>row.task_id),...reviews.filter(row=>row.compatible&&row.decision==='approve'&&row.output_id).map(row=>row.task_id)])
+  for(const review of reviews)if(review.compatible&&review.decision==='clear')completed.delete(review.task_id)
+  return ids.every(id=>completed.has(id))
 }
 
 export async function manualCompletion(db:DbExecutor,scope:ProductionTaskScope,actorId?:string){

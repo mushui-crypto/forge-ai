@@ -141,7 +141,7 @@ test('D03-B confirms one scoped zero-cost Fixture Run and preserves Runtime cont
 })
 
 
-test('D03-B dependencies require success or audited manual confirmation in the same Plan Revision', {timeout:60000},async t=>{
+test('D03-B dependencies require reviewed output and compatible Plan task contract', {timeout:60000},async t=>{
   const f=await executionFixture({productionTaskFixture:true})
   t.after(f.close)
   const {actors:{owner,viewer},call,root,pool}=f
@@ -184,11 +184,15 @@ test('D03-B dependencies require success or audited manual confirmation in the s
   const detail=await expect(200,root+'/workflows/executions/'+run.executionId)
   assert.equal(detail.execution.definitionRevision,1)
   assert.deepEqual(detail.definition,original)
+  await expect(409,check(downstream),'POST',{})
+  const candidates=await expect(200,path(upstream)+'/results')
+  assert.ok(candidates.items.length)
+  await expect(200,path(upstream)+'/results/selection','POST',{expectedRevision:0,choices:[{outputId:candidates.items[0].outputId,role:'primary'}]})
   await expect(200,check(downstream),'POST',{})
   assert.deepEqual((await expect(200,path(downstream)+'/runs')).runs,[])
   await expect(201,plan+'/revisions','POST',{expectedDraftVersion:4})
   await expect(409,path(upstream,2)+'/runs/preflight','POST',{})
-  await expect(409,path(downstream,2)+'/runs/preflight','POST',{})
+  await expect(200,path(downstream,2)+'/runs/preflight','POST',{})
   assert.deepEqual((await expect(200,path(manual,2)+'/completion')).completion,null)
   assert.equal((await expect(200,path(upstream)+'/runs')).runs[0].executionId,run.executionId)
   assert.equal((await pool.query('SELECT 1 FROM workflow_executions')).rowCount,1)
