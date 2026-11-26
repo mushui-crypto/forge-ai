@@ -1,5 +1,8 @@
 # AG-REC-01 · Director 长文本恢复
 
+下文记录 AG-REC-01 当时的生产诊断与修复。后续正文等待策略见 [AG-REC-01B](timeout-policy.md)。
+
+
 ## 《魂契》R1 生产诊断
 
 2026-11-26 14:40:55（北京时间），已部署的 PP-03 镜像以 `FORGE_DIRECTOR_SEPARATE_CONTENT=false` 发起结构化 `director.plan`。通过生产库只读事务关联会话、Run、Job 事件、Invocation、回复标记与正文检查点，再核对同一 Invocation 的服务端 Provider 日志。下表只记录时间与计数。

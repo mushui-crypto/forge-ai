@@ -593,7 +593,7 @@ ${detail.director.referenceMaterialId?'A source image is attached. Use canvas_ob
       const longReply=!plainText&&preview&&(name==='director.plan'||Boolean(prefix))
       const ceiling=longReply?16384:4800
       const maxOutputTokens=Number.isSafeInteger(configuredBudget)&&configuredBudget>0?Math.min(ceiling,configuredBudget):ceiling
-      response=await this.provider.structuredStreaming({projectId:job.project_id,taskId:job.task_id,prompt,context,schema:schema??{},longReply,verifiedDeliverySummary:name==='director.reply',plainText,maxResponseChars:plainText?artifactReplyLimit:artifactReplyLimit*6+16000,maxOutputTokens,signal,onContent,onDiagnostic:details=>{diagnostic=details},source:name,invocationId:invocation.id,
+      response=await this.provider.structuredStreaming({projectId:job.project_id,taskId:job.task_id,prompt,context,schema:schema??{},directorText:preview,verifiedDeliverySummary:name==='director.reply',plainText,maxResponseChars:plainText?artifactReplyLimit:artifactReplyLimit*6+16000,maxOutputTokens,signal,onContent,onDiagnostic:details=>{diagnostic=details},source:name,invocationId:invocation.id,
         beforeDispatch:()=>withTransaction(this.pool,({client})=>this.assertCurrent(client,job))})
       diagnostic.phase='validate'
       output=validate(response.result)
