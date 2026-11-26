@@ -28,6 +28,7 @@ async function load(db:PoolClient,scope:Scope,lock:boolean){
 }
 
 async function targetDraft(db:PoolClient,scope:Scope,plan:Plan,proposal:Proposal){
+  if(plan.draft.board)return fail(409,'PROPOSAL_STALE_DRAFT','此计划已绑定制作画布，请在画布中应用增量变更。')
   const snap=proposal.snapshot
   if(!revision(proposal.base_revision)||!revision(proposal.brief_revision)||snap.planId!==scope.planId||
     snap.baseRevision!==proposal.base_revision||snap.briefRevision!==proposal.brief_revision||

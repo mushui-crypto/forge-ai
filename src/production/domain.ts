@@ -42,9 +42,10 @@ export type PlanRevision = {
   snapshot?: { title: string; tasks: ProductionTask[]; brief: Brief }
 }
 
-export type PlanGroup = {id:string; title:string; description:string; parentGroupId:null; x:number; y:number; collapsed:boolean}
+export type PlanGroup = {id:string; title:string; description:string; parentGroupId:string|null; x:number; y:number; collapsed:boolean}
 export type CanvasPlan = {results?:Record<string,TaskResultState>;id:string; title:string; draft_version:number; head_revision:number|null; draft:Draft & {board:PlanBoard}}
-export type PlanBoard = {pins?:AssetPin[];retiredTaskIds?:string[];canvasId:string; source:string; goal:string; groups:PlanGroup[]; x:number; y:number}
+export type AssetSelection={requirements?:string;taskId:string;revision:number;planRevision:number;versionId:string}
+export type PlanBoard = {sourceMessageId?:string;assetSelections?:AssetSelection[];pins?:AssetPin[];retiredTaskIds?:string[];canvasId:string; source:string; goal:string; groups:PlanGroup[]; x:number; y:number}
 
 export type AssetPin={taskId:string;assetId:string;versionId:string;versionNumber:number;name:string;materialId:string|null;planRevision:number;requirements:string;primary:boolean}
-export type TaskResultState={status:string;published:boolean;matchesHead:boolean;primary?:{planRevision:number;selectionRevision:number;outputId:string;materialId:string|null;label:string}}
+export type TaskResultState={historyRevisions:number[];status:string;published:boolean;matchesHead:boolean;primary?:{planRevision:number;selectionRevision:number;outputId:string;materialId:string|null;label:string}}
