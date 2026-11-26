@@ -1,6 +1,6 @@
 # Production Plan V1.1 本地集成验收
 
-本地分支为 `codex/pp-04`。基线 main 为 `1aced0117b7edc7067538bc46cf970c1cc1f04d4`。验收使用隔离 PostgreSQL、本地 RustFS、真实 Worker 与 Chrome；模型结果来自夹具。PP-04 三个提交和原验收截图保留在分支历史中。
+本地功能验收基于 `codex/pp-04`，集成分支为 `codex/pp-v11-integration`，提交 `86b0c49`。基线 main 为 `1aced0117b7edc7067538bc46cf970c1cc1f04d4`。验收使用隔离 PostgreSQL、本地 RustFS、真实 Worker 与 Chrome；模型结果来自夹具。PP-04 三个提交和原验收截图保留在分支历史中。
 
 ## 能力与证据
 
@@ -71,4 +71,4 @@ Linux 专项发现 PP-08 追加式审查迁移后，确认图片成果没有写�
 
 **本地及 Linux 媒体集成 Go，生产发布 No-Go。** 除已有的 805 项回归、正式批次和 Workflow 浏览器验收外，LinuxKit 媒体隔离、Asset Worker、私有存储和图片成果链路已完成，无条件跳过的媒体子场景现已执行。D03-A/B/C/D 针对 048 的历史升级验证全部通过。
 
-远端 main 仍为 `1aced0117b7edc7067538bc46cf970c1cc1f04d4`。相关 PR #72、#73、#74 均保持打开；查询时各自两个 CI check 成功且无待处理状态。尚未在部署副本执行 Worker 协议/容量、数据库恢复和生产浏览器门禁，也未将这些 PR 与 V1.1 合成集成 PR。生产 QA 凭据和只读服务/数据核验程序不在本工作区，当前不能形成候选镜像的生产证据，因此不合并、不部署、不开放 Production Batch，也不标记 Production Verified。原生产配置与《魂契》数据未读取或修改；没有使用付费模型。
+远端 main 仍为 `1aced0117b7edc7067538bc46cf970c1cc1f04d4`。PR #72、#73、#74 已在本地集成分支合并；集成 PR [#75](https://github.com/mushui-crypto/forge-ai/pull/75) 指向 main，提交 `86b0c49`，两项 GitHub Actions 检查均成功，PR 可干净合并。尚未在部署副本执行 Worker 协议/容量、数据库恢复和生产浏览器门禁。生产 QA 凭据和只读服务/数据核验程序不在本工作区，当前不能形成候选镜像的生产证据，因此不合并、不部署、不开放 Production Batch，也不标记 Production Verified。原生产配置与《魂契》数据未读取或修改；没有使用付费模型。
