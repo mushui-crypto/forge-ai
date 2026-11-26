@@ -7,7 +7,7 @@ import {MaterialThumbnail} from '@/server-mode/MaterialThumbnail'
 import {missingTaskCapability,type CanvasPlan,type ProductionTask,type TaskAttempt,type TaskOutput} from '@/production/domain'
 import {traceLocation} from '@/server-mode/AgentTraceViewer'
 
-export function PlanTaskAgent({projectId,plan,task,onPublish,onLocate,onRefresh}:{projectId:string;plan:CanvasPlan;task:ProductionTask;onPublish:()=>void;onLocate:(id:string)=>void;onRefresh:()=>void}){
+export function PlanTaskAgent({projectId,plan,task,onPublish,onLocate,onRefresh,batchEnabled}:{batchEnabled?:boolean;projectId:string;plan:CanvasPlan;task:ProductionTask;onPublish:()=>void;onLocate:(id:string)=>void;onRefresh:()=>void}){
   const base=`/api/v1/projects/${encodeURIComponent(projectId)}` as const
   const canvasId=plan.draft.board.canvasId,state=plan.results?.[task.id]
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[reading,setReading]=useState('')
@@ -60,7 +60,7 @@ export function PlanTaskAgent({projectId,plan,task,onPublish,onLocate,onRefresh}
     <div className="pp-agent-controls">
       {!state?.matchesHead?<Button onClick={onPublish}>核对并发布任务</Button>
         :missing||state.blocked?<p>{state.blocked??'缺少执行能力：'+missing}</p>
-        :!task.workflowRef&&<Button disabled={busy||pending} onClick={()=>void submit()}>{pending?'等待执行结果':current?'重新制作候选':'交给 Agent 制作'}</Button>}
+        :!batchEnabled&&!task.workflowRef&&<Button disabled={busy||pending} onClick={()=>void submit()}>{pending?'等待执行结果':current?'重新制作候选':'交给 Agent 制作'}</Button>}
     </div>
     {error&&<p role="alert">{error}</p>}
     {history.map(a=><Disclosure key={a.runId} title={`规划 v${a.revision} · ${a.outputs.length} 项成果`}>

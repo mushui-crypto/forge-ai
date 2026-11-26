@@ -1,3 +1,5 @@
+import {ProductionBatches} from '@/server-mode/ProductionBatches'
+import {createPortal} from 'react-dom'
 import {PlanTaskAgent} from './PlanTaskAgent'
 import {Input,Textarea} from '@/components/ui/text-field'
 import {Disclosure} from '@/components/ui/disclosure'
@@ -25,6 +27,10 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans,onLocat
   const path=`${base}/canvas/${encodeURIComponent(canvasId)}` as const
   const [plans,setPlans]=useState<CanvasPlan[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false)
   const [selected,setSelected]=useState<Selected|null>(null),[epoch,setEpoch]=useState(0)
+  const [batchEnabled,setBatchEnabled]=useState(false)
+  const [selection,setSelection]=useState<{planId:string;revision:number;ids:string[]}|null>(null)
+  const [batchPanel,setBatchPanel]=useState<typeof selection>(null)
+  const panelPlan=plans.find(p=>p.id===batchPanel?.planId&&p.head_revision===batchPanel.revision)
   const latest=useRef<CanvasPlan[]>([])
   const layoutWrites=useRef(Promise.resolve())
   function collapse(planId:string,groupId:string,collapsed:boolean){
@@ -53,8 +59,8 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans,onLocat
     const abort=new AbortController()
     let timer:ReturnType<typeof setTimeout>
     async function read(){
-      try{const data=await apiClient.get<{plans:CanvasPlan[]}>(path,abort.signal)
-        if(!abort.signal.aborted){const next=data.plans.map(p=>latest.current.find(local=>local.id===p.id&&local.draft_version>p.draft_version)??p);latest.current=next;setPlans(next);onPlans(next)}
+      try{const data=await apiClient.get<{plans:CanvasPlan[];productionBatchEnabled?:boolean}>(path,abort.signal)
+        if(!abort.signal.aborted){setBatchEnabled(data.productionBatchEnabled===true);const next=data.plans.map(p=>latest.current.find(local=>local.id===p.id&&local.draft_version>p.draft_version)??p);latest.current=next;setPlans(next);onPlans(next)}
       }catch(e){if(!abort.signal.aborted){setError(message(e))}}
       finally{if(!abort.signal.aborted)timer=setTimeout(read,latest.current.some(p=>Object.values(p.results??{}).some(r=>r.attempts?.some(a=>['queued','running'].includes(a.state))))?2000:20000)}
     }
@@ -82,9 +88,26 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans,onLocat
       <Button variant="ghost" className="pp-overview" style={{left:p.draft.board.x+50,top:p.draft.board.y+68}} onClick={()=>setSelected({planId:p.id})}>
         <strong>{p.title}</strong><span>{p.draft.board.goal}</span><small>阅读完整规划 ↗</small>
       </Button>
-      {p.draft.board.groups.map(group=><Stage key={group.id} projectId={projectId} plan={p} group={group} zoom={zoom} canEdit={canEdit} collapse={value=>collapse(p.id,group.id,value)}
+      {batchEnabled&&p.head_revision&&canEdit&&<Button variant="ghost" style={{position:'absolute',left:p.draft.board.x+50,top:p.draft.board.y+26}} onClick={()=>setBatchPanel({planId:p.id,revision:p.head_revision!,ids:[]})}>生产记录</Button>}
+      {p.draft.board.groups.map(group=><Stage key={group.id} projectId={projectId} plan={p} group={group} zoom={zoom} canEdit={canEdit} batch={batchEnabled&&canEdit&&p.head_revision?{
+          selected:selection?.planId===p.id&&selection.revision===p.head_revision?selection.ids:[],
+          toggle:id=>setSelection(last=>{const ids=last?.planId===p.id&&last.revision===p.head_revision?last.ids:[]
+            return {planId:p.id,revision:p.head_revision!,ids:ids.includes(id)?ids.filter(value=>value!==id):[...ids,id]}}),
+          open:ids=>setBatchPanel({planId:p.id,revision:p.head_revision!,ids})
+        }:undefined} collapse={value=>collapse(p.id,group.id,value)}
         onOpen={target=>{if(target.taskId)onSelectTask(p.id,target.taskId);setSelected({...target,version:p.draft_version})}} save={ops=>save(p,ops)}/>)}
     </div>)}
+    {selection?.ids.length&&plans.some(p=>p.id===selection.planId&&p.head_revision===selection.revision)?createPortal(<div role="toolbar" aria-label="已选制作任务" className="pp-selection-bar">
+      <span>已选 {selection.ids.length} 项</span><Button onClick={()=>setBatchPanel(selection)}>预检所选任务</Button><Button variant="ghost" onClick={()=>setSelection(null)}>清除选择</Button>
+    </div>,document.body):null}
+    <Dialog.Root open={Boolean(panelPlan)} onOpenChange={open=>{if(!open)setBatchPanel(null)}}>
+      {panelPlan&&batchPanel&&<Dialog.Portal><Dialog.Overlay className="director-reading-overlay"/><Dialog.Content className="pp-dialog pp-batch-panel" aria-describedby={undefined}>
+        <header><Dialog.Title>生产控制</Dialog.Title><Dialog.Close asChild><Button variant="ghost">关闭</Button></Dialog.Close></header>
+        <ProductionBatches key={panelPlan.id+batchPanel.revision} projectId={projectId} compact current initialSelection={batchPanel.ids}
+          tasks={panelPlan.draft.tasks.filter(t=>panelPlan.results?.[t.id]?.matchesHead)}
+          path={`${base}/${encodeURIComponent(panelPlan.id)}/revisions/${batchPanel.revision}/batches`}/>
+      </Dialog.Content></Dialog.Portal>}
+    </Dialog.Root>
     <Dialog.Root open={Boolean(plan)} onOpenChange={v=>{if(!v)setSelected(null)}}>
       {plan&&<Dialog.Portal><Dialog.Overlay className="director-reading-overlay"/><Dialog.Content className="pp-dialog" aria-describedby={undefined}>
         <header><Dialog.Title>{selected?.addTo?'添加任务':task?.title??plan.title}</Dialog.Title><Dialog.Close asChild><Button variant="ghost">关闭</Button></Dialog.Close></header>
@@ -92,7 +115,7 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans,onLocat
         {selected?.addTo?<TaskForm disabled={busy} onSave={async fields=>{
           if(await save(plan,[{action:'task.add',id:crypto.randomUUID(),groupId:selected.addTo,...fields}],selected?.version))setSelected(null)
         }}/>:task?<>
-          {canEdit&&<PlanTaskAgent key={task.id} projectId={projectId} plan={plan} task={task} onLocate={id=>{onLocate(id);setSelected(null)}} onPublish={()=>setSelected({planId:plan.id})} onRefresh={()=>setEpoch(n=>n+1)}/>}
+          {canEdit&&<PlanTaskAgent batchEnabled={batchEnabled} key={task.id} projectId={projectId} plan={plan} task={task} onLocate={id=>{onLocate(id);setSelected(null)}} onPublish={()=>setSelected({planId:plan.id})} onRefresh={()=>setEpoch(n=>n+1)}/>}
           <TaskForm key={task.id} task={task} disabled={busy||!canEdit} onSave={async fields=>{
           if(await save(plan,[{action:'task.update',id:task.id,...fields}],selected?.version))setSelected(null)
         }}/>
@@ -138,7 +161,7 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans,onLocat
   </div>
 }
 
-function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,collapse}:{collapse:(value:boolean)=>Promise<void>;projectId:string;plan:CanvasPlan;group:PlanGroup;zoom:number;canEdit:boolean;save:(ops:Op[])=>Promise<boolean>;onOpen:(s:Selected)=>void}){
+function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,collapse,batch}:{batch?:{selected:string[];toggle:(id:string)=>void;open:(ids:string[])=>void};collapse:(value:boolean)=>Promise<void>;projectId:string;plan:CanvasPlan;group:PlanGroup;zoom:number;canEdit:boolean;save:(ops:Op[])=>Promise<boolean>;onOpen:(s:Selected)=>void}){
   const [renaming,rename]=useState(false),[delta,setDelta]=useState<{x:number;y:number}|null>(null)
   const drag=useRef<{x:number;y:number}|null>(null)
   const tasks=plan.draft.tasks.filter(t=>t.groupId===g.id)
@@ -162,6 +185,7 @@ function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,collapse}:{colla
         if(dx||dy)void save([{action:'group.layout',id:g.id,x:g.x+dx/zoom,y:g.y+dy/zoom}])}drag.current=null;setDelta(null)}}
       onPointerCancel={()=>{drag.current=null;setDelta(null)}}><GripVertical size={16}/></Button>
       <InlineName fill value={g.title} edit={renaming?{label:'阶段名称',maxLength:160,onCancel:()=>rename(false),onCommit:title=>{rename(false);if(title.trim()&&title!==g.title)void save([{action:'group.update',id:g.id,title}])}}:undefined}/>
+      {batch&&tasks.length>0&&<Button size="sm" variant="ghost" disabled={tasks.some(t=>!plan.results?.[t.id]?.matchesHead)} onClick={()=>batch.open(tasks.map(t=>t.id))}>执行阶段</Button>}
       {canEdit&&<Button variant="ghost" size="icon-xs" aria-label="重命名阶段" onClick={()=>rename(true)}><Pencil/></Button>}
       <Button disabled={!canEdit} variant="ghost" size="icon-xs" aria-label={collapsed?'展开阶段':'收起阶段'} aria-expanded={!collapsed} onClick={()=>void toggle()}>{collapsed?<ChevronRight/>:<ChevronDown/>}</Button>
     </header>
@@ -173,7 +197,8 @@ function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,collapse}:{colla
       const material=pin?.materialId??result?.primary?.materialId??output?.materialId
       const openTask=()=>onOpen({planId:plan.id,taskId:t.id})
       return <div key={t.id} className="pp-task-card"><Button variant="ghost" data-task={t.id} onClick={openTask}><strong>{t.title}</strong><span>{t.instructions}</span><small>{result?.status??'待制作'}</small>{material&&<MaterialThumbnail projectId={projectId} materialId={material}/>}<small>{pin?`${pin.name} v${pin.versionNumber}`:result?.primary?.label??output?.preview??output?.name}</small></Button>
-        {canEdit&&result?.matchesHead&&!result.blocked&&!t.workflowRef&&['待制作','制作失败','待确认'].includes(result.status)&&<Button size="sm" variant="ghost" className="pp-task-action" onClick={openTask}>{result.status==='待确认'?'查看待确认成果':result.status==='制作失败'?'查看执行详情':'交给 Agent 制作'}</Button>}
+        {batch&&result?.matchesHead&&<div className="pp-card-commands"><label><input type="checkbox" aria-label={`选择${t.title}`} checked={batch.selected.includes(t.id)} onChange={()=>batch.toggle(t.id)}/>选择</label><Button size="sm" variant="ghost" onClick={()=>batch.open([t.id])}>执行任务</Button></div>}
+        {!batch&&canEdit&&result?.matchesHead&&!result.blocked&&!t.workflowRef&&['待制作','制作失败','待确认'].includes(result.status)&&<Button size="sm" variant="ghost" className="pp-task-action" onClick={openTask}>{result.status==='待确认'?'查看待确认成果':result.status==='制作失败'?'查看执行详情':'交给 Agent 制作'}</Button>}
       </div>})}
       {canEdit&&<Button variant="ghost" size="sm" onClick={()=>onOpen({planId:plan.id,addTo:g.id})}><Plus/>添加任务</Button>}</div>}
   </section>

@@ -11,7 +11,10 @@ import { createPostgresPool } from './persistence/postgres.ts'
 import { IdentityService } from './modules/identity/service.ts'
 import { startWorkerLoop } from './modules/worker/poll-loop.ts'
 import { WorkflowScheduler } from './modules/workflow-runtime/scheduler.ts'
+import {WorkflowExecutionApi} from './modules/workflow-runtime/api.ts'
 import { ServerAgentRunner } from './modules/agent-runtime/runner.ts'
+import {DirectorService} from './modules/agent-runtime/director.ts'
+import {ProductionBatchCoordinator} from './modules/production-plans/batches.ts'
 import { TokenBoxAdapter } from './modules/agent-runtime/tokenbox-adapter.ts'
 import { createStorageProviderFromEnvironment } from './modules/storage/provider.ts'
 import { MaterialDerivativeRunner } from './modules/storage/derivative-runner.ts'
@@ -95,9 +98,24 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
   const ownsPool = !injectedPool
   const pool: Pool | undefined = injectedPool || (config.databaseUrl ? createPostgresPool(config.databaseUrl) : undefined)
   const derivativeProvider=ownsPool&&pool&&config.environment!=='test'?createStorageProviderFromEnvironment():null
-  const api = createForgeApi(config,pool,undefined,d2?{registry:d2.registry,projectId,model:textModel,imageModel:testImage?.model??imageModel?.modelId,maxPromptBytes:textMaxPromptBytes,dispatchLimits:{text:dispatchLimit,image:testImage?.dispatchLimit??(imageModel?imageLimit:null)},simulation:Boolean(testText),multiImageFixture:testText?.multiImageFixture}:undefined,adapter,Boolean(testAdapter),derivativeProvider??undefined)
-  const runtimeEnabled = ownsPool && Boolean(pool) && workerEnabled
-  const runner = runtimeEnabled && pool ? new ServerAgentRunner(pool, new IdentityService(pool, config),{provider:adapter,environment:config.environment}) : undefined
+  const productionBatchEnabled=process.env.FORGE_PRODUCTION_BATCH_ENABLED==='true'
+  const identity=pool?new IdentityService(pool,config):undefined
+  const integration=d2?{registry:d2.registry,projectId,model:textModel,imageModel:testImage?.model??imageModel?.modelId,
+    maxPromptBytes:textMaxPromptBytes,dispatchLimits:{text:dispatchLimit,image:testImage?.dispatchLimit??(imageModel?imageLimit:null)},
+    simulation:Boolean(testText),multiImageFixture:testText?.multiImageFixture}:undefined
+  const workflowOptions=integration?{registry:integration.registry,d2ProjectId:integration.projectId,d2ImageModel:integration.imageModel,
+    d2TextModel:integration.model,maxPromptBytes:integration.maxPromptBytes,dispatchLimits:integration.dispatchLimits,
+    simulation:integration.simulation,multiImageFixture:integration.multiImageFixture}:undefined
+  const api=createForgeApi(config,pool,undefined,integration,adapter,Boolean(testAdapter),derivativeProvider??undefined,productionBatchEnabled)
+  const runtimeEnabled = Boolean(pool)&&workerEnabled&&(ownsPool||Boolean(productionBatchEnabled&&testAdapter&&config.environment==='test'))
+  const runner = runtimeEnabled && pool&&identity ? new ServerAgentRunner(pool, identity,{provider:adapter,environment:config.environment}) : undefined
+  if(productionBatchEnabled&&(!runtimeEnabled||!pool||!identity))throw new Error('Production Batch requires the server Agent worker and database.')
+  const batchRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,workflowOptions):undefined
+  const batchCoordinator=productionBatchEnabled&&pool&&identity&&batchRuntime?new ProductionBatchCoordinator(pool,batchRuntime,{productionEnabled:true,
+    dispatchAgent:input=>new DirectorService(pool,identity).submit({projectId:input.scope.projectId,canvasId:input.canvasId,
+      prompt:'执行当前选中的制作任务。',productionTask:{planId:input.scope.planId,taskId:input.scope.taskId,revision:input.scope.planRevision},
+      productionBatch:{batchId:input.batchId,taskId:input.scope.taskId},actorId:input.actorId,session:input.session,key:input.key,requestId:input.requestId})}):undefined
+  const batchLoop=batchCoordinator?startWorkerLoop(batchCoordinator,{intervalMs:400,onError:error=>console.error(JSON.stringify({event:'production.batch.worker.error',errorType:error instanceof Error?error.name:'UnknownError'}))}):undefined
   const workflowRunner = (runtimeEnabled||Boolean(d2&&testText)) && pool ? new WorkflowScheduler(pool,{executors:d2?.executors,concurrency:Number(process.env.FORGE_WORKFLOW_CONCURRENCY??4)}) : undefined
   const derivativeRunner=derivativeProvider&&pool?new MaterialDerivativeRunner(pool,derivativeProvider):undefined
   let workerTimer: ReturnType<typeof setTimeout> | undefined
@@ -144,10 +162,10 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
   server.keepAliveTimeout = 5_000
   server.maxHeadersCount = 100
   if (runner) { workerTimer=setTimeout(pump, 500);workerTimer.unref() }
-  if (ownsPool||workflowLoop||derivativeLoop||deletionLoop) server.on('close', () => {
+  if (ownsPool||batchLoop||workflowLoop||derivativeLoop||deletionLoop) server.on('close', () => {
     if(workerTimer)clearTimeout(workerTimer)
     runner?.stop()
-    void Promise.all([runner?.waitForIdle(),workflowLoop?.stop(),derivativeLoop?.stop(),deletionLoop?.stop()]).then(()=>{derivativeProvider?.close?.();return ownsPool?pool?.end():undefined}).catch(error=>console.error(JSON.stringify({event:'server.shutdown.worker-error',errorType:error instanceof Error?error.name:'UnknownError'})))
+    void Promise.all([runner?.waitForIdle(),workflowLoop?.stop(),batchLoop?.stop(),derivativeLoop?.stop(),deletionLoop?.stop()]).then(()=>{derivativeProvider?.close?.();return ownsPool?pool?.end():undefined}).catch(error=>console.error(JSON.stringify({event:'server.shutdown.worker-error',errorType:error instanceof Error?error.name:'UnknownError'})))
   })
   return server
 }

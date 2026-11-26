@@ -137,29 +137,28 @@ export async function fixtureStartConfirmation(db:PoolClient,repo:ReturnType<typ
 }
 
 export async function startProductionFixture(pool:Pool,runtime:WorkflowExecutionApi,scope:ProductionTaskScope,session:Pick<AuthenticatedSession,'id'|'userId'|'tokenHash'>,confirmed:Pick<Confirmation,'id'|'definitionId'|'definitionRevision'|'inputs'|'expiresAt'>,requestId:string,
-  batch?:{check:(client:PoolClient)=>Promise<void>;associate:(client:PoolClient,executionId:string)=>Promise<void>}){
-  if(!runtime.fixtureEnabled())return fail(503,'CAPABILITY_UNAVAILABLE','隔离 Fixture 未启用。')
+  batch?:{check:(client:PoolClient)=>Promise<void>;associate:(client:PoolClient,executionId:string)=>Promise<void>},productionEnabled=false){
+  if(!runtime.fixtureEnabled()&&!productionEnabled)return fail(503,'CAPABILITY_UNAVAILABLE','隔离 Fixture 未启用。')
   const link=await productionExecutionLink(pool,scope,session.userId)
   if(confirmed.definitionId!==link.workflowRef.definitionId||confirmed.definitionRevision!==link.workflowRef.revision)
     return fail(409,'INVALID_CONFIRMATION','固定 Workflow 已变化。')
   let materialIds:string[]=[]
+  const onCreated=async(client:PoolClient,execution:import('../../../../src/infrastructure/repository/domain.ts').WorkflowExecution,executionActorId:string)=>{
+    await link.onCreated(client,execution,executionActorId)
+    await batch?.associate(client,execution.id)
+    const {materials}=createPostgresRepositories(pool,{client})
+    for(const materialId of materialIds)await materials.saveReference(scope.projectId,{id:randomUUID(),materialId,ownerType:'workflow_execution',ownerId:execution.id,executionId:execution.id})
+  }
+  const beforeCreate=async(client:PoolClient)=>{
+    if(!(Date.parse(confirmed.expiresAt)>Date.now()))return fail(409,'CONFIRMATION_EXPIRED','执行确认已过期，请重新预检。')
+    await link.check(client,true)
+    await batch?.check(client)
+    materialIds=await readableInputs(client,scope.projectId,confirmed.inputs,true)
+  }
   const created=await runtime.create(scope.projectId,session.userId,session,hash([service,confirmed.id]),
-    requestFor(link.workflowRef,confirmed.inputs),requestId,undefined,{
+    requestFor(link.workflowRef,confirmed.inputs),requestId,undefined,runtime.fixtureEnabled()?{
       fingerprint:link.fingerprint,
-      async beforeCreate(client){
-        if(!(Date.parse(confirmed.expiresAt)>Date.now()))return fail(409,'CONFIRMATION_EXPIRED','执行确认已过期，请重新预检。')
-        await link.check(client,true)
-        await batch?.check(client)
-        materialIds=await readableInputs(client,scope.projectId,confirmed.inputs,true)
-      },
-      async onCreated(client,execution,actorId){
-        await link.onCreated(client,execution,actorId)
-        await batch?.associate(client,execution.id)
-        const {materials}=createPostgresRepositories(pool,{client})
-        for(const materialId of materialIds)await materials.saveReference(scope.projectId,{
-          id:randomUUID(),materialId,ownerType:'workflow_execution',ownerId:execution.id,executionId:execution.id,
-        })
-      },
-    })
+      beforeCreate,onCreated,
+    }:undefined,runtime.fixtureEnabled()?undefined:{fingerprint:link.fingerprint,beforeCreate,onCreated})
   return {status:created.status,data:{executionId:created.result.execution.id,taskRunId:created.result.execution.taskRunId}}
 }

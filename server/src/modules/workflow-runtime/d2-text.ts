@@ -270,7 +270,7 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
   })
   async function invoke(context:NodeExecutionContext,prompt:string,image?:VerifiedImageInput){
     if(!context.reserveModelDispatch||!context.recordModelResult)throw new NodeExecutionError('executor_unavailable')
-    await context.reserveModelDispatch(limits.dispatchLimit,providerId)
+    await context.reserveModelDispatch(limits.dispatchLimit,providerId,'text',limits.maxOutputTokens)
     if(context.signal.aborted)throw new NodeExecutionError('cancelled')
     const signal=AbortSignal.any([context.signal,AbortSignal.timeout(limits.timeoutMs)])
     const result=await provider.generateText({projectId:context.projectId,invocationId:context.operationId,prompt,model:limits.model,maxOutputTokens:limits.maxOutputTokens,signal,...(image?{image}:{})})

@@ -20,7 +20,7 @@ export class DirectorService {
   private readonly identity:IdentityService
   constructor(pool:Pool,identity:IdentityService) { this.pool=pool;this.identity=identity }
 
-  async submit(input:{projectId:string;conversationId?:string;rerunId?:string;continueFrom?:string;canvasId?:unknown;prompt:unknown;productionTask?:unknown;productionSource?:unknown;imageCount?:unknown;generationType?:unknown;modelId?:unknown;referenceObjectId?:unknown;contextObjectId?:unknown;quotedReplyId?:unknown;aspectRatio?:unknown;imageSize?:unknown;output?:unknown;actorId:string;session:AuthenticatedSession;key:string;requestId:string}) {
+  async submit(input:{projectId:string;conversationId?:string;rerunId?:string;continueFrom?:string;canvasId?:unknown;prompt:unknown;productionTask?:unknown;productionBatch?:{batchId:string;taskId:string};productionSource?:unknown;imageCount?:unknown;generationType?:unknown;modelId?:unknown;referenceObjectId?:unknown;contextObjectId?:unknown;quotedReplyId?:unknown;aspectRatio?:unknown;imageSize?:unknown;output?:unknown;actorId:string;session:AuthenticatedSession;key:string;requestId:string}) {
     const {projectId,actorId}=input
     const prompt=typeof input.prompt==='string'?input.prompt.trim():''
     if(!prompt||prompt.length>12000||input.canvasId!==undefined&&(typeof input.canvasId!=='string'||!input.canvasId||input.canvasId.length>160))
@@ -65,7 +65,7 @@ export class DirectorService {
       output.sourceId.length>160||output.targetId!==undefined&&(typeof output.targetId!=='string'||!output.targetId||output.targetId.length>160)||typeof output.x!=='number'||!Number.isFinite(output.x)||
       output.retryRunId!==undefined&&(!output.targetId||typeof output.retryRunId!=='string'||!output.retryRunId||output.retryRunId.length>160)||output.replaceRunId!==undefined&&(!output.targetId||typeof output.replaceRunId!=='string'||!output.replaceRunId||output.replaceRunId.length>160||!Number.isSafeInteger(output.expectedCanvasRevision))||output.expectedCanvasRevision!==undefined&&(!output.targetId||!Number.isSafeInteger(output.expectedCanvasRevision))||typeof output.y!=='number'||!Number.isFinite(output.y)||!generationType||imageCount!==1))
       throw new AgentRuntimeError(422,'VALIDATION','生成输出需要来源图层、有效位置和生成类型。')
-    const digest=createHash('sha256').update(JSON.stringify([input.conversationId??null,input.canvasId??null,prompt,...(input.productionTask?[{productionTask:input.productionTask}]:[]),...(productionSource?[{productionSource}]:[]),...(imageCount===1?[]:[imageCount]),...(generationType?[generationType]:[]),...(modelId?[modelId]:[]),...(referenceObjectId?[referenceObjectId]:[]),...(aspectRatio?[aspectRatio]:[]),...(imageSize?[{imageSize}]:[]),...(contextObjectId?[{contextObjectId}]:[]),...(quotedReplyId?[{quotedReplyId}]:[]),...(input.continueFrom?[{continueFrom:input.continueFrom}]:[]),...(input.rerunId?[{rerunId:input.rerunId}]:[]),...(output?[[output.sourceId,output.x,output.y,...(output.targetId?[output.targetId]:[]),...(output.retryRunId?[output.retryRunId]:[]),...(output.replaceRunId?[output.replaceRunId]:[]),...(output.expectedCanvasRevision!==undefined?[output.expectedCanvasRevision]:[])]]:[])])).digest('hex')
+    const digest=createHash('sha256').update(JSON.stringify([input.conversationId??null,input.canvasId??null,prompt,...(input.productionTask?[{productionTask:input.productionTask}]:[]),...(input.productionBatch?[{productionBatch:input.productionBatch}]:[]),...(productionSource?[{productionSource}]:[]),...(imageCount===1?[]:[imageCount]),...(generationType?[generationType]:[]),...(modelId?[modelId]:[]),...(referenceObjectId?[referenceObjectId]:[]),...(aspectRatio?[aspectRatio]:[]),...(imageSize?[{imageSize}]:[]),...(contextObjectId?[{contextObjectId}]:[]),...(quotedReplyId?[{quotedReplyId}]:[]),...(input.continueFrom?[{continueFrom:input.continueFrom}]:[]),...(input.rerunId?[{rerunId:input.rerunId}]:[]),...(output?[[output.sourceId,output.x,output.y,...(output.targetId?[output.targetId]:[]),...(output.retryRunId?[output.retryRunId]:[]),...(output.replaceRunId?[output.replaceRunId]:[]),...(output.expectedCanvasRevision!==undefined?[output.expectedCanvasRevision]:[])]]:[])])).digest('hex')
     const serviceKey=`GameDirector:${actorId}`,operation='conversation.submit'
     return withTransaction(this.pool,async({client})=>{
       await this.identity.lockActiveSession(client,input.session)
@@ -98,6 +98,35 @@ export class DirectorService {
         if(source.rowCount)throw new AgentRuntimeError(409,'TASK_RETRY','请从制作任务详情重新核对并执行。')
       }
       const productionTask=!input.continueFrom&&!input.rerunId?await freezeTask(client,projectId,conversation.canvasId,actorId,prompt,input.productionTask):undefined
+      if(input.productionBatch){
+        if(process.env.FORGE_PRODUCTION_BATCH_ENABLED!=='true'||!productionTask||productionTask.taskId!==input.productionBatch.taskId)
+          throw new AgentRuntimeError(503,'CAPABILITY_UNAVAILABLE','正式 Production Batch 能力尚未启用。')
+        const capacityLock=createHash('sha256').update(JSON.stringify(['production-batch-capacity',projectId])).digest('hex')
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[capacityLock])
+        const {rows:[batch]}=await client.query<{id:string;plan_id:string;plan_revision:number;actor_id:string;session_id:string|null;command_state:string;concurrency:number;expires_at:Date;head_revision:number}>(`
+          SELECT b.id,b.plan_id,b.plan_revision,b.actor_id,b.session_id,b.command_state,b.concurrency,b.expires_at,p.head_revision
+          FROM production_batches b JOIN production_plans p ON p.project_id=b.project_id AND p.id=b.plan_id
+          WHERE b.project_id=$1 AND b.id=$2 FOR UPDATE OF b`,[projectId,input.productionBatch.batchId])
+        if(!batch||batch.command_state!=='active'||batch.expires_at.getTime()<=Date.now()||batch.head_revision!==productionTask.revision||
+          batch.plan_id!==productionTask.planId||batch.plan_revision!==productionTask.revision||batch.actor_id!==actorId||batch.session_id!==input.session.id)
+          throw new AgentRuntimeError(409,'BATCH_NOT_RUNNABLE','批次授权或任务版本已变化。')
+        const {rows:[item]}=await client.query<{task_id:string;task_run_id:string|null;execution_id:string|null}>(`SELECT task_id,task_run_id,execution_id FROM production_batch_items
+          WHERE project_id=$1 AND batch_id=$2 AND task_id=$3 FOR UPDATE`,[projectId,batch.id,input.productionBatch.taskId])
+        if(!item||item.task_run_id||item.execution_id)throw new AgentRuntimeError(409,'BATCH_ITEM_ALREADY_DISPATCHED','批次任务已派发。')
+        const {rows:[activeBatch]}=await client.query<{count:number}>(`SELECT count(*)::int count FROM production_batch_items i
+          JOIN production_task_executions l ON l.project_id=i.project_id AND l.task_run_id=i.task_run_id
+          LEFT JOIN server_agent_jobs aj ON l.run_kind='agent' AND aj.project_id=l.project_id AND aj.task_run_id=l.task_run_id
+          LEFT JOIN server_workflow_jobs wj ON l.run_kind='workflow' AND wj.project_id=l.project_id AND wj.execution_id=l.execution_id
+          WHERE i.project_id=$1 AND i.batch_id=$2 AND ((l.run_kind='agent' AND aj.state IN ('queued','running','paused','outcome_unknown'))
+            OR (l.run_kind='workflow' AND wj.state IN ('queued','running','paused','waiting_approval','outcome_unknown')))` ,[projectId,batch.id])
+        const {rows:[activeProject]}=await client.query<{count:number}>(`SELECT count(*)::int count FROM production_task_executions l
+          LEFT JOIN server_agent_jobs aj ON l.run_kind='agent' AND aj.project_id=l.project_id AND aj.task_run_id=l.task_run_id
+          LEFT JOIN server_workflow_jobs wj ON l.run_kind='workflow' AND wj.project_id=l.project_id AND wj.execution_id=l.execution_id
+          WHERE l.project_id=$1 AND ((l.run_kind='agent' AND aj.state IN ('queued','running','paused','outcome_unknown'))
+            OR (l.run_kind='workflow' AND wj.state IN ('queued','running','paused','waiting_approval','outcome_unknown')))` ,[projectId])
+        if(Number(activeBatch!.count)>=batch.concurrency||Number(activeProject!.count)>=2)
+          throw new AgentRuntimeError(429,'BATCH_CAPACITY','批次或项目并发容量已满，请稍后重试。')
+      }
       if(productionTask&&(generationType||output||productionSource))throw new AgentRuntimeError(422,'TASK_OPTIONS','制作任务应单独提交。')
       let referenceMaterialId:string|undefined
       if(productionTask){
@@ -255,10 +284,16 @@ export class DirectorService {
       await repos.tasks.saveRun(projectId,run)
       await repos.agentRunDetails.save(projectId,task.id,runId,{
         schemaVersion:1,projectId,taskId:task.id,taskRunId:runId,createdAt:at,runtimeMode:'tokenbox',
-        director:{...(productionTask?{productionTask}:{}),...(input.continueFrom?{continueFrom:input.continueFrom}:{}),...(productionSource?{productionSource}:{}),conversationId:conversation.id,canvasId:conversation.canvasId,imageCount,generationType,modelId:selectedModelId,...(contextObjectId?{contextObjectId}:{}),...(quotedReplyId?{quotedReplyId}:{}),...(selectedImageSize?{imageSize:selectedImageSize}:{}),...(aspectRatio?{aspectRatio}:{}),...(referenceMaterialId?{referenceMaterialId}:{}),...(generation?{generation}:{}),...(fixedInputs?{fixedInputs}:{})},
+        director:{...(input.productionBatch?{productionBatch:input.productionBatch}:{}),...(productionTask?{productionTask}:{}),...(input.continueFrom?{continueFrom:input.continueFrom}:{}),...(productionSource?{productionSource}:{}),conversationId:conversation.id,canvasId:conversation.canvasId,imageCount,generationType,modelId:selectedModelId,...(contextObjectId?{contextObjectId}:{}),...(quotedReplyId?{quotedReplyId}:{}),...(selectedImageSize?{imageSize:selectedImageSize}:{}),...(aspectRatio?{aspectRatio}:{}),...(referenceMaterialId?{referenceMaterialId}:{}),...(generation?{generation}:{}),...(fixedInputs?{fixedInputs}:{})},
       })
       if(productionTask)await recordAgentAttempt(client,{projectId,planId:productionTask.planId,planRevision:productionTask.revision,
         taskId:productionTask.taskId,taskRunId:runId,actorId,createdAt:at})
+      if(input.productionBatch){
+        const linked=await client.query(`UPDATE production_batch_items SET task_run_id=$4 WHERE project_id=$1 AND batch_id=$2
+          AND task_id=$3 AND task_run_id IS NULL AND execution_id IS NULL AND rejection_code IS NULL`,
+        [projectId,input.productionBatch.batchId,input.productionBatch.taskId,runId])
+        if(linked.rowCount!==1)throw new AgentRuntimeError(409,'BATCH_ITEM_ALREADY_DISPATCHED','批次任务已派发。')
+      }
       if((generation?.targetObjectId||input.rerunId||productionTask)&&referenceMaterialId){
         const available=await client.query(`SELECT 1 FROM material_metadata WHERE project_id=$1 AND material_id=$2
           AND storage_key IS NOT NULL AND payload->>'storageState' IN ('verified','referenced') FOR UPDATE`,[projectId,referenceMaterialId])

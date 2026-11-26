@@ -123,7 +123,7 @@ function idempotency(request:IncomingMessage):string { const value=request.heade
 function storageRequired(service:StorageService|undefined):StorageService { if(!service)throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','Object storage is not configured on this server.',true);return service }
 
 /** Authenticated, scoped business APIs. Every write locks the active membership row through commit. */
-export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityService|undefined, config:AuthConfig,workflowOptions?:ConstructorParameters<typeof WorkflowExecutionApi>[2],d2?:WorkflowTextIntegration,suppliedAdapter?:TokenBoxAdapter,proposalFixture=false,providedStorageProvider?:ObjectStorageProvider) {
+export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityService|undefined, config:AuthConfig,workflowOptions?:ConstructorParameters<typeof WorkflowExecutionApi>[2],d2?:WorkflowTextIntegration,suppliedAdapter?:TokenBoxAdapter,proposalFixture=false,providedStorageProvider?:ObjectStorageProvider,productionBatchEnabled=false) {
   if (workflowOptions && config.environment !== 'test') throw new Error('Workflow test injection requires environment=test.')
   if(proposalFixture&&(config.environment!=='test'||!suppliedAdapter))throw new Error('Proposal preview requires an isolated Fixture adapter.')
   const adapter=suppliedAdapter??new TokenBoxAdapter()
@@ -301,7 +301,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
             const role=await read('production-plan.read')
             if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','制作草稿不可用。')
             await read('canvas.read','canvases',resource)
-            result={plans:await canvasPlans(readTransaction!,projectId,resource,actor.userId)}
+            result={productionBatchEnabled,plans:await canvasPlans(readTransaction!,projectId,resource,actor.userId)}
           }else if(method==='POST'){
             result=await write('production-plan.write','production-canvas',resource,async(_svc,repos,_audit,client)=>{
               await authorization.authorizeProject(client,actor.userId,projectId,'canvas.write',true)
@@ -353,13 +353,13 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           const scope={projectId,planId:planId!,planRevision:revision}
           await read('workflow.execute')
           if(method==='GET'&&tail.length===5)
-            result=await listBatches(readTransaction!,scope,actor.userId,workflowRuntime?.fixtureEnabled()===true)
-          else if(method==='POST'&&workflowRuntime?.fixtureEnabled()&&tail.length===6&&tail[5]==='prepare'){
+            result=await listBatches(readTransaction!,scope,actor.userId,productionBatchEnabled||workflowRuntime?.fixtureEnabled()===true,productionBatchEnabled)
+          else if(method==='POST'&&workflowRuntime&&(productionBatchEnabled||workflowRuntime.fixtureEnabled())&&tail.length===6&&tail[5]==='prepare'){
             result=await write('workflow.execute','production-batch',planId!,(_svc,repos,_audit,client)=>
-              prepareBatch(client,repos,pool,workflowRuntime,scope,actor.userId,key!,body))
-          }else if(method==='POST'&&workflowRuntime?.fixtureEnabled()&&tail.length===7&&tail[6]==='control'){
+              prepareBatch(client,repos,pool,workflowRuntime!,scope,actor.userId,key!,body,productionBatchEnabled))
+          }else if(method==='POST'&&workflowRuntime&&(productionBatchEnabled||workflowRuntime.fixtureEnabled())&&tail.length===7&&tail[6]==='control'){
             result=await write('workflow.execute','production-batch-control',tail[5]!,(_svc,repos,_audit,client)=>
-              controlBatch(client,repos,pool,workflowRuntime,scope,session,tail[5]!,key!,body))
+              controlBatch(client,repos,pool,workflowRuntime,scope,session,tail[5]!,key!,body,productionBatchEnabled))
           }else throw new BusinessApiError(404,'NOT_FOUND','批次接口不存在。')
         }else if(resource==='revisions'&&tail[4]==='tasks'&&tail.length>=7){
           const revision=Number(version)

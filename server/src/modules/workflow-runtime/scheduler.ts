@@ -260,7 +260,7 @@ export class WorkflowScheduler {
             return image.ref
           }:undefined,
           verifiedImageInputs:portId=>portId==='reference'?verifiedReferences:[],
-          reserveModelDispatch:(limit,provider,kind)=>this.state.reserveModelDispatch(job,this.workerId,run.id,operationId,limit,provider,kind),
+          reserveModelDispatch:(limit,provider,kind,tokens)=>this.state.reserveModelDispatch(job,this.workerId,run.id,operationId,limit,provider,kind,tokens),
           recordModelResult:result=>{modelResult=result}})
         outputs=result.media?.length?await stageMedia(this.pool,this.outputStorage,job,this.workerId,run.id,result.outputs,result.media,controller.signal):result.outputs
         validatePortValues(executor.outputSchema,outputs,'output_validation')

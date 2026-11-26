@@ -30,7 +30,7 @@ const source=`FROM production_task_outputs o JOIN production_task_executions l
     AND op.project_id=s.project_id AND op.execution_id=s.execution_id AND op.state='published' AND op.manifest_state='frozen'
   LEFT JOIN workflow_node_attempts a ON a.project_id=s.project_id AND a.execution_id=s.execution_id
     AND a.node_run_id=s.node_run_id AND a.attempt=s.attempt AND a.state='succeeded'
-  LEFT JOIN production_batch_items i ON i.project_id=l.project_id AND i.execution_id=l.execution_id
+  LEFT JOIN production_batch_items i ON i.project_id=l.project_id AND (i.task_run_id=l.task_run_id OR (i.task_run_id IS NULL AND i.execution_id=l.execution_id))
   LEFT JOIN server_agent_jobs aj ON aj.project_id=l.project_id AND aj.task_run_id=l.task_run_id
   LEFT JOIN task_runs ar ON ar.project_id=l.project_id AND ar.id=l.task_run_id`
 const eligible=`${scopeSql} AND ((l.run_kind='workflow' AND e.status='succeeded' AND j.state='completed' AND NOT ${unresolved}

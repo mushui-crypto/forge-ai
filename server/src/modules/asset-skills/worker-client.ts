@@ -1,3 +1,4 @@
+import type {SkillModelEvent} from './model-authorizations.ts'
 import {createHash} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
 import sharp from 'sharp'
@@ -13,6 +14,7 @@ export class AssetWorkerError extends Error {
 
 export async function runAssetWorker(input: {
   key: string; skill: AssetSkill; assetId: string; intent: string; bytes: Uint8Array; signal: AbortSignal;
+  onModelEvent?:(event:SkillModelEvent)=>Promise<void>
   repair?:{direction:string;baseAssetId:string;baseVersionId:string;characterGroupId:string;baseBundle:Uint8Array;repairNotes?:string}
 }) {
   const address = process.env.FORGE_ASSET_WORKER_URL
@@ -34,14 +36,21 @@ export async function runAssetWorker(input: {
     return response
   }
   try {
-    await request('', {method: 'PUT', headers: {'content-type': 'application/json'}, body: JSON.stringify({
+    await request(input.onModelEvent?'/metered':'', {method: 'PUT', headers: {'content-type': 'application/json'}, body: JSON.stringify({
       skill: input.skill, source_asset_id: input.assetId, intent: input.intent, sha256,
       ...(input.repair?{direction:input.repair.direction,base_asset_id:input.repair.baseAssetId,base_version_id:input.repair.baseVersionId,
         character_group_id:input.repair.characterGroupId,repair_notes:input.repair.repairNotes,base_bundle:Buffer.from(input.repair.baseBundle).toString('base64')}:{}),
       image: Buffer.from(input.bytes).toString('base64'),
     })})
     while (true) {
-      const state = JSON.parse((await readBounded(await request(''),8192)).toString()) as {status: string; code?: string}
+      const state = JSON.parse((await readBounded(await request(''),8192)).toString()) as {status: string; code?: string;events?:SkillModelEvent[]}
+      if(input.onModelEvent){
+        if(!Array.isArray(state.events)&&!['blocked','failed','cancelled'].includes(state.status))throw new AssetWorkerError('ASSET_WORKER_PROTOCOL')
+        for(const event of state.events??[]){
+          await input.onModelEvent(event)
+          await request('/ack',{method:'POST',headers:{'x-event-id':event.id,'x-event-status':event.status}})
+        }
+      }
       if (state.status === 'needs_review' || state.status === 'passed') break
       if (!['queued', 'analyzing', 'processing', 'validating'].includes(state.status))
         throw new AssetWorkerError(typeof state.code === 'string' && /^ASSET_[A-Z_]{1,64}$/.test(state.code) ? state.code : 'ASSET_WORKER_FAILED')
@@ -61,7 +70,7 @@ export async function runAssetWorker(input: {
       : await readSceneLayers(bundle,metadata.width!,metadata.height!,input.skill==='game-ui-layer-reconstruction')
     return {preview, bundle, manifest, layers, width: metadata.width, height: metadata.height}
   } catch (error) {
-    if (signal.aborted) {
+    if (signal.aborted || input.onModelEvent) {
       await fetch(new URL(path, endpoint), {method: 'DELETE', headers, redirect: 'error', signal: AbortSignal.timeout(3000)}).catch(() => {})
     }
     throw error

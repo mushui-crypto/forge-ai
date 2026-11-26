@@ -147,7 +147,7 @@ test('D03-B dependencies require reviewed output and compatible Plan task contra
   const {actors:{owner,viewer},call,root,pool}=f
   const graph=await f.graph(['A'],[],{A:{label:'dependency result'}})
   const ref={definitionId:graph.id,revision:1}
-  const task=(kind,dependsOn=[])=>({id:randomUUID(),kind,dependsOn,workflowRef:kind==='workflow'?ref:null,
+  const task=(kind,dependsOn=[])=>({id:randomUUID(),kind,dependsOn,reviewRequired:true,workflowRef:kind==='workflow'?ref:null,
     phase:'production',title:kind,instructions:'',required:true})
   const manual=task('manual'),upstream=task('workflow',[manual.id]),downstream=task('workflow',[upstream.id])
   const draft={title:'Dependency plan',brief:{intentText:'Test',fields:{},materialIds:[]},tasks:[manual,upstream,downstream]}

@@ -1,3 +1,4 @@
+import {SkillModelAuthorizations} from './model-authorizations.ts'
 import {createHash, timingSafeEqual} from 'node:crypto'
 import {createServer} from 'node:http'
 import {getTokenBoxConfig} from '../../../tokenbox-gateway.mjs'
@@ -8,7 +9,7 @@ import {runCharacterDirectionRepair,runImageSkill} from './image-skills.ts'
 import {readCharacterConsistencyTolerances} from './multiview.ts'
 
 type Result = Awaited<ReturnType<typeof separateCharacter | typeof runImageSkill | typeof runCharacterDirectionRepair>>
-type Job = {identity:string; status:string; code?:string; controller:AbortController; result?:Result; touched:number}
+type Job = {authorizations?:SkillModelAuthorizations;identity:string; status:string; code?:string; controller:AbortController; result?:Result; touched:number}
 const jobs = new Map<string, Job>()
 const token = process.env.FORGE_ASSET_WORKER_TOKEN
 if (!token || token.length < 24) throw Error('FORGE_ASSET_WORKER_TOKEN requires at least 24 characters')
@@ -32,11 +33,11 @@ createServer(async (req, res) => {
     return json(401,{code:'UNAUTHORIZED'})
   if (req.method==='GET' && path==='/health')
     return json(200,{configured:model.configured && process.env.FORGE_AI_ENABLED==='true', skills:!model.configured?[]:imageModel.configured?['character-layer-separation','character-multiview','game-ui-layer-reconstruction']:['character-layer-separation']})
-  const match = /^\/jobs\/([a-zA-Z0-9_-]{1,160})(?:\/(preview|bundle|manifest))?$/.exec(path)
+  const match = /^\/jobs\/([a-zA-Z0-9_-]{1,160})(?:\/(preview|bundle|manifest|metered|ack))?$/.exec(path)
   if (!match) return json(404,{code:'NOT_FOUND'})
   const [,key,artifact] = match
   try {
-    if (req.method==='PUT' && !artifact) {
+    if (req.method==='PUT' && (!artifact||artifact==='metered')) {
       const chunks: Buffer[] = []
       let length = 0
       for await (const chunk of req) {
@@ -53,7 +54,7 @@ createServer(async (req, res) => {
       const skill = normalizeSkill(input.skill)
       const repairBundle=typeof base_bundle==='string'&&base_bundle.length<=maxResultBytes*4/3?Buffer.from(base_bundle,'base64'):undefined
       if(input.direction&&(!repairBundle||repairBundle.length<4||repairBundle.readUInt32LE(0)!==0x04034b50))return json(422,{code:'ASSET_BASE_BUNDLE'})
-      const identity = JSON.stringify([skill,input.source_asset_id,input.intent,sha256,input.direction,input.base_version_id])
+      const identity = JSON.stringify([artifact,skill,input.source_asset_id,input.intent,sha256,input.direction,input.base_version_id])
       const old = jobs.get(key)
       if (old) return json(old.identity===identity?200:409,{status:old.status})
       if (jobs.size>=32 || [...jobs.values()].some(active)) return json(503,{code:'ASSET_WORKER_BUSY'})
@@ -65,18 +66,26 @@ createServer(async (req, res) => {
         return json(202,{status:job.status})
       }
       const signal = AbortSignal.any([job.controller.signal,AbortSignal.timeout(skill==='character-layer-separation'?300000:900000)])
+      const authorizations=artifact==='metered'?new SkillModelAuthorizations():undefined
+      job.authorizations=authorizations
       const shared={runId:key,assetId:input.source_asset_id,intent:input.intent,bytes,signal,stage:(status:string)=>{job.status=status}}
-      const vision=async(prompt:string,image:Buffer)=>(await provider.generateText({
+      const vision=async(prompt:string,image:Buffer)=>{
+        const dispatch=()=>provider.generateText({
         prompt,model:model.modelId,maxOutputTokens:6000,image:{bytes:image,mediaType:'image/png'},signal,source:`asset.${skill}.vision`,
-      })).text
+      })
+        return (await (authorizations?authorizations.call('vision',model.modelId,6000,signal,dispatch):dispatch())).text
+      }
+      const edit=(prompt:string,reference:{bytes:Uint8Array;mediaType:string})=>{
+        const dispatch=()=>provider.image({projectId:'asset-worker',taskId:key,prompt,reference,signal,source:`asset.${skill}.image`})
+        return authorizations?authorizations.call('image',imageModel.modelId,0,signal,dispatch):dispatch()
+      }
       const run=skill==='character-layer-separation'?separateCharacter({...shared,model:model.modelId,vision}):input.direction&&repairBundle?
         runCharacterDirectionRepair({...shared,skill:'character-multiview',vision,visionModel:model.modelId,imageModel:imageModel.modelId,
           tolerances:readCharacterConsistencyTolerances(),direction:input.direction,baseBundle:repairBundle,baseVersionId:String(input.base_version_id),repairNotes:typeof input.repair_notes==='string'?input.repair_notes:undefined,
-          edit:(prompt,reference)=>provider.image({projectId:'asset-worker',taskId:key,prompt,reference:{bytes:reference,mediaType:'image/png'},signal,source:'asset.character-multiview.repair'})}):
+          edit:(prompt,reference)=>edit(prompt,{bytes:reference,mediaType:'image/png'})}):
         runImageSkill({...shared,skill,vision,visionModel:model.modelId,imageModel:imageModel.modelId,
           tolerances:skill==='character-multiview'?readCharacterConsistencyTolerances():undefined,
-          edit:(prompt,reference)=>provider.image({projectId:'asset-worker',taskId:key,prompt,
-            reference:{bytes:reference,mediaType:'image/png'},signal,source:`asset.${skill}.image`})})
+          edit:(prompt,reference)=>edit(prompt,{bytes:reference,mediaType:'image/png'})})
       void run.then(result=>{
         signal.throwIfAborted()
         job.result=result
@@ -95,8 +104,12 @@ createServer(async (req, res) => {
       job.controller.abort()
       return json(202,{status:job.status})
     }
+    if(req.method==='POST'&&artifact==='ack'&&job.authorizations){
+      job.authorizations.acknowledge(String(req.headers['x-event-id']),String(req.headers['x-event-status']))
+      return json(200,{status:job.status})
+    }
     if (req.method!=='GET') return json(405,{code:'METHOD_NOT_ALLOWED'})
-    if (!artifact) return json(200,{status:job.status,code:job.code})
+    if (!artifact) return json(200,{status:job.status,code:job.code,events:job.authorizations?.events})
     if (!job.result) return json(409,{code:'ASSET_RESULT_PENDING'})
     if (artifact==='manifest') return json(200,job.result.manifest)
     const bytes = artifact==='preview'?job.result.preview:job.result.bundle

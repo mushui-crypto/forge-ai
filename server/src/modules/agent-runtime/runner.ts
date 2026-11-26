@@ -1,3 +1,5 @@
+import {reserveBatchDispatch} from '../production-plans/batch-budget.ts'
+import type {SkillModelEvent} from '../asset-skills/model-authorizations.ts'
 import {ProductionPlanError} from '../production-plans/service.ts'
 import {boardCommand,canvasPlans} from '../production-plans/board.ts'
 import {indexAgentTaskOutputs} from '../production-plans/task-outputs.ts'
@@ -34,7 +36,7 @@ type DirectorToolResult={stepIndex:number;tool:ServerToolName;result:unknown}
 type RunStepPayload={id:string;title:string;status:string;inputRefs:string[];outputRefs:string[];error:string|null}
 type RuntimeRunPayload=Record<string,unknown>&{status:string;startedAt?:string;steps:RunStepPayload[];logs:{id:string;runId:string;at:string;message:string;level:string}[]}
 type RuntimeDetail=Omit<AgentRunDetail,'planDetail'>&{serverToolSchemaVersion?:number;planDetail:ServerPlanDetail}
-type DirectorRunDetail=Omit<RuntimeDetail,'planDetail'>&{director:{productionTask?:NonNullable<Awaited<ReturnType<typeof import('../production-plans/agent-task.ts').freezeTask>>>;continueFrom?:string;productionSource?:string;conversationId:string;canvasId:string;imageCount?:number;generationType?:'image'|'text';modelId?:string;generation?:CanvasGeneration;referenceMaterialId?:string;contextObjectId?:string;quotedReplyId?:string;aspectRatio?:string;imageSize?:WorkflowImageSize};planDetail?:ServerPlanDetail}
+type DirectorRunDetail=Omit<RuntimeDetail,'planDetail'>&{director:{productionBatch?:{batchId:string};productionTask?:NonNullable<Awaited<ReturnType<typeof import('../production-plans/agent-task.ts').freezeTask>>>;continueFrom?:string;productionSource?:string;conversationId:string;canvasId:string;imageCount?:number;generationType?:'image'|'text';modelId?:string;generation?:CanvasGeneration;referenceMaterialId?:string;contextObjectId?:string;quotedReplyId?:string;aspectRatio?:string;imageSize?:WorkflowImageSize};planDetail?:ServerPlanDetail}
 
 /** Single-process PostgreSQL worker. Tool effects are committed one step at a time and never replayed after an uncertain model call. */
 export class ServerAgentRunner {
@@ -169,7 +171,7 @@ export class ServerAgentRunner {
             await this.assertCurrent(client,job)
             return this.tools.readAssetSkillSource(client,new ServerModeService(createPostgresRepositories(this.pool,{client})),scope,parameters)
           })
-          return runAssetWorker({...source,key:invocation.id,signal,...(source.repair?{repair:source.repair}:{})})
+          return runAssetWorker({...source,key:invocation.id,signal,onModelEvent:director?.productionBatch?event=>this.skillModelEvent(job,invocation.id,event):undefined,...(source.repair?{repair:source.repair}:{})})
         })():undefined
         let generatedImage:{bytes:Uint8Array;revisedPrompt:string|null}|undefined
         if(step.tool==='asset_specification.create'||step.tool==='canvas_object.generate_image'){
@@ -199,7 +201,7 @@ export class ServerAgentRunner {
           let publication=Promise.resolve()
           const results=await Promise.allSettled(Array.from({length:imageCount},async (_,slotIndex)=>{
             const image=await this.provider.image({projectId:job.project_id,taskId:job.task_id,prompt,size:generationParameters.size,reference,signal,source:director?'director.image':'agent.tool.image',invocationId:modelInvocation.id,
-              beforeDispatch:()=>withTransaction(this.pool,({client})=>this.assertCurrent(client,job))})
+              beforeDispatch:()=>this.beforeModelDispatch(job,modelInvocation.id,'image',0,slotIndex)})
             const prepared=await prepareImage(image)
             if(imageCount===1)generatedImage=prepared
             else{
@@ -615,7 +617,7 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?'A source
       const ceiling=longReply?16384:4800
       const maxOutputTokens=Number.isSafeInteger(configuredBudget)&&configuredBudget>0?Math.min(ceiling,configuredBudget):ceiling
       response=await this.provider.structuredStreaming({projectId:job.project_id,taskId:job.task_id,prompt,context,schema:schema??{},directorText:preview,verifiedDeliverySummary:name==='director.reply',plainText,maxResponseChars:plainText?artifactReplyLimit:artifactReplyLimit*6+16000,maxOutputTokens,signal,onContent,onDiagnostic:details=>{diagnostic=details},source:name,invocationId:invocation.id,
-        beforeDispatch:()=>withTransaction(this.pool,({client})=>this.assertCurrent(client,job))})
+        beforeDispatch:()=>this.beforeModelDispatch(job,invocation.id,'text',maxOutputTokens)})
       diagnostic.phase='validate'
       output=validate(response.result)
     }catch(error){
@@ -687,6 +689,37 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?'A source
       throw error
     }
   }
+  private beforeModelDispatch(job:AgentJob,id:string,kind:'text'|'image',tokens:number,slot=0){
+    return withTransaction(this.pool,async({client})=>{
+      await this.assertCurrent(client,job)
+      await reserveBatchDispatch(this.pool,client,job.project_id,job.task_run_id,id,kind,tokens,slot)
+    })
+  }
+
+  private skillModelEvent(job:AgentJob,parent:string,event:SkillModelEvent){
+    if(!/^[a-f0-9-]{36}$/.test(event.id)||!['pending','succeeded','failed','outcome_unknown'].includes(event.status)||
+      !['vision','image'].includes(event.kind)||typeof event.model!=='string'||event.model.length>200||
+      event.maxOutputTokens!==(event.kind==='vision'?6000:0))throw Error('ASSET_WORKER_PROTOCOL')
+    return withTransaction(this.pool,async({client})=>{
+      await this.assertCurrent(client,job)
+      const records=createPostgresRepositories(this.pool,{client}).invocations
+      const id=createHash('sha256').update(JSON.stringify([parent,event.id])).digest('hex')
+      const prior=(await client.query<{payload:AgentInvocation}>('SELECT payload FROM agent_invocations WHERE project_id=$1 AND id=$2 FOR UPDATE',[job.project_id,id])).rows[0]?.payload
+      if(prior?.status===event.status)return
+      if(event.status==='pending'){
+        if(prior)throw Error('ASSET_WORKER_PROTOCOL')
+        await records.save(job.project_id,{id,projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,
+          kind:'model',name:'asset.skill.'+event.kind,status:'pending',provider:'tokenbox',model:event.model,
+          startedAt:new Date().toISOString(),completedAt:null,input:{parentInvocationId:parent}})
+        await reserveBatchDispatch(this.pool,client,job.project_id,job.task_run_id,id,event.kind==='vision'?'text':'image',event.maxOutputTokens)
+      }else{
+        if(prior?.status!=='pending')throw Error('ASSET_WORKER_PROTOCOL')
+        await records.save(job.project_id,{...prior,status:event.status,completedAt:new Date().toISOString(),
+          requestId:event.requestId??undefined,usage:event.usage})
+      }
+    })
+  }
+
   private async assertCurrent(client:import('pg').PoolClient,job:AgentJob):Promise<void>{
     const session=await client.query('SELECT 1 FROM identity_sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND idle_expires_at>now() AND expires_at>now() FOR SHARE',[job.session_id,job.actor_id]);if(!session.rowCount)throw new Error('SESSION_REVOKED')
     const auth=new AuthorizationService();await auth.authorizeProject(client,job.actor_id,job.project_id,'agent.execute',true)
