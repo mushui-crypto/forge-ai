@@ -162,12 +162,14 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
   server.keepAliveTimeout = 5_000
   server.maxHeadersCount = 100
   if (runner) { workerTimer=setTimeout(pump, 500);workerTimer.unref() }
+  let workerShutdown:Promise<unknown>=Promise.resolve()
   if (ownsPool||batchLoop||workflowLoop||derivativeLoop||deletionLoop) server.on('close', () => {
     if(workerTimer)clearTimeout(workerTimer)
     runner?.stop()
-    void Promise.all([runner?.waitForIdle(),workflowLoop?.stop(),batchLoop?.stop(),derivativeLoop?.stop(),deletionLoop?.stop()]).then(()=>{derivativeProvider?.close?.();return ownsPool?pool?.end():undefined}).catch(error=>console.error(JSON.stringify({event:'server.shutdown.worker-error',errorType:error instanceof Error?error.name:'UnknownError'})))
+    workerShutdown=Promise.all([runner?.waitForIdle(),workflowLoop?.stop(),batchLoop?.stop(),derivativeLoop?.stop(),deletionLoop?.stop()]).then(()=>{derivativeProvider?.close?.();return ownsPool?pool?.end():undefined})
+    void workerShutdown.catch(error=>console.error(JSON.stringify({event:'server.shutdown.worker-error',errorType:error instanceof Error?error.name:'UnknownError'})))
   })
-  return server
+  return Object.assign(server,{waitForWorkerShutdown:()=>workerShutdown})
 }
 
 export function startServer(): Server {

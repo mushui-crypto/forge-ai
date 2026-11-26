@@ -31,7 +31,7 @@ test('Skill reserves each call before provider access and waits for an outcome r
 test('production single-item batch records one authorized attempt, honors zero budget and protects approved output',{timeout:120000},async t=>{
   const f=await executionFixture()
   let server
-  t.after(async()=>{if(server?.listening){await new Promise(resolve=>server.close(resolve))}await f.close()})
+  t.after(async()=>{if(server?.listening){await new Promise(resolve=>server.close(resolve));await server.waitForWorkerShutdown()}await f.close()})
   const owner=f.actors.owner,config={environment:'test',corsOrigins:new Set(),maxBodyBytes:262144,apiOnly:false,
     sessionTtlSeconds:3600,sessionIdleSeconds:1800,registrationEnabled:true,loginFailureLimit:5,loginFailureWindowSeconds:60}
   const canvas=(await f.call(owner,f.root+'/canvases','POST',{})).data

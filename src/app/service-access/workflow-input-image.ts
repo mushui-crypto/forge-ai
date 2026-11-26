@@ -12,7 +12,7 @@ export async function uploadWorkflowInputImage(project:`/api/v1/${string}`, {fil
     name:(material.originalFileName||file.name).slice(0,160),type:'image',materialId:material.materialId,source:{kind:'manual'},
     specification:{usage:'Workflow Input',visualStyle:'',target:{width:null,height:null,format:null,engine:null},constraints:[],referenceAssetIds:[]},
   },key)
-  const projectId=decodeURIComponent(project.split('/')[3]??'')
-  if(projectId)invalidateCanvasResourceCache(projectId)
+  const projectId=project.match(/^\/api\/v1\/projects\/([^/]+)$/)?.[1]
+  if(projectId)invalidateCanvasResourceCache(decodeURIComponent(projectId))
   return {assetId:saved.asset.id,versionId:saved.version.id}
 }

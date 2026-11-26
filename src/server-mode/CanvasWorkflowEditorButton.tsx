@@ -20,13 +20,16 @@ export function CanvasWorkflowEditorButton({projectId,canvasId,ready,selection,i
   const opener=useRef<HTMLButtonElement>(null)
   const root=`/api/v1/projects/${encodeURIComponent(projectId)}/workflows` as const
   const [definition,setDefinition]=useState<WorkflowDefinitionV2>()
+  const savedRevision=useRef<{id:string;revision:number}|null>(null)
   function close(){setVisible(false);setRevision(null);setError('')}
   async function create(){
     setBusy(true)
     setError('')
     try{
       const canvasRevision=await prepare()
-      const current=selection?await apiClient.get<WorkflowDefinitionV2>(`${root}/definitions/${encodeURIComponent(selection.id)}?revision=${selection.revision}`):undefined
+      const last=savedRevision.current
+      const selectedRevision=selection&&last?.id===selection.id?Math.max(selection.revision,last.revision):selection?.revision
+      const current=selection?await apiClient.get<WorkflowDefinitionV2>(`${root}/definitions/${encodeURIComponent(selection.id)}?revision=${selectedRevision}`):undefined
       if(current&&current.schemaVersion!==2)throw Error('当前 Workflow 版本无法在画布编辑。')
       setDefinition(current)
       setRevision(canvasRevision)
@@ -61,6 +64,7 @@ export function CanvasWorkflowEditorButton({projectId,canvasId,ready,selection,i
         </>}><WorkflowDefinitionEditor root={root} definition={definition} inDialog
           canvasTarget={bindToCanvas?{id:canvasId,revision}:undefined} onCancel={close}
           onSaved={value=>{
+            savedRevision.current={id:value.id,revision:value.revision}
             setBusy(true)
             close()
             void onSaved(value.id)
