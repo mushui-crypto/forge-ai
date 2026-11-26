@@ -859,7 +859,7 @@ export default function ServerModeWorkspace() {
     submittingDirector.current=true;setSending(true);setError('')
     try{
       const retry=pendingHome&&pendingHome.projectId===projectId
-      const next=await submitDirector(user.id,{...(retry?pendingHome:{...options,contextObjectId:canvasId?directorCanvasActions.current?.selectedContextId():undefined}),projectId,
+      const next=await submitDirector(user.id,{...(retry?pendingHome:{...options,productionTask:canvasId?directorCanvasActions.current?.selectedProductionTask(prompt):undefined,contextObjectId:canvasId?directorCanvasActions.current?.selectedContextId():undefined}),projectId,
         prompt:retry?pendingHome.prompt:prompt.trim(),canvasId:retry?pendingHome.canvasId:canvasId})
       setHomePrompt('');setReferenceImage(null);openDirector(next);setDirectorRevision(value=>value+1)
       return true

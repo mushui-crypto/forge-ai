@@ -72,7 +72,9 @@ try{
       }
       else if(path.endsWith('/agent-models'))data={text:'fixture-text',image:'gpt-image-2.6'}
       else if(path.endsWith('/conversations/thread/messages')&&options?.method==='POST'){
-        fixture.submissions.push(JSON.parse(options.body))
+        const submission=JSON.parse(options.body)
+        fixture.submissions.push(submission)
+        if(submission.quotedReplyId==='final')fixture.decomposeState='queued'
         data={projectId:'project',canvasId:'canvas',conversationId:'thread',runId:'new-run'}
       }
       else if(path.endsWith('/continue/run')&&options?.method==='POST'){fixture.writes++;fixture.change('resuming');data={runId:'next'}}
@@ -100,6 +102,10 @@ try{
           :paused?{actions:['resume'],reason:'可从已保存的执行进度继续。'}
           :failed?{actions:[],reason:'当前执行路径不支持安全重试。已完成成果仍可使用。'}:{actions:[],reason:''}
         data={conversation,messages,runs:[{id:'run',messageId:'prompt',jobState,failureReason:cancelled?'stream_timeout':null,workflowFailure:fixture.mode==='workflow-failed'?'partial':null,recovery,deliveries:complete||fixture.mode==='partial-delivery'?[{id:savedText.id,kind:'text',name:'废土设计'}]:[],steps:[],startedAt:past,completedAt:complete||cancelled||paused||failed?now:null}],invocations:[],progress:{version:1,runs:[{runId:'run',preview,partial:savedPartial,events}]}}
+        if(fixture.decomposeState){
+          data.runs.push({id:'decompose',messageId:'conversion',conversionSourceId:'final',steps:[],jobState:fixture.decomposeState})
+          if(fixture.decomposeState==='completed')data.convertedPlans={final:'board'}
+        }
         if(['resuming','resumed'].includes(fixture.mode)){
           const finished=fixture.mode==='resumed'
           const content=partial+'续写的段落。'
@@ -220,7 +226,18 @@ try{
   await browser.evaluate("directorFixture.change('game-plan'); true")
   await reload()
   await browser.wait(`${runNode}?.textContent.includes('自动拆解任务清单')`,'completed design offers conversion')
-  await browser.capture('conversion-plan',evidence,'.artifact-card-main')
+  const cta=run+' button.director-decompose'
+  const dims=await browser.evaluate(`(()=>{const el=${query(cta)},s=getComputedStyle(el);return [s.height,s.borderRadius,s.paddingLeft,s.fontSize,s.marginTop,s.backgroundImage.includes('gradient')]})()`)
+  assert.deepEqual(dims,['36px','8px','12px','14px','12px',true])
+  await browser.capture('conversion-plan',evidence,cta)
+  await browser.evaluate(`${query(cta)}.click();${query(cta)}.click();true`)
+  await browser.wait(`${query(cta)}?.textContent==='正在拆解任务…'`,'conversion submitted')
+  assert.equal(await browser.evaluate('directorFixture.submissions.filter(s=>s.quotedReplyId==="final").length'),1)
+  await browser.evaluate("directorFixture.decomposeState='failed'")
+  await browser.wait(`${query(cta)}?.textContent==='重新拆解任务'`,'failed conversion')
+  await browser.evaluate("directorFixture.decomposeState='completed'")
+  await browser.wait(`${query(cta)}?.textContent==='查看制作画布'`,'linked board')
+
 
   await browser.evaluate("directorFixture.change('clarification'); true")
   await reload()

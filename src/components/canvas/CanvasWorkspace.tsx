@@ -1,4 +1,5 @@
 import {Disclosure} from '@/components/ui/disclosure'
+import {stageGeometry} from '@/production/domain'
 import type {CanvasPlan} from '@/production/domain'
 import {ProductionBoard} from './ProductionBoard'
 import { readArtifactMessageReference, type ArtifactMessageReference } from '@/agent/artifact'
@@ -478,6 +479,7 @@ export type DirectorCanvasActions={
  addArtifact:(reference:ArtifactMessageReference,title:string)=>boolean
  locate:(id:string)=>boolean
  readText:(id:string)=>string|undefined
+ selectedProductionTask:(prompt:string)=>import('@/production/domain').PlanTaskReference|undefined
  locatePlan:(id:string)=>boolean
  selectedContextId:()=>string|undefined
 }
@@ -528,6 +530,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const cancelTextEdit=useRef(false)
  const selectedIconGradientId=useId()
  const [rulersOn,setRulersOn]=useState(true)
+ const selectedBoardTask=useRef<{planId:string;taskId:string}|null>(null)
  const [boardPlans,setBoardPlans]=useState<CanvasPlan[]>([])
  const [zoom,setZoom]=useState(100)
  const [zoomDraft,setZoomDraft]=useState('100')
@@ -1755,7 +1758,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    const latest=added.at(-1)
    if(latest){
      const b=latest.draft.board
-     const bounds=selectionBounds([{x:b.x,y:b.y,width:308,height:130},...b.groups.slice(0,3).map(g=>({x:g.x,y:g.y,width:308,height:300}))])
+     const bounds=selectionBounds([{x:b.x,y:b.y,width:308,height:130},...b.groups.slice(0,3).map(g=>({x:g.x,y:g.y,...(b.layout==='rows'?stageGeometry(latest.draft.tasks.filter(t=>t.groupId===g.id).length):{width:308,height:300})}))])
      fitSelection(bounds,'workflow')
    }
  }
@@ -1849,6 +1852,14 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    return true
   },
   readText:id=>objectsRef.current.find(item=>item.id===id)?.text,
+  selectedProductionTask:prompt=>{
+    const selected=selectedBoardTask.current
+    const plan=boardPlans.find(p=>p.id===selected?.planId&&p.draft.board.canvasId===canvas.document?.id)
+    const task=plan?.draft.tasks.find(t=>t.id===selected?.taskId)
+    const requested=prompt.trim().match(/^(?:请)?(?:根据[^，。？！?]{1,100}?)?生成([^，。？！?]{2,80})[。！!]?$/u)?.[1]
+    if(selected&&plan&&task&&(/^(?:请)?(?:执行|完成|制作)当前选中的(?:制作)?任务[。！!]?$/u.test(prompt.trim())||!!requested&&[task.title,task.expectedOutput].includes(requested)))
+      return {...selected,revision:plan.head_revision??0}
+  },
   locatePlan:id=>{
     const b=boardPlans.find(p=>p.id===id)?.draft.board
     if(!b)return false
@@ -2229,7 +2240,11 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    dropResource(event)
   }}>
    {view==='canvas'?<div className="canvas-world-space" onPointerDown={startBlankGesture} style={{width:'100%',height:'100%','--canvas-zoom-scale':zoom/100} as CSSProperties}><div className="canvas-world" style={{transform:`translate(${camera.x}px, ${camera.y}px) scale(${zoom/100})`}} onPointerDown={startBlankGesture}>
-    {server&&canvas.document&&canvas.document.revision>0&&canEdit&&<ProductionBoard onPlans={receiveBoards} key={project.id+canvas.document.id} projectId={project.id} canvasId={canvas.document.id} zoom={zoom/100} canEdit={canEdit}/>}
+    {server&&canvas.document&&canvas.document.revision>0&&canEdit&&<ProductionBoard onSelectTask={(planId,taskId)=>{selectedBoardTask.current={planId,taskId}}} onLocate={id=>{
+      const object=objects.find(o=>o.id===id)
+      if(object){setSelected([id]);fitSelection(displayedBoundsFor(object),'layer')}
+      else setMessage('当前画布未显示这个成果。')
+    }} onPlans={receiveBoards} key={project.id+canvas.document.id} projectId={project.id} canvasId={canvas.document.id} zoom={zoom/100} canEdit={canEdit}/>}
     {server&&canvas.document&&canvas.document.revision>0&&<CanvasGenerationOverlay key={`${project.id}/${canvas.document.id}`} projectId={project.id} canvasId={canvas.document.id} canEdit={canEdit}
      onNodeRuns={setNodeRuns} onFocusGeneration={focusPendingGeneration} canConfirm={canvas.saveState==='Saved'} onSaved={server.onGeneratedCanvasSaved} onError={setMessage}/>}
     {canvas.connectionPort&&<WorkflowConnections key={canvas.connectionPort.scope} outputPickerRef={openWorkflowOutputPicker} port={canvas.connectionPort} objects={visibleObjects.map(displayObject)} allObjects={objects} onDefinitions={setPinnedDefinitions}
@@ -2767,7 +2782,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     </header>
     <div className="canvas-layers-list">
      {boardPlans.filter(p=>p.draft.board.canvasId===canvas.document?.id).map(p=><Disclosure key={p.id} className="pp-layer-plan" title={p.title}>
-       {p.draft.board.groups.map(g=><Button variant="ghost" size="sm" type="button" key={g.id} onClick={()=>fitSelection({x:g.x,y:g.y,width:308,height:g.collapsed?80:280},'layer')}>{g.title}</Button>)}</Disclosure>)}
+       {p.draft.board.groups.map(g=><Button variant="ghost" size="sm" type="button" key={g.id} onClick={()=>fitSelection({x:g.x,y:g.y,...(p.draft.board.layout==='rows'?stageGeometry(p.draft.tasks.filter(t=>t.groupId===g.id).length):{width:308,height:280}),...(g.collapsed?{height:80}:{})},'layer')}>{g.title}</Button>)}</Disclosure>)}
      {visibleLayerRows.map(({object,depth})=>{
       const editing=renamingLayer?.id===object.id&&renamingLayer.surface==='sidebar'
       const itemClass=`canvas-layer-item ${selected.includes(object.id)?'active':''}${isAssetMarked(object)?' is-asset':''}`

@@ -1,3 +1,4 @@
+import {PlanTaskAgent} from './PlanTaskAgent'
 import {Input,Textarea} from '@/components/ui/text-field'
 import {Disclosure} from '@/components/ui/disclosure'
 import {MaterialThumbnail} from '@/server-mode/MaterialThumbnail'
@@ -19,7 +20,7 @@ type Op=Record<string,unknown>
 type Selected={planId:string;taskId?:string;addTo?:string;version?:number}
 const message=(e:unknown)=>e instanceof Error?e.message:'保存失败，请重试。'
 
-export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans}:{onPlans:(plans:CanvasPlan[])=>void;projectId:string;canvasId:string;zoom:number;canEdit:boolean}){
+export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans,onLocate,onSelectTask}:{onSelectTask:(planId:string,taskId:string)=>void;onLocate:(id:string)=>void;onPlans:(plans:CanvasPlan[])=>void;projectId:string;canvasId:string;zoom:number;canEdit:boolean}){
   const base=`/api/v1/projects/${encodeURIComponent(projectId)}/production-plans` as const
   const path=`${base}/canvas/${encodeURIComponent(canvasId)}` as const
   const [plans,setPlans]=useState<CanvasPlan[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false)
@@ -32,6 +33,7 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans}:{onPla
       if(!current)throw Error('规划已不可用。')
       const result=await apiClient.post<{draftVersion:number}>(path,{action:'patch',planId,expectedDraftVersion:current.draft_version,ops:[{action:'group.layout',id:groupId,collapsed}]})
       const next=latest.current.map(p=>p.id!==planId||p.draft_version>result.draftVersion?p:{...p,draft_version:result.draftVersion,draft:{...p.draft,board:{...p.draft.board,groups:p.draft.board.groups.map(g=>g.id===groupId?{...g,collapsed}:g)}}})
+      setSelected(selection=>selection?.planId===planId&&selection.version===current.draft_version?{...selection,version:result.draftVersion}:selection)
       latest.current=next
       setPlans(next)
       onPlans(next)
@@ -54,7 +56,7 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans}:{onPla
       try{const data=await apiClient.get<{plans:CanvasPlan[]}>(path,abort.signal)
         if(!abort.signal.aborted){const next=data.plans.map(p=>latest.current.find(local=>local.id===p.id&&local.draft_version>p.draft_version)??p);latest.current=next;setPlans(next);onPlans(next)}
       }catch(e){if(!abort.signal.aborted){setError(message(e))}}
-      finally{if(!abort.signal.aborted)timer=setTimeout(read,20000)}
+      finally{if(!abort.signal.aborted)timer=setTimeout(read,latest.current.some(p=>Object.values(p.results??{}).some(r=>r.attempts?.some(a=>['queued','running'].includes(a.state))))?2000:20000)}
     }
     void read()
     return ()=>{abort.abort();clearTimeout(timer)}
@@ -81,7 +83,7 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans}:{onPla
         <strong>{p.title}</strong><span>{p.draft.board.goal}</span><small>阅读完整规划 ↗</small>
       </Button>
       {p.draft.board.groups.map(group=><Stage key={group.id} projectId={projectId} plan={p} group={group} zoom={zoom} canEdit={canEdit} collapse={value=>collapse(p.id,group.id,value)}
-        onOpen={target=>setSelected({...target,version:p.draft_version})} save={ops=>save(p,ops)}/>)}
+        onOpen={target=>{if(target.taskId)onSelectTask(p.id,target.taskId);setSelected({...target,version:p.draft_version})}} save={ops=>save(p,ops)}/>)}
     </div>)}
     <Dialog.Root open={Boolean(plan)} onOpenChange={v=>{if(!v)setSelected(null)}}>
       {plan&&<Dialog.Portal><Dialog.Overlay className="director-reading-overlay"/><Dialog.Content className="pp-dialog" aria-describedby={undefined}>
@@ -89,7 +91,9 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans}:{onPla
         {error&&<p role="alert">{error}</p>}
         {selected?.addTo?<TaskForm disabled={busy} onSave={async fields=>{
           if(await save(plan,[{action:'task.add',id:crypto.randomUUID(),groupId:selected.addTo,...fields}],selected?.version))setSelected(null)
-        }}/>:task?<><TaskForm key={task.id} task={task} disabled={busy||!canEdit} onSave={async fields=>{
+        }}/>:task?<>
+          {canEdit&&<PlanTaskAgent key={task.id} projectId={projectId} plan={plan} task={task} onLocate={id=>{onLocate(id);setSelected(null)}} onPublish={()=>setSelected({planId:plan.id})} onRefresh={()=>setEpoch(n=>n+1)}/>}
+          <TaskForm key={task.id} task={task} disabled={busy||!canEdit} onSave={async fields=>{
           if(await save(plan,[{action:'task.update',id:task.id,...fields}],selected?.version))setSelected(null)
         }}/>
           {canEdit&&<PlanWorkflowPicker projectId={projectId} reference={task.workflowRef} onChange={async reference=>{
@@ -104,7 +108,7 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans}:{onPla
           {plan.draft.board.pins?.filter(p=>p.taskId===task.id).map(p=><p key={p.versionId}>{p.name} v{p.versionNumber} · 原规划 v{p.planRevision} {p.primary?' · 主要成果':<Button disabled={busy} onClick={()=>void pin(p.assetId,p.versionId)}>设为主要成果</Button>}</p>)}
           {plan.draft.board.assetSelections?.some(s=>s.taskId===task.id)&&<Disclosure title="主要成果选择历史"><ol>{plan.draft.board.assetSelections.filter(s=>s.taskId===task.id).map(s=><li key={s.revision}>选择 v{s.revision} · 规划 v{s.planRevision} · {plan.draft.board.pins?.find(p=>p.versionId===s.versionId)?.name} v{plan.draft.board.pins?.find(p=>p.versionId===s.versionId)?.versionNumber}</li>)}</ol></Disclosure>}
           {task.kind==='manual'&&plan.results?.[task.id]?.matchesHead&&<PlanAssetPicker projectId={projectId} disabled={busy||!canEdit} onChoose={pin}/>}
-          {task.kind==='manual'&&plan.results?.[task.id]?.matchesHead&&plan.results[task.id].status!=='已完成'&&<Button disabled={busy||!canEdit} onClick={async()=>{
+          {task.kind==='manual'&&!plan.results?.[task.id]?.attempts?.length&&plan.results?.[task.id]?.matchesHead&&plan.results[task.id].status!=='已完成'&&<Button disabled={busy||!canEdit} onClick={async()=>{
             setBusy(true);try{await apiClient.post(`${base}/${plan.id}/revisions/${plan.head_revision}/tasks/${encodeURIComponent(task.id)}/completion`,{});setEpoch(n=>n+1)}
             catch(e){setError(message(e))}finally{setBusy(false)}
           }}>确认任务完成</Button>}
@@ -164,8 +168,13 @@ function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,collapse}:{colla
     <div className="pp-progress">{tasks.filter(t=>plan.results?.[t.id]?.status==='已完成').length} / {tasks.length} 已完成</div>
     {failure&&<p role="alert" className="pp-stage-error">{failure}</p>}
     {!collapsed&&<div className="pp-tasks" data-rows={geometry?true:undefined} style={{gridTemplateColumns:geometry?`repeat(${geometry.columns}, minmax(0,1fr))`:undefined}}>{tasks.map(t=>{const pin=plan.draft.board.pins?.find(p=>p.taskId===t.id&&p.primary),result=plan.results?.[t.id]
-      const material=pin?.materialId??result?.primary?.materialId
-      return <Button variant="ghost" key={t.id} data-task={t.id} onClick={()=>onOpen({planId:plan.id,taskId:t.id})}><strong>{t.title}</strong><span>{t.instructions}</span><small>{result?.status??'待制作'}</small>{material&&<MaterialThumbnail projectId={projectId} materialId={material}/>}<small>{pin?`${pin.name} v${pin.versionNumber}`:result?.primary?.label}</small></Button>})}
+      const approval=plan.draft.board.approvedOutputs?.filter(a=>a.taskId===t.id).at(-1)
+      const output=approval?result?.attempts?.find(a=>a.runId===approval.runId)?.outputs.find(o=>o.id===approval.outputId):result?.attempts?.[0]?.outputs[0]
+      const material=pin?.materialId??result?.primary?.materialId??output?.materialId
+      const openTask=()=>onOpen({planId:plan.id,taskId:t.id})
+      return <div key={t.id} className="pp-task-card"><Button variant="ghost" data-task={t.id} onClick={openTask}><strong>{t.title}</strong><span>{t.instructions}</span><small>{result?.status??'待制作'}</small>{material&&<MaterialThumbnail projectId={projectId} materialId={material}/>}<small>{pin?`${pin.name} v${pin.versionNumber}`:result?.primary?.label??output?.preview??output?.name}</small></Button>
+        {canEdit&&result?.matchesHead&&!result.blocked&&!t.workflowRef&&['待制作','制作失败','待确认'].includes(result.status)&&<Button size="sm" variant="ghost" className="pp-task-action" onClick={openTask}>{result.status==='待确认'?'查看待确认成果':result.status==='制作失败'?'查看执行详情':'交给 Agent 制作'}</Button>}
+      </div>})}
       {canEdit&&<Button variant="ghost" size="sm" onClick={()=>onOpen({planId:plan.id,addTo:g.id})}><Plus/>添加任务</Button>}</div>}
   </section>
 }

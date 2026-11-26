@@ -4,21 +4,28 @@
 .pp-stage header,.pp-dialog header{display:flex;align-items:center;gap:6px}.pp-stage header{padding:10px 10px 0}
 .pp-handle{cursor:grab;touch-action:none;border:0;background:transparent;color:inherit}.pp-stage .inline-name{flex:1;min-width:0}
 .pp-progress{margin:5px 14px 10px;color:#b0bbc3;font-size:11px}
-.pp-tasks{display:grid;gap:6px;padding:0 10px 10px}.pp-tasks>button[data-task]{display:grid;gap:4px;padding:9px;text-align:left;cursor:pointer;background:var(--raised,#282e34);color:inherit;border:1px solid var(--line,#40474d);border-radius:5px}
+.pp-tasks{display:grid;gap:6px;padding:0 10px 10px}.pp-task-card>button[data-task]{display:grid;gap:4px;padding:9px;text-align:left;cursor:pointer;background:var(--raised,#282e34);color:inherit;border:1px solid var(--line,#40474d);border-radius:5px}
 .pp-tasks>button:hover,.pp-overview:hover{border-color:var(--cyan,#39c6d6)}.pp-tasks span,.pp-overview span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:#c4cbd0}.pp-tasks small{color:#adb8bf}
 .pp-dialog{position:fixed;z-index:var(--layer-modal);top:50%;left:50%;transform:translate(-50%,-50%);width:min(620px,95vw);max-height:85dvh;overflow:auto;padding:20px;background:var(--panel,#191e24);color:var(--text,#e6e9ec);border:1px solid var(--line,#394047);border-radius:9px;line-height:1.55}
 .pp-dialog header{justify-content:space-between}.pp-dialog label{display:grid;gap:4px;margin:12px 0}.pp-dialog details,.pp-dialog section{margin:14px 0}.pp-error{background:var(--panel);position:absolute;z-index:5}
 
 .pp-layer-plan{padding:6px 8px;color:var(--text,#e6e9ec);font-size:12px}.pp-layer-plan summary{cursor:pointer}.pp-layer-plan button{display:block;margin:4px 0 0 12px;border:0;background:transparent;color:inherit;cursor:pointer;text-align:left}
-.pp-board .pp-overview,.pp-tasks>button[data-task]{height:auto;min-height:40px;white-space:normal;justify-content:stretch;overflow-wrap:anywhere}
+.pp-board .pp-overview,.pp-task-card>button[data-task]{height:auto;min-height:40px;white-space:normal;justify-content:stretch;overflow-wrap:anywhere}
 .pp-dialog fieldset{display:grid;gap:8px;margin:14px 0;padding:14px 0;border:0;border-top:1px solid var(--line);min-width:0}
 .pp-dialog legend{padding-right:8px;font-size:13px;font-weight:600}.pp-dialog .workspace-search-field{display:flex;margin:0}
 .pp-dialog .workspace-disclosure{margin-block:8px;color:var(--cyan)}
 .pp-dialog form>button{justify-self:start}.pp-dialog :focus-visible,.pp-board button:focus-visible{outline:2px solid var(--orange);outline-offset:-2px}
 .pp-stage .pp-handle{flex:none}.pp-layer-plan .workspace-disclosure{display:flex;align-items:center;gap:5px}
 .pp-tasks[data-rows]{gap:8px;grid-auto-rows:144px}
-.pp-tasks[data-rows]>button[data-task]{min-width:0;align-content:start;overflow:hidden}
+.pp-tasks[data-rows] .pp-task-card>button[data-task]{min-width:0;align-content:start;overflow:hidden}
 .pp-tasks[data-rows] strong,.pp-tasks[data-rows] small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pp-tasks[data-rows] img{max-height:54px;object-fit:contain}
 .pp-tasks[data-rows]>button:last-child:not([data-task]){align-self:center;justify-self:center}
 .pp-stage-error{margin:6px 12px;color:var(--text)}
+
+.pp-task-card{display:flex;flex-direction:column;min-width:0;overflow:hidden;background:var(--raised,#282e34);border:1px solid var(--line);border-radius:6px}
+.pp-task-card>button[data-task]{width:100%;flex:1;border:0;border-radius:0;min-height:0;justify-content:stretch}
+.pp-task-action{align-self:start;margin:0 8px 5px}
+.pp-agent-output{display:grid;gap:6px;margin-block:10px;justify-items:start}
+.pp-agent-output p{margin:0}
+.pp-dialog [aria-label="Agent 制作"] .director-reply{padding:10px 0}

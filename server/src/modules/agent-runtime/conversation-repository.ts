@@ -70,7 +70,7 @@ const progressProjection=`WITH scope AS (
     AND NOT EXISTS (SELECT 1 FROM agent_conversation_replies a WHERE a.task_run_id=s.task_run_id)`
 
 // Match committed tool receipts to live objects still belonging to that run.
-const deliveryProjection=`SELECT o.id,o.payload->>'kind' AS kind,o.payload->'content'->>'name' AS name,
+export const deliveryProjection=`SELECT o.id,o.payload->>'kind' AS kind,o.payload->'content'->>'name' AS name,
     CASE WHEN o.payload->>'kind'='text' THEN o.payload->'content'->>'text' END AS text, NULL::integer AS version, NULL::text AS "canvasObjectId"
   FROM canvas_objects o
   WHERE o.project_id=$1 AND o.payload->'source'->>'taskRunId'=r.id::text AND o.payload->>'kind' IN ('text','image')

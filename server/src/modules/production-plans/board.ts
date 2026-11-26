@@ -1,4 +1,6 @@
 import {stageGeometry} from '../../../../src/production/domain.ts'
+import {manualCompletion} from './executions.ts'
+import {taskAttempts} from './agent-task.ts'
 import {requirements,resultStates} from './board-results.ts'
 import {randomUUID,createHash} from 'node:crypto'
 import type {PoolClient} from 'pg'
@@ -151,7 +153,19 @@ export async function boardCommand(db:PoolClient,repos:PostgresRepositorySet,pro
       WHERE project_id=$1 AND id=$2 AND draft->'board'->>'canvasId'=$3 FOR UPDATE`,[project,planId,canvas])
     if(!plan)throw new ProductionPlanError(404,'NOT_FOUND','找不到此画布中的规划。')
     if(plan.draft_version!==body.expectedDraftVersion)conflict()
-    if(body.pin!==undefined){
+    if(body.approveOutput!==undefined){
+      const input=obj(body.approveOutput)
+      const attempt=(await taskAttempts(db,project,planId)).find(a=>a.runId===input.runId&&a.taskId===input.taskId)
+      const output=attempt?.outputs.find(o=>o.id===input.outputId)
+      if(!attempt||!output||attempt.revision!==plan.head_revision||attempt.state!=='completed')return invalid('成果不可确认。')
+      const current=plan.draft.tasks.find(t=>t.id===attempt.taskId)
+      const head=(await db.query('SELECT snapshot FROM production_plan_revisions WHERE project_id=$1 AND plan_id=$2 AND revision=$3',[project,planId,attempt.revision])).rows[0]
+      if(!current||JSON.stringify(head?.snapshot.tasks.find((t:ProductionTask)=>t.id===attempt.taskId))!==JSON.stringify(current))return invalid('请先发布当前任务。')
+      await manualCompletion(db,{projectId:project,planId,planRevision:attempt.revision,taskId:attempt.taskId},actor)
+      const approvals=plan.draft.board.approvedOutputs??=[]
+      for(const pin of plan.draft.board.pins??[])if(pin.taskId===attempt.taskId)pin.primary=false
+      approvals.push({taskId:attempt.taskId,revision:attempt.revision,runId:attempt.runId,outputId:output.id})
+    }else if(body.pin!==undefined){
       const input=obj(body.pin),task=plan.draft.tasks.find(t=>t.id===input.taskId)
       if(!task||task.kind!=='manual'||!plan.head_revision)return invalid('请先发布人工任务。')
       const {rows:[rev]}=await db.query('SELECT snapshot FROM production_plan_revisions WHERE project_id=$1 AND plan_id=$2 AND revision=$3',[project,planId,plan.head_revision])
@@ -185,7 +199,7 @@ export async function boardCommand(db:PoolClient,repos:PostgresRepositorySet,pro
       if(removes.length&&body.confirmResultRemoval!==true){
         const hasPin=plan.draft.board.pins?.some(pin=>removes.includes(pin.taskId))
         const selected=await db.query('SELECT 1 FROM production_task_selection_items WHERE project_id=$1 AND plan_id=$2 AND task_id=ANY($3::text[]) UNION ALL SELECT 1 FROM production_task_executions WHERE project_id=$1 AND plan_id=$2 AND task_id=ANY($3::text[]) LIMIT 1',[project,planId,removes])
-        if(hasPin||selected.rowCount)throw new ProductionPlanError(409,'RESULT_REMOVAL_CONFIRMATION','任务有关联成果。请明确确认移除该任务，已有成果仍保留。')
+        if(hasPin||selected.rowCount||(await taskAttempts(db,project,planId)).some(a=>removes.includes(a.taskId)))throw new ProductionPlanError(409,'RESULT_REMOVAL_CONFIRMATION','任务有关联成果。请明确确认移除该任务，已有成果仍保留。')
       }
       const previousGroups=new Set(plan.draft.board.groups.map(group=>group.id))
       applyBoardOps(plan,body.ops)

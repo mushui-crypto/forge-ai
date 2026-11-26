@@ -1,3 +1,4 @@
+import {freezeTask} from '../production-plans/agent-task.ts'
 import { recoveryForRun } from './recovery-policy.ts'
 import { isWorkflowImageSize, supportsImageSizeSelection, type WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import { canvasInputSeparator, collectCanvasInputs } from './canvas-inputs.ts'
@@ -19,7 +20,7 @@ export class DirectorService {
   private readonly identity:IdentityService
   constructor(pool:Pool,identity:IdentityService) { this.pool=pool;this.identity=identity }
 
-  async submit(input:{projectId:string;conversationId?:string;rerunId?:string;continueFrom?:string;canvasId?:unknown;prompt:unknown;productionSource?:unknown;imageCount?:unknown;generationType?:unknown;modelId?:unknown;referenceObjectId?:unknown;contextObjectId?:unknown;quotedReplyId?:unknown;aspectRatio?:unknown;imageSize?:unknown;output?:unknown;actorId:string;session:AuthenticatedSession;key:string;requestId:string}) {
+  async submit(input:{projectId:string;conversationId?:string;rerunId?:string;continueFrom?:string;canvasId?:unknown;prompt:unknown;productionTask?:unknown;productionSource?:unknown;imageCount?:unknown;generationType?:unknown;modelId?:unknown;referenceObjectId?:unknown;contextObjectId?:unknown;quotedReplyId?:unknown;aspectRatio?:unknown;imageSize?:unknown;output?:unknown;actorId:string;session:AuthenticatedSession;key:string;requestId:string}) {
     const {projectId,actorId}=input
     const prompt=typeof input.prompt==='string'?input.prompt.trim():''
     if(!prompt||prompt.length>12000||input.canvasId!==undefined&&(typeof input.canvasId!=='string'||!input.canvasId||input.canvasId.length>160))
@@ -64,7 +65,7 @@ export class DirectorService {
       output.sourceId.length>160||output.targetId!==undefined&&(typeof output.targetId!=='string'||!output.targetId||output.targetId.length>160)||typeof output.x!=='number'||!Number.isFinite(output.x)||
       output.retryRunId!==undefined&&(!output.targetId||typeof output.retryRunId!=='string'||!output.retryRunId||output.retryRunId.length>160)||output.replaceRunId!==undefined&&(!output.targetId||typeof output.replaceRunId!=='string'||!output.replaceRunId||output.replaceRunId.length>160||!Number.isSafeInteger(output.expectedCanvasRevision))||output.expectedCanvasRevision!==undefined&&(!output.targetId||!Number.isSafeInteger(output.expectedCanvasRevision))||typeof output.y!=='number'||!Number.isFinite(output.y)||!generationType||imageCount!==1))
       throw new AgentRuntimeError(422,'VALIDATION','生成输出需要来源图层、有效位置和生成类型。')
-    const digest=createHash('sha256').update(JSON.stringify([input.conversationId??null,input.canvasId??null,prompt,...(productionSource?[{productionSource}]:[]),...(imageCount===1?[]:[imageCount]),...(generationType?[generationType]:[]),...(modelId?[modelId]:[]),...(referenceObjectId?[referenceObjectId]:[]),...(aspectRatio?[aspectRatio]:[]),...(imageSize?[{imageSize}]:[]),...(contextObjectId?[{contextObjectId}]:[]),...(quotedReplyId?[{quotedReplyId}]:[]),...(input.continueFrom?[{continueFrom:input.continueFrom}]:[]),...(input.rerunId?[{rerunId:input.rerunId}]:[]),...(output?[[output.sourceId,output.x,output.y,...(output.targetId?[output.targetId]:[]),...(output.retryRunId?[output.retryRunId]:[]),...(output.replaceRunId?[output.replaceRunId]:[]),...(output.expectedCanvasRevision!==undefined?[output.expectedCanvasRevision]:[])]]:[])])).digest('hex')
+    const digest=createHash('sha256').update(JSON.stringify([input.conversationId??null,input.canvasId??null,prompt,...(input.productionTask?[{productionTask:input.productionTask}]:[]),...(productionSource?[{productionSource}]:[]),...(imageCount===1?[]:[imageCount]),...(generationType?[generationType]:[]),...(modelId?[modelId]:[]),...(referenceObjectId?[referenceObjectId]:[]),...(aspectRatio?[aspectRatio]:[]),...(imageSize?[{imageSize}]:[]),...(contextObjectId?[{contextObjectId}]:[]),...(quotedReplyId?[{quotedReplyId}]:[]),...(input.continueFrom?[{continueFrom:input.continueFrom}]:[]),...(input.rerunId?[{rerunId:input.rerunId}]:[]),...(output?[[output.sourceId,output.x,output.y,...(output.targetId?[output.targetId]:[]),...(output.retryRunId?[output.retryRunId]:[]),...(output.replaceRunId?[output.replaceRunId]:[]),...(output.expectedCanvasRevision!==undefined?[output.expectedCanvasRevision]:[])]]:[])])).digest('hex')
     const serviceKey=`GameDirector:${actorId}`,operation='conversation.submit'
     return withTransaction(this.pool,async({client})=>{
       await this.identity.lockActiveSession(client,input.session)
@@ -92,7 +93,23 @@ export class DirectorService {
           :(await service.listCanvases(projectId))[0]?.id??(await service.createCanvas(projectId)).id
         conversation=await conversations.create(projectId,actorId,canvasId,Array.from(prompt.replace(/\s+/g,' ')).slice(0,24).join(''))
       }
+      if(input.rerunId||input.continueFrom){
+        const source=await client.query("SELECT 1 FROM agent_run_details WHERE project_id=$1 AND task_run_id=$2 AND payload->'director' ? 'productionTask'",[projectId,input.rerunId??input.continueFrom])
+        if(source.rowCount)throw new AgentRuntimeError(409,'TASK_RETRY','请从制作任务详情重新核对并执行。')
+      }
+      const productionTask=!input.continueFrom&&!input.rerunId?await freezeTask(client,projectId,conversation.canvasId,actorId,prompt,input.productionTask):undefined
+      if(productionTask&&(generationType||output||productionSource))throw new AgentRuntimeError(422,'TASK_OPTIONS','制作任务应单独提交。')
       let referenceMaterialId:string|undefined
+      if(productionTask){
+        const materials=[...new Set([...productionTask.pins.map(p=>p.materialId),...productionTask.upstream.map(p=>p.output.materialId)].filter(Boolean))]
+        if(materials.length){
+          await permissions.authorizeProject(client,actorId,projectId,'asset.read',true)
+          const images=await client.query<{material_id:string}>(`SELECT material_id FROM material_metadata
+            WHERE project_id=$1 AND material_id=ANY($2::text[]) AND storage_key IS NOT NULL
+              AND payload->>'mediaType' IN ('image/png','image/jpeg','image/webp') AND payload->>'storageState' IN ('verified','referenced')`,[projectId,materials])
+          if(images.rows.length===1)referenceMaterialId=images.rows[0]!.material_id
+        }
+      }
       let selectedModelId=modelId
       let selectedImageSize=imageSize
       let request=prompt
@@ -175,7 +192,7 @@ export class DirectorService {
           slots:[{...generation.slots[0]!,x:Number(output.x),y:Number(output.y)}]}
       })():undefined
       let messageId:string
-      let assetVersionIds:string[]|undefined
+      let assetVersionIds:string[]|undefined=productionTask?[...new Set(productionTask.pins.map(p=>p.versionId))]:undefined
       let checkpoint:string|undefined
       if(input.continueFrom){
         // The conversation row is locked above. A terminal attempt can have only one successor.
@@ -222,6 +239,10 @@ export class DirectorService {
         const quoted=await client.query("SELECT 1 FROM agent_messages WHERE project_id=$1 AND conversation_id=$2 AND id=$3 AND role='assistant'",[projectId,conversation.id,quotedReplyId])
         if(!quoted.rowCount)throw new AgentRuntimeError(422,'VALIDATION','引用回复已不可用。')
       }
+      if(quotedReplyId&&prompt==='将引用的完整策划转换为制作画布。'){
+        const existing=await client.query("SELECT 1 FROM production_plans WHERE project_id=$1 AND draft->'board'->>'canvasId'=$2 AND draft->'board'->>'sourceMessageId'=$3",[projectId,conversation.canvasId,quotedReplyId])
+        if(existing.rowCount)throw new AgentRuntimeError(409,'ALREADY_CONVERTED','已有对应的制作画布。')
+      }
       const {task,plan}=await service.createAgentTask(projectId,{intent:request,assetVersionIds})
       const at=new Date().toISOString(),runId=randomUUID()
       const authorization={kind:'director_message',actorId,messageId,at}
@@ -234,9 +255,9 @@ export class DirectorService {
       await repos.tasks.saveRun(projectId,run)
       await repos.agentRunDetails.save(projectId,task.id,runId,{
         schemaVersion:1,projectId,taskId:task.id,taskRunId:runId,createdAt:at,runtimeMode:'tokenbox',
-        director:{...(input.continueFrom?{continueFrom:input.continueFrom}:{}),...(productionSource?{productionSource}:{}),conversationId:conversation.id,canvasId:conversation.canvasId,imageCount,generationType,modelId:selectedModelId,...(contextObjectId?{contextObjectId}:{}),...(quotedReplyId?{quotedReplyId}:{}),...(selectedImageSize?{imageSize:selectedImageSize}:{}),...(aspectRatio?{aspectRatio}:{}),...(referenceMaterialId?{referenceMaterialId}:{}),...(generation?{generation}:{}),...(fixedInputs?{fixedInputs}:{})},
+        director:{...(productionTask?{productionTask}:{}),...(input.continueFrom?{continueFrom:input.continueFrom}:{}),...(productionSource?{productionSource}:{}),conversationId:conversation.id,canvasId:conversation.canvasId,imageCount,generationType,modelId:selectedModelId,...(contextObjectId?{contextObjectId}:{}),...(quotedReplyId?{quotedReplyId}:{}),...(selectedImageSize?{imageSize:selectedImageSize}:{}),...(aspectRatio?{aspectRatio}:{}),...(referenceMaterialId?{referenceMaterialId}:{}),...(generation?{generation}:{}),...(fixedInputs?{fixedInputs}:{})},
       })
-      if((generation?.targetObjectId||input.rerunId)&&referenceMaterialId){
+      if((generation?.targetObjectId||input.rerunId||productionTask)&&referenceMaterialId){
         const available=await client.query(`SELECT 1 FROM material_metadata WHERE project_id=$1 AND material_id=$2
           AND storage_key IS NOT NULL AND payload->>'storageState' IN ('verified','referenced') FOR UPDATE`,[projectId,referenceMaterialId])
         if(!available.rowCount)throw new AgentRuntimeError(422,'VALIDATION','参考图片已不可用，请检查来源。')
