@@ -208,11 +208,17 @@ test(previewRatios?'Image Output preserves generated image proportions on the ca
     await mouse('mouseReleased',b.x,b.y)
   }
   async function openCanvas(){
-    await wait('Boolean(document.querySelector(".server-global-nav"))','project navigation')
-    await wait('Array.from(document.querySelectorAll(".home-project-card, .workspace-project-tile")).some(e=>e.textContent.includes('+JSON.stringify(projectName)+'))','authenticated project list loaded')
+    const route=await wait('document.querySelector(".canvas-world")?"canvas":(Array.from(document.querySelectorAll(".home-project-card,.workspace-project-tile")).some(e=>e.textContent.includes('+JSON.stringify(projectName)+'))?"projects":null)','authenticated canvas or project list')
+    if(route==='canvas')return
     await openProjectList(chrome)
     await click(projectName,'button.workspace-project-tile',true)
     await wait('Boolean(document.querySelector(".canvas-world"))','formal project Canvas opened')
+  }
+  async function reloadCanvas(){
+    await evaluate('window.phaseCBeforeReload=true')
+    await call('Page.reload',{ignoreCache:true})
+    await wait('!window.phaseCBeforeReload && document.readyState!=="loading"','reloaded canvas document')
+    await openCanvas()
   }
   async function openWorkflowPanel(){
     if(!await evaluate('Boolean(document.querySelector(".canvas-inspector-tabs")?.getClientRects().length)'))
@@ -312,8 +318,7 @@ test(previewRatios?'Image Output preserves generated image proportions on the ca
     await wait(query(dialog+' textarea')+'?.value==='+JSON.stringify(text),'iteration prompt restored')
     assert.ok(await evaluate('Boolean('+query(dialog+' button[aria-label="停止生成"]')+')'))
     assert.equal(calls.length,submissions)
-    await call('Page.reload',{ignoreCache:true})
-    await openCanvas()
+    await reloadCanvas()
     await button(id,'迭代版本')
     await wait(query(dialog+' textarea')+'?.value==='+JSON.stringify(text),'iteration restored after reload')
     assert.equal(calls.length,submissions)
@@ -321,7 +326,9 @@ test(previewRatios?'Image Output preserves generated image proportions on the ca
     releaseIteration=undefined
     await wait('document.querySelectorAll("'+dialog+' .canvas-iteration-pane .output-card-preview").length===2','both comparison versions visible')
     await wait('document.querySelectorAll("'+dialog+' .canvas-iteration-thumbnails .output-card-item").length>=2','version history thumbnails loaded')
-    assert.equal(await evaluate(query(dialog+' .canvas-iteration-send button')+'.offsetHeight'),52)
+    const send=query(dialog+' .canvas-iteration-send button')
+    assert.equal(await evaluate(send+'.dataset.size'),'icon-xs')
+    assert.deepEqual(await evaluate('['+send+'.offsetWidth,'+send+'.offsetHeight]'),[24,24])
     assert.equal(await evaluate(query(dialog)+'?.scrollWidth<='+query(dialog)+'.clientWidth'),true)
     assert.ok(await evaluate(query(dialog+' .canvas-iteration-version-status[data-adopted]')+'?.textContent.includes("当前采用")'))
     await click('左侧版本',dialog+' .canvas-iteration-side button')
@@ -718,8 +725,7 @@ test(previewRatios?'Image Output preserves generated image proportions on the ca
     assert.equal(calls.length,dispatchCount+1)
     assert.ok(calls.at(-1).prompt.includes(base1))
 
-    await call('Page.reload',{ignoreCache:true})
-    await openCanvas()
+    await reloadCanvas()
     for(const id of [B.objectId,D.objectId])await wait('Boolean('+query(preview(id))+')','committed result after reopen')
     assert.equal((await output(B.id)).currentOutputId,b1.outputId)
     assert.equal((await output(D.id)).sourcesUpdated,false)
@@ -736,10 +742,10 @@ test(previewRatios?'Image Output preserves generated image proportions on the ca
       const changed='A: a bright dawn behind the lighthouse.'
       const submissions=()=>chrome.requests.filter(item=>item.path.startsWith(outputPath+'/')&&item.path.endsWith('/executions')).length
       const resultText=async(id,text)=>{
-        const dialog='.output-card-dialog[role="dialog"]'
+        const dialog='.artifact-reader[role="dialog"]'
         await chrome.activate('预览结果',preview(id)+' .output-card-preview')
-        await wait(query(dialog+' .output-card-full-text')+'?.textContent==='+JSON.stringify(text),'current committed text')
-        await chrome.activate('关闭',dialog+' header button')
+        await wait(query(dialog+' [aria-label="完整正文"]')+'?.textContent==='+JSON.stringify(text),'current committed text')
+        await click('关闭',dialog+' header button')
         await wait('!'+query(dialog),'result preview closed')
       }
 
@@ -758,8 +764,7 @@ test(previewRatios?'Image Output preserves generated image proportions on the ca
           schemaVersion:2,name:current.name,expectedRevision:current.revision,expectedCanvasRevision:document.revision,
           nodes:current.nodes.map(item=>item.id===editedNodeId?{...item,parameters:{text}}:item),edges:current.edges,
         },'PATCH')
-        await call('Page.reload',{ignoreCache:true})
-        await openCanvas()
+        await reloadCanvas()
       }
       const incoming=(await graph(B.definitionId)).edges.filter(item=>item.relationType==='data'&&item.to.nodeId===D.nodeId)
       assert.ok(!incoming.some(item=>item.from.nodeId===editedNodeId))
@@ -780,8 +785,7 @@ test(previewRatios?'Image Output preserves generated image proportions on the ca
       assert.equal(calls.length,draftCalls)
       assert.equal(submissions(),draftSubmissions)
 
-      await call('Page.reload',{ignoreCache:true})
-      await openCanvas()
+      await reloadCanvas()
       await wait('Boolean('+query(hint(B.objectId))+')','pending Text Input change restored after reload')
       await wait(query(textField)+'?.value==='+JSON.stringify(changed),'updated Text Input restored after reload')
       await resultText(B.objectId,textB3)
@@ -819,16 +823,14 @@ test(previewRatios?'Image Output preserves generated image proportions on the ca
       await wait('Boolean('+query(left)+')&&Boolean('+query(right)+')','desktop left and right panels open')
       await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false})
       await wait('!'+query(left)+'&&Boolean('+query(right)+')','narrow resize keeps the canvas visible beside the inspector')
-      await call('Page.reload',{ignoreCache:true})
-      await openCanvas()
+      await reloadCanvas()
       await wait('Boolean('+query(preview(B.objectId))+')&&Boolean('+query(preview(D.objectId))+')','selected result previews on narrow canvas')
       await wait('Boolean('+query(edge(B.objectId,D.objectId)+'[data-edge-id="'+branch.id+'"]')+')','same branch on narrow canvas')
       assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'),true)
     })
     await t.test('iteration failure and unresolved result preserve read-only comparison',async()=>{
       await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1050,deviceScaleFactor:1,mobile:false})
-      await call('Page.reload',{ignoreCache:true})
-      await openCanvas()
+      await reloadCanvas()
       await button(B.objectId,'迭代版本')
       const dialog='.canvas-output-continue-dialog'
       const prompt=dialog+' textarea'
@@ -850,14 +852,13 @@ test(previewRatios?'Image Output preserves generated image proportions on the ca
       await wait('Boolean('+query(dialog+' .canvas-iteration-pane:first-child .output-card-preview')+')','history remains available')
       await chrome.activate('预览版本',dialog+' .canvas-iteration-pane:first-child .output-card-preview')
       await wait('document.querySelectorAll("[role=dialog]").length===2','preview remains available')
-      await chrome.activate('关闭','[role=dialog]:last-of-type .output-card-dialog-header button')
+      await click('关闭','.artifact-reader header button')
       await wait('document.querySelectorAll("[role=dialog]").length===1','preview closed')
       assert.equal((await output(B.id)).currentOutputId,prior)
       assert.equal(calls.length,count)
       await chrome.capture('iteration-unresolved-comparison',evidence,dialog)
       await chrome.activate('关闭',dialog+' header button')
-      await call('Page.reload',{ignoreCache:true})
-      await openCanvas()
+      await reloadCanvas()
       await button(B.objectId,'迭代版本')
       await wait(query(dialog+' button[type=submit]')+'?.disabled','unresolved status restored')
       assert.equal((await output(B.id)).currentOutputId,prior)

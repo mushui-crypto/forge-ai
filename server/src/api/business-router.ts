@@ -17,6 +17,8 @@ import { getProposal, listProposals } from '../modules/production-plans/proposal
 import { ProductionProposalPreview } from '../modules/agent-runtime/production-proposal.ts'
 import { readProposalRequest } from '../modules/agent-runtime/proposal-contract.ts'
 import {productionCandidates,saveSelection,selectionHistory} from '../modules/production-plans/results.ts'
+import {readProductionTaskOutput} from '../modules/production-plans/task-outputs.ts'
+import {saveTaskReview,taskReviewHistory} from '../modules/production-plans/task-reviews.ts'
 import {controlBatch,listBatches,prepareBatch} from '../modules/production-plans/batches.ts'
 import {manualCompletion,productionExecutionHistory} from '../modules/production-plans/executions.ts'
 import {fixtureStartConfirmation,prepareProductionFixture,productionFixtureOptions,saveFixtureConfirmation,startProductionFixture} from '../modules/production-plans/fixture-execution.ts'
@@ -121,7 +123,7 @@ function idempotency(request:IncomingMessage):string { const value=request.heade
 function storageRequired(service:StorageService|undefined):StorageService { if(!service)throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','Object storage is not configured on this server.',true);return service }
 
 /** Authenticated, scoped business APIs. Every write locks the active membership row through commit. */
-export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityService|undefined, config:AuthConfig,workflowOptions?:ConstructorParameters<typeof WorkflowExecutionApi>[2],d2?:WorkflowTextIntegration,suppliedAdapter?:TokenBoxAdapter,proposalFixture=false,providedStorageProvider?:ObjectStorageProvider) {
+export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityService|undefined, config:AuthConfig,workflowOptions?:ConstructorParameters<typeof WorkflowExecutionApi>[2],d2?:WorkflowTextIntegration,suppliedAdapter?:TokenBoxAdapter,proposalFixture=false,providedStorageProvider?:ObjectStorageProvider,productionBatchEnabled=false) {
   if (workflowOptions && config.environment !== 'test') throw new Error('Workflow test injection requires environment=test.')
   if(proposalFixture&&(config.environment!=='test'||!suppliedAdapter))throw new Error('Proposal preview requires an isolated Fixture adapter.')
   const adapter=suppliedAdapter??new TokenBoxAdapter()
@@ -299,7 +301,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
             const role=await read('production-plan.read')
             if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','制作草稿不可用。')
             await read('canvas.read','canvases',resource)
-            result={plans:await canvasPlans(readTransaction!,projectId,resource,actor.userId)}
+            result={productionBatchEnabled,plans:await canvasPlans(readTransaction!,projectId,resource,actor.userId)}
           }else if(method==='POST'){
             result=await write('production-plan.write','production-canvas',resource,async(_svc,repos,_audit,client)=>{
               await authorization.authorizeProject(client,actor.userId,projectId,'canvas.write',true)
@@ -351,13 +353,13 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           const scope={projectId,planId:planId!,planRevision:revision}
           await read('workflow.execute')
           if(method==='GET'&&tail.length===5)
-            result=await listBatches(readTransaction!,scope,actor.userId,workflowRuntime?.fixtureEnabled()===true)
-          else if(method==='POST'&&workflowRuntime?.fixtureEnabled()&&tail.length===6&&tail[5]==='prepare'){
+            result=await listBatches(readTransaction!,scope,actor.userId,productionBatchEnabled||workflowRuntime?.fixtureEnabled()===true,productionBatchEnabled)
+          else if(method==='POST'&&workflowRuntime&&(productionBatchEnabled||workflowRuntime.fixtureEnabled())&&tail.length===6&&tail[5]==='prepare'){
             result=await write('workflow.execute','production-batch',planId!,(_svc,repos,_audit,client)=>
-              prepareBatch(client,repos,pool,workflowRuntime,scope,actor.userId,key!,body))
-          }else if(method==='POST'&&workflowRuntime?.fixtureEnabled()&&tail.length===7&&tail[6]==='control'){
+              prepareBatch(client,repos,pool,workflowRuntime!,scope,actor.userId,key!,body,productionBatchEnabled))
+          }else if(method==='POST'&&workflowRuntime&&(productionBatchEnabled||workflowRuntime.fixtureEnabled())&&tail.length===7&&tail[6]==='control'){
             result=await write('workflow.execute','production-batch-control',tail[5]!,(_svc,repos,_audit,client)=>
-              controlBatch(client,repos,pool,workflowRuntime,scope,session,tail[5]!,key!,body))
+              controlBatch(client,repos,pool,workflowRuntime,scope,session,tail[5]!,key!,body,productionBatchEnabled))
           }else throw new BusinessApiError(404,'NOT_FOUND','批次接口不存在。')
         }else if(resource==='revisions'&&tail[4]==='tasks'&&tail.length>=7){
           const revision=Number(version)
@@ -376,9 +378,18 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
               if(raw!==null&&(!/^[1-9]\d*$/.test(raw)||Number(raw)>2147483647))
                 throw new BusinessApiError(422,'VALIDATION','选择历史页码无效。')
               result=await selectionHistory(readTransaction!,scope,raw===null?null:Number(raw))
+            }else if(method==='GET'&&tail.length===8&&command==='review'){
+              await read('production-plan.read')
+              const raw=new URL(request.url||path,'http://localhost').searchParams.get('before')
+              if(raw!==null&&(!/^[1-9]\d*$/.test(raw)||Number(raw)>2147483647))
+                throw new BusinessApiError(422,'VALIDATION','审查历史页码无效。')
+              result=await taskReviewHistory(readTransaction!,scope,raw===null?null:Number(raw))
             }else if(method==='POST'&&tail.length===8&&command==='selection'){
               result=await write('production-plan.write','production-task-selection',scope.taskId,(_svc,repos,_audit,client)=>
                 saveSelection(client,repos,scope,actor.userId,key!,body))
+            }else if(method==='POST'&&tail.length===8&&command==='review'){
+              result=await write('production-plan.write','production-task-review',scope.taskId,(_svc,repos,_audit,client)=>
+                saveTaskReview(client,repos,scope,actor.userId,key!,body))
             }else throw new BusinessApiError(404,'NOT_FOUND','制作任务成果接口不存在。')
           }else if(operation==='completion'&&tail.length===7&&method==='GET'){
             await read('workflow.execute')
@@ -393,6 +404,10 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
             const before=new URL(request.url||path,'http://localhost').searchParams.get('before')
             result={...await productionExecutionHistory(readTransaction!,scope,full,before),canReadOutput:full,
               fixtureEnabled:full&&workflowRuntime?.fixtureEnabled()===true}
+          }else if(operation==='runs'&&tail.length===11&&tail[8]==='outputs'&&tail[10]==='content'&&method==='GET'){
+            const role=await read('production-plan.read')
+            if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','制作成果不可用。')
+            result=await readProductionTaskOutput(readTransaction!,scope,tail[9]!,tail[7]!,actor.userId)
           }else if(operation==='runs'&&(tail.length===7&&method==='POST'||tail.length===8&&
             (command==='preflight'&&method==='POST'||command==='options'&&method==='GET'))){
             await read('workflow.execute')
@@ -1177,7 +1192,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       else if(tail[0]==='conversations'&&method==='POST'&&(tail.length===1||tail.length===3&&tail[2]==='messages')){
         if(process.env.FORGE_AGENT_RUNTIME_ENABLED==='false'&&config.environment!=='test')throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true)
         result=await new DirectorService(pool,identity).submit({projectId,conversationId:tail[1],canvasId:body.canvasId,
-          prompt:body.prompt,productionSource:body.productionSource,imageCount:body.imageCount,generationType:body.generationType,modelId:body.modelId,referenceObjectId:body.referenceObjectId,contextObjectId:body.contextObjectId,quotedReplyId:body.quotedReplyId,aspectRatio:body.aspectRatio,imageSize:body.imageSize,output:body.output,actorId:actor.userId,session,key:key!,requestId})
+          prompt:body.prompt,productionTask:body.productionTask,productionSource:body.productionSource,imageCount:body.imageCount,generationType:body.generationType,modelId:body.modelId,referenceObjectId:body.referenceObjectId,contextObjectId:body.contextObjectId,quotedReplyId:body.quotedReplyId,aspectRatio:body.aspectRatio,imageSize:body.imageSize,output:body.output,actorId:actor.userId,session,key:key!,requestId})
         status=202
       }
       else if(tail[0]==='tasks'&&tail.length===1&&method==='GET'){await read('agent.read');result={tasks:relatedProjection(await svc.listTasks(projectId),readRole)}}

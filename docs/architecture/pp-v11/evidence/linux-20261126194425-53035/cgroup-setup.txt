@@ -1,0 +1,7 @@
+kernel=6.12.76-linuxkit
+cgroup_fs_type=0x63677270
+root_controllers=cpuset cpu io memory hugetlb pids rdma
+root_subtree_control=memory pids
+decoder_controllers=memory pids
+decoder_subtree_control=memory pids
+decoder_memory_max=536870912 decoder_swap_max=0 decoder_pids_max=96

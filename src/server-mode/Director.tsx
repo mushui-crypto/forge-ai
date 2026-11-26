@@ -5,7 +5,7 @@ import { readArtifactMetadata, type ArtifactMessageReference } from '@/agent/art
 import { DirectorElapsed, DirectorProgress, directorPhase, type DirectorEvent } from './DirectorProgress'
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import type { CanvasOutputRequest } from '@/infrastructure/repository/canvas-generation'
-import { History, Pause, Pencil, Play, Plus, Square, Trash2 } from 'lucide-react'
+import { ArrowRight, History, Pause, Pencil, Play, Plus, Square, Trash2 } from 'lucide-react'
 import { Popover } from 'radix-ui'
 import type { DirectorCanvasActions } from '@/components/canvas/CanvasWorkspace'
 import { AgentComposer, type AgentTaskOptions, type ComposerOptions } from '@/components/canvas/AgentComposer'
@@ -19,11 +19,11 @@ export type DirectorTarget={projectId:string;conversationId:string;canvasId:stri
 type Conversation=Omit<DirectorTarget,'conversationId'>&{id:string;title:string;lastMessageAt:string}
 type Message={id:string;role:'user'|'assistant';kind:string;content:string;runId?:string|null;artifact?:unknown}
 type Delivery={id:string;kind:'text'|'image'|'asset-version'|'asset-candidate';name:string|null;version?:number|null;canvasObjectId?:string|null}
-type Run={continueFrom?:string|null;failureReason?:string|null;deliveries?:Delivery[];workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
+type Run={conversionSourceId?:string;continueFrom?:string|null;failureReason?:string|null;deliveries?:Delivery[];workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
 type Usage={inputTokens?:number|null;outputTokens?:number|null;totalTokens?:number|null}
 type Invocation={intent?:string|null;id:string;runId:string;model:string|null;usage:Usage|null;status:string;name:string}
-type Detail={conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[];progress?:{version:1;runs:{runId:string;preview:string|null;partial?:string|null;previewUpdatedAt?:string|null;events:DirectorEvent[]}[]}}
-type Submission=AgentTaskOptions&{projectId:string;conversationId?:string;canvasId?:string;prompt:string;contextObjectId?:string;quotedReplyId?:string;output?:CanvasOutputRequest;key:string}
+type Detail={convertedPlans?:Record<string,string>;conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[];progress?:{version:1;runs:{runId:string;preview:string|null;partial?:string|null;previewUpdatedAt?:string|null;events:DirectorEvent[]}[]}}
+type Submission=AgentTaskOptions&{productionTask?:import('@/production/domain').PlanTaskReference;projectId:string;conversationId?:string;canvasId?:string;prompt:string;contextObjectId?:string;quotedReplyId?:string;output?:CanvasOutputRequest;key:string}
 const path=(projectId:string)=>`/api/v1/projects/${encodeURIComponent(projectId)}` as const
 const target=(row:Conversation):DirectorTarget=>({projectId:row.projectId,conversationId:row.id,canvasId:row.canvasId})
 
@@ -72,7 +72,7 @@ export function clearDirectorSubmission(userId:string,scope?:string){
 
 export async function submitDirector(userId:string,input:Omit<Submission,'key'>,scope?:string){
   const previous=readDirectorSubmission(userId,scope)
-  if(previous&&(previous.projectId!==input.projectId||previous.conversationId!==input.conversationId||previous.canvasId!==input.canvasId||previous.prompt!==input.prompt||previous.generationType!==input.generationType||previous.modelId!==input.modelId||previous.aspectRatio!==input.aspectRatio||previous.imageSize!==input.imageSize||previous.referenceObjectId!==input.referenceObjectId||previous.contextObjectId!==input.contextObjectId||previous.quotedReplyId!==input.quotedReplyId||previous.productionSource!==input.productionSource||JSON.stringify(previous.output)!==JSON.stringify(input.output)||(previous.imageCount??1)!==(input.imageCount??1)))
+  if(previous&&(JSON.stringify(previous.productionTask)!==JSON.stringify(input.productionTask)||previous.projectId!==input.projectId||previous.conversationId!==input.conversationId||previous.canvasId!==input.canvasId||previous.prompt!==input.prompt||previous.generationType!==input.generationType||previous.modelId!==input.modelId||previous.aspectRatio!==input.aspectRatio||previous.imageSize!==input.imageSize||previous.referenceObjectId!==input.referenceObjectId||previous.contextObjectId!==input.contextObjectId||previous.quotedReplyId!==input.quotedReplyId||previous.productionSource!==input.productionSource||JSON.stringify(previous.output)!==JSON.stringify(input.output)||(previous.imageCount??1)!==(input.imageCount??1)))
     throw new Error('有一条消息结果待确认，请先重试该消息。')
   const submission=previous??{...input,key:crypto.randomUUID()}
   const storageKey=directorStorageKey('submit',userId,scope)
@@ -80,7 +80,7 @@ export async function submitDirector(userId:string,input:Omit<Submission,'key'>,
   try{
     const prefix=`${path(input.projectId)}/conversations` as const
     const route=input.conversationId?`${prefix}/${encodeURIComponent(input.conversationId)}/messages` as const:prefix
-    const result=await apiClient.post<DirectorTarget & {runId:string}>(route,{prompt:input.prompt,productionSource:input.productionSource,canvasId:input.canvasId,imageCount:input.imageCount,generationType:input.generationType,modelId:input.modelId,aspectRatio:input.aspectRatio,imageSize:input.imageSize,referenceObjectId:input.referenceObjectId,contextObjectId:input.contextObjectId,quotedReplyId:input.quotedReplyId,output:input.output},submission.key)
+    const result=await apiClient.post<DirectorTarget & {runId:string}>(route,{prompt:input.prompt,productionTask:input.productionTask,productionSource:input.productionSource,canvasId:input.canvasId,imageCount:input.imageCount,generationType:input.generationType,modelId:input.modelId,aspectRatio:input.aspectRatio,imageSize:input.imageSize,referenceObjectId:input.referenceObjectId,contextObjectId:input.contextObjectId,quotedReplyId:input.quotedReplyId,output:input.output},submission.key)
     // Retain the acknowledged result until the destination has been persisted.
     rememberDirectorTarget(userId,result,scope)
     clearDirectorSubmission(userId,scope)
@@ -216,6 +216,7 @@ const contextValueText=(value:string|string[])=>Array.isArray(value)?value.join(
 export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,compact=false,onNew,canvasActions,...composerOptions}:ComposerOptions&{
   active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;onNew?:()=>void;compact?:boolean;canvasActions?:RefObject<DirectorCanvasActions|null>;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
 }){
+  const [conversion,setConversion]=useState<{id:string;previous?:string;error?:boolean}|null>(null)
   const saved=()=>{const pending=readDirectorSubmission(userId,scope);return pending?.conversationId===active.conversationId?pending.prompt:''}
   const [draft,setDraft]=useState(saved),[detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[busy,setBusy]=useState(false)
   const [proposalBusy,setProposalBusy]=useState(''),[proposalErrors,setProposalErrors]=useState<Record<string,string>>({}),[proposalStates,setProposalStates]=useState<Record<string,ProjectContextProposalResolution>>({})
@@ -294,7 +295,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     writing.current=true
     setBusy(true);setError('')
     try{
-      const settings=retrying?pending:{...options,contextObjectId:quotedCanvasText??canvasActions?.current?.selectedContextId(),quotedReplyId:conversion??quotedReply??undefined}
+      const settings=retrying?pending:{...options,productionTask:canvasActions?.current?.selectedProductionTask(prompt),contextObjectId:quotedCanvasText??canvasActions?.current?.selectedContextId(),quotedReplyId:conversion??quotedReply??undefined}
       const next=await submitDirector(userId,{...settings,projectId:active.projectId,conversationId:active.conversationId,prompt:retrying?pending.prompt:prompt},scope)
       if(!conversion){setDraft('');setQuotedReply(null);setQuotedCanvasText(null)}
       onSubmitted(next);return true
@@ -365,6 +366,11 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
             [{message,run:undefined,showUser:true}]
         }).map(({message,run,showUser})=>{
           const reply=run?finalReplies.get(run.id):message.role==='assistant'?message:undefined
+          const linkedPlan=reply&&detail.convertedPlans?.[reply.id]
+          const conversionRun=reply&&detail.runs.filter(r=>r.conversionSourceId===reply.id).at(-1)
+          const local=conversion&&conversion.id===reply?.id?conversion:null
+          const waiting=Boolean(local&&!local.error&&conversionRun?.id===local.previous||conversionRun&&['queued','running','paused'].includes(conversionRun.jobState))
+          const blocked=!linkedPlan&&(waiting||Boolean(working)||busy||retrying)
           const progress=run?progressByRun.get(run.id):undefined
           const events=progress?.events??[]
           const lastActivity=events.reduce((latest,event)=>Math.max(latest, Date.parse(event.endedAt??event.at)),
@@ -386,7 +392,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
             :run.controlRequested==='cancel'&&active?'正在请求取消'
             :active&&run.continueFrom?'正在续写':active?(reply?'正在保存结果':visibleMessage?'正在回答':directorPhase(events)):run.jobState!=='outcome_unknown'&&run.workflowFailure?(run.workflowFailure==='partial'?'Workflow 部分完成':'Workflow 执行失败'):run.deliveries?.length&&interrupted?'部分产物已交付':statusLabel(run)):undefined
           return <Fragment key={run?rootByAttempt.get(run.id):message.id}>
-            {showUser&&message.role==='user'&&<article className="is-user"><strong className="director-message-author">你</strong><p className="director-message-text director-plain-text">{message.content}</p></article>}
+            {showUser&&message.role==='user'&&<article className="is-user"><strong className="director-message-author">你</strong><p className="director-message-text director-plain-text">{run?.conversionSourceId?'自动拆解任务清单':message.content}</p></article>}
             {(run||reply)&&<article className="director-run-status" data-run-id={run?.id}>
               <strong className="director-message-author">Game Director</strong>
               {run&&<div className="director-run-row">
@@ -416,7 +422,17 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 {canWrite&&<Button type="button" size="sm" variant="ghost" disabled={busy||retrying} onClick={()=>quoteReply(reply.id)}>引用回复</Button>}
                 <Button type="button" size="sm" variant="ghost" onClick={event=>openReading({reference:messageRef!,title:'完整回复',text:visibleMessage},event.currentTarget)}>完整阅读</Button>
               </div>}
-              {reply?.kind==='reply'&&visibleMessage&&canWrite&&!contextProposal&&(!run||run.jobState==='completed')&&isProductionBrief(visibleMessage,artifact,run?planIntent.get(run.id):undefined)&&<Button type="button" size="sm" variant="ghost" disabled={Boolean(working)||busy||retrying} onClick={()=>void send({},reply.id)}>转换为制作画布</Button>}
+              {reply?.kind==='reply'&&visibleMessage&&canWrite&&!contextProposal&&(!run||run.jobState==='completed')&&isProductionBrief(visibleMessage,artifact,run?planIntent.get(run.id):undefined)&&<Button type="button" className="director-decompose" disabled={blocked} aria-busy={waiting} title={blocked?(waiting?'正在拆解任务…':'请先完成当前会话操作。'):undefined} onClick={async()=>{
+                if(linkedPlan){
+                  if(canvasActions?.current?.locatePlan(linkedPlan))return
+                  const url=new URL(location.href)
+                  url.searchParams.set('view','canvas');url.searchParams.set('project',detail.conversation.projectId);url.searchParams.set('canvas',detail.conversation.canvasId)
+                  url.hash='plan-'+encodeURIComponent(linkedPlan);location.assign(url.href);return
+                }
+                if(writing.current)return
+                setConversion({id:reply.id,previous:conversionRun?.id})
+                if(!await send({},reply.id))setConversion({id:reply.id,error:true})
+              }}>{linkedPlan?'查看制作画布':waiting?'正在拆解任务…':local?.error||conversionRun?'重新拆解任务':'自动拆解任务清单'}<ArrowRight aria-hidden="true" size={16}/></Button>}
               {run?.deliveries?.map((delivery,index)=><div className="director-reply-actions" key={delivery.id} aria-label={delivery.kind==='text'?'文本产物':delivery.kind==='image'?'图片产物':'资产产物'}>
                 <span>{delivery.name??(delivery.kind==='text'?'画布文本':delivery.kind==='image'?'画布图片':'资产')}{run.deliveries!.length>1?` ${index+1}`:''}{delivery.version!=null?` · v${delivery.version}`:''}{delivery.kind==='asset-candidate'?' · 候选':''}</span>
                 {canvasActions&&delivery.kind==='text'&&<Button type="button" size="sm" variant="ghost" onClick={event=>{

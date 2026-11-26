@@ -3,7 +3,8 @@ import {withTransaction,createPostgresRepositories} from '../server/src/persiste
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {once} from 'node:events'
-import {readFile} from 'node:fs/promises'
+import {mkdir,readFile,writeFile} from 'node:fs/promises'
+import {join} from 'node:path'
 import {executionFixture} from './lib/p09-c02-03-fixture.mjs'
 import {openChrome} from './lib/workflow-fixture-chrome.mjs'
 import {ServerAgentRunner} from '../server/src/modules/agent-runtime/runner.ts'
@@ -49,6 +50,8 @@ test('PP-02 scoped Director, three game briefs, Artifact conversion, editable dr
   const artifact=await turn('写完整的 Roguelike 卡牌游戏制作规划。','design',{reply:long,artifact:{type:'design',title:'牌组与遭遇',summary:'单局构筑规划'}})
   assert.equal((await read()).length,1)
   await turn('将引用的完整策划转换为制作画布。','production_canvas_create',{conversationId:artifact.conversationId,quotedReplyId:artifact.message.id,command:cases.B})
+  const duplicate=await f.call(owner,f.root+'/conversations/'+artifact.conversationId+'/messages','POST',{prompt:'将引用的完整策划转换为制作画布。',quotedReplyId:artifact.message.id})
+  assert.equal(duplicate.status,409)
   assert.ok(seenContexts.at(-1).includes('尾段验收'))
   await turn('将模拟经营需求拆到制作画布：地图、建筑、资源与经济循环。','production_canvas_create',{command:cases.C,productionSource:'地图资源与经济循环。'.repeat(1400)+'导入文件结束。'})
   assert.ok(seenContexts.at(-1).includes('导入文件结束。'))
@@ -72,11 +75,90 @@ test('PP-02 scoped Director, three game briefs, Artifact conversion, editable dr
     const res=await f.call(owner,base+'/'+p.id+'/revisions','POST',{expectedDraftVersion:brief.data.draftVersion})
     assert.equal(res.status,201)
   }
+  const submitTask=(title,reference,key)=>f.call(owner,f.root+'/conversations','POST',{canvasId:canvas.id,prompt:title,...(reference?{productionTask:reference}:{})},key)
+  const ref={planId:original.id,revision:1,taskId:task.id}
+  assert.equal((await submitTask('执行当前选中的制作任务。',ref)).status,409)
   await publish()
   const first=(await f.call(owner,base+'/'+p.id+'/revisions/1')).data.snapshot
   assert.equal(first.board.groups[0].x,91)
+  const locked=first.tasks.find(t=>t.dependsOn.length)
+  assert.equal((await submitTask('执行当前选中的制作任务。',{...ref,taskId:locked.id})).status,409)
+  const submitKey=crypto.randomUUID()
+  const submitted=await submitTask('完成'+task.title+'任务。',undefined,submitKey)
+  assert.equal(submitted.status,202,JSON.stringify(submitted.error))
+  assert.equal((await submitTask('完成'+task.title+'任务。',undefined,submitKey)).data.runId,submitted.data.runId)
+  assert.equal((await submitTask('执行当前选中的制作任务。',ref)).status,409)
+  const spec='# 战士侧视规格\n\n剑柄固定于主手挂点。左右朝向以肩线为轴镜像，保留剑尖朝前的轮廓。'
+  bodies=[{mode:'reply',intent:'design',message:spec,steps:[],artifact:{type:'production',title:'战士侧视规格',summary:'角色挂点与轮廓'}}]
+  await worker.runOnce(f.projectId)
+  assert.ok(seenPrompts.at(-1).includes(first.tasks[0].instructions))
+  p=(await read())[0]
+  const result=p.results[task.id]
+  assert.equal(result.status,'待确认',JSON.stringify(result))
+  assert.equal(result.attempts.length,1)
+  const [attempt]=result.attempts
+  assert.equal(attempt.outputs[0].preview,spec)
+  const linkedAttempt=await f.pool.query(`SELECT run_kind,plan_revision,task_id,execution_id,actor_id
+    FROM production_task_executions WHERE project_id=$1 AND task_run_id=$2`,[f.projectId,attempt.runId])
+  assert.deepEqual(linkedAttempt.rows[0],{run_kind:'agent',plan_revision:1,task_id:task.id,execution_id:null,actor_id:owner.user.id})
+  const conversation=(await f.call(owner,f.root+'/conversations/'+attempt.conversationId)).data
+  assert.equal(conversation.messages.at(-1).content,spec)
+  assert.equal(conversation.invocations.filter(i=>i.runId===attempt.runId).length,1)
+  const taskRoute=base+'/'+p.id+'/revisions/1/tasks/'+task.id
+  const outputs=(await f.call(owner,taskRoute+'/results')).data.items
+  assert.ok(outputs.some(output=>output.outputId===attempt.outputs[0].id&&output.sourceKind==='artifact'))
+  const outputText=await f.call(owner,taskRoute+'/runs/'+attempt.runId+'/outputs/'+attempt.outputs[0].id+'/content')
+  assert.equal(outputText.data.content,spec)
+  assert.equal((await f.call(f.actors.viewer,taskRoute+'/runs/'+attempt.runId+'/outputs/'+attempt.outputs[0].id+'/content')).status,404)
+  const approve=await f.call(owner,path,'POST',{action:'patch',planId:p.id,expectedDraftVersion:p.draft_version,approveOutput:{taskId:task.id,runId:attempt.runId,outputId:attempt.outputs[0].id}})
+  assert.equal(approve.status,200,JSON.stringify(approve.error))
+  const reviews=(await f.call(owner,taskRoute+'/results/review')).data
+  assert.equal(reviews.current.decision,'approve')
+  assert.equal(reviews.current.choices[0].outputId,attempt.outputs[0].id)
+
   assert.equal((await f.call(owner,base+'/'+p.id+'/revisions/1/tasks/'+task.id+'/completion','POST',{})).status,200)
   assert.equal((await read())[0].results[task.id].status,'已完成')
+  const dependent=first.tasks.find(t=>t.dependsOn.length===1&&t.dependsOn[0]===task.id)
+  const dependentRun=await submitTask('执行当前选中的制作任务。',{...ref,taskId:dependent.id})
+  assert.equal(dependentRun.status,202,JSON.stringify(dependentRun.error))
+  const downstreamText='# 战士任务交付\n\n依据已确认规格完成了动作清单。'
+  bodies=[{mode:'reply',intent:'design',message:downstreamText,steps:[],artifact:{type:'production',title:'战士任务交付',summary:'下游任务候选'}}]
+  await worker.runOnce(f.projectId)
+  assert.ok(seenPrompts.at(-1).includes('剑柄固定于主手挂点'))
+  const downstreamResult=(await read())[0].results[dependent.id]
+  assert.equal(downstreamResult.status,'待确认')
+  assert.equal(downstreamResult.attempts[0].outputs[0].preview,downstreamText)
+  const downstreamRoute=base+'/'+p.id+'/revisions/1/tasks/'+dependent.id
+  const downstreamApproved=await f.call(owner,downstreamRoute+'/results/review','POST',{expectedRevision:0,decision:'approve',choices:[{outputId:downstreamResult.attempts[0].outputs[0].id,role:'primary'}]},crypto.randomUUID())
+  assert.equal(downstreamApproved.status,200,JSON.stringify(downstreamApproved.error))
+
+  const secondCandidate=await submitTask('执行当前选中的制作任务。',ref,crypto.randomUUID())
+  assert.equal(secondCandidate.status,202,JSON.stringify(secondCandidate.error))
+  const specV2='# 战士侧视规格 v2\n\n剑柄固定于主手挂点。增加冲刺状态下的武器轮廓校验。'
+  bodies=[{mode:'reply',intent:'design',message:specV2,steps:[],artifact:{type:'production',title:'战士侧视规格 v2',summary:'更新后的角色挂点与轮廓'}}]
+  await worker.runOnce(f.projectId)
+  p=(await read())[0]
+  const pendingAttempt=p.results[task.id].attempts.find(item=>item.runId===secondCandidate.data.runId)
+  assert.ok(pendingAttempt.outputs[0])
+  assert.equal(p.results[task.id].primary.outputId,attempt.outputs[0].id,'v1 remains effective while v2 is reviewed')
+  const rejectV2=await f.call(owner,taskRoute+'/results/review','POST',{expectedRevision:1,decision:'reject',outputId:pendingAttempt.outputs[0].id,reason:'保留 v1 的已确认标准'},crypto.randomUUID())
+  assert.equal(rejectV2.status,200,JSON.stringify(rejectV2.error))
+  assert.equal((await read())[0].results[task.id].reviewRevision,2,'next review uses the rejection revision')
+  assert.equal((await read())[0].results[task.id].primary.outputId,attempt.outputs[0].id,'rejecting v2 does not revoke v1')
+  const approveV2=await f.call(owner,taskRoute+'/results/review','POST',{expectedRevision:2,decision:'approve',choices:[{outputId:pendingAttempt.outputs[0].id,role:'primary'}],reason:'确认 v2'},crypto.randomUUID())
+  assert.equal(approveV2.status,200,JSON.stringify(approveV2.error))
+  const afterV2=(await read())[0]
+  assert.equal(afterV2.results[task.id].primary.outputId,pendingAttempt.outputs[0].id)
+  assert.equal(afterV2.results[dependent.id].primary.outputId,downstreamResult.attempts[0].outputs[0].id,'completed downstream output is retained')
+  assert.equal(afterV2.results[dependent.id].status,'待复核','completed downstream output is flagged after its confirmed input changes')
+  assert.equal((await read())[0].results[task.id].attempts.length,2)
+  if(process.env.FORGE_PP02_EVIDENCE_DIR){
+    const folder=process.env.FORGE_PP02_EVIDENCE_DIR
+    await mkdir(folder,{recursive:true})
+    await writeFile(join(folder,'execution.json'),JSON.stringify({provider:'in-process fixture',planId:p.id,revision:1,taskId:task.id,runId:attempt.runId,
+      artifact:attempt.outputs[0],invocations:conversation.invocations.filter(i=>i.runId===attempt.runId),afterApproval:(await read())[0].results[task.id].status,
+      downstream:{taskId:dependent.id,runId:downstreamResult.attempts[0].runId,receivedApprovedText:true,state:afterV2.results[dependent.id].status,outputCount:downstreamResult.attempts[0].outputs.length}},null,2)+'\n')
+  }
   // Seed version records with synthetic metadata through the existing Asset service.
   const assetData={name:'战士剪影稿',type:'concept',source:{kind:'manual'},material:{id:crypto.randomUUID(),uri:'fixture:warrior',mediaType:'text/plain',mock:true},
     actual:{width:null,height:null,format:'txt',sizeBytes:32},specification:{usage:'角色规格',visualStyle:'剪影',target:{width:null,height:null,format:null,engine:null},constraints:[],referenceAssetIds:[]},changeNote:'Fixture'}
@@ -124,17 +206,66 @@ test('PP-02 scoped Director, three game briefs, Artifact conversion, editable dr
       await wait('document.querySelectorAll(".pp-stage").length===11','project canvas projection')
       await clickSelector('button[title="收起图层"]')
       await clickSelector('button[title="收起属性"]')
+      const beforeArrange=(await read())[0]
+      const rearranged=await f.call(owner,path,'POST',{action:'patch',planId:p.id,expectedDraftVersion:beforeArrange.draft_version,ops:[{action:'board.arrange',id:p.id}]})
+      assert.equal(rearranged.status,200)
+      await evaluate(`window.dispatchEvent(new CustomEvent('forge-production-plan-refresh',{detail:{projectId:${JSON.stringify(f.projectId)},canvasId:${JSON.stringify(canvas.id)}}}));true`)
+      const aligned=(await read())[0]
+      assert.deepEqual(aligned.draft.board.approvedOutputs,beforeArrange.draft.board.approvedOutputs)
+      assert.deepEqual(aligned.draft.tasks,beforeArrange.draft.tasks)
+      await wait(`document.querySelector('[data-stage="${g.id}"]').style.left==='${aligned.draft.board.groups[0].x+50}px'`,'explicit arrangement reflected')
+      await clickSelector('button[aria-label="缩小"]')
       await capture('canvas',process.env.FORGE_PP02_EVIDENCE_DIR,'.pp-overview')
       const stage='[data-stage="'+g.id+'"]'
-      await clickSelector(stage+' button[aria-label="收起阶段"]')
+      const measure=await evaluate(`(async()=>{
+        const stage=document.querySelector(${JSON.stringify(stage)})
+        const other=[...document.querySelectorAll('.pp-stage')].find(el=>el!==stage)
+        const icon=other.querySelector('[aria-label="重命名阶段"] svg')
+        const original=window.fetch
+        window.fetch=async(...args)=>{
+          if(String(args[0]).includes('/production-plans/canvas/'))await new Promise(resolve=>setTimeout(resolve,100))
+          return original(...args)
+        }
+        const start=performance.now()
+        stage.querySelector('[aria-label="收起阶段"]').click()
+        while(stage.querySelector('[data-task]')&&performance.now()-start<3000)await new Promise(requestAnimationFrame)
+        return {firstFrameMs:performance.now()-start,unrelatedIconPreserved:icon===other.querySelector('[aria-label="重命名阶段"] svg')}
+      })()`)
+      console.log('PP04 collapse',measure)
+      assert.equal(measure.unrelatedIconPreserved,true)
+      assert.ok(measure.firstFrameMs<100,'first visible collapse within 100 ms')
       await wait('!document.querySelector('+JSON.stringify(stage+' [data-task]')+')','collapsed')
+      assert.ok(await (async()=>{for(let i=0;i<100;i++){if((await read())[0].draft.board.groups[0].collapsed)return true;await new Promise(resolve=>setTimeout(resolve,25))}})(),'collapse persisted')
+      const external=(await read())[0]
+      assert.equal((await f.call(owner,path,'POST',{action:'patch',planId:p.id,expectedDraftVersion:external.draft_version,ops:[{action:'group.layout',id:g.id,collapsed:true}]})).status,200)
+      await browser.activate('展开阶段',stage+' button[aria-label="展开阶段"]')
+      await wait(`document.querySelector('${stage} [role="alert"]')?.textContent.includes('规划已更新')`,'scoped version conflict')
+      assert.equal(await evaluate(`document.querySelector('${stage} button[aria-expanded]').getAttribute('aria-expanded')`),'false')
+      const initialVersion=(await read())[0].draft_version
+      await evaluate(`(async()=>{
+        const stage=document.querySelector(${JSON.stringify(stage)})
+        for(let i=0;i<4;i++){
+          stage.querySelector('button[aria-expanded]').click()
+          await new Promise(requestAnimationFrame)
+        }
+        return true
+      })()`)
+      await (async()=>{for(let i=0;i<120;i++){
+        const saved=(await read())[0]
+        if(saved.draft_version===initialVersion+4){assert.equal(saved.draft.board.groups[0].collapsed,true);return}
+        await new Promise(resolve=>setTimeout(resolve,25))
+      }throw Error('rapid toggles were not persisted')})()
       await evaluate('location.reload();true')
       await wait('Boolean(document.querySelector('+JSON.stringify(stage+' button[aria-label="展开阶段"]')+'))','restored collapse')
-      await clickSelector(stage+' button[aria-label="展开阶段"]')
-      await clickSelector('[data-task="'+task.id+'"]')
+      await browser.activate('展开阶段',stage+' button[aria-label="展开阶段"]')
+      await browser.activate(task.title,'[data-task="'+task.id+'"]')
       await wait('Boolean(document.querySelector(".pp-dialog"))','task reader')
       await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true})
       await capture('task-390',process.env.FORGE_PP02_EVIDENCE_DIR,'.pp-dialog')
+      await browser.activate('规划 v1 · 1 项成果')
+      await browser.activate('阅读正文')
+      await wait('document.querySelector(".pp-dialog .director-reply h1")?.textContent.includes("战士侧视规格")','historical artifact')
+      await capture('task-result',process.env.FORGE_PP02_EVIDENCE_DIR,'.pp-dialog .director-reply')
       assert.equal(await evaluate('document.querySelectorAll(".pp-dialog select").length'),0)
       await evaluate("document.querySelector('.pp-dialog [name=instructions]').focus();document.querySelector('.pp-dialog [name=instructions]').select();true")
       await call('Input.insertText',{text:'在画布中保存的战士受击方向验收规格。'})
@@ -161,4 +292,26 @@ test('stage and task patches preserve identities and resolve the final dependenc
   assert.deepEqual(p.draft.tasks.map(t=>[t.id,t.groupId,t.dependsOn]),[['one','b',[]],['two','b',['one']]])
   applyBoardOps(p,[{action:'task.remove',id:'one'},{action:'task.dependencies',id:'two',dependsOn:[]}])
   assert.throws(()=>applyBoardOps(p,[add('one','b')]))
+})
+
+test('explicit layout preserves manually placed legacy tasks, dependencies and pins until requested',async()=>{
+  const {applyBoardOps}=await import('../server/src/modules/production-plans/board.ts')
+  const plan={id:'plan',draft:{board:{x:25,y:42,groups:[],pins:[{versionId:'fixed'}]},tasks:[]}}
+  applyBoardOps(plan,['g1','g2'].map(id=>({action:'group.add',id,title:id,description:id})))
+  applyBoardOps(plan,[{action:'group.layout',id:'g1',x:721,y:18,collapsed:true}])
+  assert.equal(plan.draft.board.groups[0].x,721)
+  const before=structuredClone(plan.draft)
+  applyBoardOps(plan,[{action:'board.arrange',id:'plan'}])
+  const [first,second]=plan.draft.board.groups
+  assert.equal(first.collapsed,true)
+  assert.equal(first.x,second.x)
+  assert.ok(second.y>first.y)
+  assert.deepEqual(plan.draft.board.pins,before.board.pins)
+  assert.deepEqual(plan.draft.tasks,before.tasks)
+})
+
+test('unsupported runtime outputs are blocked while their specifications remain writable',async()=>{
+  const {missingTaskCapability}=await import('../src/production/domain.ts')
+  assert.equal(missingTaskCapability({expectedOutput:'角色骨骼绑定'}),'骨骼绑定')
+  assert.equal(missingTaskCapability({expectedOutput:'角色骨骼绑定规范'}),undefined)
 })

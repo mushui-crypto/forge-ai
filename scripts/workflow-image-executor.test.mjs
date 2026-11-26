@@ -51,7 +51,7 @@ test('image-to-text requires a verified image and charges only the text dispatch
   const image={bytes:Buffer.from([137,80,78,71]),mediaType:'image/png'}
   const result=await executor.execute({...context,verifiedImageInput:id=>id==='image'?image:undefined})
   assert.deepEqual(result,{outputs:{text:'逆光山峰，冷蓝色调'}})
-  assert.deepEqual(budget,[[3,'tokenbox']])
+  assert.deepEqual(budget,[[3,'tokenbox','text',256]])
   assert.equal(calls[0].image,image)
   assert.match(calls[0].prompt,/生图提示词/)
   const instruction='请提取画面中的文字'

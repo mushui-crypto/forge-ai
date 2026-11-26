@@ -1,0 +1,347 @@
+TAP version 13
+# {"event":"http.request","requestId":"f6ea6148-18c0-4529-83e4-a8f0ce8fa8bb","method":"POST","route":"/api/v1/auth/register","status":201,"durationMs":123}
+# {"event":"http.request","requestId":"907e071a-cdf8-4b34-8f6f-32332d91e12f","method":"POST","route":"/api/v1/auth/register","status":201,"durationMs":52}
+# {"event":"http.request","requestId":"af9d1015-3370-424c-906a-4741b4da4e1c","method":"POST","route":"/api/v1/auth/register","status":201,"durationMs":103}
+# {"event":"http.request","requestId":"8181aa58-c3f8-4775-9708-d37779ec7052","method":"POST","route":"/api/v1/projects","status":201,"durationMs":7}
+# {"event":"http.request","requestId":"ff41424e-6f00-47b4-8737-468d7816fd2c","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases","status":201,"durationMs":12}
+# {"event":"http.request","requestId":"2f35caf5-d137-4bc0-a74c-61d776919ef6","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":8}
+# {"event":"http.request","requestId":"83c1da23-7698-4ced-be14-27bd50070398","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/conversations","status":202,"durationMs":20}
+# {"event":"http.request","requestId":"9521ec3d-0061-47ca-93b4-3054993631ab","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":503,"durationMs":15}
+# {"event":"http.request","requestId":"2488ebba-f367-4661-b066-4be0f04c1bed","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks","status":201,"durationMs":8}
+# {"event":"http.request","requestId":"06984600-4cfa-4e75-a9ae-1f352c29a31b","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks/5acd0818-15e6-4c1a-a841-c15e4c5dcb67/plan","status":503,"durationMs":13}
+# {"event":"agent.invocation.interrupted","jobId":"d0903318-09a1-469c-acaa-24ec449f1784","runId":"68c98e8a-f5ef-40c2-9b65-8f856dd8eb4e","invocationId":"5340103f-580e-4031-ba7b-a3b2f071af6c","diagnostic":{"phase":"prepare","errorType":"ModelProviderError"},"errorCode":"disabled"}
+# {"event":"agent.run.interrupted","jobId":"d0903318-09a1-469c-acaa-24ec449f1784","runId":"68c98e8a-f5ef-40c2-9b65-8f856dd8eb4e","attempt":1,"phase":"execute","errorType":"ModelProviderError","errorCode":"MODEL_DISABLED"}
+# {"event":"http.request","requestId":"29854046-d240-4e9e-ac7d-e0a2251bd45c","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/executions","status":202,"durationMs":43}
+# {"event":"http.request","requestId":"9592b3d3-7229-46d7-a302-32e302fb297a","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/executions","status":202,"durationMs":28}
+# {"event":"http.request","requestId":"f455a5a7-5029-4382-b0ab-1ea79ecfbc37","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":503,"durationMs":17}
+# Subtest: P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and Provider fixture
+    # Subtest: P09-D-01 disabled and invalid configuration stop HTTP and queued Worker requests
+    ok 1 - P09-D-01 disabled and invalid configuration stop HTTP and queued Worker requests
+      ---
+      duration_ms: 1375.475417
+      type: 'test'
+      ...
+# {"event":"model.image.transport","taskId":"23f26c3a-3041-474c-aba3-d2d5fd591e9a","stage":"request_started","elapsedMs":0,"endpoint":"edits","referenceCount":1,"referenceBytes":95,"timeoutMs":600000}
+# {"event":"http.request","requestId":"d745a23d-5f7d-4872-9654-ee7c4d5eb95f","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":409,"durationMs":7}
+# {"event":"http.request","requestId":"3e37cb3c-2e7c-49b6-866a-d4c7dd7492c2","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":409,"durationMs":6}
+# {"event":"http.request","requestId":"318e423d-173b-4c21-bf31-ba6692e815b9","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":409,"durationMs":5}
+# {"event":"model.image.transport","taskId":"23f26c3a-3041-474c-aba3-d2d5fd591e9a","stage":"response_headers_received","elapsedMs":25,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"23f26c3a-3041-474c-aba3-d2d5fd591e9a","stage":"response_body_received","elapsedMs":25}
+# {"event":"http.request","requestId":"23f26c3a-3041-474c-aba3-d2d5fd591e9a","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":200,"durationMs":85}
+# {"event":"http.request","requestId":"8f4ba636-cee9-4396-bbf2-85b76f8f7e6a","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":200,"durationMs":5}
+# {"event":"http.request","requestId":"9698496c-e594-43cc-ad6c-3291917d9568","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":6}
+# {"event":"model.image.transport","taskId":"5d607a94-7919-4202-9332-7189f4a00b03","stage":"request_started","elapsedMs":0,"endpoint":"edits","referenceCount":1,"referenceBytes":95,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"5d607a94-7919-4202-9332-7189f4a00b03","stage":"request_failed","elapsedMs":1,"failedAt":"request_started","errorCode":"timeout"}
+# {"event":"http.request","requestId":"5d607a94-7919-4202-9332-7189f4a00b03","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":409,"durationMs":23}
+# {"event":"http.request","requestId":"22afc1f2-eb63-4b1e-81ee-0fea5c66b467","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":409,"durationMs":6}
+# {"event":"http.request","requestId":"5c188b82-f03a-4a49-a915-edbcfcff45bd","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":409,"durationMs":6}
+# {"event":"http.request","requestId":"affa81cf-3910-4f10-8f86-dd090afc067a","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":7}
+# {"event":"model.image.transport","taskId":"4511a4d3-75db-498c-b914-6d9b2590484f","stage":"request_started","elapsedMs":0,"endpoint":"edits","referenceCount":1,"referenceBytes":95,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"4511a4d3-75db-498c-b914-6d9b2590484f","stage":"response_headers_received","elapsedMs":1,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"4511a4d3-75db-498c-b914-6d9b2590484f","stage":"response_body_received","elapsedMs":1}
+# {"event":"http.request","requestId":"4511a4d3-75db-498c-b914-6d9b2590484f","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":409,"durationMs":114}
+# {"event":"http.request","requestId":"5596e59f-8e5f-4e9f-820c-34407416c451","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":409,"durationMs":12}
+# {"event":"http.request","requestId":"616a9de3-156f-4059-bc8a-46e8449d0a6f","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":14}
+# {"event":"http.request","requestId":"f7ef120f-25eb-46ec-bb7f-e2ea91538643","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":9}
+# {"event":"model.image.transport","taskId":"72256c4a-8d2b-4ea1-a9c4-805c35dfcab9","stage":"request_started","elapsedMs":0,"endpoint":"edits","referenceCount":1,"referenceBytes":95,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"72256c4a-8d2b-4ea1-a9c4-805c35dfcab9","stage":"response_headers_received","elapsedMs":0,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"72256c4a-8d2b-4ea1-a9c4-805c35dfcab9","stage":"response_body_received","elapsedMs":1}
+# {"event":"http.request","requestId":"72256c4a-8d2b-4ea1-a9c4-805c35dfcab9","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":409,"durationMs":87}
+# {"event":"http.request","requestId":"eee1285d-108d-4336-9f9c-b8e275e1e167","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":200,"durationMs":7}
+# {"event":"http.request","requestId":"64e0bff8-32ae-4eb9-a575-276bcd54adfa","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks","status":201,"durationMs":6}
+# {"event":"http.request","requestId":"1e47c818-8e3d-4a58-9b47-e3e149d84aa3","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks/a09daee5-6c67-43db-a79e-32926c91bd2d/plan","status":503,"durationMs":16}
+# {"event":"http.request","requestId":"f8c6ccf7-a37a-4fc6-85c2-be036b447ff0","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks/a09daee5-6c67-43db-a79e-32926c91bd2d/plan","status":409,"durationMs":6}
+# {"event":"http.request","requestId":"bf426eb3-69c7-43c7-9141-d2506df9da90","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks/a09daee5-6c67-43db-a79e-32926c91bd2d/plan","status":409,"durationMs":6}
+    # Subtest: P09-D-02 Canvas HTTP claims once, replays success and fences unknown across server restart
+    ok 2 - P09-D-02 Canvas HTTP claims once, replays success and fences unknown across server restart
+      ---
+      duration_ms: 457.784292
+      type: 'test'
+      ...
+# {"event":"http.request","requestId":"6753176f-046f-432b-8fdb-67ebb3b78610","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":6}
+# {"event":"http.request","requestId":"d24498e9-51b7-4864-8cdb-b3532d0062aa","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/conversations","status":202,"durationMs":13}
+# {"event":"http.request","requestId":"3b0169ed-9ee4-4fd4-8969-8ccdd66e0f81","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks","status":201,"durationMs":7}
+# {"event":"model.image.transport","taskId":"7c50f6ad-959b-415d-b401-34493b378d7d","stage":"request_started","elapsedMs":0,"endpoint":"edits","referenceCount":1,"referenceBytes":95,"timeoutMs":600000}
+# {"event":"http.request","requestId":"65210580-9297-46b6-9219-7b1f17ddff13","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks/94a4cee4-7ca9-4137-93fc-90aa326a48b0/plan","status":429,"durationMs":14}
+# {"event":"agent.invocation.interrupted","jobId":"b3ae1495-9640-449a-a5af-e0650b5eef82","runId":"ba5d64d5-1740-46d4-9e7c-5a44b3120330","invocationId":"cb75bbec-ab3b-4b9d-82c6-78a34cd6d108","diagnostic":{"phase":"prepare","errorType":"ModelProviderError"},"errorCode":"overloaded"}
+# {"event":"agent.run.interrupted","jobId":"b3ae1495-9640-449a-a5af-e0650b5eef82","runId":"ba5d64d5-1740-46d4-9e7c-5a44b3120330","attempt":1,"phase":"execute","errorType":"ModelProviderError","errorCode":"MODEL_OVERLOADED"}
+# {"event":"http.request","requestId":"9c0e3651-7ca3-48d9-ab18-2c27ae776777","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/executions","status":202,"durationMs":28}
+# {"event":"model.image.transport","taskId":"7c50f6ad-959b-415d-b401-34493b378d7d","stage":"response_headers_received","elapsedMs":228,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"7c50f6ad-959b-415d-b401-34493b378d7d","stage":"response_body_received","elapsedMs":228}
+# {"event":"http.request","requestId":"7c50f6ad-959b-415d-b401-34493b378d7d","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":200,"durationMs":269}
+# {"event":"http.request","requestId":"aeb148df-b8bd-4590-930a-a4059fc6d2cc","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks/94a4cee4-7ca9-4137-93fc-90aa326a48b0/plan","status":201,"durationMs":18}
+# {"event":"http.request","requestId":"4d9e1e21-b861-48a5-96c0-29bb8aed40d2","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks","status":201,"durationMs":7}
+# {"event":"http.request","requestId":"b1ce792a-0f22-4950-aeee-8166a4f575da","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks/820620f6-ab74-4aaa-b013-ece8975b733c/plan","status":201,"durationMs":15}
+    # Subtest: P09-D-03 Canvas HTTP and both queues share in-flight capacity and release it
+    ok 3 - P09-D-03 Canvas HTTP and both queues share in-flight capacity and release it
+      ---
+      duration_ms: 347.736417
+      type: 'test'
+      ...
+# {"event":"http.request","requestId":"b024db77-dc14-4896-b4ab-4808b7285b60","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases","status":201,"durationMs":4}
+# {"event":"http.request","requestId":"9e9c47f5-5b28-4057-923d-c5d052d8deb6","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":11}
+# {"event":"http.request","requestId":"338a8646-ef2e-4854-ac24-7bfc0ea18b09","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/33a686bf-d563-487c-bce3-d25f03fd5001/text-to-image","status":404,"durationMs":4}
+# {"event":"http.request","requestId":"d56791ed-31e4-4286-b6b8-3c38c8b6265b","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/33a686bf-d563-487c-bce3-d25f03fd5001/text-to-image","status":409,"durationMs":5}
+# {"event":"model.image.transport","taskId":"fd37948e-ecb8-4462-b95c-ce30161dbc23","stage":"request_started","elapsedMs":0,"endpoint":"generations","referenceCount":0,"referenceBytes":0,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"fd37948e-ecb8-4462-b95c-ce30161dbc23","stage":"response_headers_received","elapsedMs":2,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"fd37948e-ecb8-4462-b95c-ce30161dbc23","stage":"response_body_received","elapsedMs":3}
+# {"event":"http.request","requestId":"fd37948e-ecb8-4462-b95c-ce30161dbc23","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/33a686bf-d563-487c-bce3-d25f03fd5001/text-to-image","status":200,"durationMs":36}
+# {"event":"http.request","requestId":"458ff846-8f89-495d-97c7-2b88dc9d9db5","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/33a686bf-d563-487c-bce3-d25f03fd5001/text-to-image","status":200,"durationMs":5}
+# {"event":"http.request","requestId":"32d39183-9bb7-4279-b891-6c8521e3ddad","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":7}
+# {"event":"http.request","requestId":"ac2b4d8e-56b9-4537-a4ac-da95f7495655","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":6}
+    # Subtest: text-to-image replaces the same layer and accepts undo/redo snapshots without dispatching again
+    ok 4 - text-to-image replaces the same layer and accepts undo/redo snapshots without dispatching again
+      ---
+      duration_ms: 88.302417
+      type: 'test'
+      ...
+# {"event":"http.request","requestId":"023ed4b2-bb59-4bf9-b3b6-96a303464d29","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":4}
+# {"event":"http.request","requestId":"50004ce1-5636-4953-b0a6-b56b08e68bcf","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":9}
+# {"event":"http.request","requestId":"7709d6cd-f4e2-49e0-8729-5a8b1cfbf0ba","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions","status":202,"durationMs":18}
+# {"event":"http.request","requestId":"375f9dcb-fa13-4844-a97b-2a230a53db04","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/executions/a37236a5-ca24-5c8d-8378-41b6d1b316e8/nodes","status":200,"durationMs":7}
+# {"event":"http.request","requestId":"ba856a42-af9b-4837-98f5-b738d0e16741","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions","status":200,"durationMs":4}
+# {"event":"http.request","requestId":"1c959858-68bb-49c8-9e86-94591c446598","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/executions","status":202,"durationMs":17}
+# {"event":"model.image.transport","taskId":"b4d978e3-1548-4d4e-b18c-42013c0d7331","stage":"request_started","elapsedMs":0,"endpoint":"generations","referenceCount":0,"referenceBytes":0,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"b4d978e3-1548-4d4e-b18c-42013c0d7331","stage":"response_headers_received","elapsedMs":1,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"b4d978e3-1548-4d4e-b18c-42013c0d7331","stage":"response_body_received","elapsedMs":1}
+# {"event":"http.request","requestId":"72f19e7e-842a-4b3b-a9fa-e0f4c74d95e3","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/executions/9096a569-2959-54ce-8f41-37bc1b98d2b5/nodes","status":200,"durationMs":5}
+# {"event":"http.request","requestId":"4155e069-eacb-4f7a-b960-3dd3ac713daa","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/executions","status":200,"durationMs":6}
+# {"event":"media.promotion.request","requestId":"175e91ac-9107-47b3-995c-87505453cfe7","enteredMonotonicNs":"427604533738084"}
+# {"event":"media.promotion.worker.dispatch","requestId":"175e91ac-9107-47b3-995c-87505453cfe7","taskId":"5a854eeb-ad19-46b4-bb2f-389ffe38bbed","status":"dispatching","errorType":null,"timestamp":"2026-11-26T11:44:53.988Z"}
+# {"event":"media.promotion.worker.failure","requestId":"175e91ac-9107-47b3-995c-87505453cfe7","taskId":"5a854eeb-ad19-46b4-bb2f-389ffe38bbed","status":"failed","errorType":"MEDIA_WORKER_UNAVAILABLE","timestamp":"2026-11-26T11:44:53.988Z"}
+# {"event":"http.request","requestId":"175e91ac-9107-47b3-995c-87505453cfe7","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/executions/9096a569-2959-54ce-8f41-37bc1b98d2b5/outputs/8a4e4812-012d-4de2-affa-2b272bac1014/promote","status":503,"durationMs":10}
+# {"event":"http.request","requestId":"09423369-b713-4ebc-8258-e57cc707ef9c","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/executions","status":202,"durationMs":18}
+# {"event":"http.request","requestId":"7371ef9c-f47b-46a4-862e-ab7cc2dc3468","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/executions","status":200,"durationMs":5}
+# {"event":"http.request","requestId":"e61468dc-f226-4d5b-8286-16e9d07e6a5a","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks","status":201,"durationMs":6}
+# {"event":"http.request","requestId":"3e94673a-3e58-4d5e-9fa8-e64e343b09c6","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks/78950118-50e3-4d0c-8f4c-0b027edcc7b8/plan","status":201,"durationMs":13}
+# {"event":"http.request","requestId":"a0c5069a-f8c4-4b45-893d-1b3d1b782df0","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks/78950118-50e3-4d0c-8f4c-0b027edcc7b8/plan","status":201,"durationMs":6}
+# {"event":"http.request","requestId":"870106b6-378d-4569-abc6-3adb2a9bbe45","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks/78950118-50e3-4d0c-8f4c-0b027edcc7b8/confirm","status":202,"durationMs":51}
+# {"event":"http.request","requestId":"8c7beaea-166c-499c-a6fe-4bce9f80f964","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/runs/1c92cf8b-7d7b-46d7-b4a8-22a66598df6a","status":200,"durationMs":4}
+# {"event":"http.request","requestId":"3c71fb67-ca10-4c13-849b-20de6e9b8b70","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks","status":201,"durationMs":5}
+# {"event":"http.request","requestId":"933fbfd1-8868-4b5c-8366-423fc4ea6c68","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks/0df831c0-184f-468a-a442-441706e959a0/plan","status":201,"durationMs":13}
+# {"event":"http.request","requestId":"0a1f2151-075e-45b1-ae05-bc7f12b71c61","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/tasks/0df831c0-184f-468a-a442-441706e959a0/confirm","status":202,"durationMs":9}
+# {"event":"model.image.transport","taskId":"0df831c0-184f-468a-a442-441706e959a0","stage":"request_started","elapsedMs":0,"endpoint":"generations","referenceCount":0,"referenceBytes":0,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"0df831c0-184f-468a-a442-441706e959a0","stage":"response_headers_received","elapsedMs":0,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"0df831c0-184f-468a-a442-441706e959a0","stage":"response_body_received","elapsedMs":0}
+# {"event":"http.request","requestId":"30e60be5-2045-4260-ad18-93abf6150a37","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/conversations","status":202,"durationMs":10}
+# {"event":"model.image.transport","taskId":"05ab4845-d91e-472c-a62c-2120c0683079","stage":"request_started","elapsedMs":0,"endpoint":"generations","referenceCount":0,"referenceBytes":0,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"05ab4845-d91e-472c-a62c-2120c0683079","stage":"response_headers_received","elapsedMs":0,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"05ab4845-d91e-472c-a62c-2120c0683079","stage":"response_body_received","elapsedMs":0}
+# {"event":"agent.invocation.interrupted","jobId":"966ba527-9a0a-4aa9-b2df-5812e95a3068","runId":"26660479-e498-4b93-bb6d-001e6c492564","invocationId":"30b0567c-3709-4ef0-beb9-d16f03b04cde","diagnostic":{"requestBytes":1239,"promptChars":195,"contextChars":103,"phase":"validate","requestStartedAt":"2026-11-26T11:44:54.855Z","elapsedMs":0,"headersReceivedAt":"2026-11-26T11:44:54.855Z","httpStatus":200,"headersMs":0,"firstProgressMs":0,"lastDeltaAt":"2026-11-26T11:44:54.855Z","firstDeltaAt":"2026-11-26T11:44:54.855Z","firstTokenMs":0,"contentDeltas":1,"contentChars":305,"streamMs":0,"streamTerminator":"done","errorType":"Error","failureReason":"schema_validation"},"errorCode":"DIRECTOR_DELIVERY_CONFLICT"}
+    # Subtest: P09-D-04 all source logs, null usage and durable Invocation records
+    ok 5 - P09-D-04 all source logs, null usage and durable Invocation records
+      ---
+      duration_ms: 2252.554751
+      type: 'test'
+      ...
+# {"event":"http.request","requestId":"488a0805-83d5-48fc-9568-1d4936b1ce46","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/conversations","status":202,"durationMs":10}
+# {"event":"http.request","requestId":"7e34dd8c-ad18-4127-9ddd-551819f9c529","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":401,"durationMs":0}
+# {"event":"http.request","requestId":"9610a44c-40d2-4ce5-8834-985701bef6ff","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":404,"durationMs":4}
+# {"event":"http.request","requestId":"1bdf6213-de0e-4caa-af58-be85090d7a63","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/objects/a1f72f46-6978-4e7c-a7f1-441d7564d06f/remove-background","status":404,"durationMs":3}
+# {"event":"agent.run.interrupted","jobId":"a1780af9-4705-496a-9639-f13b6231a97f","runId":"967f26b2-6f09-41a8-8048-c6c2f875afd4","attempt":1,"phase":"execute","errorType":"PersistenceError","errorCode":"PersistenceError","databaseCode":"NOT_FOUND"}
+# {"event":"http.request","requestId":"93496b84-2130-49db-a7cc-c235c53b19b2","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":404,"durationMs":7}
+# {"event":"http.request","requestId":"3fbd2c91-deba-4770-87c1-670701f6b986","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":4}
+    # Subtest: P09-D-05 existing authentication, project isolation, history and queued revocation
+    ok 6 - P09-D-05 existing authentication, project isolation, history and queued revocation
+      ---
+      duration_ms: 51.070917
+      type: 'test'
+      ...
+# {"event":"http.request","requestId":"d4060884-cc69-476f-9360-ef8aefc9750f","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":5}
+# {"event":"http.request","requestId":"a2155118-29c2-4338-8adf-d8ca2ec24239","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":10}
+# {"event":"http.request","requestId":"c712dd60-b1f6-4fba-9e04-f66d4e4b8aa8","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/preflight","status":200,"durationMs":10}
+# {"event":"http.request","requestId":"250c6bfe-f766-4614-8942-7dc74ccbe7bd","method":"POST","route":"/api/v1/projects","status":201,"durationMs":6}
+# {"event":"http.request","requestId":"666a96bf-8aad-4631-b4ae-7df6ead6653f","method":"POST","route":"/api/v1/projects/aaaf8b18-7a17-44ed-bd64-fe8cddbe4d64/canvases","status":201,"durationMs":7}
+# {"event":"http.request","requestId":"2e2a9d6a-c3b8-4cbb-bcca-dce2b3da7761","method":"POST","route":"/api/v1/projects/aaaf8b18-7a17-44ed-bd64-fe8cddbe4d64/canvases/013d4b4e-5635-4e1a-bbad-64c3f218495c/workflow-executions","status":404,"durationMs":8}
+# {"event":"http.request","requestId":"7098b72d-6c3b-4a20-95f7-040d6ffbdb63","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions","status":404,"durationMs":6}
+# {"event":"http.request","requestId":"c086665b-8929-49d0-aa3e-09ce7d2b52a7","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions","status":202,"durationMs":34}
+# {"event":"model.image.transport","taskId":"560f9181-e381-4ce5-bb10-1b287383bada","stage":"request_started","elapsedMs":0,"endpoint":"generations","referenceCount":0,"referenceBytes":0,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"21fda7e8-5180-46fd-8c75-cb85e71211fd","stage":"request_started","elapsedMs":0,"endpoint":"generations","referenceCount":0,"referenceBytes":0,"timeoutMs":600000}
+# {"event":"http.request","requestId":"9195f0d6-d317-4f79-a8d4-94a129ccd8e1","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions","status":200,"durationMs":7}
+# {"event":"model.image.transport","taskId":"560f9181-e381-4ce5-bb10-1b287383bada","stage":"response_headers_received","elapsedMs":46,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"21fda7e8-5180-46fd-8c75-cb85e71211fd","stage":"response_headers_received","elapsedMs":36,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"560f9181-e381-4ce5-bb10-1b287383bada","stage":"response_body_received","elapsedMs":47}
+# {"event":"model.image.transport","taskId":"21fda7e8-5180-46fd-8c75-cb85e71211fd","stage":"response_body_received","elapsedMs":36}
+# {"event":"http.request","requestId":"a933605b-ccee-49eb-a97a-dea583aaa3fb","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/executions/9f12e992-7363-5dc9-9e25-79fcdd10bebc/nodes","status":200,"durationMs":7}
+# {"event":"http.request","requestId":"b3f5f02d-732a-44eb-b551-1bcf12545184","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/executions","status":404,"durationMs":6}
+# {"event":"http.request","requestId":"7dc7f345-d002-4c41-b13b-3f3787675079","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/executions","status":202,"durationMs":24}
+# {"event":"model.image.transport","taskId":"891c5fea-55a6-4b14-b1b3-51c232b0ba2b","stage":"request_started","elapsedMs":0,"endpoint":"generations","referenceCount":0,"referenceBytes":0,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"891c5fea-55a6-4b14-b1b3-51c232b0ba2b","stage":"response_headers_received","elapsedMs":1,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"891c5fea-55a6-4b14-b1b3-51c232b0ba2b","stage":"response_body_received","elapsedMs":2}
+# {"event":"model.image.transport","taskId":"32db94ba-364b-40cf-a89a-47a93370cf12","stage":"request_started","elapsedMs":0,"endpoint":"generations","referenceCount":0,"referenceBytes":0,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"32db94ba-364b-40cf-a89a-47a93370cf12","stage":"response_headers_received","elapsedMs":0,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"32db94ba-364b-40cf-a89a-47a93370cf12","stage":"response_body_received","elapsedMs":0}
+    # Subtest: D01-A scoped sibling images dispatch once each through Canvas preflight, HTTP and the Worker
+    ok 7 - D01-A scoped sibling images dispatch once each through Canvas preflight, HTTP and the Worker
+      ---
+      duration_ms: 1390.794876
+      type: 'test'
+      ...
+# {"event":"http.request","requestId":"c21945c6-e009-4539-b755-46ececcf216c","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":5}
+# {"event":"http.request","requestId":"98d3298b-0fea-4cfd-bedc-3c1d52a9a206","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":11}
+# {"event":"http.request","requestId":"0ee93b4a-29af-4097-a79e-23e768433540","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions","status":202,"durationMs":39}
+# {"event":"model.image.transport","taskId":"3e58fa19-f574-4fa9-80c8-d5727990ef80","stage":"request_started","elapsedMs":0,"endpoint":"edits","referenceCount":1,"referenceBytes":95,"timeoutMs":600000}
+# {"event":"http.request","requestId":"3480af37-cead-47a8-8a74-76497fc7f4ec","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":4}
+# {"event":"http.request","requestId":"e0b103c0-7e28-45c3-b683-2be06f03f75e","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":11}
+# {"event":"http.request","requestId":"c45a11fc-14de-47e5-8d1b-c9694880c98c","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions","status":202,"durationMs":70}
+# {"event":"model.image.transport","taskId":"3e58fa19-f574-4fa9-80c8-d5727990ef80","stage":"response_headers_received","elapsedMs":589,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"3e58fa19-f574-4fa9-80c8-d5727990ef80","stage":"response_body_received","elapsedMs":589}
+# {"event":"http.request","requestId":"30075c0c-ef07-4497-9ebd-ca215c33df4f","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":8}
+# {"event":"http.request","requestId":"536096b5-543e-4cdc-a370-823fc56ec29b","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":56}
+# {"event":"http.request","requestId":"c46599bb-da4d-469b-aa6b-ff5368ea10ba","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions","status":202,"durationMs":199}
+# {"event":"model.image.transport","taskId":"2b5ac929-4a8e-4ab3-a526-37c89b597000","stage":"request_started","elapsedMs":1,"endpoint":"generations","referenceCount":0,"referenceBytes":0,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"2b5ac929-4a8e-4ab3-a526-37c89b597000","stage":"response_headers_received","elapsedMs":1,"status":502,"requestId":null}
+# {"event":"http.request","requestId":"b222dbdc-efe8-4061-a5d2-64c80a5310f3","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions","status":200,"durationMs":4}
+# {"event":"http.request","requestId":"0e5b7beb-d84c-4225-bdc3-37e763649fc8","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/executions/c0398254-d4eb-529e-81be-b8a4a070c946/retry","status":409,"durationMs":4}
+    # Subtest: D01-A disabled, saturated and uncertain Image runs retain existing accounting and replay rules
+    ok 8 - D01-A disabled, saturated and uncertain Image runs retain existing accounting and replay rules
+      ---
+      duration_ms: 1763.542709
+      type: 'test'
+      ...
+# {"event":"http.request","requestId":"0a8de959-53bc-48d3-9e24-bb5d88146066","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-authoring","status":200,"durationMs":4}
+# {"event":"http.request","requestId":"5df3a63f-2215-4428-b94d-1a63475e5f06","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-authoring","status":404,"durationMs":4}
+# {"event":"http.request","requestId":"4886ed87-a538-4657-9b21-5e174bd57651","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":3}
+# {"event":"http.request","requestId":"3827412c-8dcf-44e6-ad5a-1e9d8ec0784c","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":52}
+# {"event":"http.request","requestId":"49396254-922a-4735-9b43-83e65d185670","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-authoring","status":422,"durationMs":49}
+# {"event":"http.request","requestId":"cf4033f6-be18-4522-8bef-5a76f3908777","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-authoring","status":200,"durationMs":105}
+# {"event":"http.request","requestId":"bbe3989c-59b0-4bb7-a3ed-77391e8ba81c","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-authoring","status":200,"durationMs":46}
+# {"event":"http.request","requestId":"dfc56287-84b1-4080-aec7-f1fd05f00ecb","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-authoring","status":422,"durationMs":50}
+# {"event":"http.request","requestId":"c4d3f396-90d9-44f4-a3f4-80c17d5916e1","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-authoring","status":200,"durationMs":159}
+# {"event":"http.request","requestId":"7e21db44-ff87-47b4-8c9a-28b74b1d3e55","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/preflight","status":200,"durationMs":100}
+# {"event":"http.request","requestId":"1b91277b-235a-4170-85c7-c98e93ef4747","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/executions","status":422,"durationMs":8}
+# {"event":"http.request","requestId":"e259fb0b-31ed-48d7-be73-598c141eb94a","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-authoring","status":200,"durationMs":155}
+# {"event":"http.request","requestId":"d2c25b83-3c69-4f12-af97-4775e91ccd7c","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/preflight","status":409,"durationMs":7}
+# {"event":"http.request","requestId":"6eb9a108-9317-4b52-bd6e-5b666bc57804","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/preflight","status":200,"durationMs":94}
+# {"event":"http.request","requestId":"bb8d72a0-34f5-4a9a-9bfe-ea52d676c0e2","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions","status":202,"durationMs":424}
+# {"event":"model.image.transport","taskId":"d921924e-6771-48dc-9051-543671f45c7e","stage":"request_started","elapsedMs":0,"endpoint":"edits","referenceCount":1,"referenceBytes":95,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"d921924e-6771-48dc-9051-543671f45c7e","stage":"response_headers_received","elapsedMs":1,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"d921924e-6771-48dc-9051-543671f45c7e","stage":"response_body_received","elapsedMs":1}
+# {"event":"http.request","requestId":"84e6f504-cb96-4d83-ac82-279d38f62fb7","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":46}
+# {"event":"http.request","requestId":"51937a10-5a82-44f0-a974-77309747e687","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":57}
+    # Subtest: D01-B Canvas Authoring stores v2 graph and fixes text and image sources
+    ok 9 - D01-B Canvas Authoring stores v2 graph and fixes text and image sources
+      ---
+      duration_ms: 3013.50346
+      type: 'test'
+      ...
+# {"event":"http.request","requestId":"0fce350d-5565-4773-a976-3c24611fce78","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-authoring","status":200,"durationMs":4}
+# {"event":"http.request","requestId":"29946739-fd55-4794-9f17-93b9888971d1","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":46}
+# {"event":"http.request","requestId":"96a5108b-1771-4b87-a105-11c4febce303","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":55}
+# {"event":"http.request","requestId":"c400774c-77dc-4b16-83c3-76c6c98c6a20","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-authoring","status":200,"durationMs":108}
+# {"event":"http.request","requestId":"35a6817c-58b8-4398-826c-f519e8a9737c","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions","status":202,"durationMs":213}
+# {"event":"model.image.transport","taskId":"002d874c-7a8e-4088-b094-55ba796a83a8","stage":"request_started","elapsedMs":0,"endpoint":"edits","referenceCount":1,"referenceBytes":95,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"002d874c-7a8e-4088-b094-55ba796a83a8","stage":"response_headers_received","elapsedMs":1,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"002d874c-7a8e-4088-b094-55ba796a83a8","stage":"response_body_received","elapsedMs":1}
+# {"event":"model.image.transport","taskId":"34312878-07f6-411e-b98b-0a8e3e91c081","stage":"request_started","elapsedMs":0,"endpoint":"edits","referenceCount":1,"referenceBytes":95,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"34312878-07f6-411e-b98b-0a8e3e91c081","stage":"response_headers_received","elapsedMs":1,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"34312878-07f6-411e-b98b-0a8e3e91c081","stage":"response_body_received","elapsedMs":1}
+# {"event":"http.request","requestId":"b2303132-35f0-4fdf-9500-f8a788d797aa","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":6}
+# {"event":"http.request","requestId":"afb1d009-0edc-40c7-bfc7-8a5f8ae8392d","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":47}
+# {"event":"http.request","requestId":"cbb21ebb-ae1f-48c1-85e4-5d3edd2e053d","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":60}
+# {"event":"http.request","requestId":"bbbd8de9-7e29-4e9b-82e5-908f46f3ac2c","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":59}
+# {"event":"http.request","requestId":"9d9d93bb-90b4-46d4-ad5f-cc5a75f9a1a5","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":5}
+# {"event":"http.request","requestId":"54721a7b-283b-487b-a942-3ae72b6dbad6","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":5}
+# {"event":"http.request","requestId":"ab471e24-d455-4b32-a3a7-f0b75c227e39","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":6}
+# {"event":"http.request","requestId":"74bbdfdc-b32c-4fd5-b25a-72c61edb999e","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":7}
+# {"event":"http.request","requestId":"e79304de-bc4a-422c-be52-0f438ee3fba1","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":9}
+# {"event":"http.request","requestId":"62e3013c-0970-43fe-8813-7bb5fd674365","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":7}
+# {"event":"http.request","requestId":"1447d3a9-fd86-4ef3-98c8-a1624ba88529","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":6}
+# {"event":"http.request","requestId":"5a266e91-bfc8-4166-b753-da576cb84654","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":7}
+# {"event":"http.request","requestId":"3ad5c05e-e6ad-461e-bbe6-43478887b1f7","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":6}
+# {"event":"http.request","requestId":"4ed18fa2-db21-4cb8-8974-e938492091ad","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":6}
+# {"event":"http.request","requestId":"2db15688-f6ea-41b1-8dd0-32a69bed2381","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":6}
+# {"event":"http.request","requestId":"e50b5b4b-4893-4be9-9531-8f89c6e3b821","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":6}
+# {"event":"http.request","requestId":"4898c2ad-d9f3-4b7b-9fdb-f471621be39d","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":6}
+# {"event":"http.request","requestId":"18e2d8f3-d66e-48a0-9a64-e21d56ed322b","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":7}
+# {"event":"http.request","requestId":"2a9d948a-b0e2-4263-9e93-9afd76f8ee5a","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":5}
+# {"event":"http.request","requestId":"4a1d23c8-d405-4522-8c5f-6fcfb911269c","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":5}
+# {"event":"http.request","requestId":"8113d4e0-031d-476d-9ee3-b98c24ddd60a","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":5}
+# {"event":"http.request","requestId":"ce51654d-e9f7-4793-ae52-dfb9555eab83","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":34}
+# {"event":"http.request","requestId":"e962c13d-2a2e-4f9b-acb5-1a362344182a","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":100}
+# {"event":"http.request","requestId":"ce2727bd-5a51-49c7-9bbc-f7493000e577","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":13}
+# {"event":"workflow.canvas-projection.recovery","executionId":"294e30f0-b243-5998-a221-0f458f95fa8e","sinkNodeId":"95bfb966-1ba1-4686-abad-ba97ca0b830a","reason":"target_conflict","exhausted":true}
+# {"event":"http.request","requestId":"8ad303c9-afc8-4764-aca0-b999033e62e4","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":96}
+# {"event":"http.request","requestId":"a10461b3-5722-4a1c-aa52-93867f3f597c","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":65}
+# {"event":"http.request","requestId":"f3b820cf-3bb9-4941-bcb3-1d0ced211c11","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":200,"durationMs":14}
+# {"event":"http.request","requestId":"71823c8a-43bb-4869-a71f-814c15bf0652","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":409,"durationMs":58}
+# {"event":"http.request","requestId":"ce966374-8af6-48fc-aa68-1549e3b86bf8","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/294e30f0-b243-5998-a221-0f458f95fa8e/projection","status":404,"durationMs":10}
+# {"event":"http.request","requestId":"8355316d-558a-4dbc-aeee-5d90be1be707","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-authoring","status":200,"durationMs":241}
+# {"event":"http.request","requestId":"99be5d94-a479-4614-8069-b1ae3f4f84c5","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions","status":202,"durationMs":311}
+# {"event":"model.image.transport","taskId":"f279af15-b313-4c28-91a5-7ef2b5dd1463","stage":"request_started","elapsedMs":0,"endpoint":"edits","referenceCount":1,"referenceBytes":95,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"f279af15-b313-4c28-91a5-7ef2b5dd1463","stage":"response_headers_received","elapsedMs":1,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"f279af15-b313-4c28-91a5-7ef2b5dd1463","stage":"response_body_received","elapsedMs":1}
+# {"event":"model.image.transport","taskId":"1e408ff3-4634-43fa-b20f-5e865ab7851b","stage":"request_started","elapsedMs":0,"endpoint":"edits","referenceCount":1,"referenceBytes":95,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"1e408ff3-4634-43fa-b20f-5e865ab7851b","stage":"response_headers_received","elapsedMs":1,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"1e408ff3-4634-43fa-b20f-5e865ab7851b","stage":"response_body_received","elapsedMs":1}
+# {"event":"http.request","requestId":"4e75fd3f-7c60-460c-9acf-985a365b47c8","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":50}
+# {"event":"http.request","requestId":"bc553497-34ed-4e73-be3c-0364beaac827","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":47}
+# {"event":"http.request","requestId":"106af170-d529-4447-a8e4-87e5b4c0290f","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":51}
+# {"event":"http.request","requestId":"b84fef3a-8af5-4b99-8c9a-52f6954f4325","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":70}
+# {"event":"http.request","requestId":"39ee1c2e-e264-48a9-bcc4-af719cacab35","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/production-plans","status":201,"durationMs":48}
+# {"event":"http.request","requestId":"b77957af-9608-428e-a5ed-907281df53f6","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/production-plans/d8690ee3-529f-48f9-9a77-d3cbda780504/draft","status":200,"durationMs":21}
+# {"event":"http.request","requestId":"b0cdb210-c284-4e78-af25-9a69f00c39b2","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/production-plans/d8690ee3-529f-48f9-9a77-d3cbda780504/brief","status":200,"durationMs":28}
+# {"event":"http.request","requestId":"e30c415a-4463-454b-82c8-965d02936518","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/production-plans/d8690ee3-529f-48f9-9a77-d3cbda780504/revisions","status":201,"durationMs":24}
+# {"event":"http.request","requestId":"ce9e3e90-43e1-4cba-80c6-0e1fe46086dd","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/production-plans/d8690ee3-529f-48f9-9a77-d3cbda780504/revisions/1/tasks/2627e20b-0eb6-4057-bb7b-f7f418fdf283/results","status":200,"durationMs":329}
+# {"event":"http.request","requestId":"569a5827-a532-4ec9-9a9d-b0724a9cf8b1","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/production-plans/d8690ee3-529f-48f9-9a77-d3cbda780504/revisions/1/tasks/2627e20b-0eb6-4057-bb7b-f7f418fdf283/results/selection","status":422,"durationMs":25}
+# {"event":"http.request","requestId":"79706f39-c1d8-4ad8-9b63-c101f54d698b","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/production-plans/d8690ee3-529f-48f9-9a77-d3cbda780504/revisions/1/tasks/2627e20b-0eb6-4057-bb7b-f7f418fdf283/results/selection","status":200,"durationMs":181}
+# {"event":"http.request","requestId":"7bfe874e-8d61-497a-869d-90085d85df7d","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/production-plans/d8690ee3-529f-48f9-9a77-d3cbda780504/revisions/1/tasks/2627e20b-0eb6-4057-bb7b-f7f418fdf283/results/selection","status":200,"durationMs":7}
+# {"event":"http.request","requestId":"a2e4e68b-bca6-4adb-9bf1-887a3a6c68b6","method":"DELETE","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/storage/materials/bd07c119-de9d-46af-8c57-58f80d1a8878","status":409,"durationMs":7}
+    # Subtest: D01-C independent sinks recover committed outputs after interrupted projection and detect a changed target
+        # Subtest: D03-D selects an existing verified image and retains its Material reference
+        ok 1 - D03-D selects an existing verified image and retains its Material reference
+          ---
+          duration_ms: 760.889375
+          type: 'test'
+          ...
+        1..1
+    ok 10 - D01-C independent sinks recover committed outputs after interrupted projection and detect a changed target
+      ---
+      duration_ms: 8173.319961
+      type: 'test'
+      ...
+# {"event":"http.request","requestId":"5967131c-3be9-4010-a59d-cc5b5fa978a8","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/node-manifests","status":200,"durationMs":6}
+# {"event":"http.request","requestId":"96c7d0ad-6c27-457c-a148-7e5036001a97","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/definitions","status":201,"durationMs":82}
+# {"event":"http.request","requestId":"0f6d8f07-5493-4792-9376-47674a57d3b8","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/definitions","status":201,"durationMs":5}
+# {"event":"http.request","requestId":"b953b01d-efa8-4983-afd8-9ff4e50bdbf2","method":"PATCH","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/workflows/definitions/2a2e39ed-bbca-498c-9005-795f923ed71b","status":200,"durationMs":118}
+# {"event":"http.request","requestId":"4d833f74-f259-4790-80a0-761867b9afe7","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":50}
+# {"event":"http.request","requestId":"e8352401-960b-45e9-b098-5c519c687de5","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions/preflight","status":200,"durationMs":96}
+# {"event":"http.request","requestId":"4be930fe-a252-46d6-86d2-25cd67bd8294","method":"POST","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e/workflow-executions","status":202,"durationMs":322}
+# {"event":"model.image.transport","taskId":"05f15157-4b25-4aaa-b18c-08df3c24d086","stage":"request_started","elapsedMs":0,"endpoint":"generations","referenceCount":0,"referenceBytes":0,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"05f15157-4b25-4aaa-b18c-08df3c24d086","stage":"response_headers_received","elapsedMs":1,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"05f15157-4b25-4aaa-b18c-08df3c24d086","stage":"response_body_received","elapsedMs":2}
+# {"event":"model.image.transport","taskId":"1ea1c3c5-0a9a-482b-9a99-51dbbd4463d2","stage":"request_started","elapsedMs":0,"endpoint":"edits","referenceCount":1,"referenceBytes":95,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"1ea1c3c5-0a9a-482b-9a99-51dbbd4463d2","stage":"response_headers_received","elapsedMs":1,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"1ea1c3c5-0a9a-482b-9a99-51dbbd4463d2","stage":"response_body_received","elapsedMs":1}
+# {"event":"model.image.transport","taskId":"916580d4-7ff2-4577-96f3-fa6e5ee33f0a","stage":"request_started","elapsedMs":0,"endpoint":"edits","referenceCount":1,"referenceBytes":95,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"916580d4-7ff2-4577-96f3-fa6e5ee33f0a","stage":"response_headers_received","elapsedMs":0,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"916580d4-7ff2-4577-96f3-fa6e5ee33f0a","stage":"response_body_received","elapsedMs":1}
+# {"event":"model.image.transport","taskId":"c5697da6-287b-458e-ad07-7540149385c8","stage":"request_started","elapsedMs":0,"endpoint":"edits","referenceCount":1,"referenceBytes":95,"timeoutMs":600000}
+# {"event":"model.image.transport","taskId":"c5697da6-287b-458e-ad07-7540149385c8","stage":"response_headers_received","elapsedMs":0,"status":200,"requestId":"fixture-image-request"}
+# {"event":"model.image.transport","taskId":"c5697da6-287b-458e-ad07-7540149385c8","stage":"response_body_received","elapsedMs":1}
+# {"event":"http.request","requestId":"276f0041-9517-4ba4-9cf3-f7e62c7111fe","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/canvases/d540e448-fcc0-4dbc-8486-0a88b7a62c3e","status":200,"durationMs":53}
+# {"event":"http.request","requestId":"1fb0ec1e-e474-42e9-9a6b-a8077f368f6d","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/storage/materials/7c1e6c15-1c42-43d6-9161-12572b9adbd1/preview","status":200,"durationMs":19}
+# {"event":"http.request","requestId":"4c1fea26-d710-43d5-82bc-d39551c4ced8","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/storage/materials/5c7beb71-6986-47af-a7eb-e14cc2efabe0/preview","status":200,"durationMs":9}
+# {"event":"http.request","requestId":"7461d090-6bce-4cb0-9983-a5a45c7a93ae","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/storage/materials/de7fc890-0958-4873-bb6e-9720b34547af/preview","status":200,"durationMs":4}
+# {"event":"http.request","requestId":"7a2f45ee-2147-40bf-8f85-080abe4f7319","method":"GET","route":"/api/v1/projects/79ef65fa-8b31-46af-972c-82ce5ceabfa6/storage/materials/dd6f0562-379b-47db-a459-70c3aa3ee497/preview","status":200,"durationMs":5}
+    # Subtest: Canvas image variants are placed and replace their own placeholders
+    ok 11 - Canvas image variants are placed and replace their own placeholders
+      ---
+      duration_ms: 3021.858377
+      type: 'test'
+      ...
+    1..11
+ok 1 - P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and Provider fixture
+  ---
+  duration_ms: 23074.753094
+  type: 'test'
+  ...
+1..1
+# tests 13
+# suites 0
+# pass 13
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 24673.509761

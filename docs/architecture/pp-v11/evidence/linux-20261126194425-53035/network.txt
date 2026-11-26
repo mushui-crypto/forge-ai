@@ -1,0 +1,4 @@
+network=forge-pp-v11-linux-20261126194425-53035-net internal=true attached_containers=3
+container=/forge-pp-v11-linux-20261126194425-53035-test published_ports=0
+container=/forge-pp-v11-linux-20261126194425-53035-pg published_ports=0
+container=/forge-pp-v11-linux-20261126194425-53035-s3 published_ports=0

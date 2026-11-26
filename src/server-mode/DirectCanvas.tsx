@@ -66,7 +66,7 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
     try{
       if(canvas.isSavePending())throw Error('请先等待画布保存。')
       if(!saved)await directSave.command(()=>apiClient.post(draftPath,{expectedRevision:0,forAgent:true},crypto.randomUUID()))
-      const target=await submitDirector(actorId,{...(pendingNew??{...options,contextObjectId:directorCanvasActions.current?.selectedContextId()}),projectId:id,canvasId:id,prompt:message},scope)
+      const target=await submitDirector(actorId,{...(pendingNew??{...options,productionTask:directorCanvasActions.current?.selectedProductionTask(message),contextObjectId:directorCanvasActions.current?.selectedContextId()}),projectId:id,canvasId:id,prompt:message},scope)
       setPrompt('')
       openConversation(target)
       return true

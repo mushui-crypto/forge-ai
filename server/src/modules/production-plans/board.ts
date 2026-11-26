@@ -1,3 +1,6 @@
+import {stageGeometry} from '../../../../src/production/domain.ts'
+import {saveTaskReview} from './task-reviews.ts'
+import {taskAttempts} from './agent-task.ts'
 import {requirements,resultStates} from './board-results.ts'
 import {randomUUID,createHash} from 'node:crypto'
 import type {PoolClient} from 'pg'
@@ -22,6 +25,13 @@ export async function canvasPlans(db:PoolClient,project:string,canvas:string,act
 function newGroup(id:string,name:unknown,description:unknown,x:number,y:number):PlanGroup {
   return {id,title:str(name,160),description:str(description,1000),parentGroupId:null,x,y,collapsed:false}
 }
+function arrange(groups:PlanGroup[],tasks:ProductionTask[],x:number,y:number){
+  for(const group of groups){
+    group.x=x+340
+    group.y=y
+    y+=stageGeometry(tasks.filter(task=>task.groupId===group.id).length).height+32
+  }
+}
 function createBoard(raw:unknown,canvasId:string,source:string,x:number){
   const v=obj(raw)
   const fields=(o:Record<string,unknown>,keys:string[])=>{
@@ -43,11 +53,13 @@ function createBoard(raw:unknown,canvasId:string,source:string,x:number){
     groupId:groupIds.get(str(t.groupKey,160))??invalid('找不到任务阶段。'),expectedOutput:str(t.expectedOutput,200),completionCriteria:str(t.completionCriteria,200),
     dependsOn:list(t.dependsOn,79).map(id=>taskIds.get(str(id,160))??invalid('找不到依赖。')),phase:t.phase,required:true,kind:'manual',workflowRef:null}})
   const title=str(v.title,160),goal=str(v.goal,1000)
-  return {title,draft:{board:{canvasId,source,goal,groups:stages,x,y:64},brief:{intentText:goal,fields:{name:title,goal},materialIds:[]},tasks:parseProductionTasks(entries,true)}}
+  const parsed=parseProductionTasks(entries,true)
+  arrange(stages,parsed,x,64)
+  return {title,draft:{board:{layout:'rows' as const,canvasId,source,goal,groups:stages,x,y:64},brief:{intentText:goal,fields:{name:title,goal},materialIds:[]},tasks:parsed}}
 }
 
 const operationFields:Record<string,string[]>={
-  'group.add':['title','description'],'group.update':['title','description'],'group.layout':['x','y','collapsed'],'group.remove':[],
+  'board.arrange':[],'group.add':['title','description'],'group.update':['title','description'],'group.layout':['x','y','collapsed'],'group.remove':[],
   'task.add':['title','instructions','completionCriteria','expectedOutput','groupId'],'task.remove':[],
   'task.update':['title','instructions','completionCriteria','expectedOutput'],'task.dependencies':['dependsOn'],'task.move':['groupId','beforeId'],
 }
@@ -61,6 +73,10 @@ export function applyBoardOps(plan:CanvasPlan,raw:unknown){
     if(!fields||Object.keys(op).some(key=>!['action','id',...fields].includes(key)))invalid('变更包含未知字段。')
     const group=groups.find(g=>g.id===id),task=tasks.find(t=>t.id===id)
     switch(action){
+      case 'board.arrange':
+        if(id!==plan.id)invalid('规划标识不匹配。')
+        plan.draft.board.layout='rows'
+        arrange(groups,tasks,plan.draft.board.x,plan.draft.board.y);break
       case 'group.add':
         if(group||groups.length>=30)invalid('无法新增阶段。')
         groups.push(newGroup(id,op.title,op.description,Math.max(plan.draft.board.x-340,...groups.map(g=>g.x))+340,240));break
@@ -112,7 +128,7 @@ export function applyBoardOps(plan:CanvasPlan,raw:unknown){
 
 async function nextCanvasColumn(db:PoolClient,project:string,canvas:string,neighbors:CanvasPlan[]){
     const {rows:[bounds]}=await db.query("SELECT max((payload->'position'->>'x')::float8 + coalesce((payload->'size'->>'width')::float8,320)) AS edge FROM canvas_objects WHERE project_id=$1 AND document_id=$2",[project,canvas])
-    return Math.max(64,Number(bounds.edge??0)+32,...neighbors.flatMap(p=>[p.draft.board.x+340,...p.draft.board.groups.map(g=>g.x+340)]))
+    return Math.max(64,Number(bounds.edge??0)+32,...neighbors.flatMap(p=>[p.draft.board.x+340,...p.draft.board.groups.map(g=>g.x+(p.draft.board.layout==='rows'?stageGeometry(p.draft.tasks.filter(t=>t.groupId===g.id).length).width+32:340))]))
 }
 
 export async function boardCommand(db:PoolClient,repos:PostgresRepositorySet,project:string,canvas:string,actor:string,key:string,body:Record<string,unknown>){
@@ -121,7 +137,7 @@ export async function boardCommand(db:PoolClient,repos:PostgresRepositorySet,pro
   const service='ProductionPlanCanvas',receipt=digest([actor,key]),hash=digest([canvas,body])
   const old=await repos.journal.findReceipt(project,service,'write',receipt)
   if(old){if(old.payload_hash!==hash)conflict();return old.result_snapshot}
-  let planId:string
+  let planId:string,draftVersion:number|undefined,reviewOnly=false
   if(body.action==='create'){
     const neighbors=await canvasPlans(db,project,canvas)
     const previous=typeof body.sourceMessageId==='string'&&neighbors.find(p=>p.draft.board.sourceMessageId===body.sourceMessageId)
@@ -137,7 +153,21 @@ export async function boardCommand(db:PoolClient,repos:PostgresRepositorySet,pro
       WHERE project_id=$1 AND id=$2 AND draft->'board'->>'canvasId'=$3 FOR UPDATE`,[project,planId,canvas])
     if(!plan)throw new ProductionPlanError(404,'NOT_FOUND','找不到此画布中的规划。')
     if(plan.draft_version!==body.expectedDraftVersion)conflict()
-    if(body.pin!==undefined){
+    if(body.approveOutput!==undefined){
+      const input=obj(body.approveOutput)
+      const attempt=(await taskAttempts(db,project,planId)).find(a=>a.runId===input.runId&&a.taskId===input.taskId)
+      const output=attempt?.outputs.find(o=>o.id===input.outputId)
+      if(!attempt||!output||attempt.revision!==plan.head_revision||attempt.state!=='completed')return invalid('成果不可确认。')
+      const current=plan.draft.tasks.find(t=>t.id===attempt.taskId)
+      const head=(await db.query('SELECT snapshot FROM production_plan_revisions WHERE project_id=$1 AND plan_id=$2 AND revision=$3',[project,planId,attempt.revision])).rows[0]
+      if(!current||JSON.stringify(head?.snapshot.tasks.find((t:ProductionTask)=>t.id===attempt.taskId))!==JSON.stringify(current))return invalid('请先发布当前任务。')
+      const scope={projectId:project,planId,planRevision:attempt.revision,taskId:attempt.taskId}
+      const {rows:[latest]}=await db.query<{revision:number}>(`SELECT coalesce(max(revision),0) revision FROM production_task_review_revisions
+        WHERE project_id=$1 AND plan_id=$2 AND plan_revision=$3 AND task_id=$4`,[project,planId,attempt.revision,attempt.taskId])
+      await saveTaskReview(db,repos,scope,actor,key,{expectedRevision:latest!.revision,decision:'approve',
+        choices:[{outputId:output.id,role:'primary'}],reason:'确认并设为主要成果'})
+      reviewOnly=true
+    }else if(body.pin!==undefined){
       const input=obj(body.pin),task=plan.draft.tasks.find(t=>t.id===input.taskId)
       if(!task||task.kind!=='manual'||!plan.head_revision)return invalid('请先发布人工任务。')
       const {rows:[rev]}=await db.query('SELECT snapshot FROM production_plan_revisions WHERE project_id=$1 AND plan_id=$2 AND revision=$3',[project,planId,plan.head_revision])
@@ -171,20 +201,25 @@ export async function boardCommand(db:PoolClient,repos:PostgresRepositorySet,pro
       if(removes.length&&body.confirmResultRemoval!==true){
         const hasPin=plan.draft.board.pins?.some(pin=>removes.includes(pin.taskId))
         const selected=await db.query('SELECT 1 FROM production_task_selection_items WHERE project_id=$1 AND plan_id=$2 AND task_id=ANY($3::text[]) UNION ALL SELECT 1 FROM production_task_executions WHERE project_id=$1 AND plan_id=$2 AND task_id=ANY($3::text[]) LIMIT 1',[project,planId,removes])
-        if(hasPin||selected.rowCount)throw new ProductionPlanError(409,'RESULT_REMOVAL_CONFIRMATION','任务有关联成果。请明确确认移除该任务，已有成果仍保留。')
+        if(hasPin||selected.rowCount||(await taskAttempts(db,project,planId)).some(a=>removes.includes(a.taskId)))throw new ProductionPlanError(409,'RESULT_REMOVAL_CONFIRMATION','任务有关联成果。请明确确认移除该任务，已有成果仍保留。')
       }
       const previousGroups=new Set(plan.draft.board.groups.map(group=>group.id))
       applyBoardOps(plan,body.ops)
       const added=plan.draft.board.groups.filter(group=>!previousGroups.has(group.id))
-      if(added.length){
+      if(added.length&&plan.draft.board.layout==='rows'){
+        const board=plan.draft.board
+        const bottom=Math.max(board.y,...board.groups.filter(g=>previousGroups.has(g.id)).map(g=>g.y+stageGeometry(plan.draft.tasks.filter(t=>t.groupId===g.id).length).height+32))
+        arrange(added,plan.draft.tasks,board.x,bottom)
+      }else if(added.length){
         const neighbors=(await canvasPlans(db,project,canvas)).filter(other=>other.id!==plan.id)
         const start=Math.max(await nextCanvasColumn(db,project,canvas,neighbors),plan.draft.board.x,...plan.draft.board.groups.filter(g=>previousGroups.has(g.id)).map(g=>g.x+340))
         added.forEach((group,index)=>{group.x=start+index*340})
       }
     }
-    await db.query('UPDATE production_plans SET draft=$3,draft_version=draft_version+1,updated_at=now() WHERE project_id=$1 AND id=$2',[project,planId,plan.draft])
+    draftVersion=reviewOnly?plan.draft_version:plan.draft_version+1
+    if(!reviewOnly)await db.query('UPDATE production_plans SET draft=$3,draft_version=draft_version+1,updated_at=now() WHERE project_id=$1 AND id=$2',[project,planId,plan.draft])
   }else return invalid('未知命令。')
-  const result={planId}
+  const result={planId,draftVersion}
   await repos.journal.recordReceipt(project,{id:randomUUID(),service,operationName:'write',idempotencyKey:receipt,payloadHash:hash,resultSnapshot:result,actorId:actor,committedAt:new Date().toISOString()})
   return result
 }

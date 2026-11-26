@@ -6,17 +6,18 @@ import {apiClient} from '@/api/client'
 import {Button} from '@/components/ui/button'
 import {useWorkflowRead} from './workflow-read'
 import {runError,type ProductionApiPath} from './ProductionFixtureDialog'
+import {traceLocation} from './AgentTraceViewer'
 import {RunDetail} from './ProductionTaskRuns'
 
 type Role='primary'|'alternative'
 type Choice={outputId:string;role:Role}
-type Candidate={outputId:string;executionId:string;taskRunId:string;definitionRevision:number;batchId:string|null;mediaType:string|null;
-  dataType:string;createdAt:string;preview:{text?:string;image?:string}}
+type Candidate={outputId:string;executionId:string|null;taskRunId:string;definitionRevision:number;batchId:string|null;mediaType:string|null;
+  dataType:string;createdAt:string;preview?:{text?:string;image?:string}}
 type Page={items:Candidate[];nextAfter:string|null}
-type Revision={revision:number;previousRevision:number|null;actorId:string;createdAt:string;operation:'select'|'replace'|'clear';reason:string;choices:(Choice&{executionId:string})[]}
-type History={current?:Revision|null;versions:Revision[];nextBefore:number|null}
+type Revision={revision:number;previousRevision:number|null;actorId:string;createdAt:string;operation:'select'|'replace'|'clear'|'reject';reason:string;choices:(Choice&{executionId:string})[]}
+type History={effectiveChoices?:Choice[];current?:Revision|null;versions:Revision[];nextBefore:number|null}
 const roleLabel={primary:'主方案',alternative:'备选'}
-const operations={select:'首次选择',replace:'更新选择',clear:'清空选择'}
+const operations={select:'首次选择',replace:'更新选择',clear:'清空选择',reject:'拒绝候选'}
 
 export function ProductionResults({path,projectId,current}:{path:ProductionApiPath;projectId:string;current:boolean}){
   return <Disclosure title="成果管理">
@@ -36,9 +37,9 @@ function Results({path,projectId,current}:{path:ProductionApiPath;projectId:stri
   const [notice,setNotice]=useState('')
   const [busy,setBusy]=useState(false)
   const [run,setRun]=useState<Candidate|null>(null)
-  const selected=draft?.choices??history.data?.current?.choices??[]
+  const selected=draft?.choices??history.data?.effectiveChoices??history.data?.current?.choices??[]
   const versions=before?older.data:history.data
-  const title=(id:string)=>candidates.data?.items.find(item=>item.outputId===id)?.preview.text??id
+  const title=(id:string)=>candidates.data?.items.find(item=>item.outputId===id)?.preview?.text??id
   function setRole(id:string,role:Role|null){
     const previous=selected.filter(item=>item.outputId!==id)
     const choices=role==='primary'?previous.map(item=>item.role==='primary'?{...item,role:'alternative' as const}:item):previous
@@ -68,17 +69,23 @@ function Results({path,projectId,current}:{path:ProductionApiPath;projectId:stri
     <ul className="production-candidates">{candidates.data?.items.map(item=>{
       const choice=selected.find(entry=>entry.outputId===item.outputId)
       return <li key={item.outputId}>
-        {item.preview.image&&<img alt="候选成果缩略图" src={`data:image/webp;base64,${item.preview.image}`}/>}
-        {item.preview.text!==undefined&&<p>{item.preview.text}</p>}
-        <p>{item.mediaType??item.dataType} · {item.batchId?'批次':'单任务'} · Workflow v{item.definitionRevision} · {new Date(item.createdAt).toLocaleString('zh-CN')}</p>
+        {item.preview?.image&&<img alt="候选成果缩略图" src={`data:image/webp;base64,${item.preview.image}`}/>}
+        {item.preview?.text!==undefined&&<p>{item.preview.text}</p>}
+        <p>{item.mediaType??item.dataType} · {item.batchId?'批次':'单任务'} · {item.executionId?`Workflow v${item.definitionRevision}`:'Agent'} · {new Date(item.createdAt).toLocaleString('zh-CN')}</p>
         <div className="production-action-row">
           {choice&&<strong>{roleLabel[choice.role]}</strong>}
           {current&&history.data&&<><Button className="ui-button" disabled={busy||choice?.role==='primary'} onClick={()=>setRole(item.outputId,'primary')}>设为主方案</Button>
             <Button className="ui-button" disabled={busy||choice?.role==='alternative'} onClick={()=>setRole(item.outputId,'alternative')}>加入备选</Button>
             {choice&&<Button className="ui-button" disabled={busy} onClick={()=>setRole(item.outputId,null)}>移除选择</Button>}</>}
+          {current&&history.data&&!choice&&<Button disabled={busy||!!draft} onClick={async()=>{
+            setBusy(true);setError('')
+            try{await apiClient.post(`${path}/review`,{expectedRevision:history.data?.current?.revision??0,decision:'reject',outputId:item.outputId,reason});history.retry();setNotice('已拒绝候选。')}
+            catch(cause){setError(runError(cause))}finally{setBusy(false)}
+          }}>拒绝候选</Button>}
           <Button className="ui-button" aria-expanded={run?.outputId===item.outputId} onClick={()=>setRun(run?.outputId===item.outputId?null:item)}>查看来源</Button>
         </div>
-        {run?.outputId===item.outputId&&<div>
+        {run?.outputId===item.outputId&&!item.executionId&&<a href={traceLocation(projectId,{kind:'runs',id:item.taskRunId})}>查看 Agent 执行记录</a>}
+        {run?.outputId===item.outputId&&item.executionId&&<div>
           <p>Workflow Run <code>{item.executionId}</code></p>
           {item.batchId&&<p>批次 <code>{item.batchId}</code></p>}
           <RunDetail path={`/api/v1/projects/${encodeURIComponent(projectId)}/workflows/executions/${encodeURIComponent(item.executionId)}`}

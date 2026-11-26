@@ -1,3 +1,4 @@
+import {reserveBatchDispatch} from '../production-plans/batch-budget.ts'
 import { CanvasOutputRepository } from './canvas-output-repository.ts'
 import type { CanvasOutputExecutionV1 } from './canvas-output-inputs.ts'
 import { publishBoundImage } from './bound-images.ts'
@@ -143,7 +144,7 @@ export class WorkflowStateRepository {
   async renewOutputRecovery(job:WorkflowJob,workerId:string){
     await this.pool.query("UPDATE workflow_output_operations o SET recovery_lease_expires_at=j.lease_expires_at FROM server_workflow_jobs j WHERE j.id=$1 AND j.project_id=$2 AND j.state='running' AND j.lease_owner=$3 AND j.fencing_token=$4 AND j.lease_expires_at>now() AND o.project_id=j.project_id AND o.execution_id=j.execution_id AND o.recovery_owner=$3 AND o.recovery_fencing_token=$4 AND o.state IN ('frozen','staged')",[job.id,job.project_id,workerId,job.fencing_token])
   }
-  async reserveModelDispatch(job:WorkflowJob,workerId:string,nodeRunId:string,operationId:string,limit:number|null,provider:'stub'|'tokenbox'='stub',kind:'text'|'image'='text'){
+  async reserveModelDispatch(job:WorkflowJob,workerId:string,nodeRunId:string,operationId:string,limit:number|null,provider:'stub'|'tokenbox'='stub',kind:'text'|'image'='text',tokens=0){
     await withTransaction(this.pool,async({client})=>{
       const current=await this.lock(client,job,workerId)
       if(current.cancel_requested_at)throw new NodeExecutionError('cancelled')
@@ -181,6 +182,10 @@ export class WorkflowStateRepository {
         id:operationId,projectId:job.project_id,taskId:taskRun.task_id,taskRunId:execution.taskRunId,
         kind:'model',name:`workflow.d2.${kind}.${provider}`,status:'pending',provider,startedAt:now,completedAt:null,
         input:{executionId:job.execution_id,nodeId:node.nodeId,nodeRunId,attempt:operation.attempt,operationId,simulation:provider==='stub'},
+      })
+      await reserveBatchDispatch(this.pool,client,job.project_id,execution.taskRunId,operationId,kind,tokens).catch(error=>{
+        if(error instanceof Error&&error.message.startsWith('BATCH_DISPATCH_'))throw new NodeExecutionError('definitive')
+        throw error
       })
     }).catch((error: unknown) => {
       // Preserve a known pre-dispatch denial. Storage failures remain uncertain.

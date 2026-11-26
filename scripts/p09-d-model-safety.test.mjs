@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
+import {readFile} from 'node:fs/promises'
 import {createServer} from 'node:http'
 import test from 'node:test'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -744,6 +745,17 @@ test('P09-D normal HTTP and Worker entry points with an isolated PostgreSQL and 
       const {rows:[pin]}=await pool.query(`SELECT payload FROM material_references WHERE project_id=$1 AND material_id=$2
         AND owner_type='production_task_result_selection' AND owner_id=$3`,[projectId,candidate.materialId,planId])
       assert.equal(pin.payload.selectionRevision,1)
+      await pool.query(`DELETE FROM material_references WHERE project_id=$1 AND material_id=$2
+        AND owner_type='production_task_result_selection' AND owner_id=$3 AND payload->>'outputId'=$4`,
+      [projectId,candidate.materialId,planId,candidate.outputId])
+      const referenceMigration=await readFile(new URL('../server/src/persistence/migrations/048_production_task_review_material_references.sql',import.meta.url),'utf8')
+      await pool.query(referenceMigration)
+      await pool.query(referenceMigration)
+      const backfilled=await pool.query(`SELECT payload FROM material_references WHERE project_id=$1 AND material_id=$2
+        AND owner_type='production_task_result_selection' AND owner_id=$3 AND payload->>'outputId'=$4`,
+      [projectId,candidate.materialId,planId,candidate.outputId])
+      assert.equal(backfilled.rowCount,1)
+      assert.equal(backfilled.rows[0].payload.selectionRevision,1)
       await expect(root+'/storage/materials/'+candidate.materialId,409,{actor:owner,method:'DELETE',body:{}})
       assert.equal((await pool.query('SELECT count(*)::int n FROM asset_versions WHERE project_id=$1',[projectId])).rows[0].n,countBefore)
       assert.equal(calls.length-before,4)

@@ -26,6 +26,7 @@ export type ProductionTask = {
   title: string
   instructions: string
   kind: 'manual' | 'workflow'
+  reviewRequired?:boolean
   required: boolean
   dependsOn: string[]
   workflowRef: WorkflowRef | null
@@ -45,7 +46,23 @@ export type PlanRevision = {
 export type PlanGroup = {id:string; title:string; description:string; parentGroupId:string|null; x:number; y:number; collapsed:boolean}
 export type CanvasPlan = {results?:Record<string,TaskResultState>;id:string; title:string; draft_version:number; head_revision:number|null; draft:Draft & {board:PlanBoard}}
 export type AssetSelection={requirements?:string;taskId:string;revision:number;planRevision:number;versionId:string}
-export type PlanBoard = {sourceMessageId?:string;assetSelections?:AssetSelection[];pins?:AssetPin[];retiredTaskIds?:string[];canvasId:string; source:string; goal:string; groups:PlanGroup[]; x:number; y:number}
+export type PlanBoard = {approvedOutputs?:{taskId:string;revision:number;runId:string;outputId:string}[];layout?:'rows';sourceMessageId?:string;assetSelections?:AssetSelection[];pins?:AssetPin[];retiredTaskIds?:string[];canvasId:string; source:string; goal:string; groups:PlanGroup[]; x:number; y:number}
 
 export type AssetPin={taskId:string;assetId:string;versionId:string;versionNumber:number;name:string;materialId:string|null;planRevision:number;requirements:string;primary:boolean}
-export type TaskResultState={historyRevisions:number[];status:string;published:boolean;matchesHead:boolean;primary?:{planRevision:number;selectionRevision:number;outputId:string;materialId:string|null;label:string}}
+export type TaskResultState={attempts?:TaskAttempt[];blocked?:string;historyRevisions:number[];status:string;published:boolean;matchesHead:boolean;reviewRevision?:number;pendingReviewCount?:number;primary?:{planRevision:number;selectionRevision:number;outputId:string;materialId:string|null;label:string}}
+
+export function stageGeometry(taskCount:number) {
+  const columns=Math.min(3,taskCount+1)
+  const rows=Math.ceil((taskCount+1)/columns)
+  return {columns,width:columns*224+(columns-1)*8+22,height:74+rows*152}
+}
+
+export type TaskOutput={id:string;kind:string;name:string|null;preview:string|null;materialId:string|null}
+export type TaskAttempt={runId:string;taskId:string;revision:number;conversationId:string;state:string;error:string|null;outputs:TaskOutput[]}
+export function missingTaskCapability(task:ProductionTask){
+  const output=task.expectedOutput??''
+  if(/说明|方案|规范|清单|文档/.test(output)&&!/可运行/.test(output))return
+  return output.match(/骨骼装配|骨骼绑定|动画运行|游戏逻辑装配|Runtime Preview|运行时预览|游戏自动化测试/i)?.[0]
+}
+
+export type PlanTaskReference={planId:string;taskId:string;revision:number}

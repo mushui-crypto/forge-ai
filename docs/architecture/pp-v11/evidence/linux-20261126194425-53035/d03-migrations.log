@@ -1,0 +1,12 @@
+✔ D03-A migration 025 upgrades a populated 024 database atomically and preserves the old API (4106.537833ms)
+✔ D03-B upgrades a populated 025 database and preserves D03-A reads and writes (2800.802833ms)
+✔ D03-C migrates a populated 031 database and rolls back an interrupted 032 (2578.2625ms)
+✔ D03-D migrates a populated 032 database and rolls back an interrupted 033 (2695.007375ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 12854.739292

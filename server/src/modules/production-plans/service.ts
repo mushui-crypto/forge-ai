@@ -58,12 +58,13 @@ export function parseProductionTasks(value: unknown, finalize: boolean): Product
   const tasks = array(value,80).map((item):ProductionTask=>{
     const task = object(item)
     const {phase,kind,required} = task
-    if (typeof phase !== 'string' || !Object.hasOwn(productionPhases,phase) || (kind !== 'manual' && kind !== 'workflow') || typeof required !== 'boolean') return invalid('任务阶段、类型或必做状态无效。')
+    if (typeof phase !== 'string' || !Object.hasOwn(productionPhases,phase) || (kind !== 'manual' && kind !== 'workflow') || typeof required !== 'boolean'||task.reviewRequired!==undefined&&typeof task.reviewRequired!=='boolean') return invalid('任务阶段、类型或必做状态无效。')
     const ref = task.workflowRef == null ? null : object(task.workflowRef)
     if (kind === 'manual' && ref || finalize && kind === 'workflow' && !ref) return invalid('任务的 Workflow 引用无效。')
     return {
       ...(task.groupId === undefined ? {} : {groupId:string(task.groupId,'集合',160,true),
         expectedOutput:string(task.expectedOutput,'预期成果',200),completionCriteria:string(task.completionCriteria,'完成条件',200)}),
+      ...(task.reviewRequired!==undefined||task.groupId!==undefined?{reviewRequired:task.reviewRequired??true}:{}),
       id:string(task.id,'任务 ID',160,true), phase:phase as ProductionTask['phase'],kind,required,
       title:string(task.title,'任务标题',160,finalize),instructions:string(task.instructions,'任务说明',2400),
       dependsOn:array(task.dependsOn,79).map(id=>string(id,'依赖 ID',160,true)),

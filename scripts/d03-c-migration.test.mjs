@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict'
-import {join} from 'node:path'
-import {pathToFileURL} from 'node:url'
+import {historicalFixture} from './lib/d03-historical-fixture.mjs'
 import {test} from 'node:test'
 import {migratePostgres} from '../server/src/persistence/postgres.ts'
 
 test('D03-C migrates a populated 031 database and rolls back an interrupted 032', {timeout:60000},async t=>{
-  const baseline=process.env.FORGE_D03_C_BASELINE
-  assert.ok(baseline,'An isolated D03-B checkout is required.')
-  const {executionFixture}=await import(pathToFileURL(join(baseline,'scripts/lib/p09-c02-03-fixture.mjs')))
-  const f=await executionFixture({productionTaskFixture:true})
+  const f=await historicalFixture('C',{productionTaskFixture:true})
   t.after(f.close)
   const {root,pool,actors:{owner}}=f
   const expect=async(status,path,method='GET',body)=>{
@@ -44,7 +40,7 @@ test('D03-C migrates a populated 031 database and rolls back an interrupted 032'
   const after=await rows()
   assert.deepEqual(after.slice(0,before.length),before)
   assert.deepEqual(after.slice(before.length).map(row=>row.version),
-    ['032_production_batch_control.sql','033_production_task_selections.sql','034_workflow_canvas_outputs.sql','035_immutable_task_creator.sql','037_material_image_derivatives.sql','038_project_deletion.sql','039_director_reply_previews.sql','040_director_conversation_deletion.sql','041_agent_rerun_message.sql','042_director_long_reply_preview.sql','043_agent_message_artifacts.sql'])
+    ['032_production_batch_control.sql','033_production_task_selections.sql','034_workflow_canvas_outputs.sql','035_immutable_task_creator.sql','037_material_image_derivatives.sql','038_project_deletion.sql','039_director_reply_previews.sql','040_director_conversation_deletion.sql','041_agent_rerun_message.sql','042_director_long_reply_preview.sql','043_agent_message_artifacts.sql','044_director_content_checkpoint.sql','045_production_task_attempts.sql','046_production_task_outputs.sql','047_production_task_reviews.sql','048_production_task_review_material_references.sql'])
   assert.deepEqual(await expect(200,revision),history)
   assert.deepEqual(await expect(200,runs,'POST',{confirmationId:confirmation.id}),first)
   await expect(200,plan+'/draft','PATCH',{...draft,title:'Old API still writes',expectedDraftVersion:4})

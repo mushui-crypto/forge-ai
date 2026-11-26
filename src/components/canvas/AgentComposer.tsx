@@ -135,7 +135,7 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
         const text=(await file.text()).trim()
         if(!text||text.length>48000||text.includes('\u0000'))throw Error('请选择 1 至 48,000 字的纯文本或 Markdown 文件。')
         clearTool();setSourceFile({name:file.name,text});setImportError('')
-        if(!value.trim())onChange('将导入的策划文本转换为制作画布。')
+        if(!value.trim())onChange('请将导入的策划拆解为任务清单并添加到制作画布。')
       }catch(cause){setImportError(cause instanceof Error?cause.message:'文件读取失败。')}
     }}/><Button type="button" variant="ghost" size="icon-sm" disabled={locked} title="导入策划文本" aria-label="导入策划文本" onClick={()=>fileInput.current?.click()}><FileInput size={16}/></Button></>}
 

@@ -1,0 +1,4 @@
+kernel=Linux 6.12.76-linuxkit
+node=v22.23.5
+cgroup_root=/sys/fs/cgroup/decoders
+memory.max=536870912 memory.swap.max=0 pids.max=96

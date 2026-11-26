@@ -64,11 +64,16 @@ export class AgentJobQueue {
     return expired.rowCount??0
   })}
 
-  async setControl(projectId:string,jobId:string,actorId:string,action:'pause'|'resume'|'cancel'):Promise<AgentJob>{return withTransaction(this.pool,async({client})=>{
+  async setControl(projectId:string,jobId:string,actorId:string,action:'pause'|'resume'|'cancel'):Promise<AgentJob>{return withTransaction(this.pool,({client})=>this.setControlInTransaction(client,projectId,jobId,actorId,action))}
+
+  async setControlInTransaction(client:PoolClient,projectId:string,jobId:string,actorId:string,action:'pause'|'resume'|'cancel'):Promise<AgentJob>{
     const result=await client.query<AgentJob>(`SELECT * FROM server_agent_jobs WHERE project_id=$1 AND id=$2 FOR NO KEY UPDATE`,[projectId,jobId]),job=result.rows[0]
     if(!job)throw Object.assign(new Error('Agent execution not found.'),{status:404,code:'NOT_FOUND'})
     if(action==='pause'&&job.state==='running'){await client.query(`UPDATE server_agent_jobs SET control_requested='pause',updated_at=now() WHERE id=$1`,[jobId])}
-    else if(action==='resume'&&job.state==='paused'){
+    else if(action==='pause'&&job.state==='queued'){
+      await client.query("UPDATE server_agent_jobs SET state='paused',updated_at=now() WHERE id=$1",[jobId])
+      await client.query("UPDATE task_runs SET status='paused',payload=jsonb_set(payload,'{status}', '\"paused\"') WHERE project_id=$1 AND id=$2",[projectId,job.task_run_id])
+    }else if(action==='resume'&&job.state==='paused'){
       if(!(await recoveryForRun(client,projectId,job.task_run_id)).actions.includes('resume'))
         throw Object.assign(new Error('An unresolved Invocation prevents safe resume.'),{status:409,code:'OUTCOME_UNRESOLVED'})
       await client.query(`UPDATE server_agent_jobs SET state='queued',control_requested=NULL,last_error=NULL,updated_at=now() WHERE id=$1`,[jobId]);await client.query(`UPDATE task_runs SET status='pending',payload=jsonb_set(payload,'{status}','"pending"'::jsonb,true) WHERE project_id=$1 AND id=$2 AND status='paused'`,[projectId,job.task_run_id])}
@@ -77,7 +82,7 @@ export class AgentJobQueue {
     else throw Object.assign(new Error('Execution cannot transition to the requested state.'),{status:409,code:'INVALID_TRANSITION'})
     await this.event(client,projectId,jobId,action,actorId,{from:job.state})
     const changed=await client.query<AgentJob>('SELECT * FROM server_agent_jobs WHERE project_id=$1 AND id=$2',[projectId,jobId]);return changed.rows[0]!
-  })}
+  }
 
   async withAuthorizedActor<T>(job:AgentJob,work:(client:PoolClient)=>Promise<T>):Promise<T>{return withTransaction(this.pool,async({client})=>{
     const session=await client.query(`SELECT 1 FROM identity_sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND idle_expires_at>now() AND expires_at>now() FOR SHARE`,[job.session_id,job.actor_id])
