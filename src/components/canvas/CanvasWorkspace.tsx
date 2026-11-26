@@ -1,3 +1,4 @@
+import {ProductionBoard} from './ProductionBoard'
 import { readArtifactMessageReference, type ArtifactMessageReference } from '@/agent/artifact'
 import { CanvasArtifactPreview } from '@/components/artifact/CanvasArtifactPreview'
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
@@ -2195,6 +2196,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    dropResource(event)
   }}>
    {view==='canvas'?<div className="canvas-world-space" onPointerDown={startBlankGesture} style={{width:'100%',height:'100%','--canvas-zoom-scale':zoom/100} as CSSProperties}><div className="canvas-world" style={{transform:`translate(${camera.x}px, ${camera.y}px) scale(${zoom/100})`}} onPointerDown={startBlankGesture}>
+    {server&&canvas.document&&canvas.document.revision>0&&canEdit&&<ProductionBoard key={project.id+canvas.document.id} projectId={project.id} canvasId={canvas.document.id} zoom={zoom/100} canEdit={canEdit}/>}
     {server&&canvas.document&&canvas.document.revision>0&&<CanvasGenerationOverlay key={`${project.id}/${canvas.document.id}`} projectId={project.id} canvasId={canvas.document.id} canEdit={canEdit}
      onNodeRuns={setNodeRuns} onFocusGeneration={focusPendingGeneration} canConfirm={canvas.saveState==='Saved'} onSaved={server.onGeneratedCanvasSaved} onError={setMessage}/>}
     {canvas.connectionPort&&<WorkflowConnections key={canvas.connectionPort.scope} outputPickerRef={openWorkflowOutputPicker} port={canvas.connectionPort} objects={visibleObjects.map(displayObject)} allObjects={objects} onDefinitions={setPinnedDefinitions}

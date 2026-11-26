@@ -296,7 +296,8 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         const [,planId,resource,version]=tail
         if(planId==='canvas'&&resource&&tail.length===3){
           if(method==='GET'){
-            await read('production-plan.read')
+            const role=await read('production-plan.read')
+            if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','制作草稿不可用。')
             await read('canvas.read','canvases',resource)
             result={plans:await canvasPlans(readTransaction!,projectId,resource)}
           }else if(method==='POST'){
