@@ -16,4 +16,4 @@
 
 使用 Docker Desktop 的 LinuxKit 或 Linux Docker Engine。Docker daemon 需要支持 cgroup v2、私有 cgroup namespace、特权容器和可委派的 `memory` / `pids` 控制器，并允许挂载当前仓库路径。测试容器限额为 1.5 GiB，宿主还需为 PostgreSQL、RustFS 和镜像构建留出资源。宿主需有 Bash、Git、OpenSSL 和 shasum。首次构建需要能访问镜像仓库及 npm registry。
 
-默认日志写入 `docs/architecture/pp-v11/evidence/linux-*`，可通过 `FORGE_V11_LINUX_EVIDENCE_DIR` 指定私有输出目录。此入口使用独立容器和内部网络，适用于可运行特权容器的测试宿主。后续固定 RustFS、PostgreSQL 和 Linux 测试基础镜像的 digest，并在支持的架构复跑。
+默认日志写入 `docs/architecture/pp-v11/evidence/linux-*`，可通过 `FORGE_V11_LINUX_EVIDENCE_DIR` 指定私有输出目录。此入口使用独立容器和内部网络，适用于可运行特权容器的测试宿主。Linux 验收脚本固定 Node 22 Bookworm、PostgreSQL 17 Alpine 和 RustFS 的镜像 digest。测试镜像安装 procps，用 ps 核验解码进程的内存，npm ci 使用 package-lock.json。更新时用 docker buildx imagetools inspect 核对上游 manifest digest 和目标架构，更新脚本和 Dockerfile 中的对应引用，再从干净工作区运行本节入口。环境、架构、内核和测试镜像 ID 见输出目录中的 environment.txt。
