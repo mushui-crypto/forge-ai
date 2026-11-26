@@ -37,10 +37,9 @@ export function PlanTaskAgent({projectId,plan,task,onPublish,onLocate,onRefresh}
   async function read(attempt:TaskAttempt,output:TaskOutput){
     await action(async()=>{
       if(output.kind==='artifact'){
-        const detail=await apiClient.get<{messages:{id:string;content:string}[]}>(`${base}/conversations/${encodeURIComponent(attempt.conversationId)}`)
-        const body=detail.messages.find(m=>m.id===output.id)?.content
-        if(!body)throw Error('此成果已不可读取。')
-        setReading(body)
+        const detail=await apiClient.get<{content:string}>(`${base}/production-plans/${encodeURIComponent(plan.id)}/revisions/${attempt.revision}/tasks/${encodeURIComponent(task.id)}/runs/${encodeURIComponent(attempt.runId)}/outputs/${encodeURIComponent(output.id)}/content`)
+        if(!detail.content)throw Error('此成果已不可读取。')
+        setReading(detail.content)
       }else onLocate(output.id)
     })
   }

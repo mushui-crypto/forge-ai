@@ -104,6 +104,12 @@ test('PP-02 scoped Director, three game briefs, Artifact conversion, editable dr
   const conversation=(await f.call(owner,f.root+'/conversations/'+attempt.conversationId)).data
   assert.equal(conversation.messages.at(-1).content,spec)
   assert.equal(conversation.invocations.filter(i=>i.runId===attempt.runId).length,1)
+  const taskRoute=base+'/'+p.id+'/revisions/1/tasks/'+task.id
+  const outputs=(await f.call(owner,taskRoute+'/results')).data.items
+  assert.ok(outputs.some(output=>output.outputId===attempt.outputs[0].id&&output.sourceKind==='artifact'))
+  const outputText=await f.call(owner,taskRoute+'/runs/'+attempt.runId+'/outputs/'+attempt.outputs[0].id+'/content')
+  assert.equal(outputText.data.content,spec)
+  assert.equal((await f.call(f.actors.viewer,taskRoute+'/runs/'+attempt.runId+'/outputs/'+attempt.outputs[0].id+'/content')).status,404)
   const approve=await f.call(owner,path,'POST',{action:'patch',planId:p.id,expectedDraftVersion:p.draft_version,approveOutput:{taskId:task.id,runId:attempt.runId,outputId:attempt.outputs[0].id}})
   assert.equal(approve.status,200,JSON.stringify(approve.error))
   assert.equal((await read())[0].draft.board.approvedOutputs[0].outputId,attempt.outputs[0].id)

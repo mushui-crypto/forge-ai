@@ -4,10 +4,12 @@ import type {DbExecutor,PostgresRepositorySet} from '../../persistence/postgres.
 import {readOutputContent} from '../workflow-runtime/output-reader.ts'
 import {WorkflowExecutionApiError} from '../workflow-runtime/api.ts'
 import {savedProductionTask,unresolved,type ProductionTaskScope} from './executions.ts'
+import {indexWorkflowTaskOutputs} from './task-outputs.ts'
 
 type Candidate={
-  outputId:string;executionId:string;taskRunId:string;definitionId:string;definitionRevision:number;batchId:string|null;
-  nodeRunId:string;portId:string;itemIndex:number;dataType:string;mediaType:string|null;createdAt:string;materialId:string|null;
+  outputId:string;sourceKind:string;executionId:string|null;taskRunId:string;definitionId:string|null;definitionRevision:number|null;batchId:string|null;
+  nodeRunId:string|null;portId:string|null;itemIndex:number|null;dataType:string|null;mediaType:string|null;createdAt:string;materialId:string|null;
+  title:string|null;storedPreview:string|null;
 }
 type Choice={outputId:string;role:'primary'|'alternative'}
 type Preview={value?:unknown;mediaType?:string;encoding?:string;content?:string}
@@ -16,29 +18,36 @@ const unavailable=()=>fail(422,'INVALID_PRODUCTION_OUTPUT','成果未确认完�
 const keyOf=(scope:ProductionTaskScope)=>[scope.projectId,scope.planId,scope.planRevision,scope.taskId]
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const scopeSql='l.project_id=$1 AND l.plan_id=$2 AND l.plan_revision=$3 AND l.task_id=$4'
-const projection=`s.output_id "outputId",l.execution_id "executionId",l.task_run_id "taskRunId",
+const projection=`o.id "outputId",o.source_kind "sourceKind",l.execution_id "executionId",l.task_run_id "taskRunId",
   l.workflow_definition_id "definitionId",l.workflow_revision "definitionRevision",i.batch_id "batchId",
   s.node_run_id "nodeRunId",s.port_id "portId",s.item_index "itemIndex",s.data_type "dataType",
-  s.media_type "mediaType",s.committed_at "createdAt",s.material_id "materialId"`
-const source=`FROM production_task_executions l
-  JOIN workflow_executions e ON e.project_id=l.project_id AND e.id=l.execution_id
-  JOIN server_workflow_jobs j ON j.project_id=l.project_id AND j.execution_id=l.execution_id
-  JOIN workflow_output_slots s ON s.project_id=l.project_id AND s.execution_id=l.execution_id
-  JOIN workflow_output_batches b ON b.batch_id=s.batch_id AND b.project_id=s.project_id
+  s.media_type "mediaType",o.created_at "createdAt",o.material_id "materialId",o.title,o.preview "storedPreview"`
+const source=`FROM production_task_outputs o JOIN production_task_executions l
+  ON l.project_id=o.project_id AND l.task_run_id=o.task_run_id
+  LEFT JOIN workflow_executions e ON e.project_id=l.project_id AND e.id=l.execution_id
+  LEFT JOIN server_workflow_jobs j ON j.project_id=l.project_id AND j.execution_id=l.execution_id
+  LEFT JOIN workflow_output_slots s ON s.project_id=o.project_id AND s.output_id=o.id
+  LEFT JOIN workflow_output_batches b ON b.batch_id=s.batch_id AND b.project_id=s.project_id
     AND b.execution_id=s.execution_id AND b.node_run_id=s.node_run_id AND b.attempt=s.attempt
-  JOIN workflow_output_operations o ON o.operation_id=s.operation_id AND o.operation_id=b.operation_id
-    AND o.project_id=s.project_id AND o.execution_id=s.execution_id AND o.state='published' AND o.manifest_state='frozen'
-  JOIN workflow_node_attempts a ON a.project_id=s.project_id AND a.execution_id=s.execution_id
+  LEFT JOIN workflow_output_operations op ON op.operation_id=s.operation_id AND op.operation_id=b.operation_id
+    AND op.project_id=s.project_id AND op.execution_id=s.execution_id AND op.state='published' AND op.manifest_state='frozen'
+  LEFT JOIN workflow_node_attempts a ON a.project_id=s.project_id AND a.execution_id=s.execution_id
     AND a.node_run_id=s.node_run_id AND a.attempt=s.attempt AND a.state='succeeded'
-  LEFT JOIN production_batch_items i ON i.project_id=l.project_id AND i.execution_id=l.execution_id`
-const eligible=`${scopeSql} AND e.status='succeeded' AND j.state='completed' AND NOT ${unresolved}`
+  LEFT JOIN production_batch_items i ON i.project_id=l.project_id AND i.execution_id=l.execution_id
+  LEFT JOIN server_agent_jobs aj ON aj.project_id=l.project_id AND aj.task_run_id=l.task_run_id
+  LEFT JOIN task_runs ar ON ar.project_id=l.project_id AND ar.id=l.task_run_id`
+const eligible=`${scopeSql} AND ((l.run_kind='workflow' AND e.status='succeeded' AND j.state='completed' AND NOT ${unresolved}
+  AND s.output_id IS NOT NULL AND b.batch_id IS NOT NULL AND op.operation_id IS NOT NULL AND a.node_run_id IS NOT NULL)
+  OR (l.run_kind='agent' AND aj.state='completed' AND ar.status='succeeded' AND o.source_kind<>'workflow_output'))`
 
 async function workflowTask(db:DbExecutor,scope:ProductionTaskScope){
-  if((await savedProductionTask(db,scope)).kind!=='workflow')return fail(404,'NOT_FOUND','制作任务成果不存在。')
+  if((await savedProductionTask(db,scope)).kind!=='workflow')return fail(404,'NOT_FOUND','Workflow 成果选择不存在。')
 }
 
 async function readCandidate(db:DbExecutor,scope:ProductionTaskScope,actorId:string,row:Candidate,lock=false){
+  if(row.sourceKind!=='workflow_output')return {preview:row.storedPreview?{text:row.storedPreview}:undefined,materialId:row.materialId}
   try{
+    if(!row.executionId)return null
     const content=await readOutputContent(db,scope.projectId,row.executionId,row.outputId,actorId,undefined,true) as Preview
     if(row.materialId)return content.encoding==='base64'&&content.mediaType==='image/webp'&&content.content?
       {preview:{image:content.content},materialId:row.materialId}:null
@@ -62,17 +71,18 @@ async function readCandidate(db:DbExecutor,scope:ProductionTaskScope,actorId:str
 }
 
 export async function productionCandidates(db:DbExecutor,scope:ProductionTaskScope,actorId:string,after:string|null){
-  await workflowTask(db,scope)
+  await savedProductionTask(db,scope)
+  await indexWorkflowTaskOutputs(db,scope)
   if(after!==null&&(!after||after.length>160))return fail(400,'INVALID_CURSOR','成果游标无效。')
-  if(after&&!(await db.query(`SELECT 1 ${source} WHERE ${scopeSql} AND s.output_id=$5`,[...keyOf(scope),after])).rowCount)
+  if(after&&!(await db.query(`SELECT 1 ${source} WHERE ${eligible} AND o.id=$5`,[...keyOf(scope),after])).rowCount)
     return fail(400,'INVALID_CURSOR','成果游标无效。')
   const {rows}=await db.query<Candidate>(`SELECT ${projection} ${source} WHERE ${eligible}
-    AND ($5::text IS NULL OR (s.committed_at,s.output_id)<(SELECT committed_at,output_id FROM workflow_output_slots WHERE output_id=$5))
-    ORDER BY s.committed_at DESC,s.output_id DESC LIMIT 13`,[...keyOf(scope),after])
+    AND ($5::text IS NULL OR (o.created_at,o.id)<(SELECT created_at,id FROM production_task_outputs WHERE project_id=$1 AND id=$5))
+    ORDER BY o.created_at DESC,o.id DESC LIMIT 13`,[...keyOf(scope),after])
   const items=[]
   for(const row of rows.slice(0,12)){
     const checked=await readCandidate(db,scope,actorId,row)
-    if(checked)items.push({...row,...checked})
+    if(checked)items.push({...row,preview:checked.preview,materialId:checked.materialId})
   }
   return {scope,items,nextAfter:rows.length>12?rows[11]!.outputId:null}
 }
@@ -122,11 +132,12 @@ export async function saveSelection(db:PoolClient,repos:PostgresRepositorySet,sc
   const {rows:[head]}=await db.query<{revision:number}>(`SELECT coalesce(max(revision),0) revision FROM production_task_selection_revisions
     WHERE project_id=$1 AND plan_id=$2 AND plan_revision=$3 AND task_id=$4`,scopeIds)
   if(head!.revision!==expectedRevision)return fail(409,'SELECTION_VERSION_CONFLICT','成果选择已更新，请重新读取。')
-  const {rows}=await db.query<Candidate>(`SELECT ${projection} ${source} WHERE ${eligible} AND s.output_id=ANY($5::text[])
-    ORDER BY s.output_id FOR SHARE OF e,j`,[...scopeIds,chosen.map(choice=>choice.outputId)])
+  const {rows}=await db.query<Candidate>(`SELECT ${projection} ${source} WHERE ${eligible} AND o.source_kind='workflow_output' AND s.output_id=ANY($5::text[])
+    ORDER BY s.output_id FOR SHARE OF l`,[...scopeIds,chosen.map(choice=>choice.outputId)])
   if(rows.length!==chosen.length)return unavailable()
   const found=new Map<string,{executionId:string;materialId:string|null}>()
   for(const row of rows){
+    if(!row.executionId)return unavailable()
     const verified=await readCandidate(db,scope,actorId,row,true)
     if(!verified)return unavailable()
     found.set(row.outputId,{executionId:row.executionId,materialId:verified.materialId})

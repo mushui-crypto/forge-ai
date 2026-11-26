@@ -1,5 +1,6 @@
 import {ProductionPlanError} from '../production-plans/service.ts'
 import {boardCommand,canvasPlans} from '../production-plans/board.ts'
+import {indexAgentTaskOutputs} from '../production-plans/task-outputs.ts'
 import {createSchema,decodePatchOps,patchSchema} from '../production-plans/director-contract.ts'
 import { deliverySummaryPrompt, deliverySummarySchema, renderDeliverySummary, validateDeliverySummary } from './director-delivery-summary.ts'
 import { artifactReplyLimit } from '../../../../src/agent/artifact.ts'
@@ -69,6 +70,10 @@ export class ServerAgentRunner {
     try{
       await this.execute(job,controller.signal)
       failedAt='finish_execution'
+      await withTransaction(this.pool,async({client})=>{
+        await this.assertCurrent(client,job)
+        await indexAgentTaskOutputs(client,job.project_id,job.task_run_id)
+      })
       await this.queue.finishExecution(job,this.workerId,'completed')
       return true
     }
@@ -93,7 +98,11 @@ export class ServerAgentRunner {
         :error instanceof ModelProviderError?`MODEL_${error.kind.toUpperCase()}`
         :error instanceof IdentityError||error instanceof ServerToolError?error.code
         :error instanceof Error?error.name:'UnknownError'
-      console.error(JSON.stringify({event:'agent.run.interrupted',jobId:job.id,runId:job.task_run_id,attempt:job.attempts,phase:failedAt,errorType:error instanceof Error?error.name:typeof error,errorCode:code}))
+      const persistenceCause=error instanceof PersistenceError&&error.cause&&typeof error.cause==='object'?error.cause as {code?:string;constraint?:string;table?:string;column?:string}:undefined
+      console.error(JSON.stringify({event:'agent.run.interrupted',jobId:job.id,runId:job.task_run_id,attempt:job.attempts,
+        phase:failedAt,errorType:error instanceof Error?error.name:typeof error,errorCode:code,
+        ...(persistenceCause?.code?{databaseCode:persistenceCause.code}:{}),...(persistenceCause?.constraint?{databaseConstraint:persistenceCause.constraint}:{}),
+        ...(persistenceCause?.table?{databaseTable:persistenceCause.table}:{}),...(persistenceCause?.column?{databaseColumn:persistenceCause.column}:{})}))
       if(error&&typeof error==='object'&&'outcomeUnknown'in error)await this.queue.markOutcomeUnknown(job,this.workerId,code)
       else await this.queue.finishExecution(job,this.workerId,'failed',code)
       return true

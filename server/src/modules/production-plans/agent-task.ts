@@ -1,21 +1,16 @@
 import type {PoolClient} from 'pg'
 import {missingTaskCapability,type CanvasPlan,type TaskAttempt} from '../../../../src/production/domain.ts'
 import {AuthorizationService} from '../authorization/service.ts'
-import {deliveryProjection} from '../agent-runtime/conversation-repository.ts'
 import {ProductionPlanError} from './service.ts'
 import {satisfiedDependencies} from './executions.ts'
 
 export async function taskAttempts(db:PoolClient,project:string,planId:string){
   const {rows}=await db.query<TaskAttempt>(`SELECT r.id AS "runId",attempt.task_id AS "taskId",attempt.plan_revision AS revision,
     l.conversation_id AS "conversationId",j.state,j.last_error AS error,
-    COALESCE((SELECT jsonb_agg(result) FROM (
-      SELECT m.id,'artifact' AS kind,m.artifact_metadata->>'title' AS name,left(m.content,220) AS preview,NULL::text AS "materialId"
-      FROM agent_conversation_replies a JOIN agent_messages m ON m.project_id=$1 AND m.id=a.message_id
-      WHERE a.task_run_id=r.id AND m.kind='reply' AND m.artifact_metadata IS NOT NULL
-      UNION ALL SELECT d.id,d.kind,d.name,left(d.text,220),coalesce(o.payload->'content'->'material'->>'id',v.material_ref->>'id')
-      FROM (${deliveryProjection}) d LEFT JOIN canvas_objects o ON o.project_id=$1 AND o.id=d.id
-      LEFT JOIN asset_versions v ON v.project_id=$1 AND v.id=d.id
-    ) result),'[]'::jsonb) AS outputs
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('id',o.id,'kind',CASE o.source_kind
+      WHEN 'canvas_text' THEN 'text' WHEN 'canvas_image' THEN 'image' WHEN 'asset_version' THEN 'asset-version' ELSE o.source_kind END,'name',o.title,
+      'preview',o.preview,'materialId',o.material_id) ORDER BY o.created_at,o.id)
+      FROM production_task_outputs o WHERE o.project_id=$1 AND o.task_run_id=r.id),'[]'::jsonb) AS outputs
     FROM production_task_executions attempt
     JOIN task_runs r ON r.project_id=attempt.project_id AND r.id=attempt.task_run_id
     JOIN agent_run_details detail ON detail.project_id=attempt.project_id AND detail.task_run_id=attempt.task_run_id

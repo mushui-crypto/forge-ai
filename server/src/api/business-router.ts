@@ -17,6 +17,7 @@ import { getProposal, listProposals } from '../modules/production-plans/proposal
 import { ProductionProposalPreview } from '../modules/agent-runtime/production-proposal.ts'
 import { readProposalRequest } from '../modules/agent-runtime/proposal-contract.ts'
 import {productionCandidates,saveSelection,selectionHistory} from '../modules/production-plans/results.ts'
+import {readProductionTaskOutput} from '../modules/production-plans/task-outputs.ts'
 import {controlBatch,listBatches,prepareBatch} from '../modules/production-plans/batches.ts'
 import {manualCompletion,productionExecutionHistory} from '../modules/production-plans/executions.ts'
 import {fixtureStartConfirmation,prepareProductionFixture,productionFixtureOptions,saveFixtureConfirmation,startProductionFixture} from '../modules/production-plans/fixture-execution.ts'
@@ -393,6 +394,10 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
             const before=new URL(request.url||path,'http://localhost').searchParams.get('before')
             result={...await productionExecutionHistory(readTransaction!,scope,full,before),canReadOutput:full,
               fixtureEnabled:full&&workflowRuntime?.fixtureEnabled()===true}
+          }else if(operation==='runs'&&tail.length===11&&tail[8]==='outputs'&&tail[10]==='content'&&method==='GET'){
+            const role=await read('production-plan.read')
+            if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','制作成果不可用。')
+            result=await readProductionTaskOutput(readTransaction!,scope,tail[9]!,tail[7]!,actor.userId)
           }else if(operation==='runs'&&(tail.length===7&&method==='POST'||tail.length===8&&
             (command==='preflight'&&method==='POST'||command==='options'&&method==='GET'))){
             await read('workflow.execute')
