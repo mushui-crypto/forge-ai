@@ -1,3 +1,4 @@
+import {canvasPlans,boardCommand} from '../modules/production-plans/board.ts'
 import { readArtifactMessageReference } from '../../../src/agent/artifact.ts'
 import { recoveryForRun } from '../modules/agent-runtime/recovery-policy.ts'
 import { isAgentTraceEnabled } from '../config/env.ts'
@@ -293,7 +294,19 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       }
       else if(tail[0]==='production-plans'){
         const [,planId,resource,version]=tail
-        if(method==='GET'&&planId&&(resource==='draft'&&version==='lineage'&&tail.length===4||
+        if(planId==='canvas'&&resource&&tail.length===3){
+          if(method==='GET'){
+            const role=await read('production-plan.read')
+            if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','制作草稿不可用。')
+            await read('canvas.read','canvases',resource)
+            result={plans:await canvasPlans(readTransaction!,projectId,resource,actor.userId)}
+          }else if(method==='POST'){
+            result=await write('production-plan.write','production-canvas',resource,async(_svc,repos,_audit,client)=>{
+              await authorization.authorizeProject(client,actor.userId,projectId,'canvas.write',true)
+              return boardCommand(client,repos,projectId,resource,actor.userId,key!,body)
+            })
+          }else throw new BusinessApiError(405,'METHOD_NOT_ALLOWED','不支持此操作。')
+        }else if(method==='GET'&&planId&&(resource==='draft'&&version==='lineage'&&tail.length===4||
           resource==='revisions'&&tail[4]==='lineage'&&tail.length===5)){
           const role=await read('production-plan.read')
           if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','Plan lineage unavailable.')
@@ -1164,7 +1177,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       else if(tail[0]==='conversations'&&method==='POST'&&(tail.length===1||tail.length===3&&tail[2]==='messages')){
         if(process.env.FORGE_AGENT_RUNTIME_ENABLED==='false'&&config.environment!=='test')throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true)
         result=await new DirectorService(pool,identity).submit({projectId,conversationId:tail[1],canvasId:body.canvasId,
-          prompt:body.prompt,imageCount:body.imageCount,generationType:body.generationType,modelId:body.modelId,referenceObjectId:body.referenceObjectId,contextObjectId:body.contextObjectId,quotedReplyId:body.quotedReplyId,aspectRatio:body.aspectRatio,imageSize:body.imageSize,output:body.output,actorId:actor.userId,session,key:key!,requestId})
+          prompt:body.prompt,productionSource:body.productionSource,imageCount:body.imageCount,generationType:body.generationType,modelId:body.modelId,referenceObjectId:body.referenceObjectId,contextObjectId:body.contextObjectId,quotedReplyId:body.quotedReplyId,aspectRatio:body.aspectRatio,imageSize:body.imageSize,output:body.output,actorId:actor.userId,session,key:key!,requestId})
         status=202
       }
       else if(tail[0]==='tasks'&&tail.length===1&&method==='GET'){await read('agent.read');result={tasks:relatedProjection(await svc.listTasks(projectId),readRole)}}

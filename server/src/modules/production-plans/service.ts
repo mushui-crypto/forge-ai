@@ -62,6 +62,8 @@ export function parseProductionTasks(value: unknown, finalize: boolean): Product
     const ref = task.workflowRef == null ? null : object(task.workflowRef)
     if (kind === 'manual' && ref || finalize && kind === 'workflow' && !ref) return invalid('任务的 Workflow 引用无效。')
     return {
+      ...(task.groupId === undefined ? {} : {groupId:string(task.groupId,'集合',160,true),
+        expectedOutput:string(task.expectedOutput,'预期成果',200),completionCriteria:string(task.completionCriteria,'完成条件',200)}),
       id:string(task.id,'任务 ID',160,true), phase:phase as ProductionTask['phase'],kind,required,
       title:string(task.title,'任务标题',160,finalize),instructions:string(task.instructions,'任务说明',2400),
       dependsOn:array(task.dependsOn,79).map(id=>string(id,'依赖 ID',160,true)),
@@ -148,7 +150,7 @@ export class ProductionPlans {
     const {draft,...plan} = await this.plan(id)
     if (!full) return plan
     const confirmed = await this.confirmed(id,plan.brief_revision)
-    return {...plan,draft:{brief:draft.brief,tasks:draft.tasks},briefConfirmed:confirmed !== null && canonical(confirmed)===canonical(draft.brief)}
+    return {...plan,draft,briefConfirmed:confirmed !== null && canonical(confirmed)===canonical(draft.brief)}
   }
 
   async revisions(id: string, revision: number | null, full: boolean) {
@@ -220,6 +222,10 @@ export class ProductionPlans {
         title = string(body.title,'计划名称',160,true)
         const brief = parseBrief(body.brief)
         const tasks = parseProductionTasks(body.tasks,false)
+        if (draft.board && (tasks.length!==draft.tasks.length||tasks.some(task=>!draft.tasks.some(previous=>previous.id===task.id))))
+          return invalid('请通过制作画布增删任务，以保留成果关联。')
+        if (draft.board && tasks.some(task=>!draft.board!.groups.some(group=>group.id===task.groupId)))
+          return invalid('请在制作画布中添加或移动任务。')
         const addedMaterials = brief.materialIds.filter(materialId=>!draft.brief.materialIds.includes(materialId))
         await this.materials(addedMaterials,false)
         await this.validateWorkflowReferences(tasks)
@@ -247,7 +253,7 @@ export class ProductionPlans {
         const lineage=freezeRevisionLineage({...sources,tasks,draftVersion:plan.draft_version,publishedBy:actor,publishedAt})
         await this.db.query(`INSERT INTO production_plan_revisions(project_id,plan_id,revision,parent_revision,brief_revision,snapshot)
           VALUES($1,$2,$3,$4,$5,$6)`,[this.projectId,planId,next,headRevision,briefRevision,
-          {schemaVersion:1,title,tasks,brief:confirmed,createdBy:actor,lineage}])
+          {schemaVersion:draft.board?2:1,title,tasks,brief:confirmed,createdBy:actor,lineage,...(draft.board?{board:draft.board}:{})}])
         headRevision = next
       }
       draftVersion = plan.draft_version+1

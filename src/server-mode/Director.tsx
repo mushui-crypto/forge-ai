@@ -50,7 +50,7 @@ export function clearDirectorSubmission(userId:string,scope?:string){
 
 export async function submitDirector(userId:string,input:Omit<Submission,'key'>,scope?:string){
   const previous=readDirectorSubmission(userId,scope)
-  if(previous&&(previous.projectId!==input.projectId||previous.conversationId!==input.conversationId||previous.canvasId!==input.canvasId||previous.prompt!==input.prompt||previous.generationType!==input.generationType||previous.modelId!==input.modelId||previous.aspectRatio!==input.aspectRatio||previous.imageSize!==input.imageSize||previous.referenceObjectId!==input.referenceObjectId||previous.contextObjectId!==input.contextObjectId||previous.quotedReplyId!==input.quotedReplyId||JSON.stringify(previous.output)!==JSON.stringify(input.output)||(previous.imageCount??1)!==(input.imageCount??1)))
+  if(previous&&(previous.projectId!==input.projectId||previous.conversationId!==input.conversationId||previous.canvasId!==input.canvasId||previous.prompt!==input.prompt||previous.generationType!==input.generationType||previous.modelId!==input.modelId||previous.aspectRatio!==input.aspectRatio||previous.imageSize!==input.imageSize||previous.referenceObjectId!==input.referenceObjectId||previous.contextObjectId!==input.contextObjectId||previous.quotedReplyId!==input.quotedReplyId||previous.productionSource!==input.productionSource||JSON.stringify(previous.output)!==JSON.stringify(input.output)||(previous.imageCount??1)!==(input.imageCount??1)))
     throw new Error('有一条消息结果待确认，请先重试该消息。')
   const submission=previous??{...input,key:crypto.randomUUID()}
   const storageKey=directorStorageKey('submit',userId,scope)
@@ -58,7 +58,7 @@ export async function submitDirector(userId:string,input:Omit<Submission,'key'>,
   try{
     const prefix=`${path(input.projectId)}/conversations` as const
     const route=input.conversationId?`${prefix}/${encodeURIComponent(input.conversationId)}/messages` as const:prefix
-    const result=await apiClient.post<DirectorTarget & {runId:string}>(route,{prompt:input.prompt,canvasId:input.canvasId,imageCount:input.imageCount,generationType:input.generationType,modelId:input.modelId,aspectRatio:input.aspectRatio,imageSize:input.imageSize,referenceObjectId:input.referenceObjectId,contextObjectId:input.contextObjectId,quotedReplyId:input.quotedReplyId,output:input.output},submission.key)
+    const result=await apiClient.post<DirectorTarget & {runId:string}>(route,{prompt:input.prompt,productionSource:input.productionSource,canvasId:input.canvasId,imageCount:input.imageCount,generationType:input.generationType,modelId:input.modelId,aspectRatio:input.aspectRatio,imageSize:input.imageSize,referenceObjectId:input.referenceObjectId,contextObjectId:input.contextObjectId,quotedReplyId:input.quotedReplyId,output:input.output},submission.key)
     // Retain the acknowledged result until the destination has been persisted.
     rememberDirectorTarget(userId,result,scope)
     clearDirectorSubmission(userId,scope)
@@ -205,8 +205,10 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
         const data=await apiClient.get<Detail>(`${path(active.projectId)}/conversations/${encodeURIComponent(active.conversationId)}`,controller.signal)
         if(!controller.signal.aborted){
           setDetail(data);setReadError('')
-          const fresh=data.runs.filter(run=>run.steps.some(step=>step.status==='succeeded')&&!['queued','running','paused'].includes(run.jobState)&&!completed.current.has(run.id))
-          fresh.forEach(run=>completed.current.add(run.id))
+          const finished=data.runs.filter(run=>!['queued','running','paused'].includes(run.jobState)&&!completed.current.has(run.id))
+          if(finished.length)window.dispatchEvent(new CustomEvent('forge-production-plan-refresh',{detail:{projectId:active.projectId,canvasId:data.conversation.canvasId}}))
+          const fresh=finished.filter(run=>run.steps.some(step=>step.status==='succeeded'))
+          finished.forEach(run=>completed.current.add(run.id))
           if(fresh.length)onCompleted()
         }
       }catch(reason){
@@ -249,15 +251,16 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
   const pending=readDirectorSubmission(userId,scope)
   const retrying=pending?.conversationId===active.conversationId
   const working=detail?.runs.some(run=>['queued','running','paused'].includes(run.jobState))
-  async function send(options:AgentTaskOptions={}){
-    if(writing.current||busy||!(retrying?pending.prompt:draft.trim())||working&&!retrying)return false
+  async function send(options:AgentTaskOptions={},conversion?:string){
+    const prompt=conversion?'将引用的完整策划转换为制作画布。':draft.trim()
+    if(writing.current||busy||!(retrying?pending.prompt:prompt)||working&&!retrying)return false
     const pendingContextProposalId=(detail?.messages??[]).reduce((pending,message)=>{
       if(message.role!=='assistant')return pending
       const proposal=parseProjectContextProposal(message.content)?.proposal
       if(!proposal)return pending
       return proposalStates[proposal.proposalRunId]||conversationResolutions.get(proposal.proposalRunId)?pending:proposal.proposalRunId
     },'')
-    const requestedProposalAction=requestedProjectContextProposalAction(draft)
+    const requestedProposalAction=conversion?undefined:requestedProjectContextProposalAction(draft)
     if(pendingContextProposalId&&requestedProposalAction){
       if(requestedProposalAction==='confirm'&&!canManageProject){setError('只有项目所有者或管理员可以确认替换。');return false}
       if(requestedProposalAction==='cancel'&&!canWrite){setError('当前账号没有取消此草稿的权限。');return false}
@@ -268,9 +271,10 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     writing.current=true
     setBusy(true);setError('')
     try{
-      const settings=retrying?pending:{...options,contextObjectId:quotedCanvasText??canvasActions?.current?.selectedContextId(),quotedReplyId:quotedReply??undefined}
-      const next=await submitDirector(userId,{...settings,projectId:active.projectId,conversationId:active.conversationId,prompt:retrying?pending.prompt:draft.trim()},scope)
-      setDraft('');setQuotedReply(null);setQuotedCanvasText(null);onSubmitted(next);return true
+      const settings=retrying?pending:{...options,contextObjectId:quotedCanvasText??canvasActions?.current?.selectedContextId(),quotedReplyId:conversion??quotedReply??undefined}
+      const next=await submitDirector(userId,{...settings,projectId:active.projectId,conversationId:active.conversationId,prompt:retrying?pending.prompt:prompt},scope)
+      if(!conversion){setDraft('');setQuotedReply(null);setQuotedCanvasText(null)}
+      onSubmitted(next);return true
     }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。');return false}
     finally{writing.current=false;setBusy(false)}
   }
@@ -379,6 +383,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 {canWrite&&<Button type="button" size="sm" variant="ghost" disabled={busy||retrying} onClick={()=>quoteReply(reply.id)}>引用回复</Button>}
                 <Button type="button" size="sm" variant="ghost" onClick={event=>openReading({reference:messageRef!,title:'完整回复',text:visibleMessage},event.currentTarget)}>完整阅读</Button>
               </div>}
+              {reply&&visibleMessage&&canWrite&&!contextProposal&&<Button type="button" size="sm" variant="ghost" disabled={Boolean(working)||busy||retrying} onClick={()=>void send({},reply.id)}>转换为制作画布</Button>}
               {run?.deliveries?.map((delivery,index)=><div className="director-reply-actions" key={delivery.id} aria-label={delivery.kind==='text'?'文本产物':delivery.kind==='image'?'图片产物':'资产产物'}>
                 <span>{delivery.name??(delivery.kind==='text'?'画布文本':delivery.kind==='image'?'画布图片':'资产')}{run.deliveries!.length>1?` ${index+1}`:''}{delivery.version!=null?` · v${delivery.version}`:''}{delivery.kind==='asset-candidate'?' · 候选':''}</span>
                 {canvasActions&&delivery.kind==='text'&&<Button type="button" size="sm" variant="ghost" onClick={event=>{

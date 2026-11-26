@@ -1,0 +1,287 @@
+{
+  "A": {
+    "schemaVersion": 1,
+    "title": "魂契",
+    "goal": "交付可完成一场战斗的 2D 横版动作 RPG 切片。",
+    "groups": [
+      {
+        "key": "g1",
+        "title": "战士与动作",
+        "description": "确立主角轮廓、动作状态和武器挂点。",
+        "parentKey": null
+      },
+      {
+        "key": "g2",
+        "title": "武器与战斗",
+        "description": "验证攻击时机和技能反馈。",
+        "parentKey": null
+      },
+      {
+        "key": "g3",
+        "title": "关卡切片与运行测试",
+        "description": "把角色放进可重跑的横版场景。",
+        "parentKey": null
+      }
+    ],
+    "tasks": [
+      {
+        "key": "t1",
+        "groupKey": "g1",
+        "title": "战士规格",
+        "instructions": "确定侧视轮廓、比例和持剑位置。",
+        "expectedOutput": "角色规格表",
+        "completionCriteria": "左右朝向及挂点有标注。",
+        "dependsOn": [],
+        "phase": "planning"
+      },
+      {
+        "key": "t2",
+        "groupKey": "g1",
+        "title": "移动与攻击动作",
+        "instructions": "列出待机、跑步、挥击、受击的状态转换。",
+        "expectedOutput": "动作状态表",
+        "completionCriteria": "四种动作均有进入和退出条件。",
+        "dependsOn": [
+          "t1"
+        ],
+        "phase": "production"
+      },
+      {
+        "key": "t3",
+        "groupKey": "g2",
+        "title": "武器与技能",
+        "instructions": "定义剑击范围、主动技能冷却和命中窗口。",
+        "expectedOutput": "武器技能配置",
+        "completionCriteria": "普通攻击和技能各有独立命中窗口。",
+        "dependsOn": [
+          "t1"
+        ],
+        "phase": "production"
+      },
+      {
+        "key": "t4",
+        "groupKey": "g2",
+        "title": "战斗判定",
+        "instructions": "联结动作事件、伤害和敌人受击。",
+        "expectedOutput": "战斗验证清单",
+        "completionCriteria": "一次挥击仅对同一敌人结算一次。",
+        "dependsOn": [
+          "t2",
+          "t3"
+        ],
+        "phase": "production"
+      },
+      {
+        "key": "t5",
+        "groupKey": "g3",
+        "title": "场景搭建",
+        "instructions": "放置出生点、平台和敌人。",
+        "expectedOutput": "关卡布局",
+        "completionCriteria": "出生点到战斗区可达。",
+        "dependsOn": [
+          "t1"
+        ],
+        "phase": "production"
+      },
+      {
+        "key": "t6",
+        "groupKey": "g3",
+        "title": "运行测试",
+        "instructions": "验证移动、攻击、技能、结束与重开。",
+        "expectedOutput": "切片测试记录",
+        "completionCriteria": "完整走通并能重开一场战斗。",
+        "dependsOn": [
+          "t4",
+          "t5"
+        ],
+        "phase": "delivery"
+      }
+    ]
+  },
+  "B": {
+    "schemaVersion": 1,
+    "title": "Roguelike 卡牌",
+    "goal": "交付一轮可构筑卡组并完成随机遭遇的试玩。",
+    "groups": [
+      {
+        "key": "g1",
+        "title": "牌池与构筑",
+        "description": "建立攻击、防御与选牌取舍。",
+        "parentKey": null
+      },
+      {
+        "key": "g2",
+        "title": "回合与敌人意图",
+        "description": "让敌我在同一时序内行动。",
+        "parentKey": null
+      },
+      {
+        "key": "g3",
+        "title": "牌桌交互",
+        "description": "让玩家看清可执行选择。",
+        "parentKey": null
+      },
+      {
+        "key": "g4",
+        "title": "数值平衡",
+        "description": "比较不同构筑的生存与输出。",
+        "parentKey": null
+      }
+    ],
+    "tasks": [
+      {
+        "key": "t1",
+        "groupKey": "g1",
+        "title": "攻击卡与防御卡",
+        "instructions": "定义费用、伤害和格挡。",
+        "expectedOutput": "起始牌表",
+        "completionCriteria": "两类牌各有可验证的结算示例。",
+        "dependsOn": [],
+        "phase": "planning"
+      },
+      {
+        "key": "t2",
+        "groupKey": "g1",
+        "title": "卡组构筑",
+        "instructions": "定义抽弃牌、洗牌与战后选牌。",
+        "expectedOutput": "牌区规则",
+        "completionCriteria": "选入奖励牌后能在下一轮抽到。",
+        "dependsOn": [
+          "t1"
+        ],
+        "phase": "production"
+      },
+      {
+        "key": "t3",
+        "groupKey": "g2",
+        "title": "敌人与回合系统",
+        "instructions": "编排预告、出牌、结算和回合结束。",
+        "expectedOutput": "遭遇流程",
+        "completionCriteria": "格挡按规定时机抵消预告伤害。",
+        "dependsOn": [
+          "t1"
+        ],
+        "phase": "production"
+      },
+      {
+        "key": "t4",
+        "groupKey": "g3",
+        "title": "卡牌界面",
+        "instructions": "显示费用、牌区、目标及敌人意图。",
+        "expectedOutput": "牌桌交互稿",
+        "completionCriteria": "费用不足时不能打出牌且有文字反馈。",
+        "dependsOn": [
+          "t2",
+          "t3"
+        ],
+        "phase": "production"
+      },
+      {
+        "key": "t5",
+        "groupKey": "g4",
+        "title": "平衡回放",
+        "instructions": "固定种子比较攻击与防御构筑。",
+        "expectedOutput": "遭遇对照表",
+        "completionCriteria": "记录两类构筑的回合数、余血和调参依据。",
+        "dependsOn": [
+          "t2",
+          "t3",
+          "t4"
+        ],
+        "phase": "delivery"
+      }
+    ]
+  },
+  "C": {
+    "schemaVersion": 1,
+    "title": "模拟经营",
+    "goal": "交付可在地图建造、持续产出并验证收支的经营循环。",
+    "groups": [
+      {
+        "key": "g1",
+        "title": "地图与建筑占地",
+        "description": "确定网格、建筑和摆放限制。",
+        "parentKey": null
+      },
+      {
+        "key": "g2",
+        "title": "资源生产链",
+        "description": "连接原料输入、库存和产出。",
+        "parentKey": null
+      },
+      {
+        "key": "g3",
+        "title": "经济循环",
+        "description": "核算建造、维护及销售。",
+        "parentKey": null
+      },
+      {
+        "key": "g4",
+        "title": "经营界面与系统测试",
+        "description": "让玩家定位停产并恢复经营。",
+        "parentKey": null
+      }
+    ],
+    "tasks": [
+      {
+        "key": "t1",
+        "groupKey": "g1",
+        "title": "地图与建筑",
+        "instructions": "定义地块、占地、道路和建造成本。",
+        "expectedOutput": "建筑地块表",
+        "completionCriteria": "可放置地块和冲突地块各有样例。",
+        "dependsOn": [],
+        "phase": "planning"
+      },
+      {
+        "key": "t2",
+        "groupKey": "g2",
+        "title": "资源生产",
+        "instructions": "定义采集、加工和仓满停产。",
+        "expectedOutput": "配方与产能表",
+        "completionCriteria": "缺料及仓满都暂停生产。",
+        "dependsOn": [
+          "t1"
+        ],
+        "phase": "production"
+      },
+      {
+        "key": "t3",
+        "groupKey": "g3",
+        "title": "收支模型",
+        "instructions": "记录原料消耗、维护费用和销售收入。",
+        "expectedOutput": "经济账本",
+        "completionCriteria": "一个经营周期的期初期末余额可对账。",
+        "dependsOn": [
+          "t2"
+        ],
+        "phase": "production"
+      },
+      {
+        "key": "t4",
+        "groupKey": "g4",
+        "title": "经营界面",
+        "instructions": "显示库存、净收入及建筑停产原因。",
+        "expectedOutput": "经营面板",
+        "completionCriteria": "可从库存告警定位建筑。",
+        "dependsOn": [
+          "t2",
+          "t3"
+        ],
+        "phase": "production"
+      },
+      {
+        "key": "t5",
+        "groupKey": "g4",
+        "title": "系统测试",
+        "instructions": "模拟缺料、仓满和恢复供给。",
+        "expectedOutput": "经营回归记录",
+        "completionCriteria": "恢复供给后库存和账本继续正确更新。",
+        "dependsOn": [
+          "t4"
+        ],
+        "phase": "delivery"
+      }
+    ]
+  }
+}

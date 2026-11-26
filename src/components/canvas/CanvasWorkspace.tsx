@@ -1,3 +1,6 @@
+import {Disclosure} from '@/components/ui/disclosure'
+import type {CanvasPlan} from '@/production/domain'
+import {ProductionBoard} from './ProductionBoard'
 import { readArtifactMessageReference, type ArtifactMessageReference } from '@/agent/artifact'
 import { CanvasArtifactPreview } from '@/components/artifact/CanvasArtifactPreview'
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
@@ -31,7 +34,7 @@ import { CanvasResourceLibrary } from './CanvasResourceLibrary'
 import { resolveCanvasResource, useCanvasResources, type CanvasResource } from '@/app/service-access/canvas-resources'
 import { AgentComposer } from './AgentComposer'
 import {WorkflowConnections,type OpenCanvasOutputPicker} from './WorkflowConnections'
-import { lazy, Suspense, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type ReactNode, type MouseEvent, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type ReactNode, type MouseEvent, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { AlignLeft, AlignCenter, AlignRight, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceBetween, AlignStartHorizontal, AlignStartVertical, AlignVerticalSpaceBetween, FlipHorizontal2, FlipVertical2, RotateCwSquare, RotateCw } from 'lucide-react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Eye, EyeOff, Lock, Unlock, ChevronDown, ChevronRight, Circle, ClipboardPaste, Copy, Eraser, Expand, File, GitBranch, Group, ImageUp, Scan, ExternalLink, Hand, ImagePlus, Layers3, LayoutDashboard, LogIn, LogOut, Minus, MousePointer2, Move, PackagePlus, Pencil, Plus, Redo2, Ruler, Save, Sparkles, Square, Trash2, Type, Undo2, UserRound, Workflow, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -524,6 +527,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const cancelTextEdit=useRef(false)
  const selectedIconGradientId=useId()
  const [rulersOn,setRulersOn]=useState(true)
+ const [boardPlans,setBoardPlans]=useState<CanvasPlan[]>([])
  const [zoom,setZoom]=useState(100)
  const [zoomDraft,setZoomDraft]=useState('100')
  const zoomRef=useRef(zoom);zoomRef.current=zoom
@@ -1732,6 +1736,23 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   }
   viewportSlideRef.current=requestAnimationFrame(slide)
  }
+ const knownBoardIds=useRef<{canvas:string;ids:Set<string>}|null>(null)
+ const receiveBoardsRef=useRef<(plans:CanvasPlan[])=>void>(()=>{})
+ receiveBoardsRef.current=plans=>{
+   const canvasId=canvas.document?.id
+   if(!canvasId)return
+   const previous=knownBoardIds.current
+   const added=previous?.canvas===canvasId?plans.filter(p=>!previous.ids.has(p.id)):[]
+   knownBoardIds.current={canvas:canvasId,ids:new Set(plans.map(p=>p.id))}
+   setBoardPlans(plans)
+   const latest=added.at(-1)
+   if(latest){
+     const b=latest.draft.board
+     const bounds=selectionBounds([{x:b.x,y:b.y,width:308,height:130},...b.groups.slice(0,3).map(g=>({x:g.x,y:g.y,width:308,height:300}))])
+     fitSelection(bounds,'workflow')
+   }
+ }
+ const receiveBoards=useCallback((plans:CanvasPlan[])=>receiveBoardsRef.current(plans),[])
  const generationRunsFor=(canvasId:string)=>{
   if(revealedGenerationRuns.current?.projectId!==project.id||revealedGenerationRuns.current.canvasId!==canvasId)
    revealedGenerationRuns.current={projectId:project.id,canvasId,pending:new Set(),saved:new Set(),hasSnapshot:false}
@@ -2195,6 +2216,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    dropResource(event)
   }}>
    {view==='canvas'?<div className="canvas-world-space" onPointerDown={startBlankGesture} style={{width:'100%',height:'100%','--canvas-zoom-scale':zoom/100} as CSSProperties}><div className="canvas-world" style={{transform:`translate(${camera.x}px, ${camera.y}px) scale(${zoom/100})`}} onPointerDown={startBlankGesture}>
+    {server&&canvas.document&&canvas.document.revision>0&&canEdit&&<ProductionBoard onPlans={receiveBoards} key={project.id+canvas.document.id} projectId={project.id} canvasId={canvas.document.id} zoom={zoom/100} canEdit={canEdit}/>}
     {server&&canvas.document&&canvas.document.revision>0&&<CanvasGenerationOverlay key={`${project.id}/${canvas.document.id}`} projectId={project.id} canvasId={canvas.document.id} canEdit={canEdit}
      onNodeRuns={setNodeRuns} onFocusGeneration={focusPendingGeneration} canConfirm={canvas.saveState==='Saved'} onSaved={server.onGeneratedCanvasSaved} onError={setMessage}/>}
     {canvas.connectionPort&&<WorkflowConnections key={canvas.connectionPort.scope} outputPickerRef={openWorkflowOutputPicker} port={canvas.connectionPort} objects={visibleObjects.map(displayObject)} allObjects={objects} onDefinitions={setPinnedDefinitions}
@@ -2731,6 +2753,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      <button className="canvas-icon canvas-panel-close" onClick={()=>setLayersOpen(false)} aria-label="收起图层面板" title="收起图层面板"><X size={15}/></button>
     </header>
     <div className="canvas-layers-list">
+     {boardPlans.filter(p=>p.draft.board.canvasId===canvas.document?.id).map(p=><Disclosure key={p.id} className="pp-layer-plan" title={p.title}>
+       {p.draft.board.groups.map(g=><Button variant="ghost" size="sm" type="button" key={g.id} onClick={()=>fitSelection({x:g.x,y:g.y,width:308,height:g.collapsed?80:280},'layer')}>{g.title}</Button>)}</Disclosure>)}
      {visibleLayerRows.map(({object,depth})=>{
       const editing=renamingLayer?.id===object.id&&renamingLayer.surface==='sidebar'
       const itemClass=`canvas-layer-item ${selected.includes(object.id)?'active':''}${isAssetMarked(object)?' is-asset':''}`
@@ -2866,7 +2890,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     }}><span>Workflow</span></button>
    </nav><div className="canvas-side-body">
    {inspectorOpen&&narrowCanvas&&canvas.connectionPort&&view==='canvas'&&<div className="canvas-workflow-upgrades" ref={setWorkflowUpgradePanel}/>}
-   {panel==='info'&&<div className="canvas-side-section"><h3>画布内容</h3><div className="canvas-info-row"><span><ImagePlus size={16}/> 图像</span><span>{objects.filter(o=>o.image).length}</span></div><div className="canvas-info-row"><span><Type size={16}/> 文本</span><span>{objects.filter(o=>o.text).length}</span></div><div className="canvas-info-row"><span><Layers3 size={16}/> 分组</span><span>{new Set(objects.map(o=>o.group).filter(x=>x!=='note')).size}</span></div></div>}
+   {panel==='info'&&<div className="canvas-side-section"><h3>画布内容</h3>{boardPlans.some(p=>p.draft.board.canvasId===canvas.document?.id)&&<div className="canvas-info-row"><span><Layers3 size={16}/> 制作规划</span><span>{boardPlans.filter(p=>p.draft.board.canvasId===canvas.document?.id).length}</span></div>}<div className="canvas-info-row"><span><ImagePlus size={16}/> 图像</span><span>{objects.filter(o=>o.image).length}</span></div><div className="canvas-info-row"><span><Type size={16}/> 文本</span><span>{objects.filter(o=>o.text).length}</span></div><div className="canvas-info-row"><span><Layers3 size={16}/> 分组</span><span>{new Set(objects.map(o=>o.group).filter(x=>x!=='note')).size}</span></div></div>}
    {panel==='workflow'&&!server&&view==='canvas'&&canvas.connectionPort&&<div className="canvas-side-section" ref={setFlowList}/>}
    {panel==='workflow'&&selectedObject&&!multiSelection&&<div className="canvas-side-section canvas-workflow-binding"><h3>Workflow 节点</h3>{canvas.workflowBindingError&&<><p role="alert">{canvas.workflowBindingError}</p><Button className="ui-button canvas-wide" onClick={()=>void canvas.retryWorkflowBindings()}>重新读取节点</Button></>}{selectedBinding?<><p className="canvas-binding-status" title={selectedBinding.nodeId}>{selectedBinding.status==='valid'?'已绑定':selectedBinding.status==='node_removed'?'固定版本中节点缺失':'固定版本不可用'} · {selectedBinding.definitionName||'Workflow'} · v{selectedBinding.definitionRevision}</p>{selectedBinding.updateAvailable&&<p className="canvas-binding-status" role="status">新版本 v{selectedBinding.latestDefinitionRevision} 可用，当前绑定保持 v{selectedBinding.definitionRevision}</p>}<Button className="ui-button canvas-wide" disabled={bindingBusy||!canEdit||canvas.saveState!=='Saved'} onClick={()=>void changeWorkflowBinding()}>解除绑定</Button></>:<><label className="canvas-field">Definition<Select label="选择 Workflow Definition" value={bindingDefinitionId} onValueChange={value=>{setBindingDefinitionId(value);setBindingNodeId('')}} placeholder="选择 Definition" options={[...canvas.workflowDefinitions.map(definition=>({value:definition.id,label:`${definition.name} · v${definition.revision}`}))]}/></label>{bindingDefinitionId&&<label className="canvas-field">节点<Select label="选择 Workflow Node" value={bindingNodeId} onValueChange={setBindingNodeId} placeholder="选择节点" options={[...definitionNodes.map(node=>({value:node.id,label:`${node.id} · ${node.type}`}))]}/></label>}<Button className="ui-button primary canvas-wide" disabled={bindingBusy||!canEdit||!selectedDefinition||!definitionNodes.some(node=>node.id===bindingNodeId)||canvas.saveState!=='Saved'} onClick={()=>void changeWorkflowBinding()}>绑定节点</Button></>}</div>}
    <div className="canvas-side-section canvas-execution-section" hidden={panel!=='workflow'}>

@@ -1,3 +1,4 @@
+import {Disclosure} from '@/components/ui/disclosure'
 import {EmptyState} from '@/components/ui/empty-state'
 import {useEffect,useState} from 'react'
 import {apiClient} from '@/api/client'
@@ -14,11 +15,9 @@ const failures:Record<string,string>={definitive:'节点执行失败',retryable:
 const active=(run:Run)=>!run.unresolved&&['queued','running','waiting_approval'].includes(run.jobState)
 
 export function ProductionTaskRuns({path,taskTitle,projectId,current}:{path:ProductionApiPath;taskTitle:string;projectId:string;current:boolean}){
-  const [open,setOpen]=useState(false)
-  return <details onToggle={event=>setOpen(event.currentTarget.open)}>
-    <summary>运行记录</summary>
-    {open&&<RunHistory path={path} taskTitle={taskTitle} projectId={projectId} current={current}/>}
-  </details>
+  return <Disclosure title="运行记录">
+    <RunHistory path={path} taskTitle={taskTitle} projectId={projectId} current={current}/>
+  </Disclosure>
 }
 
 function RunHistory({path,taskTitle,projectId,current}:{path:ProductionApiPath;taskTitle:string;projectId:string;current:boolean}){

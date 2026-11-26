@@ -1,3 +1,4 @@
+import {Select} from '@/components/ui/select'
 import {EmptyState} from '@/components/ui/empty-state'
 import {RevisionLineagePanel} from './RevisionLineagePanel'
 import {ProductionProposals} from './ProductionProposals'
@@ -351,7 +352,7 @@ function PinnedWorkflow({root,reference}:{root:ApiPath;reference:WorkflowRef}){
   </details>
 }
 
-function WorkflowPicker({root,reference,candidates,onChange}:{
+export function WorkflowPicker({root,reference,candidates,onChange}:{
   root:ApiPath;reference:WorkflowRef|null;candidates:Candidate[];onChange:(value:WorkflowRef|null)=>void
 }){
   const id=reference?.definitionId??''
@@ -362,18 +363,13 @@ function WorkflowPicker({root,reference,candidates,onChange}:{
   const choices=[...new Set([...(reference?[reference.revision]:[]),...(active?[active.revision]:[]),...(versions.data?.items.map(item=>item.revision)??[])])]
     .sort((a,b)=>b-a)
   return <>
-    <label>Workflow<select value={id} onChange={event=>{
+    <label>Workflow<Select label="Workflow" value={id||'none'} onValueChange={value=>{
       setBefore(null)
-      const item=candidates.find(candidate=>candidate.id===event.target.value)
+      const item=candidates.find(candidate=>candidate.id===value)
       onChange(item?{definitionId:item.id,revision:item.revision}:null)
-    }}>
-      <option value="">选择 Workflow</option>
-      {id&&!active&&<option value={id}>已关联 Workflow</option>}
-      {candidates.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
-    </select></label>
-    {reference&&<label>Workflow 固定版本<select value={reference.revision} onChange={event=>onChange({...reference,revision:Number(event.target.value)})}>
-      {choices.map(revision=><option key={revision} value={revision}>v{revision}</option>)}
-    </select></label>}
+    }} options={[{value:'none',label:'选择 Workflow'},...(id&&!active?[{value:id,label:'已关联 Workflow'}]:[]),...candidates.map(item=>({value:item.id,label:item.name}))]}/></label>
+    {reference&&<label>Workflow 固定版本<Select label="Workflow 固定版本" value={String(reference.revision)} onValueChange={value=>onChange({...reference,revision:Number(value)})}
+      options={choices.map(revision=>({value:String(revision),label:'v'+revision}))}/></label>}
     {versions.data?.nextBefore&&<Button className="ui-button" onClick={()=>setBefore(versions.data!.nextBefore)}>更早版本</Button>}
     {before&&<Button className="ui-button" onClick={()=>setBefore(null)}>返回最新版本</Button>}
     {versions.error&&<p role="status">{versions.error}</p>}

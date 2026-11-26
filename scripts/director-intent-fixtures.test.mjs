@@ -15,6 +15,8 @@ const steps = kind => kind ? [read,{...write[kind],input:JSON.stringify(write[ki
 // These cases replay a fixed planner result, with deliberately inconsistent plans for guard coverage.
 // They are reusable prompts/contexts for a later real-model evaluation, not inference accuracy claims.
 const cases = [
+  {name:'策划转换遇到错误图像分类',prompt:'将引用的完整策划转换为制作画布。',intent:'image_generation',tool:'image',expected:'clarify'},
+  {name:'创建规划遇到错误混合分类',prompt:'为动作游戏建立制作画布。',intent:'mixed',tool:'image',expected:'clarify'},
   {name:'普通问答',prompt:'新手引导一般持续多久？',intent:'answer',expected:'reply'},
   {name:'设计讨论',prompt:'盾反的手感怎么做得更有反馈？',intent:'discussion',expected:'reply'},
   {name:'长篇设计方案',prompt:'在聊天里完整写一份废土生存玩法设计。',intent:'design',expected:'reply'},
@@ -41,7 +43,7 @@ for (const sample of cases) test(`固定意图回放 · ${sample.name}`,()=>{
   }
   const plan=directorDecision(decodeDirectorPlanResponse(wire),canvas)
   const routed=routeDirectorConversation(plan,{
-    hasReference:sample.reference??false,
+    request:sample.prompt,hasReference:sample.reference??false,
     imageRestriction:directorChatImageRestriction(sample.prompt,sample.generationType,sample.available??true),
   })
   assert.equal(routed.mode,sample.expected)

@@ -1,3 +1,5 @@
+import {Textarea} from '@/components/ui/text-field'
+import {Disclosure} from '@/components/ui/disclosure'
 import {EmptyState} from '@/components/ui/empty-state'
 import {useState} from 'react'
 import {apiClient} from '@/api/client'
@@ -17,11 +19,9 @@ const roleLabel={primary:'主方案',alternative:'备选'}
 const operations={select:'首次选择',replace:'更新选择',clear:'清空选择'}
 
 export function ProductionResults({path,projectId,current}:{path:ProductionApiPath;projectId:string;current:boolean}){
-  const [open,setOpen]=useState(false)
-  return <details onToggle={event=>setOpen(event.currentTarget.open)}>
-    <summary>成果管理</summary>
-    {open&&<Results path={path} projectId={projectId} current={current}/>}
-  </details>
+  return <Disclosure title="成果管理">
+    <Results path={path} projectId={projectId} current={current}/>
+  </Disclosure>
 }
 
 function Results({path,projectId,current}:{path:ProductionApiPath;projectId:string;current:boolean}){
@@ -99,12 +99,11 @@ function Results({path,projectId,current}:{path:ProductionApiPath;projectId:stri
       {current&&<Button className="ui-button" disabled={busy} onClick={()=>setRole(choice.outputId,null)}>移除</Button>}
     </li>)}</ul>}
     {current&&history.data&&<div className="production-action-row">
-      <label>选择备注<textarea rows={2} maxLength={1000} value={reason} disabled={busy} onChange={event=>setReason(event.target.value)}/></label>
+      <label>选择备注<Textarea rows={2} maxLength={1000} value={reason} disabled={busy} onChange={event=>setReason(event.target.value)}/></label>
       <Button className="ui-button primary" disabled={!draft||busy} onClick={()=>void save()}>保存成果选择</Button>
       <Button className="ui-button" disabled={busy} onClick={reload}>重新读取选择</Button>
     </div>}
-    <details>
-      <summary>选择历史</summary>
+    <Disclosure title="选择历史">
       {versions?.versions.length===0&&<EmptyState compact title="暂无选择记录"/>}
       <ol>{versions?.versions.map(version=><li key={version.revision}>
         <strong>选择 v{version.revision} · {operations[version.operation]}</strong>
@@ -115,6 +114,6 @@ function Results({path,projectId,current}:{path:ProductionApiPath;projectId:stri
       </li>)}</ol>
       {before&&<Button className="ui-button" onClick={()=>setBefore(null)}>返回最新选择</Button>}
       {versions?.nextBefore&&<Button className="ui-button" onClick={()=>setBefore(versions.nextBefore)}>更早选择</Button>}
-    </details>
+    </Disclosure>
   </section>
 }
