@@ -45,13 +45,28 @@
 
 .pp-selection-bar,.pp-card-commands,.pp-batch-limits{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .pp-selection-bar{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);max-width:calc(100vw - 24px);z-index:var(--layer-popover);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
-.pp-card-commands{justify-content:space-between;padding:2px 8px}.pp-card-commands label{display:flex;align-items:center;gap:6px}
+.pp-card-commands{justify-content:space-between;padding:2px 8px}
 .pp-batch-limits input{width:100%;max-width:10ch}.pp-batch-panel{max-width:520px}.pp-batch-panel .production-action-row{display:flex;gap:8px;flex-wrap:wrap}
 .pp-batch-panel .production-section{border:0;padding:0;background:transparent}
-.pp-batch-panel .production-check{display:flex;align-items:center;gap:10px;min-height:32px;margin:2px 0}
-.pp-batch-panel input[type=checkbox],.pp-card-commands input{width:16px;height:16px;flex:none;accent-color:var(--orange)}
+
+.pp-task-toggle{max-width:100%;min-height:32px;text-align:start;white-space:normal}
+.pp-task-toggle span{overflow-wrap:anywhere}
+.pp-task-toggle[aria-pressed=true] svg{color:var(--color-accent-cyan)}
+.pp-batch-concurrency{display:flex;align-items:center;gap:var(--space-3)}
+.pp-batch-concurrency>span{white-space:nowrap}
+.pp-batch-concurrency .select-trigger{min-width:72px;width:80px}
+.pp-batch-panel fieldset.production-fields{grid-template-columns:minmax(0,1fr);gap:var(--space-4)}
+.pp-batch-panel .production-fields>div:first-of-type{grid-template-columns:repeat(2,minmax(0,1fr))}
+.pp-batch-panel .production-fields>div:first-of-type>button:first-child{grid-column:1/-1}
+.pp-batch-panel .pp-batch-limits{align-items:end}
+.pp-batch-panel .pp-batch-limits label{margin:var(--space-2) 0}
+@media(max-width:440px){.pp-batch-panel .production-fields>div:first-of-type{grid-template-columns:minmax(0,1fr)}}
+.pp-batch-panel .pp-batch-limits label{display:grid;gap:var(--space-1)}
+.pp-task-toggle:focus-visible{outline:2px solid var(--color-accent-cyan);outline-offset:1px}
 .pp-batch-panel .production-fields>div{display:grid;gap:6px}
 .pp-batch-panel .production-fields>div>button{justify-self:start}
 .pp-batch-panel .pp-batch-limits{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .pp-batch-limits label{min-width:0;font-size:13px}.pp-batch-limits input{max-width:100%}
 .pp-batch-panel article li a{display:block;width:fit-content}
+.pp-batch-status{position:fixed;right:16px;bottom:16px;max-width:min(420px,calc(100vw - 32px));display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;padding:12px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;z-index:var(--layer-popover)}
+.pp-batch-status span{font-size:13px}

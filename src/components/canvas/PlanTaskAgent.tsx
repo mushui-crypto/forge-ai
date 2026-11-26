@@ -1,6 +1,7 @@
 import {useRef,useState} from 'react'
 import {apiClient,ApiClientError} from '@/api/client'
 import {Button} from '@/components/ui/button'
+import {DangerConfirmation,type DangerAction} from '@/components/ui/danger-confirmation'
 import {Disclosure} from '@/components/ui/disclosure'
 import {DirectorReply} from '@/components/artifact/DirectorReply'
 import {MaterialThumbnail} from '@/server-mode/MaterialThumbnail'
@@ -11,6 +12,7 @@ export function PlanTaskAgent({projectId,plan,task,onPublish,onLocate,onRefresh,
   const base=`/api/v1/projects/${encodeURIComponent(projectId)}` as const
   const canvasId=plan.draft.board.canvasId,state=plan.results?.[task.id]
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[reading,setReading]=useState('')
+  const [confirmation,setConfirmation]=useState<DangerAction|null>(null)
   const lock=useRef(false)
   const missing=missingTaskCapability(task)
   const history=state?.attempts??[]
@@ -23,7 +25,6 @@ export function PlanTaskAgent({projectId,plan,task,onPublish,onLocate,onRefresh,
     finally{lock.current=false;setBusy(false)}
   }
   async function submit(){
-    if(!window.confirm(`交给 Agent 制作「${task.title}」？将按规划 v${plan.head_revision} 执行，可能产生模型费用。`))return
     await action(async()=>{
       const keyName=['pp04-submit',projectId,plan.id,plan.head_revision,task.id,current?.runId].join(':')
       const key=sessionStorage.getItem(keyName)??crypto.randomUUID()
@@ -44,7 +45,6 @@ export function PlanTaskAgent({projectId,plan,task,onPublish,onLocate,onRefresh,
     })
   }
   async function review(output:TaskOutput,decision:'approve'|'reject'){
-    if(decision==='reject'&&!window.confirm(`拒绝「${output.name??output.kind}」这个候选？此前确认的成果仍保持有效。`))return
     await action(async()=>{
       const keyName=['pp08-review',projectId,plan.id,plan.head_revision,task.id,output.id,decision,state?.reviewRevision??0].join(':')
       const key=sessionStorage.getItem(keyName)??crypto.randomUUID()
@@ -60,7 +60,7 @@ export function PlanTaskAgent({projectId,plan,task,onPublish,onLocate,onRefresh,
     <div className="pp-agent-controls">
       {!state?.matchesHead?<Button onClick={onPublish}>核对并发布任务</Button>
         :missing||state.blocked?<p>{state.blocked??'缺少执行能力：'+missing}</p>
-        :!batchEnabled&&!task.workflowRef&&<Button disabled={busy||pending} onClick={()=>void submit()}>{pending?'等待执行结果':current?'重新制作候选':'交给 Agent 制作'}</Button>}
+        :!batchEnabled&&!task.workflowRef&&<Button disabled={busy||pending} onClick={event=>setConfirmation({opener:event.currentTarget,title:`制作「${task.title}」？`,description:`Agent 将按规划 v${plan.head_revision} 执行，可能产生模型费用。`,confirmLabel:'开始制作',confirmVariant:'default',run:submit})}>{pending?'等待执行结果':current?'重新制作候选':'交给 Agent 制作'}</Button>}
     </div>
     {error&&<p role="alert">{error}</p>}
     {history.map(a=><Disclosure key={a.runId} title={`规划 v${a.revision} · ${a.outputs.length} 项成果`}>
@@ -76,11 +76,12 @@ export function PlanTaskAgent({projectId,plan,task,onPublish,onLocate,onRefresh,
           {['artifact','text','image'].includes(o.kind)&&<Button onClick={()=>void read(a,o)}>{o.kind==='artifact'?'阅读正文':'定位画布节点'}</Button>}
           {a.state==='completed'&&state?.matchesHead&&a.revision===plan.head_revision&&state.primary?.outputId!==o.id&&<>
             <Button disabled={busy} onClick={()=>void review(o,'approve')}>确认并设为主要成果</Button>
-            <Button variant="ghost" disabled={busy} onClick={()=>void review(o,'reject')}>拒绝候选</Button>
+            <Button variant="ghost" disabled={busy} onClick={event=>setConfirmation({opener:event.currentTarget,title:'拒绝这个候选成果？',description:`「${o.name??o.kind}」将记为已拒绝，此前确认的成果继续有效。`,confirmLabel:'拒绝候选',run:()=>review(o,'reject')})}>拒绝候选</Button>
           </>}
         </div>
       </div>)}
     </Disclosure>)}
+    {confirmation&&<DangerConfirmation action={confirmation} onClose={()=>setConfirmation(null)}/>}
     {reading&&<div className="pp-agent-reading"><Button onClick={()=>setReading('')}>关闭正文</Button><DirectorReply text={reading}/></div>}
   </section>
 }

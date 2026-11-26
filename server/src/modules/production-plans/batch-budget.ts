@@ -36,8 +36,9 @@ export async function reserveBatchDispatch(pool:Pool,db:PoolClient,project:strin
     FROM command_receipts r JOIN agent_invocations i ON i.project_id=r.project_id AND i.id=r.result_snapshot->>'invocation'
     WHERE r.project_id=$1 AND r.service=$2`,[project,service,item.id])
   if(usage.calls>=item.budget.modelCalls||kind==='image'&&usage.images>=item.budget.images||
-    Number(usage.tokens)+tokens>item.budget.outputTokens||usage.active>=2||usage.batch_active>=item.concurrency)
+    Number(usage.tokens)+tokens>item.budget.outputTokens)
     throw Error('BATCH_DISPATCH_LIMIT')
+  if(usage.active>=2||usage.batch_active>=item.concurrency)throw Error('BATCH_DISPATCH_CAPACITY')
   await journal.recordReceipt(project,{id:randomUUID(),service,operationName:item.id,idempotencyKey:key,payloadHash:key,
     resultSnapshot:{run,invocation,kind,tokens},committedAt:new Date().toISOString()})
 }

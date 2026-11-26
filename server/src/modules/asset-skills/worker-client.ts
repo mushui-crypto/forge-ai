@@ -14,7 +14,7 @@ export class AssetWorkerError extends Error {
 
 export async function runAssetWorker(input: {
   key: string; skill: AssetSkill; assetId: string; intent: string; bytes: Uint8Array; signal: AbortSignal;
-  onModelEvent?:(event:SkillModelEvent)=>Promise<void>
+  onModelEvent?:(event:SkillModelEvent)=>Promise<boolean>
   repair?:{direction:string;baseAssetId:string;baseVersionId:string;characterGroupId:string;baseBundle:Uint8Array;repairNotes?:string}
 }) {
   const address = process.env.FORGE_ASSET_WORKER_URL
@@ -46,8 +46,8 @@ export async function runAssetWorker(input: {
       const state = JSON.parse((await readBounded(await request(''),8192)).toString()) as {status: string; code?: string;events?:SkillModelEvent[]}
       if(input.onModelEvent){
         if(!Array.isArray(state.events)&&!['blocked','failed','cancelled'].includes(state.status))throw new AssetWorkerError('ASSET_WORKER_PROTOCOL')
-        for(const event of state.events??[]){
-          await input.onModelEvent(event)
+        for(const event of (state.events??[]).sort((a,b)=>Number(a.status==='pending')-Number(b.status==='pending'))){
+          if(!await input.onModelEvent(event))continue
           await request('/ack',{method:'POST',headers:{'x-event-id':event.id,'x-event-status':event.status}})
         }
       }

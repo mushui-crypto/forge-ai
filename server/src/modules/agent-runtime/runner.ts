@@ -384,7 +384,7 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?'A source
         const contract=detail.director.productionTask
         if(contract){
           const skill=decision.steps.find(step=>step.tool==='asset_skill.execute')
-          if(skill&&!contract.pins.some(p=>p.assetId===skill.input.source_asset_id&&p.versionId===skill.input.source_asset_version_id))
+          if(skill&&!contract.pins.some(p=>p.assetId===skill.input.source_asset_id&&p.versionId===skill.input.source_asset_version_id)&&!contract.assetInputs?.some(input=>input.asset_id===skill.input.source_asset_id&&input.id===skill.input.source_asset_version_id))
             throw new Error('Skill 需要使用任务中已固定的资产版本。')
           const output=contract.task.expectedOutput??''
           if(/原画|立绘|贴图|PNG|JPEG|精灵图/i.test(output)&&!/规范|说明|清单|方案/.test(output)&&(decision.artifact||decision.mode==='execute'&&!decision.steps.some(s=>s.tool==='asset_skill.execute'||s.tool==='canvas_object.generate_image')))
@@ -625,7 +625,9 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?'A source
       diagnostic.errorType??=error instanceof Error?error.name:typeof error
       if(response&&!providerError)diagnostic.failureReason=error instanceof Error&&error.message==='DIRECTOR_BODY_LIMIT'
         ?'final_body_limit':'schema_validation'
-      const validationCode=error instanceof Error&&/^(DIRECTOR_[A-Z_]+|PLAN_[A-Z_]+)$/.test(error.message)?error.message:'PLAN_VALIDATION_FAILED'
+      const denial=error instanceof PersistenceError&&error.cause instanceof Error&&error.cause.message.startsWith('BATCH_DISPATCH_')?error.cause.message:null
+      if(denial)diagnostic.failureReason=denial
+      const validationCode=denial??(error instanceof Error&&/^(DIRECTOR_[A-Z_]+|PLAN_[A-Z_]+)$/.test(error.message)?error.message:'PLAN_VALIDATION_FAILED')
       console.warn(JSON.stringify({event:'agent.invocation.interrupted',jobId:job.id,runId:job.task_run_id,invocationId:invocation.id,diagnostic,errorCode:providerError?.kind??validationCode}))
       const unknown=signal.aborted||Boolean(providerError&&['timeout','unavailable'].includes(providerError.kind))
       await withTransaction(this.pool,async({client})=>{
@@ -717,6 +719,9 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?'A source
         await records.save(job.project_id,{...prior,status:event.status,completedAt:new Date().toISOString(),
           requestId:event.requestId??undefined,usage:event.usage})
       }
+    }).then(()=>true).catch(error=>{
+      if(error instanceof PersistenceError&&error.cause instanceof Error&&error.cause.message==='BATCH_DISPATCH_CAPACITY')return false
+      throw error
     })
   }
 

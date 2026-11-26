@@ -1,3 +1,4 @@
+import {activeProjectRuns} from '../production-plans/executions.ts'
 import {freezeTask,recordAgentAttempt} from '../production-plans/agent-task.ts'
 import { recoveryForRun } from './recovery-policy.ts'
 import { isWorkflowImageSize, supportsImageSizeSelection, type WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
@@ -119,12 +120,7 @@ export class DirectorService {
           LEFT JOIN server_workflow_jobs wj ON l.run_kind='workflow' AND wj.project_id=l.project_id AND wj.execution_id=l.execution_id
           WHERE i.project_id=$1 AND i.batch_id=$2 AND ((l.run_kind='agent' AND aj.state IN ('queued','running','paused','outcome_unknown'))
             OR (l.run_kind='workflow' AND wj.state IN ('queued','running','paused','waiting_approval','outcome_unknown')))` ,[projectId,batch.id])
-        const {rows:[activeProject]}=await client.query<{count:number}>(`SELECT count(*)::int count FROM production_task_executions l
-          LEFT JOIN server_agent_jobs aj ON l.run_kind='agent' AND aj.project_id=l.project_id AND aj.task_run_id=l.task_run_id
-          LEFT JOIN server_workflow_jobs wj ON l.run_kind='workflow' AND wj.project_id=l.project_id AND wj.execution_id=l.execution_id
-          WHERE l.project_id=$1 AND ((l.run_kind='agent' AND aj.state IN ('queued','running','paused','outcome_unknown'))
-            OR (l.run_kind='workflow' AND wj.state IN ('queued','running','paused','waiting_approval','outcome_unknown')))` ,[projectId])
-        if(Number(activeBatch!.count)>=batch.concurrency||Number(activeProject!.count)>=2)
+        if(Number(activeBatch!.count)>=batch.concurrency||await activeProjectRuns(client,projectId)>=2)
           throw new AgentRuntimeError(429,'BATCH_CAPACITY','批次或项目并发容量已满，请稍后重试。')
       }
       if(productionTask&&(generationType||output||productionSource))throw new AgentRuntimeError(422,'TASK_OPTIONS','制作任务应单独提交。')

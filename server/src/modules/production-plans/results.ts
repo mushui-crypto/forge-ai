@@ -81,7 +81,14 @@ export async function productionCandidates(db:DbExecutor,scope:ProductionTaskSco
 }
 export async function selectionHistory(db:DbExecutor,scope:ProductionTaskScope,before:number|null){
   const history=await taskReviewHistory(db,scope,before)
-  const ids=[...history.versions.flatMap(row=>row.choices.map(choice=>choice.outputId)),...(history.current?.choices.map(choice=>choice.outputId)??[])]
+  let effective=history.current
+  if(effective?.decision==='reject'){
+    const {rows:[approval]}=await db.query<{revision:number}>(`SELECT revision FROM production_task_review_revisions
+      WHERE project_id=$1 AND plan_id=$2 AND plan_revision=$3 AND task_id=$4 AND decision IN ('approve','clear')
+      ORDER BY revision DESC LIMIT 1`,keyOf(scope))
+    effective=approval?(await taskReviewHistory(db,scope,approval.revision+1)).versions[0]:undefined
+  }
+  const ids=[...(effective?.choices.map(choice=>choice.outputId)??[]),...history.versions.flatMap(row=>row.choices.map(choice=>choice.outputId)),...(history.current?.choices.map(choice=>choice.outputId)??[])]
   const executions=ids.length?(await db.query<{id:string;execution_id:string|null}>(`SELECT id,workflow_execution_id execution_id
     FROM production_task_outputs WHERE project_id=$1 AND id=ANY($2::text[])`,[scope.projectId,ids])).rows:[]
   const executionByOutput=new Map(executions.map(row=>[row.id,row.execution_id]))
@@ -89,7 +96,7 @@ export async function selectionHistory(db:DbExecutor,scope:ProductionTaskScope,b
     createdAt:row.createdAt,decision:row.decision,subjectOutputId:row.subjectOutputId,reason:row.reason,
     operation:row.decision==='clear'?'clear':row.decision==='reject'?'reject':row.previousRevision?'replace':'select',
     choices:row.choices.map(({outputId,role})=>({outputId,role,executionId:executionByOutput.get(outputId)??null}))})
-  return {...history,versions:history.versions.map(legacy),current:history.current?legacy(history.current):history.current}
+  return {...history,effectiveChoices:effective?legacy(effective).choices:[],versions:history.versions.map(legacy),current:history.current?legacy(history.current):history.current}
 }
 
 export async function saveSelection(db:PoolClient,repos:PostgresRepositorySet,scope:ProductionTaskScope,actorId:string,key:string,body:Record<string,unknown>){

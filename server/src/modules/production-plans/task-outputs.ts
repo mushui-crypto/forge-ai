@@ -102,8 +102,10 @@ export async function readProductionTaskOutput(db:DbExecutor,scope:ProductionTas
     return {kind:'artifact',title:output.title,content:message.content}
   }
   if(output.source_kind==='canvas_text'){
-    const {rows:[object]}=await db.query<{content:string}>(`SELECT payload->'content'->>'text' content FROM canvas_objects
-      WHERE project_id=$1 AND id=$2 AND payload->>'kind'='text'`,[scope.projectId,output.canvas_object_id])
+    const {rows:[object]}=await db.query<{content:string}>(`SELECT btrim(payload #>> '{input,parameters,text}') content
+      FROM agent_invocations WHERE project_id=$1 AND task_run_id=$2 AND kind='tool' AND status='succeeded'
+        AND payload #>> '{output,id}'=$3 AND payload #>> '{input,parameters,text}' IS NOT NULL
+      ORDER BY completed_at DESC,id DESC LIMIT 1`,[scope.projectId,expectedRunId,output.canvas_object_id])
     if(!object)return fail(404,'NOT_FOUND','画布正文不可读取。')
     return {kind:'canvas_text',title:output.title,content:object.content}
   }

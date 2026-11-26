@@ -137,6 +137,10 @@ export class WorkflowScheduler {
     const initial=await this.state.read(job)
     if(initial.execution.nodeRuns.length!==selected.size||initial.execution.nodeRuns.some(n=>!selected.has(n.nodeId)))throw new NodeExecutionError('graph_contract')
     const independent=!canvasOutput&&hasMultipleGenerators(graph)
+    const batch=(await this.pool.query<{id:string}>(`SELECT batch_id id FROM production_batch_items
+      WHERE project_id=$1 AND execution_id=$2 AND configuration->>'production'='true'`,[job.project_id,job.execution_id])).rows[0]
+    // A batched Workflow occupies one dispatch slot. Let the Coordinator parallelize separate items.
+    const concurrency=batch?1:this.concurrency
     const active=new Map<string,Promise<void>>()
     let failure:unknown=null
     const start=async(nodeId:string):Promise<void>=>{
@@ -293,8 +297,15 @@ export class WorkflowScheduler {
         const hasFailure=execution.nodeRuns.some(n=>n.status==='failed')
         if(hasFailure&&!independent)throw new NodeExecutionError('definitive')
         if(execution.nodeRuns.every(n=>n.status==='succeeded'))break
+        if(batch&&!active.size){
+          const command=(await this.pool.query('SELECT command_state FROM production_batches WHERE project_id=$1 AND id=$2',[job.project_id,batch.id])).rows[0]
+          if(command?.command_state==='paused'){
+            await this.queue.release(job,this.workerId,'queued','production_batch_paused')
+            return
+          }
+        }
         const ready=deps.value.order.filter(id=>selected.has(id)&&!active.has(id)&&execution.nodeRuns.some(n=>n.nodeId===id&&n.status==='pending')&&deps.value.upstream[id].filter(id=>selected.has(id)).every(id=>execution.nodeRuns.some(n=>n.nodeId===id&&n.status==='succeeded')))
-        for(const id of ready.slice(0,this.concurrency-active.size)) {
+        for(const id of ready.slice(0,concurrency-active.size)) {
           if(failure||controller.signal.aborted)break
           const task=start(id).catch(async error=>{
             failure??=error

@@ -1,3 +1,4 @@
+import {AgentJobQueue} from '../agent-runtime/job-queue.ts'
 import {createHash,randomUUID} from 'node:crypto'
 import type {Pool,PoolClient} from 'pg'
 import {missingTaskCapability,type ProductionTask, type WorkflowRef} from '../../../../src/production/domain.ts'
@@ -5,6 +6,7 @@ import type {AuthenticatedSession} from '../identity/service.ts'
 import {WorkflowExecutionApiError,type WorkflowExecutionApi} from '../workflow-runtime/api.ts'
 import {type DbExecutor,type PostgresRepositorySet,PersistenceError} from '../../persistence/postgres.ts'
 import {productionOutstandingTasks,satisfiedDependencies,unresolved,type ProductionTaskScope} from './executions.ts'
+import {activeProjectRuns,completedDependencies} from './executions.ts'
 import {validBudget} from './batch-budget.ts'
 import {currentTaskReviews} from './task-review-state.ts'
 import {checkFixtureConfiguration,fixtureBindings,readProductionFixtureConfiguration,startProductionFixture,type Binding} from './fixture-execution.ts'
@@ -13,8 +15,8 @@ type Scope=Omit<ProductionTaskScope,'taskId'>
 type Configuration={title:string;kind:ProductionTask['kind'];dependsOn:string[];workflowRef:WorkflowRef|null;inputs:Binding[];canvasId:string;reviewRequired:boolean;production?:boolean;budget?:import('./batch-budget.ts').BatchBudget}
 type Batch={id:string;project_id:string;plan_id:string;plan_revision:number;actor_id:string;session_id:string|null;
   command_state:'ready'|'active'|'paused'|'cancelled';concurrency:number;expires_at:Date;created_at:Date;current:boolean;authorized?:boolean}
-type Item={taskId:string;configuration:Configuration;executionId:string|null;rejection:string|null;
-  taskRunId:string|null;runKind:string|null;runState:string|null;executionState:string|null;unknown:boolean;manualDone:boolean;reviewed:boolean}
+type Item={waitingExternal?:boolean;taskId:string;configuration:Configuration;executionId:string|null;rejection:string|null;
+  taskRunId:string|null;runKind:string|null;runState:string|null;executionState:string|null;unknown:boolean;manualDone:boolean;reviewed:boolean;reviewedAttempt:boolean;rejectedAttempt:boolean}
 type ItemState='waiting'|'waiting_review'|'ready'|'dispatched'|'running'|'succeeded'|'failed'|'cancelled'|'blocked'|'unknown'
 type ItemView=Item&{state:ItemState}
 type AgentBatchDispatch=(input:{scope:ProductionTaskScope;batchId:string;actorId:string;session:AuthenticatedSession;canvasId:string;key:string;requestId:string})=>Promise<unknown>
@@ -106,7 +108,7 @@ export async function prepareBatch(db:PoolClient,repos:PostgresRepositorySet,poo
       return fail(422,'CAPABILITY_UNAVAILABLE','Agent 制作任务需要绑定制作画布。')
     if(selected.some(item=>item.configuration.kind==='workflow'&&!item.configuration.workflowRef))
       return fail(422,'CAPABILITY_UNAVAILABLE','Workflow 任务缺少固定版本绑定。')
-    await checkOmitted(db,scope,selected)
+    if(!productionEnabled)await checkOmitted(db,scope,selected)
     await checkAvailability(db,pool,runtime,scope,actorId,selected)
     const id=randomUUID(),expiresAt=new Date(Date.now()+5*60_000).toISOString()
     await db.query(`INSERT INTO production_batches(id,project_id,plan_id,plan_revision,actor_id,command_state,concurrency,expires_at)
@@ -116,7 +118,7 @@ export async function prepareBatch(db:PoolClient,repos:PostgresRepositorySet,poo
     [scope.projectId,id,item.taskId,ordinal,item.configuration])
     await record(db,scope,id,actorId,'prepare')
     const availableSlots=Math.max(0,projectCapacity-await activeProjectRuns(db,scope.projectId))
-    return {id,expiresAt,availableSlots,estimatedRuns:productionEnabled?selected.length:selected.filter(item=>item.configuration.workflowRef).length,
+    return {id,expiresAt,availableSlots,...(productionEnabled?{budget:body.budget}:{}),estimatedRuns:productionEnabled?selected.length:selected.filter(item=>item.configuration.workflowRef).length,
       tasks:selected.map(({taskId,configuration})=>({taskId,title:configuration.title,dependsOn:configuration.dependsOn,workflowRef:configuration.workflowRef})),
       cost:productionEnabled?null:0,costKnown:!productionEnabled}
   })
@@ -131,15 +133,6 @@ async function checkAvailability(db:PoolClient,pool:Pool,runtime:WorkflowExecuti
   }
 }
 
-async function activeProjectRuns(db:DbExecutor,projectId:string){
-  const {rows:[count]}=await db.query<{n:number}>(`SELECT count(*)::int n FROM production_task_executions l
-    LEFT JOIN server_workflow_jobs j ON l.run_kind='workflow' AND j.project_id=l.project_id AND j.execution_id=l.execution_id
-    LEFT JOIN server_agent_jobs a ON l.run_kind='agent' AND a.project_id=l.project_id AND a.task_run_id=l.task_run_id
-    WHERE l.project_id=$1 AND ((l.run_kind='agent' AND a.state IN ('queued','running','paused','outcome_unknown'))
-      OR (l.run_kind='workflow' AND j.state IN ('queued','running','paused','waiting_approval','outcome_unknown')))`,[projectId])
-  return count!.n
-}
-
 const source=`FROM production_batches b JOIN production_plans p ON p.project_id=b.project_id AND p.id=b.plan_id`
 async function getBatch(db:DbExecutor,scope:Scope,id:string,lock=false){
   const {rows:[batch]}=await db.query<Batch>(`SELECT b.*,p.head_revision=b.plan_revision "current" ${source}
@@ -148,12 +141,15 @@ async function getBatch(db:DbExecutor,scope:Scope,id:string,lock=false){
 }
 
 async function loadItems(db:DbExecutor,batch:Batch){
-  const {rows}=await db.query<Omit<Item,'reviewed'>>(`SELECT i.task_id "taskId",i.configuration,i.execution_id "executionId",i.task_run_id "taskRunId",i.rejection_code rejection,
+  const {rows}=await db.query<Omit<Item,'reviewed'|'reviewedAttempt'>>(`SELECT i.task_id "taskId",i.configuration,i.execution_id "executionId",i.task_run_id "taskRunId",i.rejection_code rejection,
     l.run_kind "runKind",coalesce(aj.state,j.state) "runState",e.status "executionState",
     coalesce(aj.state='outcome_unknown' OR (aj.state<>'running' AND EXISTS(SELECT 1 FROM agent_invocations ai
       WHERE ai.project_id=l.project_id AND ai.task_run_id=l.task_run_id AND ai.status IN ('pending','outcome_unknown')))
       OR j.recovery_state='outcome_unknown' OR (j.state<>'running' AND ${unresolved}),false) unknown,
-    c.task_id IS NOT NULL "manualDone"
+    c.task_id IS NOT NULL "manualDone",
+    EXISTS(SELECT 1 FROM production_task_outputs o WHERE o.project_id=l.project_id AND o.task_run_id=l.task_run_id)
+      AND NOT EXISTS(SELECT 1 FROM production_task_outputs o WHERE o.project_id=l.project_id AND o.task_run_id=l.task_run_id
+        AND NOT EXISTS(SELECT 1 FROM production_task_review_revisions r WHERE r.project_id=o.project_id AND r.subject_output_id=o.id AND r.decision='reject')) "rejectedAttempt"
     FROM production_batch_items i
     LEFT JOIN production_task_executions l ON l.project_id=i.project_id AND (l.task_run_id=i.task_run_id OR (i.task_run_id IS NULL AND l.execution_id=i.execution_id))
     LEFT JOIN workflow_executions e ON e.project_id=l.project_id AND e.id=l.execution_id
@@ -163,8 +159,11 @@ async function loadItems(db:DbExecutor,batch:Batch){
     WHERE i.project_id=$1 AND i.batch_id=$2 ORDER BY i.ordinal`,
   [batch.project_id,batch.id,batch.plan_id,batch.plan_revision])
   const reviews=await currentTaskReviews(db,batch.project_id,batch.plan_id,batch.plan_revision,rows.map(row=>row.taskId))
-  const approved=new Set(reviews.filter(row=>row.compatible&&row.decision==='approve'&&row.output_id).map(row=>row.task_id))
-  return rows.map(row=>({...row,reviewed:approved.has(row.taskId)}))
+  const approved=new Map(reviews.filter(row=>row.compatible&&row.decision==='approve'&&row.output_id).map(row=>[row.task_id,row.task_run_id]))
+  const internal=new Set(rows.map(row=>row.taskId))
+  const external=[...new Set(rows.flatMap(row=>row.configuration.production?row.configuration.dependsOn.filter(id=>!internal.has(id)):[]))]
+  const completed=external.length?await completedDependencies(db,scopeOf(batch),external):new Set<string>()
+  return rows.map(row=>({...row,waitingExternal:row.configuration.production&&row.configuration.dependsOn.some(id=>!internal.has(id)&&!completed.has(id)),reviewed:approved.has(row.taskId),reviewedAttempt:!!row.taskRunId&&row.taskRunId===approved.get(row.taskId)}))
 }
 
 function itemViews(batch:Batch,items:Item[]){
@@ -175,7 +174,7 @@ function itemViews(batch:Batch,items:Item[]){
     const manualDone=item.manualDone&&!item.configuration.production
     const completed=manualDone||item.runState==='completed'&&(item.runKind==='agent'||item.executionState==='succeeded')
     const value:ItemState=item.unknown?'unknown':item.rejection?'failed':completed?
-      !manualDone&&item.configuration.reviewRequired&&!item.reviewed?'waiting_review':'succeeded':
+      !manualDone&&item.configuration.reviewRequired&&!item.reviewedAttempt?(item.rejectedAttempt?'failed':'waiting_review'):'succeeded':
       item.runState==='cancelled'?'cancelled':item.runState==='failed'||item.runState==='completed'?'failed':item.runState==='queued'?'dispatched':
       item.taskRunId||item.executionId?'running':batch.command_state==='cancelled'?'cancelled':dependencyState(item)
     states.set(item.taskId,value);return value
@@ -183,7 +182,7 @@ function itemViews(batch:Batch,items:Item[]){
   function dependencyState(item:Item):ItemState{
     const parents=item.configuration.dependsOn.flatMap(id=>{const related=items.find(row=>row.taskId===id);return related?[related.reviewed?'succeeded':state(related)]:[]})
     if(parents.some(parent=>['failed','unknown','cancelled','blocked'].includes(parent)))return 'blocked'
-    if(!item.configuration.production&&item.configuration.kind==='manual'||parents.some(parent=>parent!=='succeeded'))return 'waiting'
+    if(item.waitingExternal||!item.configuration.production&&item.configuration.kind==='manual'||parents.some(parent=>parent!=='succeeded'))return 'waiting'
     return 'ready'
   }
   return items.map(item=>({...item,state:state(item)}))
@@ -208,15 +207,21 @@ export async function listBatches(db:DbExecutor,scope:Scope,actorId:string,enabl
       WHERE s.id=b.session_id AND s.user_id=b.actor_id AND s.revoked_at IS NULL
         AND s.expires_at>now() AND s.idle_expires_at>now() AND b.expires_at>now()) authorized ${source}
     WHERE b.project_id=$1 AND b.plan_id=$2 AND b.plan_revision=$3 ORDER BY b.created_at DESC,b.id LIMIT 40`,scopeKey(scope))
-  const batches=await Promise.all(rows.map(async batch=>{
+  const batches=[]
+  for(const batch of rows){
     const items=itemViews(batch,await loadItems(db,batch))
     const {rows:commands}=await db.query(`SELECT action,actor_id "actorId",created_at "createdAt" FROM production_batch_commands
       WHERE project_id=$1 AND batch_id=$2 ORDER BY id DESC LIMIT 30`,[scope.projectId,batch.id])
-    return {id:batch.id,createdAt:batch.created_at,actorId:batch.actor_id,concurrency:batch.concurrency,expiresAt:batch.expires_at,
+    const {rows:[usage]}=await db.query(`SELECT count(*)::int calls,
+      count(*) FILTER (WHERE a.payload->'usage'->>'totalTokens' IS NULL)::int unknown,
+      coalesce(sum((a.payload->'usage'->>'totalTokens')::bigint),0)::text tokens
+      FROM production_batch_items i JOIN agent_invocations a ON a.project_id=i.project_id AND a.task_run_id=i.task_run_id
+      WHERE i.project_id=$1 AND i.batch_id=$2 AND a.kind='model'`,[scope.projectId,batch.id])
+    batches.push({id:batch.id,usage,createdAt:batch.created_at,actorId:batch.actor_id,concurrency:batch.concurrency,expiresAt:batch.expires_at,
       commandState:batch.command_state,state:batchState(batch,items),current:batch.current,authorized:batch.authorized,production:items.some(i=>i.configuration.production),budget:items[0]?.configuration.budget,canControl:enabled&&items.every(i=>Boolean(i.configuration.production)===productionEnabled)&&actorId===batch.actor_id,commands,
       items:items.map(({taskId,configuration,executionId,taskRunId,rejection,runState,state})=>({taskId,title:configuration.title,
-        workflowRef:configuration.workflowRef,executionId,taskRunId,rejection,runState,state}))}
-  }))
+        workflowRef:configuration.workflowRef,executionId,taskRunId,rejection,runState,state}))})
+  }
   return {enabled,productionEnabled,projectCapacity,batches}
 }
 
@@ -234,13 +239,30 @@ export async function controlBatch(db:PoolClient,repos:PostgresRepositorySet,poo
     if(action==='start'&&batch.command_state==='active'||action==='cancel'&&batch.command_state==='cancelled')return {id}
     if(action==='start'){
       if(batch.command_state!=='ready'||batch.expires_at.getTime()<=Date.now())denied()
-      await checkOmitted(db,scope,items)
+      if(!productionEnabled)await checkOmitted(db,scope,items)
       await checkAvailability(db,pool,runtime,scope,session.userId,items)
     }else if(action==='resume'){
       if(batch.command_state!=='paused')denied()
     }else if(action==='pause'){
       if(batch.command_state!=='active'||['completed','failed'].includes(batchState(batch,itemViews(batch,items))))denied()
     }else if(['completed','failed'].includes(batchState(batch,itemViews(batch,items))))denied()
+    if(productionEnabled&&(action==='pause'||action==='resume'||action==='cancel')){
+      const queue=new AgentJobQueue(pool)
+      for(const item of items){
+        if(!item.taskRunId||item.unknown)continue
+        if(item.runKind==='agent'){
+          const {rows:[job]}=await db.query<{id:string;state:string;control_requested:string|null}>(`SELECT id,state,control_requested
+            FROM server_agent_jobs WHERE project_id=$1 AND task_run_id=$2 FOR UPDATE`,[scope.projectId,item.taskRunId])
+          if(!job)continue
+          if(action==='resume'&&job.control_requested==='pause')return fail(409,'CONTROL_PENDING','请等待任务到达暂停点。')
+          if(action==='resume'?job.state==='paused':['queued','running',...(action==='cancel'?['paused']:[])].includes(job.state))
+            await queue.setControlInTransaction(db,scope.projectId,job.id,session.userId,action)
+        }else if(action==='cancel'&&item.executionId&&['running','queued','waiting_approval'].includes(item.runState??'')){
+          const revision=(await db.query('SELECT revision FROM workflow_executions WHERE project_id=$1 AND id=$2',[scope.projectId,item.executionId])).rows[0]?.revision
+          await runtime.cancelInTransaction(db,scope.projectId,item.executionId,session.userId,session,revision,randomUUID())
+        }
+      }
+    }
     const next=action==='pause'?'paused':action==='cancel'?'cancelled':'active'
     await db.query(`UPDATE production_batches SET command_state=$3,
       session_id=CASE WHEN $3='active' THEN $4 ELSE session_id END,
@@ -332,7 +354,7 @@ export class ProductionBatchCoordinator {
           const code=String((cause as {code?:unknown}).code??''),status=Number((cause as {status?:unknown}).status??500),retryable=(cause as {retryable?:unknown}).retryable===true
           if(status>=500&&retryable||['BATCH_CAPACITY','BATCH_NOT_RUNNABLE','PRODUCTION_DEPENDENCY_PENDING','PRODUCTION_TASK_ACTIVE','TASK_ACTIVE','DEPENDENCY_PENDING'].includes(code))continue
           // A failed validation never retries execution. Temporary authorization and dependency gates remain pending.
-          if(['INVALID_ASSET_REFERENCE','INPUT_UNAVAILABLE','NOT_FOUND','INVALID_WORKFLOW_GRAPH','UNSUPPORTED_NODE_CAPABILITY','INVALID_CANVAS_INPUT','CAPABILITY_UNAVAILABLE','TASK_CAPABILITY'].includes(code)){
+          if(['INVALID_ASSET_REFERENCE','INPUT_UNAVAILABLE','NOT_FOUND','INVALID_WORKFLOW_GRAPH','UNSUPPORTED_NODE_CAPABILITY','INVALID_CANVAS_INPUT','CAPABILITY_UNAVAILABLE','TASK_CAPABILITY','TASK_UNPUBLISHED','UPSTREAM_UNAVAILABLE','PLAN_VERSION_CONFLICT'].includes(code)){
             await this.pool.query(`UPDATE production_batch_items SET rejection_code=$4 WHERE project_id=$1 AND batch_id=$2
               AND task_id=$3 AND execution_id IS NULL AND task_run_id IS NULL AND rejection_code IS NULL`,[scope.projectId,batch.id,item.taskId,code])
           }else if(!['BATCH_ITEM_ALREADY_DISPATCHED','RATE_LIMITED'].includes(code))throw error

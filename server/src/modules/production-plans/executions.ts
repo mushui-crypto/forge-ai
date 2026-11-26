@@ -30,7 +30,7 @@ export async function productionOutstandingTasks(db:DbExecutor,projectId:string,
   return rows
 }
 
-export async function satisfiedDependencies(db:DbExecutor,scope:Omit<ProductionTaskScope,'taskId'>,ids:string[]){
+export async function completedDependencies(db:DbExecutor,scope:Omit<ProductionTaskScope,'taskId'>,ids:string[]){
   const {rows}=await db.query<{task_id:string}>(`SELECT c.task_id FROM production_manual_task_completions c
     WHERE c.project_id=$1 AND c.plan_id=$2 AND c.plan_revision=$3 AND c.task_id=ANY($4::text[])
     UNION
@@ -45,6 +45,11 @@ export async function satisfiedDependencies(db:DbExecutor,scope:Omit<ProductionT
   const reviews=await currentTaskReviews(db,scope.projectId,scope.planId,scope.planRevision,ids)
   const completed=new Set([...rows.map(row=>row.task_id),...reviews.filter(row=>row.compatible&&row.decision==='approve'&&row.output_id).map(row=>row.task_id)])
   for(const review of reviews)if(review.compatible&&review.decision==='clear')completed.delete(review.task_id)
+  return completed
+}
+
+export async function satisfiedDependencies(db:DbExecutor,scope:Omit<ProductionTaskScope,'taskId'>,ids:string[]){
+  const completed=await completedDependencies(db,scope,ids)
   return ids.every(id=>completed.has(id))
 }
 
@@ -123,6 +128,11 @@ export async function productionExecutionLink(db:DbExecutor,scope:ProductionTask
       if(executionActorId!==actorId)return fail(404,'NOT_FOUND','制作任务不可用。')
       if(execution.projectId!==projectId||execution.workflowDefinitionId!==workflowRef.definitionId||execution.workflowRevision!==workflowRef.revision)
         return fail(409,'PRODUCTION_WORKFLOW_CONFLICT','运行必须匹配制作任务的固定 Workflow 版本。')
+      const reviews=await currentTaskReviews(client,projectId,planId,planRevision,task.dependsOn)
+      const upstream=reviews.filter(row=>row.compatible&&row.decision==='approve'&&row.output_id)
+        .map(row=>({taskId:row.task_id,outputId:row.output_id,revision:row.plan_revision}))
+      await client.query(`UPDATE task_runs SET payload=jsonb_set(payload,'{productionTaskInputs}',$3::jsonb)
+        WHERE project_id=$1 AND id=$2`,[projectId,execution.taskRunId,JSON.stringify(upstream)])
       await client.query(`INSERT INTO production_task_executions
         (project_id,plan_id,plan_revision,task_id,execution_id,task_run_id,workflow_definition_id,workflow_revision,actor_id,created_at)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[
@@ -131,4 +141,15 @@ export async function productionExecutionLink(db:DbExecutor,scope:ProductionTask
       ])
     },
   }
+}
+
+export async function activeProjectRuns(db:DbExecutor,projectId:string){
+  const {rows:[row]}=await db.query<{total:number}>(`SELECT (
+    (SELECT count(*) FROM server_workflow_jobs WHERE project_id=$1
+      AND state IN ('queued','running','paused','waiting_approval','outcome_unknown')) +
+    (SELECT count(*) FROM production_task_executions l JOIN server_agent_jobs j
+      ON j.project_id=l.project_id AND j.task_run_id=l.task_run_id
+      WHERE l.project_id=$1 AND l.run_kind='agent' AND j.state IN ('queued','running','paused','outcome_unknown'))
+    )::int total`,[projectId])
+  return row!.total
 }

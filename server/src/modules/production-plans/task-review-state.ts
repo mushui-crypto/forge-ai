@@ -10,8 +10,8 @@ export async function currentTaskReviews(db:DbExecutor,projectId:string,planId:s
       SELECT snapshot FROM production_plan_revisions WHERE project_id=$1 AND plan_id=$2 AND revision=$3
     ), decisions AS (
       SELECT r.*,
-        (SELECT old_task.task FROM jsonb_array_elements(old.snapshot->'tasks') AS old_task(task) WHERE old_task.task->>'id'=r.task_id)
-          IS NOT DISTINCT FROM (SELECT current_task.task FROM jsonb_array_elements(head.snapshot->'tasks') AS current_task(task) WHERE current_task.task->>'id'=r.task_id) compatible,
+        (SELECT task - ARRAY['groupId','phase'] FROM jsonb_array_elements(old.snapshot->'tasks') AS t(task) WHERE task->>'id'=r.task_id)
+          IS NOT DISTINCT FROM (SELECT task - ARRAY['groupId','phase'] FROM jsonb_array_elements(head.snapshot->'tasks') AS t(task) WHERE task->>'id'=r.task_id) compatible,
         row_number() OVER (PARTITION BY r.task_id ORDER BY r.plan_revision DESC,r.revision DESC) rank
       FROM production_task_review_revisions r CROSS JOIN current_head head
       JOIN production_plan_revisions old ON old.project_id=r.project_id AND old.plan_id=r.plan_id AND old.revision=r.plan_revision

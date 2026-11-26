@@ -2,6 +2,8 @@ import type {PoolClient} from 'pg'
 import {missingTaskCapability,type CanvasPlan,type TaskAttempt} from '../../../../src/production/domain.ts'
 import {AuthorizationService} from '../authorization/service.ts'
 import {ProductionPlanError} from './service.ts'
+import {readProductionTaskOutput} from './task-outputs.ts'
+import {readOutputContent} from '../workflow-runtime/output-reader.ts'
 import {satisfiedDependencies} from './executions.ts'
 import {currentTaskReviews} from './task-review-state.ts'
 
@@ -64,6 +66,9 @@ export async function freezeTask(db:PoolClient,project:string,canvas:string,acto
   const {rows:reviewOutputs}=upstreamIds.length?await db.query<{id:string;task_id:string;plan_revision:number;source_kind:string;title:string|null;preview:string|null;material_id:string|null;task_run_id:string}>(
     `SELECT id,task_id,plan_revision,source_kind,title,preview,material_id,task_run_id FROM production_task_outputs
       WHERE project_id=$1 AND plan_id=$2 AND id=ANY($3::text[])`,[project,plan.id,upstreamIds]):{rows:[] as {id:string;task_id:string;plan_revision:number;source_kind:string;title:string|null;preview:string|null;material_id:string|null;task_run_id:string}[]}
+  const assetInputs=(await db.query<{id:string;asset_id:string}>(`SELECT v.id,v.asset_id FROM asset_versions v
+    JOIN assets a ON a.project_id=v.project_id AND a.id=v.asset_id AND a.deleted_at IS NULL
+    WHERE v.project_id=$1 AND v.id=ANY($2::text[])`,[project,reviewOutputs.filter(o=>o.source_kind==='asset_version').map(o=>o.id)])).rows
   const upstream=reviews.flatMap(review=>{
     if(!review.compatible||review.decision!=='approve'||!review.output_id)return []
     const ref=reviewOutputs.find(row=>row.id===review.output_id)
@@ -78,12 +83,20 @@ export async function freezeTask(db:PoolClient,project:string,canvas:string,acto
   }
   const textIds=upstream.map(row=>row.outputId)
   const texts=await db.query<{id:string;text:string}>(`SELECT id,left(content,6000) AS text FROM agent_messages WHERE project_id=$1 AND id=ANY($2::text[])
-    UNION ALL SELECT id,left(payload->'content'->>'text',6000) FROM canvas_objects WHERE project_id=$1 AND document_id=$3 AND id=ANY($2::text[])`,
-    [project,textIds,canvas])
+    `,[project,textIds])
+  for(const output of reviewOutputs.filter(row=>row.source_kind==='canvas_text')){
+    const frozen=await readProductionTaskOutput(db,{projectId:project,planId:plan.id,planRevision:output.plan_revision,taskId:output.task_id},output.id,output.task_run_id,actor)
+    if('content' in frozen && typeof frozen.content==='string')texts.rows.push({id:output.id,text:frozen.content.slice(0,6000)})
+  }
   const workflowOutputs=(await db.query(`SELECT DISTINCT ON(task_id) task_id,workflow_execution_id execution_id,workflow_output_id output_id,material_id
     FROM production_task_outputs WHERE project_id=$1 AND plan_id=$2 AND plan_revision<=$3 AND task_id=ANY($4::text[])
       AND source_kind='workflow_output' AND id=ANY($5::text[]) ORDER BY task_id,plan_revision DESC,created_at DESC`,
     [project,plan.id,revision,task.dependsOn,upstreamIds])).rows
+  for(const row of workflowOutputs){
+    if(row.material_id)continue
+    const content=await readOutputContent(db,project,row.execution_id,row.output_id,actor,undefined,true) as {value?:unknown}
+    if(typeof content.value==='string')texts.rows.push({id:row.output_id,text:content.value.slice(0,6000)})
+  }
   const legacyWorkflowOutputs=(await db.query(`SELECT DISTINCT ON(task_id) task_id,execution_id,output_id,material_id FROM production_task_selection_items
     WHERE project_id=$1 AND plan_id=$2 AND plan_revision<=$3 AND task_id=ANY($4::text[]) AND role='primary'
       AND NOT EXISTS(SELECT 1 FROM production_task_outputs o WHERE o.project_id=production_task_selection_items.project_id
@@ -91,5 +104,5 @@ export async function freezeTask(db:PoolClient,project:string,canvas:string,acto
         AND o.id=production_task_selection_items.output_id)
     ORDER BY task_id,revision DESC`,[project,plan.id,revision,task.dependsOn])).rows
   return {planId:plan.id,taskId:task.id,revision,source:head.board.source,brief:head.brief,stage:head.board.groups.find(g=>g.id===task.groupId)?.title,task:published,
-    dependencies:head.tasks.filter(t=>task.dependsOn.includes(t.id)),pins,upstream:upstream.map(p=>({...p,text:texts.rows.find(row=>row.id===p.outputId)?.text})),workflowOutputs:[...workflowOutputs,...legacyWorkflowOutputs]}
+    dependencies:head.tasks.filter(t=>task.dependsOn.includes(t.id)),pins,assetInputs,upstream:upstream.map(p=>({...p,text:texts.rows.find(row=>row.id===p.outputId)?.text})),workflowOutputs:[...workflowOutputs,...legacyWorkflowOutputs]}
 }

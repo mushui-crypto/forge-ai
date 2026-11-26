@@ -4,6 +4,9 @@ import {readFile} from 'node:fs/promises'
 import {executionFixture,until} from './lib/p09-c02-03-fixture.mjs'
 import {createForgeServer} from '../server/src/index.ts'
 import {openChrome} from './lib/workflow-fixture-chrome.mjs'
+import {fork} from 'node:child_process'
+import {createServer} from 'node:net'
+import sharp from 'sharp'
 import {once} from 'node:events'
 import {SkillModelAuthorizations} from '../server/src/modules/asset-skills/model-authorizations.ts'
 
@@ -43,16 +46,35 @@ test('production single-item batch records one authorized attempt, honors zero b
   assert.equal(brief.status,200)
   assert.equal((await f.call(owner,root+'/revisions','POST',{expectedDraftVersion:brief.data.draftVersion})).status,201)
   const batchPath=root+'/revisions/1/batches'
-  let calls=0
-  const provider={async structuredStreaming(input){
+  let calls=0,mode='artifact',pinned
+  const bytes=await sharp({create:{width:32,height:32,channels:4,background:'red'}}).png().toBuffer()
+  Object.assign(process.env,{FORGE_S3_ENDPOINT:'http://127.0.0.1:9000',FORGE_S3_REGION:'us-east-1',FORGE_S3_BUCKET:'forge-pp-v11-test',
+    FORGE_S3_ACCESS_KEY_ID:'forge-local-s3',FORGE_S3_SECRET_ACCESS_KEY:'forge-local-only-secret',FORGE_S3_FORCE_PATH_STYLE:'true'})
+  function step(tool,input,dependsOn){return {title:tool,tool,input:JSON.stringify(input),dependsOn,expectedOutput:'已保存',completionCriteria:'可读取'}}
+
+  const provider={async image(input){
     await input.beforeDispatch()
     calls++
+    return {bytes,modelId:'fixture-image',usage:{totalTokens:null},requestId:'local-image',revisedPrompt:null}
+  },async structuredStreaming(input){
+    await input.beforeDispatch()
+    calls++
+    if(input.source==='director.reply')return {requestId:'receipt',usage:{modelId:'fixture'},result:{image:mode==='image'?1:0,text:mode==='text'?1:0,candidates:0,next:'none'}}
+    if(mode!=='artifact'){
+      const [tool,args]=mode==='text'?['canvas_object.create_text',{documentId:canvas.id,text:'下游说明',x:10,y:10,width:200,height:90}]:
+        mode==='image'?['canvas_object.generate_image',{documentId:canvas.id,prompt:'角色立绘',name:'立绘'}]:
+        ['asset_skill.execute',{skill:'character-layer-separation',source_asset_id:pinned.asset.id,source_asset_version_id:pinned.version.id,canvas_id:canvas.id,intent:'分层'}]
+      return {requestId:'plan',usage:{modelId:'fixture'},result:{mode:'execute',message:'执行制作',steps:[step('project_context.get',{},[]),step(tool,args,[0])]}}
+    }
     return {requestId:'local-test',usage:{modelId:'fixture',totalTokens:2,inputTokens:1,outputTokens:1},
       result:{mode:'reply',intent:'design',message:'# 规格\n完成',artifact:{type:'production',title:'规格',summary:'规格正文'},steps:[]}}
   }}
   process.env.FORGE_PRODUCTION_BATCH_ENABLED='true'
   t.after(()=>delete process.env.FORGE_PRODUCTION_BATCH_ENABLED)
-  server=createForgeServer(config,f.pool,undefined,provider)
+  const workflowCalls=[]
+  process.env.FORGE_WORKFLOW_TEXT_ENABLED='true'
+  const textProvider={async generateText(args){workflowCalls.push(args);return {text:'固定版本生成的上游正文',requestId:'workflow-fixture',model:args.model,usage:{inputTokens:3,outputTokens:5,totalTokens:8}}}}
+  server=createForgeServer(config,f.pool,{projectId:f.projectId,provider:textProvider},provider)
   server.listen(0,'127.0.0.1');await once(server,'listening')
   const origin='http://127.0.0.1:'+server.address().port
   config.corsOrigins.add(origin)
@@ -63,7 +85,7 @@ test('production single-item batch records one authorized attempt, honors zero b
     return envelope.data
   }
   async function run(limit){
-    const key=crypto.randomUUID(),body={taskIds:[task.id],budget:{modelCalls:limit,images:0,outputTokens:20000}}
+    const key=crypto.randomUUID(),body={taskIds:[task.id],budget:{modelCalls:limit,images:mode==='image'?1:0,outputTokens:64000}}
     const batch=await call(batchPath+'/prepare',body,key)
     assert.equal(batch.cost,null)
     assert.equal((await call(batchPath+'/prepare',body,key)).id,batch.id)
@@ -84,6 +106,43 @@ test('production single-item batch records one authorized attempt, honors zero b
   assert.equal(state.attempts.length,2)
   const denied=state.attempts.find(attempt=>attempt.runId!==item.taskRunId)
   assert.equal(denied.state,'failed')
+  for(mode of ['text','image','skill']){
+    if(mode==='skill'){
+      const socket=createServer()
+      socket.listen(0,'127.0.0.1');await once(socket,'listening')
+      const port=socket.address().port
+      await new Promise(resolve=>socket.close(resolve))
+      const token=crypto.randomUUID()
+      process.env.FORGE_ASSET_WORKER_URL='http://127.0.0.1:'+port
+      process.env.FORGE_ASSET_WORKER_TOKEN=token
+      const child=fork(new URL('./lib/pp-v11-skill-worker.mjs',import.meta.url),[],{stdio:'pipe',env:{
+        PATH:process.env.PATH,NODE_ENV:'test',FORGE_ASSET_WORKER_PORT:String(port),FORGE_ASSET_WORKER_TOKEN:token,
+        FORGE_AI_ENABLED:'true',TOKENBOX_BASE_URL:'https://skill-fixture.invalid',TOKENBOX_LLM_MODEL_ID:'fixture',TOKENBOX_LLM_API_KEY:'local-test'}})
+      t.after(()=>{child.kill()})
+      await until(async()=>fetch(process.env.FORGE_ASSET_WORKER_URL+'/health',{headers:{authorization:'Bearer '+token}}).then(r=>r.ok).catch(()=>false),'skill worker online')
+    }
+    const executed=await run(8)
+    assert.ok(['succeeded','waiting_review'].includes(executed.state),JSON.stringify(executed))
+    const candidates=(await call(scope)).items
+    const candidate=candidates.find(c=>c.taskRunId===executed.taskRunId)
+    assert.equal(candidate?.sourceKind,{text:'canvas_text',image:'canvas_image',skill:'asset_version'}[mode],JSON.stringify(candidates))
+    if(mode==='image'){
+      pinned=await call(f.root+'/assets',{name:'角色参考',type:'角色',materialId:candidate.materialId,source:{kind:'task',
+        taskId:(await f.pool.query('SELECT task_id FROM task_runs WHERE project_id=$1 AND id=$2',[f.projectId,executed.taskRunId])).rows[0].task_id,taskRunId:executed.taskRunId},
+        specification:{usage:'分层',visualStyle:'',target:{width:null,height:null,format:null,engine:null},constraints:[],referenceAssetIds:[]}})
+      const current=(await call(path)).plans[0]
+      await call(path,{action:'patch',planId:plan.id,expectedDraftVersion:current.draft_version,pin:{taskId:task.id,assetId:pinned.asset.id,versionId:pinned.version.id}})
+    }
+    const previous=(await call(path)).plans[0].results[task.id]
+    assert.equal(previous.primary.outputId,output.outputId)
+    await call(scope+'/review',{decision:'reject',expectedRevision:previous.reviewRevision,outputId:candidate.outputId})
+    assert.equal((await call(path)).plans[0].results[task.id].primary.outputId,output.outputId)
+    if(mode==='skill'){
+      const invocations=await f.pool.query(`SELECT status,payload FROM agent_invocations WHERE project_id=$1 AND task_run_id=$2 AND payload->>'name'='asset.skill.vision'`,[f.projectId,executed.taskRunId])
+      assert.equal(invocations.rowCount,2)
+      assert.ok(invocations.rows.every(i=>i.status==='succeeded'&&i.payload.usage.totalTokens===40))
+    }
+  }
   if(process.env.FORGE_V11_BROWSER==='true'){
     const browser=await openChrome()
     try{
@@ -93,20 +152,88 @@ test('production single-item batch records one authorized attempt, honors zero b
         await browser.call('Network.setCookie',{name:cookie.slice(0,sep),value:cookie.slice(sep+1),url:origin})
       }
       await browser.navigate(origin+'/?view=canvas&project='+f.projectId+'&canvas='+canvas.id)
-      await browser.wait("!!document.querySelector('.pp-card-commands input')",'selectable published tasks')
-      const checkbox='.pp-card-commands input'
+      await browser.wait("!!document.querySelector('.pp-card-commands .pp-task-toggle')",'selectable published tasks')
+      const checkbox='.pp-card-commands .pp-task-toggle'
       await browser.evaluate(`document.querySelector('${checkbox}').focus();true`)
       await browser.call('Input.dispatchKeyEvent',{type:'keyDown',key:' ',code:'Space',windowsVirtualKeyCode:32})
       await browser.call('Input.dispatchKeyEvent',{type:'keyUp',key:' ',code:'Space',windowsVirtualKeyCode:32})
       await browser.activate('预检所选任务')
       await browser.wait("!!document.querySelector('.pp-batch-panel fieldset')",'production controls')
-      assert.equal(await browser.evaluate("document.querySelectorAll('.pp-batch-panel input[type=checkbox]:checked').length"),1)
+      assert.equal(await browser.evaluate("document.querySelectorAll('.pp-batch-panel .pp-task-toggle[aria-pressed=true]').length"),1)
+      await browser.evaluate("document.querySelector('.pp-batch-panel [role=combobox]').focus();true")
+      for(const key of ['Enter','End','Enter']){
+        const code={Enter:13,End:35}[key]
+        await browser.call('Input.dispatchKeyEvent',{type:'keyDown',key,code:key,windowsVirtualKeyCode:code})
+        await browser.call('Input.dispatchKeyEvent',{type:'keyUp',key,code:key,windowsVirtualKeyCode:code})
+        if(key==='Enter' && !await browser.evaluate("document.querySelector('.pp-batch-panel [role=combobox]').textContent.trim()==='2'"))
+          await browser.wait("document.activeElement?.getAttribute('role')==='option'",'keyboard menu open')
+        if(key==='End')await browser.wait("document.activeElement?.textContent.trim()==='2'",'keyboard last option focus')
+      }
+      await browser.wait("document.querySelector('.pp-batch-panel [role=combobox]').textContent.trim()==='2'",'keyboard concurrency change')
       await browser.capture('batch-desktop',process.env.FORGE_V11_EVIDENCE_DIR,'.pp-batch-panel')
       await browser.call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true})
       await browser.capture('batch-390',process.env.FORGE_V11_EVIDENCE_DIR,'.pp-batch-panel')
       assert.equal(await browser.evaluate("document.querySelector('.pp-batch-panel').scrollWidth<=document.querySelector('.pp-batch-panel').clientWidth"),true)
       assert.deepEqual(browser.errors,[])
-    }finally{await browser.close()}
+    }catch(error){console.error(error.message,await browser.evaluate("document.activeElement?.outerHTML?.slice(0,600)"));throw error}finally{await browser.close()}
   }
+
+  mode='artifact'
+  const {createD2TextRuntime}=await import('../server/src/modules/workflow-runtime/d2-text.ts')
+  const {textTemplateDefinition}=await import('../server/src/modules/workflow-runtime/text-template.ts')
+  const policy={projectId:f.projectId,model:'gpt-6.1-sol',dispatchLimit:4,maxPromptBytes:8192,maxOutputTokens:256,timeoutMs:5000}
+  const runtime=createD2TextRuntime(textProvider,policy,'stub')
+  const definition=await call(f.root+'/workflows/definitions',textTemplateDefinition({...policy,registry:runtime.registry,simulation:true},'生成规格'))
+  const second=await call(path,{action:'create',plan:{...creation,title:'跨阶段计划',tasks:creation.tasks.slice(0,2).map((t,i)=>({...t,groupKey:'g'+(i+1)}))},source:'固定 Workflow 与下游 Agent'})
+  const secondPlan=(await call(path)).plans.find(p=>p.id===second.planId)
+  const [parent,child]=secondPlan.draft.tasks
+  const updated=await call(path,{action:'patch',planId:second.planId,expectedDraftVersion:secondPlan.draft_version,
+    workflow:{taskId:parent.id,reference:{definitionId:definition.id,revision:1}}})
+  const secondRoot=f.root+'/production-plans/'+second.planId
+  const revision=await call(secondRoot+'/brief',{expectedDraftVersion:updated.draftVersion})
+  await call(secondRoot+'/revisions',{expectedDraftVersion:revision.draftVersion})
+  const scope2=secondRoot+'/revisions/1',path2=scope2+'/batches'
+  const outside=await call(path2+'/prepare',{taskIds:[child.id],budget:{modelCalls:1,images:0,outputTokens:64000}})
+  await call(path2+'/'+outside.id+'/control',{action:'start'})
+  const waiting=(await call(path2)).batches.find(b=>b.id===outside.id)
+  assert.deepEqual(waiting.items.map(i=>[i.taskId,i.state,i.taskRunId]),[[child.id,'waiting',null]])
+  await call(path2+'/'+outside.id+'/control',{action:'cancel'})
+  const selected=await call(path2+'/prepare',{taskIds:[parent.id,child.id],concurrency:2,budget:{modelCalls:4,images:0,outputTokens:64000}})
+  const control=action=>call(path2+'/'+selected.id+'/control',{action})
+  await control('start')
+  const get=async()=>(await call(path2)).batches.find(b=>b.id===selected.id)
+  const review=await until(async()=>{const row=await get();assert.notEqual(row.items[0].state,'failed',JSON.stringify(row.items));return row.items[0].state==='waiting_review'&&row},'fixed workflow review',35000)
+  assert.equal(review.items[1].taskRunId,null)
+  assert.equal(workflowCalls.length,1)
+  const parentScope=scope2+'/tasks/'+parent.id+'/results'
+  const candidate=(await call(parentScope)).items.find(i=>i.nodeRunId&&i.preview?.text==='固定版本生成的上游正文')
+  assert.ok(candidate)
+  await control('pause')
+  await call(parentScope+'/review',{expectedRevision:0,decision:'approve',choices:[{outputId:candidate.outputId,role:'primary'}]})
+  assert.equal((await get()).items[1].taskRunId,null)
+  await control('resume')
+  const downstream=await until(async()=>{const entry=(await get()).items[1];return entry.state==='waiting_review'&&entry},'authorized downstream',35000)
+  const frozen=(await f.pool.query('SELECT payload FROM agent_run_details WHERE project_id=$1 AND task_run_id=$2',[f.projectId,downstream.taskRunId])).rows[0].payload.director.productionTask
+  assert.equal(frozen.upstream[0].outputId,candidate.outputId)
+  assert.equal(frozen.upstream[0].text,'固定版本生成的上游正文')
+  const downstreamScope=scope2+'/tasks/'+child.id+'/results'
+  const childCandidate=(await call(downstreamScope)).items.find(i=>i.taskRunId===downstream.taskRunId)
+  await call(downstreamScope+'/review',{decision:'approve',expectedRevision:0,choices:[{outputId:childCandidate.outputId,role:'primary'}]})
+  const replacement=await call(path2+'/prepare',{taskIds:[parent.id],budget:{modelCalls:1,images:0,outputTokens:64000}})
+  await call(path2+'/'+replacement.id+'/control',{action:'start'})
+  const nextCandidate=await until(async()=>(await call(parentScope)).items.find(i=>i.outputId!==candidate.outputId),'replacement Workflow output')
+  const before=(await call(path)).plans.find(p=>p.id===second.planId).results
+  assert.equal(before[parent.id].primary.outputId,candidate.outputId)
+  assert.equal(before[child.id].status,'已完成')
+  await call(parentScope+'/review',{expectedRevision:1,decision:'approve',choices:[{outputId:nextCandidate.outputId,role:'primary'}]})
+  const after=(await call(path)).plans.find(p=>p.id===second.planId).results
+  assert.equal(after[parent.id].primary.outputId,nextCandidate.outputId)
+  assert.equal(after[child.id].status,'待复核')
+  assert.equal(after[child.id].primary.outputId,childCandidate.outputId)
+  const cancelled=await call(path2+'/prepare',{taskIds:[child.id],budget:{modelCalls:1,images:0,outputTokens:64000}})
+  await call(path2+'/'+cancelled.id+'/control',{action:'cancel'})
+  const cancelledBatch=(await call(path2)).batches.find(b=>b.id===cancelled.id)
+  assert.equal(cancelledBatch.commandState,'cancelled')
+  assert.equal(cancelledBatch.items[0].taskRunId,null)
 
 })

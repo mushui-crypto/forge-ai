@@ -1,4 +1,4 @@
-import {ProductionBatches} from '@/server-mode/ProductionBatches'
+import {ProductionBatches,ProductionBatchStatus,ProductionTaskToggle} from '@/server-mode/ProductionBatches'
 import {createPortal} from 'react-dom'
 import {PlanTaskAgent} from './PlanTaskAgent'
 import {Input,Textarea} from '@/components/ui/text-field'
@@ -30,6 +30,13 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans,onLocat
   const [batchEnabled,setBatchEnabled]=useState(false)
   const [selection,setSelection]=useState<{planId:string;revision:number;ids:string[]}|null>(null)
   const [batchPanel,setBatchPanel]=useState<typeof selection>(null)
+  const statusKey=`forge-production-batch:${projectId}:${canvasId}`
+  const [activeBatch,setActiveBatch]=useState<{planId:string;revision:number;id:string}|null>(null)
+  useEffect(()=>{
+    try{const value=JSON.parse(sessionStorage.getItem(statusKey)??'null')
+      setActiveBatch(value&&typeof value.id==='string'&&typeof value.planId==='string'&&Number.isSafeInteger(value.revision)?value:null)
+    }catch{setActiveBatch(null)}
+  },[statusKey])
   const panelPlan=plans.find(p=>p.id===batchPanel?.planId&&p.head_revision===batchPanel.revision)
   const latest=useRef<CanvasPlan[]>([])
   const layoutWrites=useRef(Promise.resolve())
@@ -100,10 +107,16 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans,onLocat
     {selection?.ids.length&&plans.some(p=>p.id===selection.planId&&p.head_revision===selection.revision)?createPortal(<div role="toolbar" aria-label="已选制作任务" className="pp-selection-bar">
       <span>已选 {selection.ids.length} 项</span><Button onClick={()=>setBatchPanel(selection)}>预检所选任务</Button><Button variant="ghost" onClick={()=>setSelection(null)}>清除选择</Button>
     </div>,document.body):null}
+    {batchEnabled&&activeBatch&&!batchPanel&&!selection?.ids.length&&plans.some(p=>p.id===activeBatch.planId&&p.head_revision===activeBatch.revision)&&createPortal(
+      <ProductionBatchStatus key={activeBatch.id} id={activeBatch.id} path={`${base}/${encodeURIComponent(activeBatch.planId)}/revisions/${activeBatch.revision}/batches`}
+        onOpen={()=>setBatchPanel({...activeBatch,ids:[]})} onClose={()=>{sessionStorage.removeItem(statusKey);setActiveBatch(null)}}/>,document.body)}
     <Dialog.Root open={Boolean(panelPlan)} onOpenChange={open=>{if(!open)setBatchPanel(null)}}>
       {panelPlan&&batchPanel&&<Dialog.Portal><Dialog.Overlay className="director-reading-overlay"/><Dialog.Content className="pp-dialog pp-batch-panel" aria-describedby={undefined}>
         <header><Dialog.Title>生产控制</Dialog.Title><Dialog.Close asChild><Button variant="ghost">关闭</Button></Dialog.Close></header>
-        <ProductionBatches key={panelPlan.id+batchPanel.revision} projectId={projectId} compact current initialSelection={batchPanel.ids}
+        <ProductionBatches key={panelPlan.id+batchPanel.revision} projectId={projectId} compact current initialSelection={batchPanel.ids} onStarted={id=>{
+            const active={planId:panelPlan.id,revision:batchPanel.revision,id}
+            setActiveBatch(active);sessionStorage.setItem(statusKey,JSON.stringify(active));setSelection(null);setBatchPanel(null);setEpoch(n=>n+1)
+          }}
           tasks={panelPlan.draft.tasks.filter(t=>panelPlan.results?.[t.id]?.matchesHead)}
           path={`${base}/${encodeURIComponent(panelPlan.id)}/revisions/${batchPanel.revision}/batches`}/>
       </Dialog.Content></Dialog.Portal>}
@@ -197,7 +210,7 @@ function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,collapse,batch}:
       const material=pin?.materialId??result?.primary?.materialId??output?.materialId
       const openTask=()=>onOpen({planId:plan.id,taskId:t.id})
       return <div key={t.id} className="pp-task-card"><Button variant="ghost" data-task={t.id} onClick={openTask}><strong>{t.title}</strong><span>{t.instructions}</span><small>{result?.status??'待制作'}</small>{material&&<MaterialThumbnail projectId={projectId} materialId={material}/>}<small>{pin?`${pin.name} v${pin.versionNumber}`:result?.primary?.label??output?.preview??output?.name}</small></Button>
-        {batch&&result?.matchesHead&&<div className="pp-card-commands"><label><input type="checkbox" aria-label={`选择${t.title}`} checked={batch.selected.includes(t.id)} onChange={()=>batch.toggle(t.id)}/>选择</label><Button size="sm" variant="ghost" onClick={()=>batch.open([t.id])}>执行任务</Button></div>}
+        {batch&&result?.matchesHead&&<div className="pp-card-commands"><ProductionTaskToggle label={`选择${t.title}`} checked={batch.selected.includes(t.id)} onToggle={()=>batch.toggle(t.id)}>选择</ProductionTaskToggle><Button size="sm" variant="ghost" onClick={()=>batch.open([t.id])}>执行任务</Button></div>}
         {!batch&&canEdit&&result?.matchesHead&&!result.blocked&&!t.workflowRef&&['待制作','制作失败','待确认'].includes(result.status)&&<Button size="sm" variant="ghost" className="pp-task-action" onClick={openTask}>{result.status==='待确认'?'查看待确认成果':result.status==='制作失败'?'查看执行详情':'交给 Agent 制作'}</Button>}
       </div>})}
       {canEdit&&<Button variant="ghost" size="sm" onClick={()=>onOpen({planId:plan.id,addTo:g.id})}><Plus/>添加任务</Button>}</div>}

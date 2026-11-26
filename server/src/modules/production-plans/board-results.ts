@@ -47,12 +47,12 @@ export async function resultStates(db:PoolClient,project:string,_actor:string,p:
         UNION ALL SELECT 1 FROM production_task_review_items i WHERE i.project_id=o.project_id AND i.plan_id=o.plan_id
           AND i.plan_revision=o.plan_revision AND i.task_id=o.task_id AND i.output_id=o.id)
     GROUP BY o.task_id`,args)
-  const {rows:frozenInputs}=await db.query<{task_id:string;upstream:{taskId:string;outputId:string}[]|null}>(`SELECT DISTINCT ON(l.task_id) l.task_id,
-      d.payload->'director'->'productionTask'->'upstream' upstream
-    FROM production_task_executions l JOIN server_agent_jobs j ON j.project_id=l.project_id AND j.task_run_id=l.task_run_id
-    JOIN agent_run_details d ON d.project_id=l.project_id AND d.task_run_id=l.task_run_id
-    WHERE l.run_kind='agent' AND l.project_id=$1 AND l.plan_id=$2 AND l.plan_revision=$3 AND j.state='completed'
-    ORDER BY l.task_id,l.created_at DESC,l.task_run_id DESC`,args)
+  const approvedRuns=reviews.flatMap(row=>row.task_run_id?[row.task_run_id]:[])
+  const {rows:frozenInputs}=await db.query<{task_id:string;upstream:{taskId:string;outputId:string}[]|null}>(`SELECT l.task_id,
+      coalesce(d.payload->'director'->'productionTask'->'upstream',r.payload->'productionTaskInputs') upstream
+    FROM production_task_executions l JOIN task_runs r ON r.project_id=l.project_id AND r.id=l.task_run_id
+    LEFT JOIN agent_run_details d ON d.project_id=l.project_id AND d.task_run_id=l.task_run_id
+    WHERE l.project_id=$1 AND l.plan_id=$2 AND l.task_run_id=ANY($3::text[])`,[project,p.id,approvedRuns])
   const {rows:origins}=await db.query<{task_id:string;versions:number[]}>(`SELECT task_id,array_agg(DISTINCT plan_revision ORDER BY plan_revision DESC) AS versions
     FROM (SELECT task_id,plan_revision FROM production_task_review_revisions WHERE project_id=$1 AND plan_id=$2 AND plan_revision<=$3
       UNION SELECT task_id,plan_revision FROM production_task_selection_revisions WHERE project_id=$1 AND plan_id=$2 AND plan_revision<=$3
@@ -80,7 +80,7 @@ export async function resultStates(db:PoolClient,project:string,_actor:string,p:
     const job=jobs.find(item=>item.task_id===task.id)
     const labels:Record<string,string>={running:'制作中',queued:'排队中',waiting_approval:'待确认',failed:'执行失败',cancelled:'已取消',paused:'已暂停'}
     const state:TaskResultState={historyRevisions:origins.find(row=>row.task_id===task.id)?.versions??[],
-      status:stalePin||staleReview||upstreamChanged?'待复核':job?.unresolved?'待核对':(job?labels[job.state]:undefined)??(done?'已完成':'待制作'),
+      status:stalePin||staleReview||upstreamChanged?'待复核':job?.unresolved?'待核对':done?'已完成':(job?labels[job.state]:undefined)??'待制作',
       published:Boolean(current),matchesHead:!!current&&JSON.stringify(current)===JSON.stringify(task)}
     const pendingReviewCount=pendingByTask.get(task.id)??0
     if(pendingReviewCount)state.pendingReviewCount=pendingReviewCount
