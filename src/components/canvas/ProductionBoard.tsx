@@ -145,6 +145,6 @@ function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen}:{projectId:stri
 function TaskForm({task,disabled,onSave}:{task?:ProductionTask;disabled:boolean;onSave:(v:Record<string,string>)=>Promise<void>}){
   return <form onSubmit={e=>{e.preventDefault();void onSave(Object.fromEntries([...new FormData(e.currentTarget)].map(([k,v])=>[k,String(v)])))}}>
     {([['title','名称',160],['instructions','需求',2400],['expectedOutput','预期成果',200],['completionCriteria','完成条件',200]] as const).map(([key,label,limit])=><label key={key}>{label}{key==='title'?<Input required name={key} maxLength={limit} defaultValue={task?.[key]} disabled={disabled}/>:<Textarea rows={key==='instructions'?3:2} required name={key} maxLength={limit} defaultValue={task?.[key]} disabled={disabled}/>}</label>)}
-    {!disabled&&<Button type="submit">保存任务</Button>}
+    {!disabled&&<Button type="submit" className="ui-button primary">保存任务</Button>}
   </form>
 }
