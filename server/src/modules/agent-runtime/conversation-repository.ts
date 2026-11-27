@@ -90,6 +90,7 @@ export const deliveryProjection=`SELECT o.id,o.payload->>'kind' AS kind,o.payloa
 
 const runProjection=`SELECT r.id,r.task_id AS "taskId",r.status,r.payload->'steps' AS steps,l.message_id AS "messageId",
     CASE WHEN EXISTS(SELECT 1 FROM agent_messages m WHERE m.project_id=l.project_id AND m.id=l.message_id AND m.content='将引用的完整策划转换为制作画布。') THEN detail.payload->'director'->>'quotedReplyId' END AS "conversionSourceId",
+    CASE WHEN detail.payload->'director'->'productionPlanResult'->>'planId' IS NOT NULL THEN detail.payload->'director'->'productionPlanResult' END AS "productionPlanResult",
     j.state AS "jobState",detail.payload->'director'->>'continueFrom' AS "continueFrom",
     CASE WHEN j.state='cancelled' OR j.control_requested='cancel' THEN 'user_cancelled'
       WHEN j.last_error='Worker lease expired; execution was not replayed.' THEN 'worker_interrupted'
@@ -209,7 +210,7 @@ export class ConversationRepository {
     const {rows}=await this.db.query<{conversationId:string;messages:(Omit<DirectorMessage,'kind'>&{kind:DirectorMessage['kind']|'partial'})[]}>(`
       SELECT link.conversation_id AS "conversationId",(
         SELECT jsonb_agg(history ORDER BY history."createdAt",id) FROM (
-          SELECT m.id,m.role,m.kind,m.content,m.created_at AS "createdAt"
+          SELECT m.id,m.role,m.kind,m.content,m.artifact_metadata AS artifact,m.created_at AS "createdAt"
           FROM agent_messages m WHERE m.project_id=link.project_id AND m.conversation_id=link.conversation_id
             AND (m.created_at,m.id)<=(initial.created_at,initial.id)
           UNION ALL
@@ -217,7 +218,7 @@ export class ConversationRepository {
             '[未完成正文；仅作对话参考，不代表工具执行结果。状态 '||j.state||'，原因 '||
             coalesce((SELECT i.payload->'diagnostic'->>'failureReason' FROM agent_invocations i
               WHERE i.project_id=l.project_id AND i.task_run_id=l.task_run_id ORDER BY i.started_at DESC LIMIT 1),j.last_error,'未知')||'] '||
-            CASE WHEN length(p.content)>800 THEN left(p.content,200)||' … '||right(p.content,600) ELSE p.content END,p.updated_at
+            CASE WHEN length(p.content)>800 THEN left(p.content,200)||' … '||right(p.content,600) ELSE p.content END,NULL::jsonb,p.updated_at
           FROM agent_conversation_runs l JOIN agent_director_reply_previews p USING(task_run_id)
           JOIN server_agent_jobs j USING(project_id,task_run_id)
           WHERE l.project_id=link.project_id AND l.conversation_id=link.conversation_id AND p.updated_at<initial.created_at
@@ -241,6 +242,47 @@ export class ConversationRepository {
       }
       return resolution?{...message,content:resolution.message}:message
     })}
+  }
+  async productionPlanHistory(projectId:string,runId:string) {
+    const {rows}=await this.db.query<{messages:(Omit<DirectorMessage,'kind'>&{kind:DirectorMessage['kind']|'partial'})[]}>(`
+      SELECT (
+        SELECT jsonb_agg(history ORDER BY history."createdAt",history.id) FROM (
+          SELECT DISTINCT ON (m.id) m.id,m.role,m.kind,m.content,m.artifact_metadata AS artifact,m.created_at AS "createdAt"
+          FROM (
+            (
+              SELECT id,role,kind,content,artifact_metadata,created_at
+              FROM agent_messages
+              WHERE project_id=link.project_id AND conversation_id=link.conversation_id
+                AND (created_at,id)<(initial.created_at,initial.id)
+              ORDER BY created_at DESC,id DESC LIMIT 60
+            )
+            UNION ALL
+            (
+              SELECT id,role,kind,content,artifact_metadata,created_at
+              FROM agent_messages
+              WHERE project_id=link.project_id AND conversation_id=link.conversation_id
+                AND (created_at,id)<(initial.created_at,initial.id)
+                AND role='assistant' AND kind='reply' AND artifact_metadata IS NOT NULL
+              ORDER BY created_at DESC,id DESC LIMIT 1
+            )
+          ) m
+          ORDER BY m.id,m.created_at,m.id
+        ) history
+      ) AS messages
+      FROM agent_conversation_runs link
+      JOIN agent_messages initial ON initial.id=link.message_id
+      WHERE link.project_id=$1 AND link.task_run_id=$2`,[projectId,runId])
+    const messages=rows[0]?.messages??[]
+    return messages.flatMap(message=>{
+      const proposal=message.role==='assistant'?parseProjectContextProposal(message.content):null
+      const resolution=message.role==='assistant'?parseProjectContextProposalResolution(message.content):null
+      if(resolution)return []
+      if(proposal){
+        const fields=proposal.proposal.changes.map(change=>`${change.field}: ${JSON.stringify(change.after)}`).join('\n')
+        return [{...message,content:`${proposal.message}\n待确认的项目上下文草稿（参考内容）：\n${fields}`}]
+      }
+      return [message]
+    })
   }
   async pendingCanvasGenerations(projectId:string,canvasId:string){
     const {rows}=await this.db.query<import('../../../../src/infrastructure/repository/canvas-generation.ts').CanvasGenerationRun>(`
