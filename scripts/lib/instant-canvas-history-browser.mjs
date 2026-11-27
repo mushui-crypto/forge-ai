@@ -257,17 +257,21 @@ export async function instantCanvasHistory({call,run,wait,key,mouse,path,id,api,
 
   const base=await read(),bId=randomUUID()
   const b={...base.objects.find(o=>o.id===id),id:bId,kind:'text',position:{x:600,y:170},content:{name:'Result',generationNode:true,text:'draft text'},source:{kind:'manual'}}
-  const put=async(object,revision)=>{
-    const update=await api(path,'PATCH',{expectedRevision:revision,upsert:[object],deleteIds:[]})
+  const put=async(object,revision,objectIds)=>{
+    const update=await api(path,'PATCH',{expectedRevision:revision,upsert:[object],deleteIds:[],objectIds})
     assert.equal(update.status,200)
     return update.data
   }
-  const created=await put(b,base.document.revision)
+  // Persist a stack order different from the repository's ID-sorted rows.
+  const order=[id,bId].sort().reverse()
+  const created=await put(b,base.document.revision,order)
   await reload();await saved()
   const movedB={...b,position:{...b.position,x:700}}
   const remote=await put(movedB,created.document.revision)
+  assert.deepEqual(remote.document.objectIds,order)
   const published={...movedB,content:{...b.content,text:'published text',result:true},source:{kind:'task',taskId:randomUUID(),taskRunId:randomUUID()}}
   const confirmed=await put(published,remote.document.revision)
+  assert.deepEqual(confirmed.document.objectIds,order)
   await select();await start(0)
   const results=[]
   for(const [action,expected] of [[arrow,origin.x+1],[undo,origin.x],[redo,origin.x+1]]){

@@ -211,8 +211,11 @@ try {
     localStorage.setItem('forge-ui-current-project-v1',seeded.value.projectId)
     return seeded.value
   })
-  await navigate(`${origin}/#canvas`)
-  await reload()
+  const mountLocal=()=>run(async id=>{
+    const {mountLocalCanvas}=await import('/scripts/lib/local-canvas-history-fixture.tsx')
+    mountLocalCanvas(id)
+  },seeded.projectId)
+  await mountLocal()
   await find('[aria-label="添加画布文本"]')
   const localCount=await run(()=>document.querySelectorAll('[data-canvas-object-id]').length)
   await type('[aria-label="画布缩放百分比"]','150')
@@ -280,7 +283,7 @@ try {
   await select('文本框尺寸','自动高度')
   await savedLocal('textSizing','auto-height')
   assert.ok((await styles(localId)).height>fixed)
-  await reload();await find(selector(localId)+' .canvas-text-edit')
+  await reload();await mountLocal();await find(selector(localId)+' .canvas-text-edit')
   assert.deepEqual(Object.values(await styles(localId)).slice(0,3),['46px','700','center'])
   assert.equal(await run(()=>localStorage.getItem('forge-ui-current-project-v1')),seeded.projectId)
   await dimensions(390,844)
@@ -295,7 +298,7 @@ try {
 
   if(typography){
     await checkTypography(localId,savedLocal)
-    await reload();await find(selector(localId))
+    await reload();await mountLocal();await find(selector(localId))
     assert.equal((await localObject()).id,localId)
     assert.equal((await localObject()).content.textFont,'serif')
     assert.equal((await localObject()).content.textLetterSpacing,2.5)
@@ -347,10 +350,7 @@ try {
   const seededServer=await api(path,'PATCH',{expectedRevision:canvas.revision,upsert:[old,other],deleteIds:[]})
   assert.equal(seededServer.status,200,JSON.stringify(seededServer.error))
   async function openServer(){
-    await navigate(`${origin}/?mode=server&fixture=${randomUUID()}`)
-    await wait(name=>[...document.querySelectorAll('.workspace-project-tile strong')].some(item=>item.innerText===name),'project tile',project.name)
-    await run(name=>[...document.querySelectorAll('.workspace-project-tile')].find(item=>item.querySelector('strong').innerText===name).click(),project.name)
-    await button('画布','.server-tabbar')
+    await navigate(`${origin}/?view=canvas&project=${project.id}&canvas=${canvas.id}`)
     await find(selector(old.id)+' .canvas-text-edit')
   }
   const savedServer=(field,value)=>until(async()=>(await api(path)).data.objects.find(o=>o.id===old.id)?.content[field]===value,`server ${field} persisted`)
