@@ -1,6 +1,6 @@
 import { workflowImageRatios } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import { parseCanvasRatio } from '../../../../src/infrastructure/repository/canvas-generation.ts'
-import {assetSkills, validateSkillInput} from '../asset-skills/contract.ts'
+import {assetSkills, directions, validateSkillInput} from '../asset-skills/contract.ts'
 import type { PlanReview } from '../../../../src/agent/plan-review-contract.ts'
 import { validateToolInput } from '../../../../src/services/agent/tool-registry.ts'
 import type { AgentPlanDetail } from '../../../../src/infrastructure/repository/agent-runtime-repository.ts'
@@ -36,7 +36,7 @@ const isRevision=(value:unknown)=>typeof value==='number'&&Number.isInteger(valu
 const isId=(value:unknown)=>text(value,160,1)&&String(value).trim()===value
 
 export const serverToolSchemas:Record<ServerToolName,Record<string,unknown>>={
-  'asset_skill.execute':{type:'object',additionalProperties:false,properties:{skill:{enum:[...assetSkills,'game-ui-layer-extraction']},source_asset_id:idSchema,source_canvas_object_id:idSchema,source_asset_version_id:idSchema,canvas_id:idSchema,intent:{type:'string',minLength:1,maxLength:2000},direction:{enum:['front','front_right','right','back_right','back','back_left','left','front_left']},base_asset_id:idSchema,base_version_id:idSchema,character_group_id:idSchema,repair_notes:{type:'string',maxLength:1000}},required:['skill','intent']},
+  'asset_skill.execute':{type:'object',additionalProperties:false,properties:{skill:{enum:[...assetSkills,'game-ui-layer-extraction']},source_asset_id:idSchema,source_canvas_object_id:idSchema,source_asset_version_id:idSchema,canvas_id:idSchema,intent:{type:'string',minLength:1,maxLength:2000},direction:{enum:directions},base_asset_id:idSchema,base_version_id:idSchema,character_group_id:idSchema,repair_notes:{type:'string',maxLength:1000}},required:['skill','intent']},
   'production_brief.get':planRevisionSchema,
   'production_plan.get':planRevisionSchema,
   'production_workflow.list':{oneOf:[

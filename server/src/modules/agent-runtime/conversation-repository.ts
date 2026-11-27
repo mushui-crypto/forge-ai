@@ -138,6 +138,9 @@ export const deliveryProjection=`SELECT o.id,'text' AS kind,o.payload#>>'{conten
   ORDER BY id`
 
 const runProjection=`SELECT r.id,r.task_id AS "taskId",r.status,r.payload->'steps' AS steps,l.message_id AS "messageId",
+    CASE WHEN detail.payload->'director' ? 'directSkill' THEN jsonb_strip_nulls(jsonb_build_object(
+      'skill',detail.payload #>> '{director,directSkill,skill}', 'label',detail.payload #>> '{director,directSkill,label}',
+      'sourceName',detail.payload #>> '{director,directSkill,sourceName}')) END AS "directSkill",
     CASE WHEN EXISTS(SELECT 1 FROM agent_messages m WHERE m.project_id=l.project_id AND m.id=l.message_id AND m.content='将引用的完整策划转换为制作画布。') THEN detail.payload->'director'->>'quotedReplyId' END AS "conversionSourceId",
     CASE WHEN detail.payload->'director'->'productionPlanResult'->>'planId' IS NOT NULL THEN detail.payload->'director'->'productionPlanResult' END AS "productionPlanResult",
     j.state AS "jobState",detail.payload->'director'->>'continueFrom' AS "continueFrom",

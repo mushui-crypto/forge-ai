@@ -33,9 +33,11 @@ jobs:
       - name: Agent canvas contracts and Director integration
         env:
           DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
-        run: node --experimental-strip-types --test scripts/agent-canvas-contract.test.mjs scripts/ani01e-r1-replay.test.mjs scripts/director-live-stream.test.mjs
+        run: node --experimental-strip-types --test scripts/direct-asset-skill.test.mjs scripts/agent-canvas-contract.test.mjs scripts/ani01e-r1-replay.test.mjs scripts/director-live-stream.test.mjs
       - name: Agent canvas selection and follow-ups in Chrome
-        run: node --experimental-strip-types scripts/agent-canvas-browser.mjs
+        run: |
+          node --experimental-strip-types scripts/agent-canvas-browser.mjs
+          node --experimental-strip-types scripts/direct-asset-skill-browser.mjs
       - name: Production board browser regressions
         run: node --experimental-strip-types scripts/plan-context-and-board-fit-browser.mjs
       - name: Persisted canvas deletion and undo in Chrome

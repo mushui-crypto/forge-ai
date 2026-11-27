@@ -68,7 +68,12 @@ export async function installDirectorFixture(browser,realReply,initialMode="plan
       }
       else if(path.endsWith('/agent-models'))data={text:'fixture-text',image:'gpt-image-2.6'}
       else if(path.endsWith('/conversations/thread/messages')&&options?.method==='POST'){
-        fixture.submissions.push(JSON.parse(options.body))
+        const request=JSON.parse(options.body)
+        fixture.submissions.push(request)
+        if(fixture.trackSkillTurn&&request.directSkill){
+          const {skill,sourceName}=request.directSkill
+          fixture.skillTurn={skill,sourceName,label:{'game-ui-layer-reconstruction':'游戏界面重建','character-layer-separation':'人物图层拆分'}[skill]}
+        }
         fixture.keys??=[];fixture.keys.push(new Headers(options.headers).get('Idempotency-Key'))
         if(fixture.dropResponse){fixture.dropResponse=false;throw new TypeError('lost fixture response')}
         data={projectId:'project',canvasId:'canvas',conversationId:'thread',runId:'new-run'}
@@ -101,6 +106,17 @@ export async function installDirectorFixture(browser,realReply,initialMode="plan
         if(fixture.deliveries){
           data.runs[0].deliveries=fixture.deliveries
           if(fixture.deliveries[0]?.kind==='text')messages[1].suggestedActions=[{label:'提取任务清单',prompt:'提取交付文本中的任务清单。'},{label:'检查遗漏',prompt:'检查交付文本遗漏的条件。'}]
+        }
+        if(fixture.skillTurn){
+          const {label,skill,sourceName,finished}=fixture.skillTurn
+          const runId='new-run'
+          messages.push({id:'skill-message',role:'user',kind:'prompt',content:'执行「'+label+'」'})
+          data.runs.push({id:runId,messageId:'skill-message',directSkill:{label,skill,sourceName},jobState:finished?'completed':'running',
+            steps:[{id:'skill-step',title:'执行 '+label,status:finished?'succeeded':'running'}],startedAt:now,completedAt:finished?now:null,
+            deliveries:finished?[{id:'skill-version',kind:'asset-version',version:1,name:label,materialId:material.id,canvasObjectId:savedImage.id}]:[]})
+          data.progress.runs.push({runId,events:[{id:'skill-step',type:'asset_skill.execute',at:now,status:finished?'succeeded':'pending'}]})
+          if(finished)messages.push({id:'skill-reply',role:'assistant',kind:'reply',runId,content:'已保存1 个资产版本。',
+            suggestedActions:[{label:'查看验收要点',prompt:'列出验收要点。'},{label:'讨论配色',prompt:'讨论配色。'}]})
         }
         if(fixture.mode==='game-plan'&&fixture.decomposeState){
           data.runs.push({id:'new-run',messageId:'convert',conversionSourceId:'final',jobState:fixture.decomposeState,steps:[],startedAt:now})
