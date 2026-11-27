@@ -1,3 +1,4 @@
+import {assetSkills, directSkillLabel, isCharacterDirection, type DirectSkillRequest} from '@/agent/direct-asset-skill'
 import { DirectorDeliveryImage } from './DirectorDeliveryImage'
 import { fallbackReplySuggestedActions,readSuggestedActions,type DirectorSuggestedAction } from '@/agent/suggested-actions'
 import {DangerConfirmation, type DangerAction} from '@/components/ui/danger-confirmation'
@@ -28,11 +29,11 @@ function deliveryReference(delivery?:Delivery,previewUrl?:string):ReferencedObje
   // Asset deliveries locate the group, while only an image layer can be the reference object.
   return {kind:'image',source:'reply',name:delivery.name??'画布图片',id:delivery.kind==='image'?delivery.canvasObjectId??undefined:undefined,materialId:delivery.materialId,previewUrl}
 }
-type Run={conversionSourceId?:string;productionPlanResult?:ProductionPlanResult|null;continueFrom?:string|null;failureReason?:string|null;deliveries?:Delivery[];workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
+type Run={directSkill?:(Pick<DirectSkillRequest,'skill'|'sourceName'>&{label:string})|null;conversionSourceId?:string;productionPlanResult?:ProductionPlanResult|null;continueFrom?:string|null;failureReason?:string|null;deliveries?:Delivery[];workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
 type Usage={inputTokens?:number|null;outputTokens?:number|null;totalTokens?:number|null}
 type Invocation={intent?:string|null;id:string;runId:string;model:string|null;usage:Usage|null;status:string;name:string}
 type Detail={convertedPlans?:Record<string,string>;conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[];progress?:{version:1;runs:{runId:string;preview:string|null;partial?:string|null;previewUpdatedAt?:string|null;events:DirectorEvent[]}[]}}
-type Submission=AgentTaskOptions&{preserveDraft?:boolean;productionTask?:import('@/production/domain').PlanTaskReference;projectId:string;conversationId?:string;canvasId?:string;prompt:string;contextObjectId?:string;quotedReplyId?:string;output?:CanvasOutputRequest;key:string}
+type Submission=AgentTaskOptions&{preserveDraft?:boolean;productionTask?:import('@/production/domain').PlanTaskReference;projectId:string;conversationId?:string;canvasId?:string;prompt?:string;directSkill?:DirectSkillRequest;contextObjectId?:string;quotedReplyId?:string;output?:CanvasOutputRequest;key:string}
 const path=(projectId:string)=>`/api/v1/projects/${encodeURIComponent(projectId)}` as const
 const target=(row:Conversation):DirectorTarget=>({projectId:row.projectId,conversationId:row.id,canvasId:row.canvasId})
 
@@ -65,12 +66,20 @@ function validId(value:unknown):value is string{
 const directorStorageKey=(kind:string,userId:string,scope?:string)=>
   `forge-director-${kind}:${userId}${scope?`:${scope}`:''}`
 
+export function submissionText(submission:Submission){
+  return submission.directSkill?directSkillLabel(submission.directSkill):submission.prompt??''
+}
+
 export function readDirectorSubmission(userId:string,scope?:string):Submission|null{
   try{
     const raw=sessionStorage.getItem(directorStorageKey('submit',userId,scope))
     const value=raw?JSON.parse(raw):null
-    if(!value||value.preserveDraft!==undefined&&typeof value.preserveDraft!=='boolean'||!validId(value.projectId)||!validId(value.key)||typeof value.prompt!=='string'||!value.prompt.trim()||value.prompt.length>12000
+    if(!value||value.preserveDraft!==undefined&&typeof value.preserveDraft!=='boolean'||!validId(value.projectId)||!validId(value.key)
       ||value.canvasId!==undefined&&!validId(value.canvasId)||value.conversationId!==undefined&&!validId(value.conversationId))return null
+    if(value.directSkill!==undefined){
+      const skill=value.directSkill
+      if(!skill||!assetSkills.includes(skill.skill)||skill.direction!==undefined&&!isCharacterDirection(skill.direction)||value.prompt!==undefined)return null
+    }else if(typeof value.prompt!=='string'||!value.prompt.trim()||value.prompt.length>12000)return null
     return value
   }catch{return null}
 }
@@ -81,7 +90,7 @@ export function clearDirectorSubmission(userId:string,scope?:string){
 
 export async function submitDirector(userId:string,input:Omit<Submission,'key'>,scope?:string){
   const previous=readDirectorSubmission(userId,scope)
-  if(previous&&(JSON.stringify(previous.productionTask)!==JSON.stringify(input.productionTask)||previous.projectId!==input.projectId||previous.conversationId!==input.conversationId||previous.canvasId!==input.canvasId||previous.prompt!==input.prompt||previous.generationType!==input.generationType||previous.modelId!==input.modelId||previous.aspectRatio!==input.aspectRatio||previous.imageSize!==input.imageSize||previous.referenceObjectId!==input.referenceObjectId||previous.referenceMaterialId!==input.referenceMaterialId||previous.contextObjectId!==input.contextObjectId||previous.quotedReplyId!==input.quotedReplyId||previous.productionSource!==input.productionSource||JSON.stringify(previous.output)!==JSON.stringify(input.output)||(previous.imageCount??1)!==(input.imageCount??1)))
+  if(previous&&(JSON.stringify(previous.directSkill)!==JSON.stringify(input.directSkill)||JSON.stringify(previous.productionTask)!==JSON.stringify(input.productionTask)||previous.projectId!==input.projectId||previous.conversationId!==input.conversationId||previous.canvasId!==input.canvasId||previous.prompt!==input.prompt||previous.generationType!==input.generationType||previous.modelId!==input.modelId||previous.aspectRatio!==input.aspectRatio||previous.imageSize!==input.imageSize||previous.referenceObjectId!==input.referenceObjectId||previous.referenceMaterialId!==input.referenceMaterialId||previous.contextObjectId!==input.contextObjectId||previous.quotedReplyId!==input.quotedReplyId||previous.productionSource!==input.productionSource||JSON.stringify(previous.output)!==JSON.stringify(input.output)||(previous.imageCount??1)!==(input.imageCount??1)))
     throw new Error('有一条消息结果待确认，请先重试该消息。')
   const submission=previous??{...input,key:crypto.randomUUID()}
   const storageKey=directorStorageKey('submit',userId,scope)
@@ -89,7 +98,7 @@ export async function submitDirector(userId:string,input:Omit<Submission,'key'>,
   try{
     const prefix=`${path(input.projectId)}/conversations` as const
     const route=input.conversationId?`${prefix}/${encodeURIComponent(input.conversationId)}/messages` as const:prefix
-    const result=await apiClient.post<DirectorTarget & {runId:string}>(route,{prompt:input.prompt,productionTask:input.productionTask,productionSource:input.productionSource,canvasId:input.canvasId,imageCount:input.imageCount,generationType:input.generationType,modelId:input.modelId,aspectRatio:input.aspectRatio,imageSize:input.imageSize,referenceObjectId:input.referenceObjectId,referenceMaterialId:input.referenceMaterialId,contextObjectId:input.contextObjectId,quotedReplyId:input.quotedReplyId,output:input.output},submission.key)
+    const result=await apiClient.post<DirectorTarget & {runId:string}>(route,{directSkill:input.directSkill,prompt:input.prompt,productionTask:input.productionTask,productionSource:input.productionSource,canvasId:input.canvasId,imageCount:input.imageCount,generationType:input.generationType,modelId:input.modelId,aspectRatio:input.aspectRatio,imageSize:input.imageSize,referenceObjectId:input.referenceObjectId,referenceMaterialId:input.referenceMaterialId,contextObjectId:input.contextObjectId,quotedReplyId:input.quotedReplyId,output:input.output},submission.key)
     // Retain the acknowledged result until the destination has been persisted.
     rememberDirectorTarget(userId,result,scope)
     clearDirectorSubmission(userId,scope)
@@ -213,9 +222,17 @@ function usageText(rows:Invocation[]){
   return `输入 ${value('inputTokens')} · 输出 ${value('outputTokens')} · 总计 ${value('totalTokens')}`
 }
 
+function skillStatus(run:Run,label:string,hasReply:boolean){
+  if(['running','queued'].includes(run.jobState)&&run.controlRequested==='cancel')return `${label} · 正在请求取消`
+  if(run.jobState==='running'&&run.controlRequested==='pause')return `${label} · 等待当前步骤完成后暂停`
+  if(run.jobState==='paused')return `已暂停 · ${label}`
+  if(run.jobState==='completed')return `已完成 ${label}`
+  if(!hasReply&&['queued','running'].includes(run.jobState))return `正在执行 ${label}`
+  return `${label} · ${statusLabel(run)}`
+}
+
 function statusLabel(run:Run){
-  if(run.failureReason==='user_cancelled')return '已取消'
-  if(run.controlRequested)return run.controlRequested==='cancel'?'取消中':'暂停中'
+  if(['running','queued'].includes(run.jobState)&&run.controlRequested)return run.controlRequested==='cancel'?'取消中':'暂停中'
   return ({queued:'排队中',running:'执行中',completed:'已完成',failed:'执行失败',paused:'已暂停',cancelled:'已取消',
     outcome_unknown:'执行中断'} as Record<string,string>)[run.jobState]??run.status
 }
@@ -227,7 +244,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
   active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;onNew?:()=>void;compact?:boolean;canvasActions?:RefObject<DirectorCanvasActions|null>;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
 }){
   const [conversion,setConversion]=useState<{id:string;previous?:string;error?:boolean}|null>(null)
-  const saved=()=>{const pending=readDirectorSubmission(userId,scope);return pending?.conversationId===active.conversationId?pending.prompt:''}
+  const saved=()=>{const pending=readDirectorSubmission(userId,scope);return pending?.conversationId===active.conversationId?submissionText(pending):''}
   const [draft,setDraft]=useState(saved),[detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[busy,setBusy]=useState(false)
   const [proposalBusy,setProposalBusy]=useState(''),[proposalErrors,setProposalErrors]=useState<Record<string,string>>({}),[proposalStates,setProposalStates]=useState<Record<string,ProjectContextProposalResolution>>({})
   const writing=useRef(false),completed=useRef(new Set<string>())
@@ -320,9 +337,9 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
   },'')
   async function send(options:AgentTaskOptions={},conversion?:string,overridePrompt?:string,followup?:{quotedReplyId:string;autoReferenceDelivery?:ReferencedObject;contextObjectId?:string}){
     const prompt=conversion?'将引用的完整策划转换为制作画布。':overridePrompt??draft.trim()
-    if(writing.current||busy||!(retrying?pending.prompt:prompt)||working&&!retrying)return false
+    if(writing.current||busy||!(retrying?submissionText(pending):prompt)||working&&!retrying)return false
 
-    const requestedProposalAction=conversion?undefined:requestedProjectContextProposalAction(prompt)
+    const requestedProposalAction=conversion||retrying&&pending.directSkill?undefined:requestedProjectContextProposalAction(prompt)
     if(pendingContextProposalId&&requestedProposalAction){
       if(requestedProposalAction==='confirm'&&!canManageProject){setError('只有项目所有者或管理员可以确认替换。');return false}
       if(requestedProposalAction==='cancel'&&!canWrite){setError('当前账号没有取消此草稿的权限。');return false}
@@ -426,7 +443,8 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
             Date.parse(progress?.previewUpdatedAt??run?.startedAt??'')||0)
           const active=run?.jobState==='running'
           const interrupted=Boolean(run&&['failed','cancelled','outcome_unknown'].includes(run.jobState))
-          const controllable=canWrite&&run&&!run.controlRequested&&['queued','running','paused'].includes(run.jobState)
+          const waitingForSkillPause=Boolean(run?.directSkill&&active&&run.controlRequested==='pause')
+          const controllable=canWrite&&run&&(!run.controlRequested||waitingForSkillPause)&&['queued','running','paused'].includes(run.jobState)
           const contextProposal=reply?parseProjectContextProposal(reply.content):null
           if(reply&&parseProjectContextProposalResolution(reply.content))return null
           const proposalRunId=contextProposal?.proposal.proposalRunId
@@ -439,11 +457,11 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
           const messageRef:ArtifactMessageReference|undefined=reply?{kind:'agent-message',conversationId:detail.conversation.id,messageId:reply.id}:undefined
           const partial=Boolean(interrupted&&!reply&&visibleMessage)
           const failureDetail=run?.failureReason?failureReasons[run.failureReason]:undefined
-          const state=run?(contextProposal&&!proposalResolution?'等待确认'
+          const state=run?.directSkill?skillStatus(run,run.directSkill.label,Boolean(reply)):run?(contextProposal&&!proposalResolution?'等待确认'
             :run.controlRequested==='cancel'&&active?'正在请求取消'
             :active&&run.continueFrom?'正在续写':active?(reply?'正在保存结果':visibleMessage?'正在回答':directorPhase(events)):run.jobState!=='outcome_unknown'&&run.workflowFailure?(run.workflowFailure==='partial'?'Workflow 部分完成':'Workflow 执行失败'):run.deliveries?.length&&interrupted?'部分产物已交付':statusLabel(run)):undefined
           return <Fragment key={run?rootByAttempt.get(run.id):message.id}>
-            {showUser&&message.role==='user'&&<article className="is-user"><strong className="director-message-author">你</strong><p className="director-message-text director-plain-text">{run?.conversionSourceId?'自动拆解任务清单':message.content}</p></article>}
+            {showUser&&!run?.directSkill&&message.role==='user'&&<article className="is-user"><strong className="director-message-author">你</strong><p className="director-message-text director-plain-text">{run?.conversionSourceId?'自动拆解任务清单':message.content}</p></article>}
             {(run||reply)&&<article className="director-run-status" data-run-id={run?.id}>
               <strong className="director-message-author">Game Director</strong>
               {run&&<div className="director-run-row">
@@ -452,15 +470,15 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                     {active&&<GenerationSpinner size={14}/>}
                     {state}
                   </span>
-                  {run.startedAt&&<DirectorElapsed startedAt={run.startedAt} completedAt={run.completedAt} running={active} lastActivity={lastActivity}/>}
+                  {run.startedAt&&<DirectorElapsed startedAt={run.startedAt} completedAt={run.completedAt} running={active} lastActivity={run.directSkill?0:lastActivity}/>}
                 </div>
                 {controllable&&<div className="director-run-controls" role="group" aria-label="任务操作">
-                  {run.jobState==='running'&&<Button type="button" variant="ghost" size="xs" data-action="pause" title="暂停" aria-label="暂停" disabled={busy} onClick={()=>void control(run.id,'pause')}><Pause aria-hidden="true"/><span>暂停</span></Button>}
+                  {run.jobState==='running'&&<Button type="button" variant="ghost" size="xs" data-action="pause" title="暂停" aria-label="暂停" disabled={busy||waitingForSkillPause} onClick={()=>void control(run.id,'pause')}><Pause aria-hidden="true"/><span>暂停</span></Button>}
                   {run.recovery?.actions.includes('resume')&&<Button type="button" variant="ghost" size="xs" data-action="resume" title="继续" aria-label="继续" disabled={busy} onClick={()=>void control(run.id,'resume')}><Play aria-hidden="true"/><span>继续</span></Button>}
                   <Button type="button" variant="ghost" size="xs" data-action="cancel" title="取消" aria-label="取消" disabled={busy} onClick={()=>void control(run.id,'cancel')}><Square aria-hidden="true"/><span>取消</span></Button>
                 </div>}
               </div>}
-              {run&&<DirectorProgress events={events} collapse={Boolean(visibleMessage)||!['running','queued','paused'].includes(run.jobState)} interrupted={interrupted}/>}
+              {run&&<DirectorProgress events={events} skillLabel={run.directSkill?.label} collapse={Boolean(run.directSkill)||Boolean(visibleMessage)||!['running','queued','paused'].includes(run.jobState)} interrupted={interrupted}/>}
               {artifact&&messageRef&&visibleMessage?<ArtifactCard artifact={artifact}
                 onOpen={opener=>openReading({reference:messageRef,title:artifact.title,text:visibleMessage,linkToCanvas:true},opener)}
                 onCopy={()=>void copyReply(visibleMessage)}
@@ -536,10 +554,10 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
       {canWrite&&(retrying?pending.quotedReplyId||pending.contextObjectId:quotedReply||quotedCanvasText)&&<div className="director-reply-actions">
         <span>{quotedCanvasText?'已引用画布文本':quotedReply&&composerOptions.referencedObject?.source==='reply'?`已引用回复 · 含图片「${composerOptions.referencedObject.name}」`:'已引用回复'}</span>{!retrying&&<Button type="button" size="sm" variant="ghost" onClick={()=>{setQuotedReply(null);setQuotedCanvasText(null);if(composerOptions.referencedObject?.source==='reply')composerOptions.onClearReference?.()}}>移除引用</Button>}
       </div>}
-      {canWrite&&(compact?<AgentComposer {...composerOptions} onClearReference={()=>{if(composerOptions.referencedObject?.source==='reply')setQuotedReply(null);composerOptions.onClearReference?.()}} pendingOptions={retrying?pending:null} label="继续对话" value={retrying?pending.prompt:draft} readOnly={retrying} onChange={setDraft} onSend={send}
-        disabled={busy||Boolean(working)&&!retrying||!(retrying?pending.prompt:draft).trim()} sendLabel={retrying?'重试发送':busy?'发送中…':'发送'}/>:<form onSubmit={event=>{event.preventDefault();void send()}}>
+      {canWrite&&(compact?<AgentComposer {...composerOptions} onClearReference={()=>{if(composerOptions.referencedObject?.source==='reply')setQuotedReply(null);composerOptions.onClearReference?.()}} pendingOptions={retrying?pending:null} label="继续对话" value={retrying?submissionText(pending):draft} readOnly={retrying} onChange={setDraft} onSend={send}
+        disabled={busy||Boolean(working)&&!retrying||!(retrying?submissionText(pending):draft).trim()} sendLabel={retrying?'重试发送':busy?'发送中…':'发送'}/>:<form onSubmit={event=>{event.preventDefault();void send()}}>
         <textarea aria-label="继续对话" placeholder="继续对话" value={draft} readOnly={retrying} maxLength={12000} onChange={event=>setDraft(event.target.value)}/>
-        <Button className="ui-button primary" disabled={busy||Boolean(working)&&!retrying||!(retrying?pending.prompt:draft).trim()}>{retrying?'重试发送':'发送'}</Button>
+        <Button className="ui-button primary" disabled={busy||Boolean(working)&&!retrying||!(retrying?submissionText(pending):draft).trim()}>{retrying?'重试发送':'发送'}</Button>
       </form>)}
     </>}
     {actionStatus&&<p className="director-reply-feedback" role="status">{actionStatus}</p>}

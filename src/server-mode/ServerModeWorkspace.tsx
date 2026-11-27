@@ -1,3 +1,4 @@
+import {assetSkills, isCharacterDirection, skillLabels, type AssetSkill} from '@/agent/direct-asset-skill'
 import {ModalDialog, ModalHeader, ModalBody, ModalFooter} from '@/components/ui/modal'
 import { ArtifactReader } from '@/components/artifact/ArtifactReader'
 import type { CanvasAgentSelection, CanvasAssetSkillSource, DirectorCanvasActions } from '@/components/canvas/CanvasWorkspace'
@@ -20,7 +21,7 @@ import { Dialog, DropdownMenu } from 'radix-ui'
 import { MaterialThumbnail } from './MaterialThumbnail'
 import { displayedWorkflowNodeStatus,runStatusLabels,type RunDetail } from '@/services/workflow/canvas-execution'
 import { workflowStepErrors } from './workflow-errors'
-import { DirectorHistory, DirectorSessionBar, DirectorThread, submitDirector, readDirectorSubmission, resumeDirectorTarget, clearDirectorTarget, clearDirectorSubmission, type DirectorTarget } from './Director'
+import { DirectorHistory, DirectorSessionBar, DirectorThread, submitDirector, submissionText, readDirectorSubmission, resumeDirectorTarget, clearDirectorTarget, clearDirectorSubmission, type DirectorTarget } from './Director'
 import { CreationHome, GlobalAssetLibrary, NewProjectDialog, ProjectCover, ProjectPicker, useLibraryAssets, useRecentAssets, type LibraryAsset, type WorkspaceEntry, type WorkspaceProject } from './CreationHome'
 import { readTextPromotionIntent, submitTextPromotion, textPromotionStorageKey, writeTextPromotionIntent, type PromotedAsset } from './promotion-intent'
 import type { TextExportRecord } from './TextExportPanel'
@@ -107,12 +108,6 @@ function setPromotedAssetLocation(target:AssetTarget|null){
 
 type AssetRecord={id:string;name:string;type?:string;revision:number;currentVersionId?:string;description?:string;tags?:string[];deletedAt?:string|null}
 type AssetVersionRecord={id:string;versionNumber:number;material?:{id:string;mediaType?:string;mock?:boolean}}
-type AssetSkillName='character-multiview'|'character-layer-separation'|'game-ui-layer-reconstruction'
-const assetSkillChoices:{id:AssetSkillName;label:string}[]=[
-  {id:'character-multiview',label:'角色八方向'},
-  {id:'character-layer-separation',label:'人物图层拆分'},
-  {id:'game-ui-layer-reconstruction',label:'游戏界面重建'},
-]
 type ServerMaterial={projectId:string;materialId:string;uri:string;originalFileName:string;mediaType:string;sizeBytes:number;sha256:string;storageState:string;createdAt:string;content?:string}
 type UploadSession={id:string;original_file_name:string;declared_media_type:string;declared_size_bytes:string;status:string;expires_at:string}
 type UploadPhase='sending'|'finishing'|'cancelling'
@@ -540,7 +535,7 @@ export default function ServerModeWorkspace() {
       const pending=storedSubmission&&available.projects.some(item=>item.id===storedSubmission.projectId)?storedSubmission:null
       if(storedSubmission&&!pending)clearDirectorSubmission(result.user.id)
       const recovered=resumeDirectorTarget(result.user.id)
-      if(pending&&!pending.conversationId&&!pending.output?.targetId)setHomePrompt(pending.prompt)
+      if(pending&&!pending.conversationId&&!pending.output?.targetId)setHomePrompt(submissionText(pending))
       const canRecover=recovered&&available.projects.some(project=>project.id===recovered.projectId)
       if(recovered&&!canRecover)clearDirectorTarget(result.user.id)
       if(pending?.output?.targetId&&pending.canvasId&&!invitation){
@@ -759,7 +754,6 @@ export default function ServerModeWorkspace() {
     return ()=>controller.abort()
   },[user,path,projectId,directorOpen])
   const canvasAgentModels=agentModels?.projectId===projectId?agentModels:null
-  const selectedImageModel=modelChoice===canvasAgentModels?.image?canvasAgentModels?.image??undefined:undefined
   const submitAuth=async(event:React.FormEvent)=>{event.preventDefault();setBusy(true);setError('');try{const body=authMode==='register'?{email,password,displayName}:{email:localLogin&&email.trim().toLowerCase()==='admin'?'admin@forge.example':email,password};await apiClient.post(`/api/v1/auth/${authMode}` as `/api/v1/${string}`,body);if(authMode==='login'&&new URLSearchParams(location.search).get('next')==='admin'){location.assign('/admin');return}await refresh(true)}catch(reason){setError(reason instanceof Error?reason.message:'身份验证失败。')}finally{setBusy(false)}}
   function readActiveDraft(userId:string){
     try{return sessionStorage.getItem(`forge-server-active-draft:${userId}`)}
@@ -859,7 +853,7 @@ export default function ServerModeWorkspace() {
     setDirectorTarget(next);setDirectorOpen(true);setDirectorCanvas(next)
   }
   async function sendDirectorPrompt(prompt:string,canvasId?:string,options:AgentTaskOptions={}){
-    if(submittingDirector.current||!user||!canDirect||!prompt.trim())return false
+    if(submittingDirector.current||!user||!canDirect||(!prompt.trim()&&pendingHome?.projectId!==projectId))return false
     submittingDirector.current=true;setSending(true);setError('')
     try{
       const retry=pendingHome&&pendingHome.projectId===projectId
@@ -872,7 +866,7 @@ export default function ServerModeWorkspace() {
   }
   const [assetSkillHint,setAssetSkillHint]=useState('先选中画布中的图片')
   const onAssetSkillSelection=useCallback((source:CanvasAssetSkillSource|null,hint='先选中画布中的图片')=>{setAssetSkillSource(source);setAssetSkillHint(hint)},[])
-  const runCanvasAssetSkill=async(skill:AssetSkillName)=>{
+  const runCanvasAssetSkill=async(skill:AssetSkill)=>{
     if(!user||!canDirect||!canvas||assetSkillSending||!assetSkillSource||assetSkillSource.projectId!==projectId||assetSkillSource.canvasId!==canvas.document.id)return
     if(pendingHome){setError('有一条消息结果待确认，请先重试该消息后再运行资产处理。');return}
     setAssetSkillSending(true);setError('')
@@ -889,15 +883,12 @@ export default function ServerModeWorkspace() {
           }
         }catch(error){if(!(error instanceof ApiClientError&&error.status===404))throw error}
       }
-      const choice=assetSkillChoices.find(option=>option.id===skill)
-      if(!choice)throw new Error('无法识别所选 Asset Skill。')
-      const prompt=`请执行 FORGE AI Asset Skill v0.3「${choice.label}」。使用当前画布选中的图片「${source.objectName}」作为输入，并将结果添加到此画布。必须调用 asset_skill.execute 一次，参数 ${JSON.stringify({skill,...sourceParams,canvas_id:canvas.document.id})}。自动识别图片内容和必要参数，不询问固定模板或复杂规范。`
       if(submittingDirector.current)throw new Error('AI Chat 正在提交另一条消息，请稍后重试。')
       submittingDirector.current=true;setSending(true)
       try{
         const active=directorTarget?.projectId===projectId&&directorTarget.canvasId===canvas.document.id?directorTarget:undefined
-        const next=await submitDirector(user.id,{projectId,canvasId:canvas.document.id,conversationId:active?.conversationId,prompt,
-          generationType:'image',imageCount:1,modelId:selectedImageModel})
+        const next=await submitDirector(user.id,{projectId,canvasId:canvas.document.id,conversationId:active?.conversationId,
+          directSkill:{skill,...sourceParams,canvas_id:canvas.document.id,sourceName:source.objectName}})
         setReferencedObject(null);openDirector(next);setDirectorRevision(value=>value+1)
       }finally{submittingDirector.current=false;setSending(false)}
     }catch(reason){setError(reason instanceof Error?reason.message:'AI 资产处理请求失败。')}
@@ -906,11 +897,14 @@ export default function ServerModeWorkspace() {
   const regenerateCharacterDirection=async(input:{canvasId:string;groupId:string;sourceAssetId?:string;sourceAssetVersionId?:string;sourceCanvasObjectId?:string;outputAssetId:string;baseVersionId:string;direction:string;notes:string})=>{
     if(!user||!canDirect||!canvas||canvas.document.id!==input.canvasId||submittingDirector.current)throw new Error('当前 Canvas 暂不可提交方向修复。')
     if(pendingHome){throw new Error('有一条 AI Chat 消息待确认，请先处理后再重新生成方向。')}
-    const prompt=`请只为八方向角色图集重生成「${input.direction}」方向并创建候选 AssetVersion，用户要求：${input.notes.trim()||'按原共享基准修复当前方向。'}。必须调用 asset_skill.execute 一次，参数为 ${JSON.stringify({skill:'character-multiview',source_canvas_object_id:input.sourceCanvasObjectId,source_asset_id:input.sourceAssetId,source_asset_version_id:input.sourceAssetVersionId,canvas_id:input.canvasId,direction:input.direction,base_asset_id:input.outputAssetId,base_version_id:input.baseVersionId,character_group_id:input.groupId,repair_notes:input.notes.trim()})}。继承已存储 Character Reference Specification 与指定基准版本，只重新生成这个方向，其余七张图片保持不变。该任务应通过 Agent 工具执行，不要改用普通图像生成。`
+    if(!isCharacterDirection(input.direction))throw new Error('未知的角色方向。')
     submittingDirector.current=true;setSending(true);setAssetSkillSending(true);setError('')
     try{
       const active=directorTarget?.projectId===projectId&&directorTarget.canvasId===input.canvasId?directorTarget:undefined
-      const next=await submitDirector(user.id,{projectId,canvasId:input.canvasId,conversationId:active?.conversationId,prompt})
+      const next=await submitDirector(user.id,{projectId,canvasId:input.canvasId,conversationId:active?.conversationId,
+        directSkill:{skill:'character-multiview',canvas_id:input.canvasId,direction:input.direction,
+          source_canvas_object_id:input.sourceCanvasObjectId,source_asset_id:input.sourceAssetId,source_asset_version_id:input.sourceAssetVersionId,
+          base_asset_id:input.outputAssetId,base_version_id:input.baseVersionId,character_group_id:input.groupId,repair_notes:input.notes.trim()}})
       openDirector(next);setDirectorRevision(value=>value+1)
       const signal=AbortSignal.timeout(20*60*1000),route=`${path}/conversations/${encodeURIComponent(next.conversationId)}` as `/api/v1/${string}`
       for(;;){
@@ -1392,9 +1386,9 @@ export default function ServerModeWorkspace() {
     const assetSkillSourceReady=assetSkillSource?.projectId===projectId&&assetSkillSource.canvasId===canvas.document.id
     const aiToolItems=<>
       {!assetSkillSourceReady&&canDirect&&<DropdownMenu.Label className="canvas-tool-menu-hint">{assetSkillHint}</DropdownMenu.Label>}
-      {assetSkillChoices.map(option=><DropdownMenu.Item key={option.id}
-        disabled={!canDirect||!assetSkillSourceReady||assetSkillSending||sending} onSelect={()=>void runCanvasAssetSkill(option.id)}>
-        {option.label}
+      {assetSkills.map(skill=><DropdownMenu.Item key={skill}
+        disabled={!canDirect||!assetSkillSourceReady||assetSkillSending||sending} onSelect={()=>void runCanvasAssetSkill(skill)}>
+        {skillLabels[skill]}
       </DropdownMenu.Item>)}
     </>
     const composerOptions={commandModels:canvasAgentModels,toolItems:aiToolItems,referencedObject:currentReference,projectId,onReference:(object:ReferencedObject)=>setReferencedObject({...object,canvasId:canvas.document.id}),onClearReference:()=>setReferencedObject(null)}
@@ -1405,8 +1399,8 @@ export default function ServerModeWorkspace() {
             <div className="canvas-agent-new">
               {!canDirect&&<p>当前项目为只读。</p>}
               {canDirect?<AgentComposer key={`${projectId}:${canvas.document.id}`} {...composerOptions} pendingOptions={retryCanvasChat?pendingHome:null}
-                label="新对话需求" value={retryCanvasChat?pendingHome.prompt:homePrompt} onChange={setHomePrompt} readOnly={retryCanvasChat}
-                onSend={options=>sendDirectorPrompt(retryCanvasChat?pendingHome.prompt:homePrompt,canvas.document.id,options)} disabled={sending||(!retryCanvasChat&&!homePrompt.trim())}
+                label="新对话需求" value={retryCanvasChat?submissionText(pendingHome):homePrompt} onChange={setHomePrompt} readOnly={retryCanvasChat}
+                onSend={options=>sendDirectorPrompt(retryCanvasChat?submissionText(pendingHome):homePrompt,canvas.document.id,options)} disabled={sending||(!retryCanvasChat&&!homePrompt.trim())}
                 sendLabel={sending?'发送中…':retryCanvasChat?'重试发送':'发送'}/>:null}
             </div></>}
     </div>
@@ -1535,7 +1529,7 @@ export default function ServerModeWorkspace() {
         <StartupRouteReady onReady={finishStartup}/>}
       {(tab==='home'||tab==='library')&&library.error&&<p className="server-error" role="status">{library.error}</p>}
       {tab==='home'&&pendingHome&&pendingHome.projectId!==projectId&&<p role="status" className="server-note">请切换回待确认消息所属的项目后重试。</p>}
-      {tab==='home'&&<CreationHome projects={projects} entries={workspaceEntries} draftBusy={busy} projectId={projectId} assets={recentLibrary.assets} prompt={pendingHome?.projectId===projectId?pendingHome.prompt:homePrompt}
+      {tab==='home'&&<CreationHome projects={projects} entries={workspaceEntries} draftBusy={busy} projectId={projectId} assets={recentLibrary.assets} prompt={pendingHome?.projectId===projectId?submissionText(pendingHome):homePrompt}
         onTools={showTab} onPrompt={setHomePrompt} onSelect={id=>{if(id!==projectId)selectProject(id)}} onCreate={opener=>{newProjectOpener.current=opener;setNewProjectOpen(true)}} onEntry={openWorkspaceEntry} onAsset={enterAsset} sending={sending} sendDisabled={!canDirect||!!pendingHome&&pendingHome.projectId!==projectId} retrying={pendingHome?.projectId===projectId} onSend={()=>void sendDirectorPrompt(homePrompt)}/>}
       <NewProjectDialog opener={newProjectOpener.current} open={newProjectOpen} onOpenChange={setNewProjectOpen} onCreate={createProject}/>
       {tab==='library'&&<GlobalAssetLibrary assets={library.assets} projects={projects} loaded={library.loaded} hasMore={Boolean(library.nextCursor)} loadingMore={library.loadingMore} onLoadMore={()=>void library.loadMore()} onAsset={enterAsset}/>}

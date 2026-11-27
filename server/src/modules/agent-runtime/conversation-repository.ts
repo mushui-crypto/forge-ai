@@ -138,10 +138,13 @@ export const deliveryProjection=`SELECT o.id,'text' AS kind,o.payload#>>'{conten
   ORDER BY id`
 
 const runProjection=`SELECT r.id,r.task_id AS "taskId",r.status,r.payload->'steps' AS steps,l.message_id AS "messageId",
+    CASE WHEN detail.payload->'director' ? 'directSkill' THEN jsonb_strip_nulls(jsonb_build_object(
+      'skill',detail.payload #>> '{director,directSkill,skill}', 'label',detail.payload #>> '{director,directSkill,label}',
+      'sourceName',detail.payload #>> '{director,directSkill,sourceName}')) END AS "directSkill",
     CASE WHEN EXISTS(SELECT 1 FROM agent_messages m WHERE m.project_id=l.project_id AND m.id=l.message_id AND m.content='将引用的完整策划转换为制作画布。') THEN detail.payload->'director'->>'quotedReplyId' END AS "conversionSourceId",
     CASE WHEN detail.payload->'director'->'productionPlanResult'->>'planId' IS NOT NULL THEN detail.payload->'director'->'productionPlanResult' END AS "productionPlanResult",
     j.state AS "jobState",detail.payload->'director'->>'continueFrom' AS "continueFrom",
-    CASE WHEN j.state='cancelled' OR j.control_requested='cancel' THEN 'user_cancelled'
+    CASE WHEN j.state='cancelled' OR (j.state IN ('running','queued') AND j.control_requested='cancel') THEN 'user_cancelled'
       WHEN j.last_error='Worker lease expired; execution was not replayed.' THEN 'worker_interrupted'
       ELSE (SELECT i.payload->'diagnostic'->>'failureReason' FROM agent_invocations i
       WHERE i.project_id=l.project_id AND i.task_run_id=l.task_run_id AND i.kind='model'
@@ -151,7 +154,7 @@ const runProjection=`SELECT r.id,r.task_id AS "taskId",r.status,r.payload->'step
       FROM workflow_executions w JOIN workflow_node_runs n ON n.project_id=w.project_id AND n.execution_id=w.id
       WHERE w.project_id=r.project_id AND (w.task_run_id=r.id OR (r.payload->'workflowExecutionIds') ? w.id)
       HAVING count(*) FILTER (WHERE n.status='failed')>0) AS "workflowFailure",
-    j.control_requested AS "controlRequested",
+    CASE WHEN j.state IN ('running','queued') THEN j.control_requested END AS "controlRequested",
     CASE WHEN j.last_error IN ('STORAGE_UNAVAILABLE','MODEL_NOT_CONFIGURED') THEN j.last_error END AS "configurationError",r.payload->>'startedAt' AS "startedAt",r.completed_at AS "completedAt"
     FROM agent_conversation_runs l JOIN task_runs r ON r.id=l.task_run_id AND r.project_id=l.project_id
     LEFT JOIN agent_run_details detail ON detail.project_id=r.project_id AND detail.task_run_id=r.id

@@ -36,8 +36,10 @@ const eventLabels: Record<string, [string, string?]> = {
   outcome_unknown: ['执行中断'],
 }
 
-function eventLabel(event: DirectorEvent) {
-  const [active, complete] = eventLabels[event.type] ?? ['执行步骤']
+function eventLabel(event: DirectorEvent, skillLabel?: string) {
+  const [active, complete] = event.type === 'asset_skill.execute' && skillLabel
+    ? [`正在执行 ${skillLabel}`, `已执行 ${skillLabel}`]
+    : eventLabels[event.type] ?? ['执行步骤']
   if (event.status === 'failed') return `${active.replace(/^正在/, '')}失败`
   if (event.status === 'outcome_unknown') return event.type.startsWith('workflow.') ? 'Workflow 执行中断' : '执行中断'
   return event.status === 'succeeded' ? complete ?? active : active
@@ -63,7 +65,8 @@ export function directorPhase(events: DirectorEvent[]) {
   return latest?.type === 'director_context_read' ? eventLabel(latest) : '执行中'
 }
 
-export function DirectorProgress({ events, collapse, interrupted }: {
+export function DirectorProgress({ events, collapse, interrupted, skillLabel }: {
+  skillLabel?: string
   events: DirectorEvent[]
   collapse: boolean
   interrupted: boolean
@@ -77,7 +80,7 @@ export function DirectorProgress({ events, collapse, interrupted }: {
       setChoice(!open)
     }}>执行过程</summary>
     <ol>{events.map(event => <li key={event.id}>
-      {interrupted && event.status === 'pending' ? eventLabel(event).replace(/^正在/, '') + ' · 未完成' : eventLabel(event)}
+      {interrupted && event.status === 'pending' ? eventLabel(event,skillLabel).replace(/^正在/, '') + ' · 未完成' : eventLabel(event,skillLabel)}
     </li>)}</ol>
   </details>
 }

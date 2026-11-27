@@ -1,3 +1,4 @@
+import type {DirectSkill} from '../asset-skills/contract.ts'
 import {productionDispatchAllowed,reserveBatchDispatch} from '../production-plans/batch-budget.ts'
 import type {SkillModelEvent} from '../asset-skills/model-authorizations.ts'
 import {ProductionPlanError} from '../production-plans/service.ts'
@@ -8,7 +9,7 @@ import {readSuggestedActions} from '../../../../src/agent/suggested-actions.ts'
 import { fallbackDeliverySuggestedActions, deliverySummaryPrompt, deliverySummarySchema, renderDeliverySummary, validateDeliverySummary } from './director-delivery-summary.ts'
 import { artifactReplyLimit } from '../../../../src/agent/artifact.ts'
 import { appendDirectorSuffix, directorReplyPreview } from './director-reply-preview.ts'
-import {runAssetWorker, AssetWorkerError} from '../asset-skills/worker-client.ts'
+import {runAssetWorker, AssetWorkerError, AssetWorkerOutcomeUnknown, AssetWorkerDefiniteFailure} from '../asset-skills/worker-client.ts'
 import { isWorkflowImageSize, workflowImageSizes, type WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import sharp from 'sharp'
 import { eligibleCanvasContext } from './canvas-inputs.ts'
@@ -20,7 +21,7 @@ import { ConversationRepository } from './conversation-repository.ts'
 import { buildProductionCanvasCreateContext } from './production-canvas-context.ts'
 import { actionGuidance, replyGuidance, suggestedActionsSchema, productionCanvasWriteIntent, routeDirectorConversation, directorChatImageRestriction, decodeDirectorPlanResponse, decodeDirectorControlResponse, directorDecision, directorPrompt, directorSchema, directorControlSchema } from './director-plan.ts'
 import { createHash, randomUUID } from 'node:crypto'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { createPostgresRepositories, PersistenceError, withTransaction } from '../../persistence/postgres.ts'
 import { IdentityError, IdentityService } from '../identity/service.ts'
 import { AuthorizationService } from '../authorization/service.ts'
@@ -39,7 +40,7 @@ type DirectorToolResult={stepIndex:number;tool:ServerToolName;result:unknown}
 type RunStepPayload={id:string;title:string;status:string;inputRefs:string[];outputRefs:string[];error:string|null}
 type RuntimeRunPayload=Record<string,unknown>&{status:string;startedAt?:string;steps:RunStepPayload[];logs:{id:string;runId:string;at:string;message:string;level:string}[]}
 type RuntimeDetail=Omit<AgentRunDetail,'planDetail'>&{serverToolSchemaVersion?:number;planDetail:ServerPlanDetail}
-type DirectorRunDetail=Omit<RuntimeDetail,'planDetail'>&{director:{productionBatch?:{batchId:string};productionTask?:NonNullable<Awaited<ReturnType<typeof import('../production-plans/agent-task.ts').freezeTask>>>;productionPlanResult?:{action:'create'|'patch';planId:string};continueFrom?:string;productionSource?:string;conversationId:string;canvasId:string;imageCount?:number;generationType?:'image'|'text';modelId?:string;generation?:CanvasGeneration;referenceMaterialId?:string;contextObjectId?:string;quotedReplyId?:string;aspectRatio?:string;imageSize?:WorkflowImageSize};planDetail?:ServerPlanDetail}
+type DirectorRunDetail=Omit<RuntimeDetail,'planDetail'>&{director:{directSkill?:DirectSkill;productionBatch?:{batchId:string};productionTask?:NonNullable<Awaited<ReturnType<typeof import('../production-plans/agent-task.ts').freezeTask>>>;productionPlanResult?:{action:'create'|'patch';planId:string};continueFrom?:string;productionSource?:string;conversationId:string;canvasId:string;imageCount?:number;generationType?:'image'|'text';modelId?:string;generation?:CanvasGeneration;referenceMaterialId?:string;contextObjectId?:string;quotedReplyId?:string;aspectRatio?:string;imageSize?:WorkflowImageSize};planDetail?:ServerPlanDetail}
 
 /** Single-process PostgreSQL worker. Tool effects are committed one step at a time and never replayed after an uncertain model call. */
 export class ServerAgentRunner {
@@ -70,10 +71,19 @@ export class ServerAgentRunner {
     await this.queue.recoverExpired(projectId)
     if(this.stopped)return false
     const job=await this.queue.claim(this.workerId,projectId);if(!job)return false
-    const controller=new AbortController(),heartbeat=setInterval(()=>{void this.queue.heartbeat(job.id,this.workerId,job.fencing_token).then(async ok=>{if(!ok||await this.queue.controlRequested(job.id,this.workerId))controller.abort()}).catch(()=>controller.abort())},1000);heartbeat.unref()
+    let pauseAtStepBoundary=false
+    const controller=new AbortController()
+    const heartbeat=setInterval(()=>{
+      void this.queue.heartbeat(job.id,this.workerId,job.fencing_token).then(async ok=>{
+        if(!ok){controller.abort();return}
+        const control=await this.queue.controlRequested(job.id,this.workerId)
+        if(control==='cancel'||(control==='pause'&&!pauseAtStepBoundary))controller.abort()
+      }).catch(()=>controller.abort())
+    },1000)
+    heartbeat.unref()
     let failedAt='execute'
     try{
-      await this.execute(job,controller.signal)
+      await this.execute(job,controller.signal,()=>{pauseAtStepBoundary=true})
       failedAt='finish_execution'
       await withTransaction(this.pool,async({client})=>{
         await this.assertCurrent(client,job)
@@ -83,6 +93,10 @@ export class ServerAgentRunner {
       return true
     }
     catch(error){
+      if(error instanceof AssetWorkerOutcomeUnknown){
+        await this.queue.markOutcomeUnknown(job,this.workerId,error.name)
+        return true
+      }
       if(controller.signal.aborted){
         const control=await this.queue.controlRequested(job.id,this.workerId)
         if(control){
@@ -117,12 +131,14 @@ export class ServerAgentRunner {
   stop():void{this.stopped=true}
   get isStopped():boolean{return this.stopped}
   async waitForIdle():Promise<void>{while(this.activeRuns.size)await Promise.allSettled([...this.activeRuns])}
-  private async execute(job:AgentJob,signal:AbortSignal):Promise<void>{
+  private async execute(job:AgentJob,signal:AbortSignal,deferPause:()=>void):Promise<void>{
     const stored=await withTransaction(this.pool,async({client})=>{
       await this.assertCurrent(client,job);const repos=createPostgresRepositories(this.pool,{client}),row=await repos.agentRunDetails.get(job.project_id,job.task_run_id)
       if(!row)throw new Error('RUN_DETAIL_MISSING');const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(!run)throw new Error('RUN_NOT_FOUND');return {...row.payload as RuntimeDetail|DirectorRunDetail,run:run.payload as RuntimeRunPayload}
     })
     const director='director'in stored?stored.director:undefined
+    // A direct skill checkpoints its atomic tool result before acknowledging a pause.
+    if(director?.directSkill)deferPause()
     if(director?.modelId){
       const config=getTokenBoxConfig()
       const selected=director.generationType==='image'?config.image:config.llm
@@ -168,12 +184,13 @@ export class ServerAgentRunner {
       let failurePhase='tool_execute'
       try{
         const assetSkill=step.tool==='asset_skill.execute'?await (async()=>{
-          failurePhase='skill_execute'
+          failurePhase=director?.directSkill?'skill_source':'skill_execute'
           if(detail.runtimeMode!=='tokenbox')throw new AssetWorkerError('REAL_MODEL_REQUIRED')
           const source=await withTransaction(this.pool,async({client})=>{
             await this.assertCurrent(client,job)
             return this.tools.readAssetSkillSource(client,new ServerModeService(createPostgresRepositories(this.pool,{client})),scope,parameters)
           })
+          failurePhase='skill_execute'
           const result=await runAssetWorker({...source,key:invocation.id,signal,onModelEvent:director?.productionBatch?event=>this.skillModelEvent(job,invocation.id,event):undefined})
           return {...result,sourceMaterialId:source.materialId}
         })():undefined
@@ -251,7 +268,7 @@ export class ServerAgentRunner {
           }
         }
         const output=await withTransaction(this.pool,async({client})=>{
-          await this.assertCurrent(client,job)
+          await this.assertCurrent(client,job,Boolean(director?.directSkill))
           failurePhase='tool_execute'
           const repos=createPostgresRepositories(this.pool,{client}),service=new ServerModeService(repos),result=await this.tools.execute({tool:step.tool,parameters,scope,client,service,generation:director?.generation,imageRatio:ratio,generatedImage,assetSkill,canvasCandidates:candidates.length?candidates.sort((a,b)=>(a.slotIndex??0)-(b.slotIndex??0)):undefined}),at=new Date().toISOString()
           failurePhase='tool_commit'
@@ -268,23 +285,48 @@ export class ServerAgentRunner {
         }catch{console.warn(JSON.stringify({event:'agent.generated-orphan-marker.retained',projectId:job.project_id,taskRunId:job.task_run_id}))}}
         completed.add(index);outputs.push({stepIndex:index,tool:step.tool,result:output});prior.push({...invocation,status:'succeeded',completedAt:new Date().toISOString(),output})
       }catch(error){
+        const cause=error instanceof PersistenceError?error.cause:error
+        const publicationCancelled=cause instanceof Error&&cause.message==='ASSET_PUBLICATION_CANCELLED'
         const diagnostic={phase:failurePhase,source:step.tool,stepIndex:index,completedSteps:completed.size,
+          ...(director?.directSkill?{retrySafe:failurePhase==='skill_source'||error instanceof AssetWorkerDefiniteFailure||publicationCancelled}:{}),
+          ...(error instanceof AssetWorkerDefiniteFailure&&error.name==='ASSET_WORKER_BUSY'?{workerRejectionCode:error.name}:{}),
           candidateCount:candidates.length,errorType:error instanceof Error?error.name:typeof error}
         console.error(JSON.stringify({event:'agent.tool.interrupted',jobId:job.id,runId:job.task_run_id,invocationId:invocation.id,diagnostic}))
         if(error&&typeof error==='object'&&'outcomeUnknown'in error)throw error
-        const cause=error instanceof PersistenceError?error.cause:error
-        const stepError=error instanceof AssetWorkerError?error.name:(director||productionReadOnly)&&(cause instanceof ServerToolError||cause instanceof IdentityError)
+        const stepError=publicationCancelled?'ASSET_PUBLICATION_CANCELLED':error instanceof AssetWorkerError?error.name:(director||productionReadOnly)&&(cause instanceof ServerToolError||cause instanceof IdentityError)
           ? cause.code : error instanceof Error?error.name:'UnknownError'
-        const at=new Date().toISOString();await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);const repos=createPostgresRepositories(this.pool,{client});await repos.invocations.save(job.project_id,{...invocation,status:'failed',...(candidates.length?{output:{candidates}}:{}),completedAt:at,error:stepError,diagnostic});const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(run){const payload=run.payload as RuntimeRunPayload;payload.steps[index]={...payload.steps[index]!,status:'failed',error:stepError};await repos.tasks.saveRun(job.project_id,payload)}});throw error
+        const at=new Date().toISOString()
+        await withTransaction(this.pool,async({client})=>{
+          await this.assertCurrent(client,job)
+          const repos=createPostgresRepositories(this.pool,{client})
+          await repos.invocations.save(job.project_id,{...invocation,status:'failed',...(candidates.length?{output:{candidates}}:{}),completedAt:at,error:stepError,diagnostic})
+          const run=await repos.tasks.getRun(job.project_id,job.task_run_id)
+          if(run){
+            const payload=run.payload as RuntimeRunPayload
+            payload.steps[index]={...payload.steps[index]!,status:publicationCancelled?'cancelled':'failed',error:stepError}
+            await repos.tasks.saveRun(job.project_id,payload)
+          }
+        })
+        if(publicationCancelled)throw new Error('CONTROL_REQUESTED',{cause:error})
+        throw error
       }
     }
-    if(director)await this.finishDirectorReply(job,director.conversationId,steps,outputs,signal)
+    if(director)await this.finishDirectorReply(job,director.conversationId,steps,outputs,signal,director.directSkill)
   }
 
   private async prepareDirector(job:AgentJob,detail:DirectorRunDetail&{run:RuntimeRunPayload},signal:AbortSignal) {
     if(detail.planDetail)return {...detail,planDetail:detail.planDetail}
     const {canvasId,conversationId}=detail.director
     if(detail.schemaVersion!==1||detail.runtimeMode!=='tokenbox')throw new Error('RUN_DETAIL_VERSION_UNSUPPORTED')
+    if(detail.director.directSkill){
+      const {label,parameters}=detail.director.directSkill
+      const steps:ServerPlanDetail['steps']=[{id:randomUUID(),title:`执行 ${label}`,tool:'asset_skill.execute',
+        input:parameters,dependsOn:[],expectedOutput:label,completionCriteria:`完成${label}并写入画布`}]
+      return withTransaction(this.pool,async({client})=>{
+        await this.assertCurrent(client,job)
+        return this.saveDirectorPlan(client,job,detail,label,steps)
+      })
+    }
     const {messages:scope,canvasContext,quotedReply,quotedImages,quotedTexts,boards}= await withTransaction(this.pool,async({client})=>{
       await this.assertCurrent(client,job)
       const history=await new ConversationRepository(client).contextForRun(job.project_id,job.task_run_id)
@@ -497,7 +539,7 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?(detail.d
     }
     return withTransaction(this.pool,async({client})=>{
       await this.assertCurrent(client,job)
-      const repos=createPostgresRepositories(this.pool,{client}),conversations=new ConversationRepository(client)
+      const conversations=new ConversationRepository(client)
       if(decision.writeContent){
         const control=await client.query<{control_requested:string|null}>(
           'SELECT control_requested FROM server_agent_jobs WHERE id=$1 FOR NO KEY UPDATE',[job.id])
@@ -532,34 +574,40 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?(detail.d
         }
         return null
       }
-      const createdAt=new Date().toISOString()
-      const planDetail:ServerPlanDetail={id:randomUUID(),planKey:`${job.task_id}:1`,projectId:job.project_id,taskId:job.task_id,planRevision:1,
-        schemaVersion:1,serverToolSchemaVersion,runtimeMode:'tokenbox',goal:controlGoal,steps:decision.steps,createdAt}
-      const run={...detail.run,steps:decision.steps.map((step,index)=>({
-        id:randomUUID(),runId:job.task_run_id,sequence:index+1,title:step.title,status:'pending',inputRefs:[],outputRefs:[],error:null,
-      }))}
-      const {run: originalRun,...storedDetail}=detail
-      const generation=storedDetail.director.generation
-      const modelRatio=parseCanvasRatio(decision.steps.find(step=>step.tool==='canvas_object.generate_image')?.input.aspectRatio)
-      if(generation?.type==='image'&&!generation.targetObjectId&&!detail.director.aspectRatio&&modelRatio){
-        const size=canvasImageSize(modelRatio)
-        generation.slots=generation.slots.map(slot=>({...slot,...size}))
-        if(generation.emptySlot)generation.emptySlot={...generation.emptySlot,...size}
-      }
-      const prepared={...storedDetail,planDetail}
-      await repos.agentRunDetails.save(job.project_id,job.task_id,job.task_run_id,prepared)
-      await repos.tasks.saveRun(job.project_id,run)
-      return {...storedDetail,planDetail,run:{...originalRun,...run}}
+      return this.saveDirectorPlan(client,job,detail,controlGoal,decision.steps)
     })
   }
 
-  private async finishDirectorReply(job:AgentJob,conversationId:string,steps:ServerPlanDetail['steps'],outputs:DirectorToolResult[],signal:AbortSignal) {
+  private async saveDirectorPlan(client:PoolClient,job:AgentJob,detail:DirectorRunDetail&{run:RuntimeRunPayload},goal:string,steps:ServerPlanDetail['steps']){
+    const repos=createPostgresRepositories(this.pool,{client})
+    const createdAt=new Date().toISOString()
+    const planDetail:ServerPlanDetail={id:randomUUID(),planKey:`${job.task_id}:1`,projectId:job.project_id,taskId:job.task_id,planRevision:1,
+      schemaVersion:1,serverToolSchemaVersion,runtimeMode:'tokenbox',goal,steps,createdAt}
+    const {run: originalRun,...storedDetail}=detail
+    const run={...originalRun,status:'running',startedAt:detail.run.startedAt??createdAt,steps:steps.map((step,index)=>({
+      id:randomUUID(),runId:job.task_run_id,sequence:index+1,title:step.title,status:'pending',inputRefs:[],outputRefs:[],error:null,
+    }))}
+    const generation=storedDetail.director.generation
+    const modelRatio=parseCanvasRatio(steps.find(step=>step.tool==='canvas_object.generate_image')?.input.aspectRatio)
+    if(generation?.type==='image'&&!generation.targetObjectId&&!detail.director.aspectRatio&&modelRatio){
+      const size=canvasImageSize(modelRatio)
+      generation.slots=generation.slots.map(slot=>({...slot,...size}))
+      if(generation.emptySlot)generation.emptySlot={...generation.emptySlot,...size}
+    }
+    const prepared={...storedDetail,planDetail}
+    await repos.agentRunDetails.save(job.project_id,job.task_id,job.task_run_id,prepared)
+    await repos.tasks.saveRun(job.project_id,run)
+    return {...prepared,run}
+  }
+
+  private async finishDirectorReply(job:AgentJob,conversationId:string,steps:ServerPlanDetail['steps'],outputs:DirectorToolResult[],signal:AbortSignal,directSkill?:DirectSkill) {
     if(signal.aborted||await this.queue.controlRequested(job.id,this.workerId))throw new Error('CONTROL_REQUESTED')
     const schema={type:'object',additionalProperties:false,required:['message','suggestedActions'],properties:{message:{type:'string',minLength:1,maxLength:artifactReplyLimit},suggestedActions:suggestedActionsSchema}}
     const {deliveries,imageCandidates,request,draft,planActions}=await withTransaction(this.pool,async({client})=>{
       await this.assertCurrent(client,job)
       const repository=new ConversationRepository(client)
       const snapshot=await repository.deliverySnapshot(job.project_id,job.task_run_id)
+      if(directSkill)return {...snapshot,request:undefined,planActions:undefined,draft:undefined}
       const request=(await repository.contextForRun(job.project_id,job.task_run_id))?.messages.at(-1)?.content
       const {rows:[plan]}=await client.query<{intent:string;draft:string;actions:unknown}>(
         "SELECT payload->'output'->>'intent' AS intent,payload->'output'->'suggestedActions' AS actions,COALESCE((SELECT c.payload->'output'->>'message' FROM agent_invocations c WHERE c.project_id=$1 AND c.task_run_id=$2 AND c.payload->>'name'='director.content' AND c.status='succeeded' LIMIT 1),payload->'output'->>'message') AS draft FROM agent_invocations WHERE project_id=$1 AND task_run_id=$2 AND payload->>'name'='director.plan' AND status='succeeded' LIMIT 1",
@@ -569,10 +617,10 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?(detail.d
     if(deliveries.length||imageCandidates||steps.some(step=>step.tool==='canvas_object.create_text'||step.tool==='canvas_object.generate_image'||step.tool==='asset_skill.execute')){
       const counts={image:deliveries.filter(item=>item.kind==='image').length,text:deliveries.filter(item=>item.kind==='text').length,candidates:imageCandidates}
       const assets={versions:deliveries.filter(item=>item.kind==='asset-version').length,candidates:deliveries.filter(item=>item.kind==='asset-candidate').length}
-      let suggestedActions=fallbackDeliverySuggestedActions(counts,deliveries,assets)
+      let suggestedActions=fallbackDeliverySuggestedActions(counts,deliveries,assets,directSkill?.label)
       let next:'review'|'compare'|'none'|undefined
       try{
-        if(counts.image||counts.text||counts.candidates){
+        if(!directSkill&&(counts.image||counts.text||counts.candidates)){
           const summary=await this.directorModel(job,'director.reply',deliverySummaryPrompt,
             JSON.stringify({request,verifiedCounts:counts,deliveries:deliveries.map(({kind,name,text})=>({kind,name,text:text?.slice(0,3000)}))}),
             deliverySummarySchema,result=>{const summary=validateDeliverySummary(result,counts);return {...summary,message:renderDeliverySummary(counts,summary.next)}},
@@ -595,10 +643,10 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?(detail.d
             counts.candidates=latest.imageCandidates
             counts.image=latest.deliveries.filter(item=>item.kind==='image').length
             next=counts.image?'review':'none'
-            suggestedActions=fallbackDeliverySuggestedActions(counts,latest.deliveries,assets)
+            suggestedActions=fallbackDeliverySuggestedActions(counts,latest.deliveries,assets,directSkill?.label)
           }
         }
-        const receipt=renderDeliverySummary(counts,next,assets)
+        const receipt=renderDeliverySummary(counts,next,assets,directSkill?.label)
         const combined=draft?`${receipt}\n\n## 设计草案\n\n${draft}`:receipt
         await new ConversationRepository(client).appendReply(job.project_id,conversationId,job.task_run_id,'reply',
           combined.length<=artifactReplyLimit?combined:draft!,undefined,suggestedActions)
@@ -782,9 +830,12 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?(detail.d
     })
   }
 
-  private async assertCurrent(client:import('pg').PoolClient,job:AgentJob):Promise<void>{
+  private async assertCurrent(client:import('pg').PoolClient,job:AgentJob,publishingDirectSkill=false):Promise<void>{
     const session=await client.query('SELECT 1 FROM identity_sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND idle_expires_at>now() AND expires_at>now() FOR SHARE',[job.session_id,job.actor_id]);if(!session.rowCount)throw new Error('SESSION_REVOKED')
     const auth=new AuthorizationService();await auth.authorizeProject(client,job.actor_id,job.project_id,'agent.execute',true)
-    const lease=await client.query("SELECT 1 FROM server_agent_jobs WHERE id=$1 AND state='running' AND lease_owner=$2 AND fencing_token=$3 AND lease_expires_at>now() FOR KEY SHARE",[job.id,job.lease_owner,job.fencing_token]);if(!lease.rowCount)throw new Error('LEASE_LOST')
+    const lock=publishingDirectSkill?'FOR NO KEY UPDATE':'FOR KEY SHARE'
+    const lease=await client.query<{control_requested:string|null}>(`SELECT control_requested FROM server_agent_jobs WHERE id=$1 AND state='running' AND lease_owner=$2 AND fencing_token=$3 AND lease_expires_at>now() ${lock}`,[job.id,job.lease_owner,job.fencing_token])
+    if(!lease.rowCount)throw new Error('LEASE_LOST')
+    if(publishingDirectSkill&&lease.rows[0]?.control_requested==='cancel')throw new Error('ASSET_PUBLICATION_CANCELLED')
   }
 }
