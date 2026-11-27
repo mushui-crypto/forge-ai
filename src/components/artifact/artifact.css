@@ -8,7 +8,7 @@
 .artifact-card-actions button{font-size:12px}
 .artifact-more [role=menuitem]{padding:6px 8px;font-size:12px;cursor:pointer}
 .artifact-more [data-highlighted]{background:#303941}
-.artifact-reader.server-director-messages{height:min(85dvh,850px)}
+.artifact-reader:where(:not([data-size="full"])){height:min(85dvh,850px)}
 .artifact-toolbar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 16px;border-bottom:1px solid #414b55}
 .artifact-toolbar h2{font-size:16px;font-weight:600;overflow-wrap:anywhere}
 .artifact-toolbar small,.artifact-reader-status{color:#b5bfc8;font-size:12px}

@@ -421,7 +421,7 @@ export function CanvasManagedOutput({
       {headerStops ? <Square size={12} fill="currentColor" aria-hidden="true"/> :
         useStartIcon ? <Play size={12} fill="currentColor" aria-hidden="true"/> : headerLabel}
     </Button>
-  const iterationDialog = <ModalDialog open={continueOpen} onOpenChange={open=>{if(!busy)setContinueOpen(open)}} size="md" busy={busy} contentClassName="server-card server-project-dialog output-card-dialog output-card-scroll-dialog canvas-output-continue-dialog"
+  const iterationDialog = <ModalDialog open={continueOpen} onOpenChange={open=>{if(!busy)setContinueOpen(open)}} size="xl" busy={busy} contentClassName="server-card server-project-dialog output-card-dialog output-card-scroll-dialog canvas-output-continue-dialog"
     onCloseAutoFocus={event=>{const target=historyOpen?iterationOpener.current:iterateButton.current;if(target){event.preventDefault();target.focus()}}}>
     <ModalHeader title={<><History size={20} aria-hidden="true"/>迭代版本</>} className="output-card-dialog-header" closeLabel="关闭"/>
     <ModalBody className="canvas-iteration-layout">

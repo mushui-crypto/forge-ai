@@ -25,7 +25,7 @@ export function Select({ label, appearance = 'default', options, value, defaultV
   const [floating,setFloating] = useState(false)
   return (
     <SelectPrimitive.Root value={value} defaultValue={defaultValue} onValueChange={onValueChange} disabled={disabled}
-      onOpenChange={open=>{if(open && !depth)setFloating(Boolean(trigger.current?.closest('[role="dialog"][aria-modal="false"]')))}}>
+      onOpenChange={open=>{if(open && !depth)setFloating(Boolean(trigger.current?.closest('[role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]')))}}>
       <SelectPrimitive.Trigger ref={trigger} className={`select-trigger ${appearance==='workspace'?'workspace-control ':''}${className}`} aria-label={label}>
         <SelectPrimitive.Value placeholder={placeholder} />
         <SelectPrimitive.Icon className="select-chevron"><ChevronDown size={15} /></SelectPrimitive.Icon>

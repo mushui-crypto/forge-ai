@@ -1660,7 +1660,7 @@ export default function ServerModeWorkspace() {
                     <Button className="ui-button primary" disabled={busy||!context}>保存</Button>
                   </ModalFooter>
                 </form>
-                {danger&&<DangerConfirmation action={danger} onClose={()=>setDanger(null)}/>}
+                {danger&&<DangerConfirmation action={danger} onClose={()=>setDanger(null)} fallbackFocus={()=>document.querySelector<HTMLElement>('[aria-label="返回项目列表"]')}/>}
               </ModalDialog>}/>
         </div>:<>{tab==='canvas'&&<div className="server-section-head"><h2>{tabs.find(item=>item.id===tab)?.label}</h2>{tab==='canvas'&&<div><ProjectPicker projects={projects} projectId={projectId} onSelect={id=>{if(id!==projectId){clearDirectorTarget(user.id);selectProject(id);setDirectorOpen(directorOpen)}}}/></div>}</div>}
         <div className="server-project-content" data-module={tab}>

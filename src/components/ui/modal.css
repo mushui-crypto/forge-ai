@@ -37,7 +37,14 @@
 .forge-modal[data-size="sm"] {--modal-width: 28rem}
 .forge-modal[data-size="lg"] {--modal-width: 52rem}
 .forge-modal[data-size="xl"] {--modal-width: 74rem}
-.forge-modal[data-size="full"] {--modal-width: 100vw; height: min(88dvh, calc(100dvh - 24px))}
+.forge-modal[data-size="full"] {
+  inset: 0;
+  transform: none;
+  width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 0;
+}
 .forge-modal[data-modal-depth]:not([data-modal-depth="0"]) {
   border-color: color-mix(in srgb, var(--color-accent-cyan) 28%, var(--modal-edge));
   box-shadow: 0 18px 60px #000a;
@@ -88,6 +95,12 @@
   outline-offset: -2px;
 }
 
+.danger-confirmation .forge-modal-body p {
+  margin: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  color: var(--color-text-secondary);
+}
 .danger-confirmation [data-variant="destructive"] {
   border: 1px solid var(--color-accent-orange);
   background: var(--color-accent-orange);

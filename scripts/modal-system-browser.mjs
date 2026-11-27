@@ -7,6 +7,8 @@ import {createForgeServer} from '../server/src/index.ts'
 import {createPostgresPool, migratePostgres} from '../server/src/persistence/postgres.ts'
 import {openChrome, openProjectList, openTextWorkflowEditor} from './lib/workflow-fixture-chrome.mjs'
 
+import {checkComposition, checkLongConfirmation, checkOutputReader, checkIteration, checkProjectDeletion, checkImageFill} from './lib/modal-review-browser.mjs'
+
 const url = new URL(process.env.FORGE_MODAL_FIXTURE_DATABASE)
 assert.equal(url.hostname,'127.0.0.1')
 assert.match(url.pathname,/^\/forge_modal_fixture_[a-f0-9]+$/)
@@ -20,12 +22,20 @@ try {
   const corsOrigins = new Set()
   api = createForgeServer({environment:'test', corsOrigins, apiOnly:true, registrationEnabled:true, maxBodyBytes:65536,
     sessionTtlSeconds:3600, sessionIdleSeconds:1800, loginFailureLimit:5, loginFailureWindowSeconds:60}, pool, {projectId:null,provider:{
-      async generateText(){throw Error('Unexpected model dispatch in modal test')}
+      async generateText(){return {text:'# Fixture output\n\n## Details',requestId:randomUUID(),usage:{inputTokens:2,outputTokens:4,totalTokens:6}}}
     }})
   api.listen(0,'127.0.0.1')
   await once(api,'listening')
   const target = 'http://127.0.0.1:'+api.address().port
-  vite = await createVite({server:{host:'127.0.0.1',port:0,hmr:false,watch:null,proxy:{'/api/v1':{target}}}})
+  const materialId=randomUUID()
+  const imageFixture={name:'modal-test-image',configureServer(server) {
+    server.middlewares.use((request,response,next)=>{
+      if (!request.url?.includes('/storage/materials/'+materialId+'/preview?')) return next()
+      response.setHeader('content-type','application/json')
+      response.end(JSON.stringify({data:{state:'ready',expiresIn:600,url:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XWf8AAAAASUVORK5CYII='},error:null,meta:{}}))
+    })
+  }}
+  vite = await createVite({plugins:[imageFixture],server:{host:'127.0.0.1',port:0,hmr:false,watch:null,proxy:{'/api/v1':{target}}}})
   await vite.listen()
   const origin = new URL(vite.resolvedUrls.local[0]).origin
   corsOrigins.add(origin)
@@ -66,6 +76,9 @@ try {
   await openProjectList(browser)
   await click('Modal fixture','button.workspace-project-tile',true)
   await wait('!!document.querySelector(".canvas-topbar")','Canvas')
+  const route=await wait("new URLSearchParams(location.search).get('canvas') && location.href",'project canvas route')
+  const params=new URL(route).searchParams, projectId=params.get('project')
+  await checkImageFill(browser,pool,materialId,projectId,params.get('canvas'))
   if (!await evaluate('!!document.querySelector(".canvas-inspector-tabs")?.getClientRects().length')) await clickSelector('button[title="展开属性"]')
   await click('Workflow','.canvas-inspector-tabs button')
   await openTextWorkflowEditor(browser)
@@ -89,13 +102,17 @@ try {
   await click('放弃修改','.danger-confirmation button')
   await wait('!document.querySelector(".forge-modal")','Editor dismissed')
 
-  // Exercise all three portal levels without creating or executing a production workflow.
+  await checkIteration(browser,escape)
+  await checkProjectDeletion(browser,origin,projectId)
   await evaluate(`(async()=>{
     const host=document.body.appendChild(document.createElement('div'))
-    host.style.cssText='position:fixed;top:0;left:0;z-index:5'
+    host.style.cssText='position:fixed;top:0;left:0;z-index:calc(var(--layer-modal,60) - 1)'
     const fixture=await import('/scripts/lib/modal-depth-fixture.tsx')
     window.unmountDepthFixture=fixture.mount(host)
   })()`)
+  await checkComposition(browser,escape)
+  await checkLongConfirmation(browser)
+  await checkOutputReader(browser,escape)
   for (const level of [1,2,3]) {
     await click('Open level '+level)
     const panel='.forge-modal[data-modal-depth="'+(level-1)+'"]'
@@ -120,6 +137,7 @@ try {
   await escape()
   await evaluate('window.unmountDepthFixture()')
   assert.deepEqual(browser.errors,[])
+  console.log('PASS IME draft preservation, image-fill selection, scrollable confirmation, viewport fullscreen, detached heading collection, iteration layout, three-level reader and project deletion focus')
   console.log('PASS New Project at 390×844 and 1280×800, modal Select, three nested portal levels, busy guard, Escape isolation and focus restoration')
 } finally {
   await browser?.close()

@@ -25,6 +25,10 @@ type PanelProps = ComponentProps<typeof Dialog.Content> & {
 
 type ModalProps = PanelProps & Pick<ComponentProps<typeof Dialog.Root>, 'open' | 'defaultOpen' | 'onOpenChange'> & {trigger?: ReactNode}
 
+function isComposing(event: KeyboardEvent) {
+  return event.isComposing || event.keyCode === 229
+}
+
 function ModalRoot({alert, open, defaultOpen, onOpenChange, trigger, busy = false, size = 'md', opener, children, contentClassName, className,
   overlayClassName, style, onOpenAutoFocus, onCloseAutoFocus, onEscapeKeyDown, onInteractOutside, onKeyDown, ...content}: ModalProps & {alert: boolean}) {
   const activeBeforeOpen = useRef<HTMLElement|null>(null)
@@ -40,7 +44,7 @@ function ModalRoot({alert, open, defaultOpen, onOpenChange, trigger, busy = fals
 
   function handleEscape(event: KeyboardEvent) {
     event.stopPropagation()
-    if (busy) event.preventDefault()
+    if (busy || isComposing(event)) event.preventDefault()
     else onEscapeKeyDown?.(event)
   }
 
@@ -54,7 +58,7 @@ function ModalRoot({alert, open, defaultOpen, onOpenChange, trigger, busy = fals
           onKeyDown?.(event)
           event.stopPropagation()
           // Focus can enter the new panel before Radix installs its document listener.
-          if (event.key === 'Escape' && !event.defaultPrevented && event.target instanceof Element &&
+          if (event.key === 'Escape' && !isComposing(event.nativeEvent) && !event.defaultPrevented && event.target instanceof Element &&
               event.target.closest('.forge-modal') === event.currentTarget) {
             handleEscape(event.nativeEvent)
             if (!event.nativeEvent.defaultPrevented) changeOpen(false)

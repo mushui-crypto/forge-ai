@@ -3,7 +3,7 @@ import { TriangleAlert } from 'lucide-react'
 import { AlertDialog } from 'radix-ui'
 import { Button } from './button'
 import { restoreDialogFocus } from './dialog-focus'
-import {AlertModalDialog, ModalHeader, ModalFooter} from './modal'
+import {AlertModalDialog, ModalHeader, ModalBody, ModalFooter} from './modal'
 
 export type DangerAction = {
   title: string
@@ -49,7 +49,8 @@ export function DangerConfirmation({ action, onClose, fallbackFocus, appearance 
   return <AlertModalDialog open size="sm" busy={busy} contentClassName="danger-confirmation" data-appearance={appearance}
     onOpenChange={open => { if (!open) dismiss() }}
     onCloseAutoFocus={event => restoreDialogFocus(event, action.opener, fallbackFocus?.())}>
-    <ModalHeader title={action.title} description={action.description} icon={<TriangleAlert size={20}/>} closeLabel="关闭确认弹窗"/>
+    <ModalHeader title={action.title} icon={<TriangleAlert size={20}/>} closeLabel="关闭确认弹窗"/>
+    <ModalBody><AlertDialog.Description>{action.description}</AlertDialog.Description></ModalBody>
     <ModalFooter error={error} className="modal-actions">
       <AlertDialog.Cancel asChild><Button type="button" variant="outline" disabled={busy}>取消</Button></AlertDialog.Cancel>
       <Button type="button" variant={action.confirmVariant ?? 'destructive'} aria-disabled={busy}

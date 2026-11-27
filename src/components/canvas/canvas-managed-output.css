@@ -682,7 +682,7 @@
 
 .canvas-output-continue-dialog {container-type: inline-size}
 @container (max-width: 900px) {
-  .canvas-iteration-layout { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
+  .canvas-iteration-layout { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; overflow-y: auto; }
   .canvas-iteration-comparison { overflow: visible; padding: var(--space-4); }
   .canvas-iteration-composer {
     min-height: 360px;
