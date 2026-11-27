@@ -70,3 +70,6 @@
 .pp-batch-panel article li a{display:block;width:fit-content}
 .pp-batch-status{position:fixed;right:16px;bottom:16px;max-width:min(420px,calc(100vw - 32px));display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;padding:12px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;z-index:var(--layer-popover)}
 .pp-batch-status span{font-size:13px}
+
+.pp-drag-guides{position:fixed;inset:0;pointer-events:none;z-index:5}
+.pp-handle{user-select:none}
