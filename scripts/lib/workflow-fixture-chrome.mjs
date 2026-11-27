@@ -109,9 +109,16 @@ export async function openChrome({headed=false}={}){
     }
     const wait=(expression,label)=>until(()=>evaluate(expression),label)
     async function navigate(url){
-      const target=JSON.stringify(new URL(url).href)
-      await evaluate('window.fixtureNavigationPending=true; setTimeout(()=>location.assign('+target+'),0); true')
-      await wait('!window.fixtureNavigationPending&&location.href==='+target+'&&document.readyState!=="loading"','fixture document ready: '+url)
+      const target=new URL(url).href,loaded=new Set()
+      const unsubscribe=onEvent('Page.lifecycleEvent',event=>{
+        if(event.name==='load')loaded.add(event.loaderId)
+      })
+      try{
+        const {loaderId,errorText}=await call('Page.navigate',{url:target})
+        assert.ok(!errorText,errorText)
+        if(loaderId)await until(()=>loaded.has(loaderId),'fixture document loaded: '+target)
+        await wait('location.href==='+JSON.stringify(target)+'&&document.readyState!=="loading"','fixture document ready: '+target)
+      }finally{unsubscribe()}
     }
     const point=async expression=>await wait(`(() => {
       const element=${expression};
@@ -158,6 +165,7 @@ export async function openChrome({headed=false}={}){
       await writeFile(join(folder,name+'.png'),Buffer.from(data,'base64'))
     }
     for(const domain of ['Page','Runtime','Network'])await call(domain+'.enable')
+    await call('Page.setLifecycleEventsEnabled',{enabled:true})
     return {call,onEvent,evaluate,wait,navigate,click,clickSelector,activate,type,capture,requests,errors,close}
   }catch(error){
     await close()

@@ -28,10 +28,7 @@ try{
     await loaded
     await browser.wait(`performance.timeOrigin!==${previous} && document.readyState!=='loading'`,'new fixture document')
   }
-  async function navigate(url){
-    await browser.call('Page.navigate',{url})
-    await browser.wait(`location.href===${JSON.stringify(url)} && document.readyState!=='loading'`,'fixture navigation')
-  }
+  const navigate=browser.navigate
   await navigate(address)
   const run='.server-director-thread.is-compact [data-run-id="run"]'
   const query=selector=>`document.querySelector(${JSON.stringify(selector)})`
