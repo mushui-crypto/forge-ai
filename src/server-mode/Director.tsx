@@ -224,6 +224,7 @@ function usageText(rows:Invocation[]){
 
 function skillStatus(run:Run,label:string,hasReply:boolean){
   if(run.controlRequested==='cancel')return `${label} · 正在请求取消`
+  if(run.jobState==='running'&&run.controlRequested==='pause')return `${label} · 等待当前步骤完成后暂停`
   if(run.jobState==='paused')return `已暂停 · ${label}`
   if(run.jobState==='completed')return `已完成 ${label}`
   if(!hasReply&&['queued','running'].includes(run.jobState))return `正在执行 ${label}`
@@ -443,7 +444,8 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
             Date.parse(progress?.previewUpdatedAt??run?.startedAt??'')||0)
           const active=run?.jobState==='running'
           const interrupted=Boolean(run&&['failed','cancelled','outcome_unknown'].includes(run.jobState))
-          const controllable=canWrite&&run&&!run.controlRequested&&['queued','running','paused'].includes(run.jobState)
+          const waitingForSkillPause=Boolean(run?.directSkill&&active&&run.controlRequested==='pause')
+          const controllable=canWrite&&run&&(!run.controlRequested||waitingForSkillPause)&&['queued','running','paused'].includes(run.jobState)
           const contextProposal=reply?parseProjectContextProposal(reply.content):null
           if(reply&&parseProjectContextProposalResolution(reply.content))return null
           const proposalRunId=contextProposal?.proposal.proposalRunId
@@ -472,7 +474,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                   {run.startedAt&&<DirectorElapsed startedAt={run.startedAt} completedAt={run.completedAt} running={active} lastActivity={run.directSkill?0:lastActivity}/>}
                 </div>
                 {controllable&&<div className="director-run-controls" role="group" aria-label="任务操作">
-                  {run.jobState==='running'&&<Button type="button" variant="ghost" size="xs" data-action="pause" title="暂停" aria-label="暂停" disabled={busy} onClick={()=>void control(run.id,'pause')}><Pause aria-hidden="true"/><span>暂停</span></Button>}
+                  {run.jobState==='running'&&<Button type="button" variant="ghost" size="xs" data-action="pause" title="暂停" aria-label="暂停" disabled={busy||waitingForSkillPause} onClick={()=>void control(run.id,'pause')}><Pause aria-hidden="true"/><span>暂停</span></Button>}
                   {run.recovery?.actions.includes('resume')&&<Button type="button" variant="ghost" size="xs" data-action="resume" title="继续" aria-label="继续" disabled={busy} onClick={()=>void control(run.id,'resume')}><Play aria-hidden="true"/><span>继续</span></Button>}
                   <Button type="button" variant="ghost" size="xs" data-action="cancel" title="取消" aria-label="取消" disabled={busy} onClick={()=>void control(run.id,'cancel')}><Square aria-hidden="true"/><span>取消</span></Button>
                 </div>}

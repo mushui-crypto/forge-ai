@@ -9,7 +9,7 @@ import {readSuggestedActions} from '../../../../src/agent/suggested-actions.ts'
 import { fallbackDeliverySuggestedActions, deliverySummaryPrompt, deliverySummarySchema, renderDeliverySummary, validateDeliverySummary } from './director-delivery-summary.ts'
 import { artifactReplyLimit } from '../../../../src/agent/artifact.ts'
 import { appendDirectorSuffix, directorReplyPreview } from './director-reply-preview.ts'
-import {runAssetWorker, AssetWorkerError} from '../asset-skills/worker-client.ts'
+import {runAssetWorker, AssetWorkerError, AssetWorkerOutcomeUnknown, AssetWorkerDefiniteFailure} from '../asset-skills/worker-client.ts'
 import { isWorkflowImageSize, workflowImageSizes, type WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import sharp from 'sharp'
 import { eligibleCanvasContext } from './canvas-inputs.ts'
@@ -93,6 +93,10 @@ export class ServerAgentRunner {
       return true
     }
     catch(error){
+      if(error instanceof AssetWorkerOutcomeUnknown){
+        await this.queue.markOutcomeUnknown(job,this.workerId,error.name)
+        return true
+      }
       if(controller.signal.aborted){
         const control=await this.queue.controlRequested(job.id,this.workerId)
         if(control){
@@ -180,12 +184,13 @@ export class ServerAgentRunner {
       let failurePhase='tool_execute'
       try{
         const assetSkill=step.tool==='asset_skill.execute'?await (async()=>{
-          failurePhase='skill_execute'
+          failurePhase=director?.directSkill?'skill_source':'skill_execute'
           if(detail.runtimeMode!=='tokenbox')throw new AssetWorkerError('REAL_MODEL_REQUIRED')
           const source=await withTransaction(this.pool,async({client})=>{
             await this.assertCurrent(client,job)
             return this.tools.readAssetSkillSource(client,new ServerModeService(createPostgresRepositories(this.pool,{client})),scope,parameters)
           })
+          failurePhase='skill_execute'
           const result=await runAssetWorker({...source,key:invocation.id,signal,onModelEvent:director?.productionBatch?event=>this.skillModelEvent(job,invocation.id,event):undefined})
           return {...result,sourceMaterialId:source.materialId}
         })():undefined
@@ -263,7 +268,7 @@ export class ServerAgentRunner {
           }
         }
         const output=await withTransaction(this.pool,async({client})=>{
-          await this.assertCurrent(client,job)
+          await this.assertCurrent(client,job,Boolean(director?.directSkill))
           failurePhase='tool_execute'
           const repos=createPostgresRepositories(this.pool,{client}),service=new ServerModeService(repos),result=await this.tools.execute({tool:step.tool,parameters,scope,client,service,generation:director?.generation,imageRatio:ratio,generatedImage,assetSkill,canvasCandidates:candidates.length?candidates.sort((a,b)=>(a.slotIndex??0)-(b.slotIndex??0)):undefined}),at=new Date().toISOString()
           failurePhase='tool_commit'
@@ -280,14 +285,29 @@ export class ServerAgentRunner {
         }catch{console.warn(JSON.stringify({event:'agent.generated-orphan-marker.retained',projectId:job.project_id,taskRunId:job.task_run_id}))}}
         completed.add(index);outputs.push({stepIndex:index,tool:step.tool,result:output});prior.push({...invocation,status:'succeeded',completedAt:new Date().toISOString(),output})
       }catch(error){
+        const cause=error instanceof PersistenceError?error.cause:error
+        const publicationCancelled=cause instanceof Error&&cause.message==='ASSET_PUBLICATION_CANCELLED'
         const diagnostic={phase:failurePhase,source:step.tool,stepIndex:index,completedSteps:completed.size,
+          ...(director?.directSkill?{retrySafe:failurePhase==='skill_source'||error instanceof AssetWorkerDefiniteFailure||publicationCancelled}:{}),
           candidateCount:candidates.length,errorType:error instanceof Error?error.name:typeof error}
         console.error(JSON.stringify({event:'agent.tool.interrupted',jobId:job.id,runId:job.task_run_id,invocationId:invocation.id,diagnostic}))
         if(error&&typeof error==='object'&&'outcomeUnknown'in error)throw error
-        const cause=error instanceof PersistenceError?error.cause:error
-        const stepError=error instanceof AssetWorkerError?error.name:(director||productionReadOnly)&&(cause instanceof ServerToolError||cause instanceof IdentityError)
+        const stepError=publicationCancelled?'ASSET_PUBLICATION_CANCELLED':error instanceof AssetWorkerError?error.name:(director||productionReadOnly)&&(cause instanceof ServerToolError||cause instanceof IdentityError)
           ? cause.code : error instanceof Error?error.name:'UnknownError'
-        const at=new Date().toISOString();await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);const repos=createPostgresRepositories(this.pool,{client});await repos.invocations.save(job.project_id,{...invocation,status:'failed',...(candidates.length?{output:{candidates}}:{}),completedAt:at,error:stepError,diagnostic});const run=await repos.tasks.getRun(job.project_id,job.task_run_id);if(run){const payload=run.payload as RuntimeRunPayload;payload.steps[index]={...payload.steps[index]!,status:'failed',error:stepError};await repos.tasks.saveRun(job.project_id,payload)}});throw error
+        const at=new Date().toISOString()
+        await withTransaction(this.pool,async({client})=>{
+          await this.assertCurrent(client,job)
+          const repos=createPostgresRepositories(this.pool,{client})
+          await repos.invocations.save(job.project_id,{...invocation,status:'failed',...(candidates.length?{output:{candidates}}:{}),completedAt:at,error:stepError,diagnostic})
+          const run=await repos.tasks.getRun(job.project_id,job.task_run_id)
+          if(run){
+            const payload=run.payload as RuntimeRunPayload
+            payload.steps[index]={...payload.steps[index]!,status:publicationCancelled?'cancelled':'failed',error:stepError}
+            await repos.tasks.saveRun(job.project_id,payload)
+          }
+        })
+        if(publicationCancelled)throw new Error('CONTROL_REQUESTED',{cause:error})
+        throw error
       }
     }
     if(director)await this.finishDirectorReply(job,director.conversationId,steps,outputs,signal,director.directSkill)
@@ -809,9 +829,12 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?(detail.d
     })
   }
 
-  private async assertCurrent(client:import('pg').PoolClient,job:AgentJob):Promise<void>{
+  private async assertCurrent(client:import('pg').PoolClient,job:AgentJob,publishingDirectSkill=false):Promise<void>{
     const session=await client.query('SELECT 1 FROM identity_sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND idle_expires_at>now() AND expires_at>now() FOR SHARE',[job.session_id,job.actor_id]);if(!session.rowCount)throw new Error('SESSION_REVOKED')
     const auth=new AuthorizationService();await auth.authorizeProject(client,job.actor_id,job.project_id,'agent.execute',true)
-    const lease=await client.query("SELECT 1 FROM server_agent_jobs WHERE id=$1 AND state='running' AND lease_owner=$2 AND fencing_token=$3 AND lease_expires_at>now() FOR KEY SHARE",[job.id,job.lease_owner,job.fencing_token]);if(!lease.rowCount)throw new Error('LEASE_LOST')
+    const lock=publishingDirectSkill?'FOR NO KEY UPDATE':'FOR KEY SHARE'
+    const lease=await client.query<{control_requested:string|null}>(`SELECT control_requested FROM server_agent_jobs WHERE id=$1 AND state='running' AND lease_owner=$2 AND fencing_token=$3 AND lease_expires_at>now() ${lock}`,[job.id,job.lease_owner,job.fencing_token])
+    if(!lease.rowCount)throw new Error('LEASE_LOST')
+    if(publishingDirectSkill&&lease.rows[0]?.control_requested==='cancel')throw new Error('ASSET_PUBLICATION_CANCELLED')
   }
 }

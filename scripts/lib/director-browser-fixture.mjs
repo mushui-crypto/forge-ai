@@ -80,6 +80,16 @@ export async function installDirectorFixture(browser,realReply,initialMode="plan
       }
       else if(path.endsWith('/continue/run')&&options?.method==='POST'){fixture.writes++;fixture.change('resuming');data={runId:'next'}}
       else if(path.endsWith('/conversations'))data={conversations:[conversation]}
+      else if(path.endsWith('/runs/new-run/control')&&options?.method==='POST'&&fixture.skillTurn){
+        const body=JSON.parse(options.body)
+        fixture.skillControls??=[]
+        fixture.skillControls.push({path,body})
+        if(body.action==='pause')fixture.skillTurn.controlRequested='pause'
+        if(body.action==='cancel'){
+          fixture.skillTurn.cancelled=true
+          fixture.skillTurn.controlRequested=null
+        }
+      }
       else if(path.endsWith('/runs/run/control')){fixture.writes++;fixture.change('cancelled')}
       else if(path.endsWith('/conversations/thread')){
         fixture.reads++
@@ -108,11 +118,11 @@ export async function installDirectorFixture(browser,realReply,initialMode="plan
           if(fixture.deliveries[0]?.kind==='text')messages[1].suggestedActions=[{label:'提取任务清单',prompt:'提取交付文本中的任务清单。'},{label:'检查遗漏',prompt:'检查交付文本遗漏的条件。'}]
         }
         if(fixture.skillTurn){
-          const {label,skill,sourceName,finished}=fixture.skillTurn
+          const {label,skill,sourceName,finished,cancelled,controlRequested}=fixture.skillTurn
           const runId='new-run'
           messages.push({id:'skill-message',role:'user',kind:'prompt',content:'执行「'+label+'」'})
-          data.runs.push({id:runId,messageId:'skill-message',directSkill:{label,skill,sourceName},jobState:finished?'completed':'running',
-            steps:[{id:'skill-step',title:'执行 '+label,status:finished?'succeeded':'running'}],startedAt:now,completedAt:finished?now:null,
+          data.runs.push({id:runId,messageId:'skill-message',directSkill:{label,skill,sourceName},controlRequested,jobState:cancelled?'cancelled':finished?'completed':'running',
+            steps:[{id:'skill-step',title:'执行 '+label,status:cancelled?'cancelled':finished?'succeeded':'running'}],startedAt:now,completedAt:finished||cancelled?now:null,
             deliveries:finished?[{id:'skill-version',kind:'asset-version',version:1,name:label,materialId:material.id,canvasObjectId:savedImage.id}]:[]})
           data.progress.runs.push({runId,events:[{id:'skill-step',type:'asset_skill.execute',at:now,status:finished?'succeeded':'pending'}]})
           if(finished)messages.push({id:'skill-reply',role:'assistant',kind:'reply',runId,content:'已保存1 个资产版本。',

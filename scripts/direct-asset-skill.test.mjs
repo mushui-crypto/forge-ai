@@ -74,7 +74,7 @@ test('HTTP direct submissions validate options, hash normalized inputs and redac
   assert.equal(stored.rows[0].director.directSkill.parameters.canvas_id,canvas.id)
 })
 
-test('failed and cancelled direct runs rerun through the tool and publish once across pause/resume',async t=>{
+async function skillExecution(t,onWorkerRequest){
   const f=await executionFixture()
   t.after(f.close)
   const {pool,projectId,actors:{owner}}=f
@@ -101,10 +101,6 @@ test('failed and cancelled direct runs rerun through the tool and publish once a
   const original=await post('/conversations',{canvasId:canvas.id,directSkill:request},202)
   const route='/conversations/'+original.conversationId
   const detail=async()=>(await f.call(owner,f.root+route)).data
-  await post('/runs/'+original.runId+'/control',{action:'cancel'},202)
-  assert.deepEqual((await detail()).runs[0].recovery.actions,['rerun'])
-  await post(route+'/rerun/'+original.runId,{directSkill:request},422)
-  const second=await post(route+'/rerun/'+original.runId,{},202)
   const tools=new ServerToolRegistry(new AuthorizationService(),storage)
   const runner=new ServerAgentRunner(pool,new IdentityService(pool,{environment:'test'}),{tools,provider:{
     structuredStreaming(){assert.fail('Unexpected Director model request')},
@@ -124,42 +120,69 @@ test('failed and cancelled direct runs rerun through the tool and publish once a
   const hierarchy={width:32,height:32,layers:[{id:'body',name:'主体',z_index:0,pivot_px:{x:16,y:16},source_bounds:{x:0,y:0,width:32,height:32}}]}
   const bundle=await zip([{path:'hierarchy.json',bytes:new Blob([JSON.stringify(hierarchy)])},{path:'parts/body.png',bytes:new Blob([png])},
     {path:'manifest.json',bytes:new Blob([JSON.stringify({artifacts:[{path:'parts/body.png',sha256:hash(png)}]})])}])
-  let attempts=0,manifest,activeRun
+  const calls=[],manifests=new Map()
   t.mock.method(globalThis,'fetch',async(url,options)=>{
     if(new URL(url).origin!==endpoint)return fetchReal(url,options)
-    const [, ,key,part]=new URL(url).pathname.split('/')
-    if(options.method==='PUT'){
-      attempts++
-      if(attempts===1)return new Response(null,{status:503})
+    const [, ,key,part='status']=new URL(url).pathname.split('/')
+    const call={method:options.method??'GET',key,part}
+    calls.push(call)
+    if(call.method==='PUT'){
       const job=JSON.parse(options.body)
-      manifest={schema_version:'0.3',run_id:key,skill:job.skill,source_asset_id:job.source_asset_id,source_sha256:job.sha256,status:'passed'}
-      await post('/runs/'+activeRun+'/control',{action:'pause'},202)
-      // Cross a heartbeat while the indivisible worker operation is still in flight.
-      await new Promise(resolve=>setTimeout(resolve,1200))
-      assert.equal(options.signal.aborted,false)
-      return new Response()
+      manifests.set(key,{schema_version:'0.3',run_id:key,skill:job.skill,source_asset_id:job.source_asset_id,source_sha256:job.sha256,status:'passed'})
     }
+    const response=await onWorkerRequest(call,options)
+    if(response)return response
+    if(!manifests.has(key))return new Response(null,{status:404})
+    if(call.method==='PUT')return new Response(null,{status:202})
     if(part==='preview')return new Response(png)
     if(part==='bundle')return new Response(bundle)
-    if(part==='manifest')return Response.json(manifest)
+    if(part==='manifest')return Response.json(manifests.get(key))
     return Response.json({status:'passed'})
   })
-  await runner.runOnce(projectId)
+  const counts=async()=>(await pool.query(`SELECT
+    (SELECT count(*)::int FROM asset_versions WHERE project_id=$1) AS versions,
+    (SELECT count(*)::int FROM canvas_objects WHERE project_id=$1 AND payload#>>'{content,container}'='group') AS groups`,[projectId])).rows[0]
+  const control=(runId,action,status=202)=>post('/runs/'+runId+'/control',{action},status)
+  const runOnce=()=>runner.runOnce(projectId)
+  return {pool,projectId,post,control,original,route,detail,request,canvas,calls,counts,runOnce}
+}
+
+test('pause followed by a definite 503 offers rerun; a committed pause resumes with one delivery',async t=>{
+  let attempts=0,activeRun
+  const {pool,projectId,post,control,original,route,detail,request,canvas,counts,runOnce}=await skillExecution(t,async(call,options)=>{
+    if(call.method!=='PUT')return
+    attempts++
+    await control(activeRun,'pause')
+    if(attempts===1)return Response.json({code:'ASSET_WORKER_BUSY'},{status:503})
+    // A heartbeat must defer pause until the indivisible worker step commits.
+    await new Promise(resolve=>setTimeout(resolve,1200))
+    assert.equal(options.signal.aborted,false)
+  })
+  await post('/runs/'+original.runId+'/control',{action:'cancel'},202)
+  assert.deepEqual((await detail()).runs[0].recovery.actions,['rerun'])
+  await post(route+'/rerun/'+original.runId,{directSkill:request},422)
+  const second=await post(route+'/rerun/'+original.runId,{},202)
+  activeRun=second.runId
+  await runOnce()
   const failed=(await detail()).runs.find(run=>run.id===second.runId)
   assert.equal(failed.jobState,'failed')
+  assert.equal(failed.steps[0].status,'failed')
+  await control(failed.id,'resume',409)
+  assert.deepEqual(await counts(),{versions:0,groups:0})
   assert.deepEqual(failed.recovery.actions,['rerun'])
   const third=await post(route+'/rerun/'+second.runId,{},202)
   activeRun=third.runId
-  await runner.runOnce(projectId)
+  await runOnce()
   let last=(await detail()).runs.find(run=>run.id===activeRun)
   assert.equal(last.jobState,'paused')
   assert.deepEqual(last.recovery.actions,['resume'])
   await post('/runs/'+activeRun+'/control',{action:'resume'},202)
-  await runner.runOnce(projectId)
+  await runOnce()
   const ended=await detail()
   last=ended.runs.find(run=>run.id===activeRun)
   assert.equal(last.jobState,'completed')
   assert.equal(attempts,2)
+  assert.deepEqual(await counts(),{versions:1,groups:1})
   assert.deepEqual(ended.messages.map(m=>m.content),['执行「人物图层拆分」','已保存1 个资产版本。'])
   assert.ok(ended.messages.at(-1).suggestedActions.length>=2)
   assert.ok(ended.runs.every(run=>run.messageId===original.messageId&&run.directSkill?.label==='人物图层拆分'))
@@ -180,4 +203,102 @@ test('failed and cancelled direct runs rerun through the tool and publish once a
     assert.deepEqual(step,{id:step.id,title:'执行 人物图层拆分',tool:'asset_skill.execute',input:frozen.parameters,dependsOn:[],
       expectedOutput:frozen.label,completionCriteria:'完成人物图层拆分并写入画布'})
   }
+})
+
+test('lost PUT receipt, status response and bundle stream recover with the same Worker key',async t=>{
+  let statusReads=0,bundleReads=0
+  const f=await skillExecution(t,async({method,part})=>{
+    if(method==='PUT')throw new TypeError('receipt lost after acceptance')
+    if(part==='status'&&++statusReads===1)throw new TypeError('connection reset')
+    if(part==='bundle'&&++bundleReads===1)return new Response(new ReadableStream({start(c){c.error(new TypeError('truncated stream'))}}))
+  })
+  await f.runOnce()
+  const run=(await f.detail()).runs[0]
+  assert.equal(run.jobState,'completed')
+  assert.deepEqual(run.deliveries.map(d=>d.kind),['asset-version'])
+  assert.equal(f.calls.filter(call=>call.method==='PUT').length,1)
+  assert.equal(new Set(f.calls.map(call=>call.key)).size,1)
+  assert.equal(statusReads,2)
+  assert.equal(bundleReads,2)
+  assert.deepEqual(await f.counts(),{versions:1,groups:1})
+})
+
+test('permanent loss after acceptance leaves an unknown invocation and rejects replay',async t=>{
+  const f=await skillExecution(t,async({method})=>{
+    if(method==='GET')throw new TypeError('Worker unavailable')
+  })
+  await f.runOnce()
+  const run=(await f.detail()).runs[0]
+  assert.equal(run.jobState,'outcome_unknown')
+  assert.deepEqual(run.recovery.actions,[])
+  await f.post(f.route+'/rerun/'+run.id,{},409)
+  await f.control(run.id,'resume',409)
+  const invocations=await f.pool.query('SELECT status FROM agent_invocations WHERE task_run_id=$1',[run.id])
+  assert.deepEqual(invocations.rows,[{status:'outcome_unknown'}])
+  assert.equal(await f.runOnce(),false)
+  assert.equal(f.calls.filter(call=>call.method==='PUT').length,1)
+  assert.equal(new Set(f.calls.map(call=>call.key)).size,1)
+  assert.deepEqual(await f.counts(),{versions:0,groups:0})
+})
+
+test('cancel with an unconfirmed Worker outcome never permits another dispatch',async t=>{
+  let stopped=false
+  const f=await skillExecution(t,async({method,part},options)=>{
+    if(method==='DELETE'){
+      stopped=true
+      return Response.json({status:'processing'},{status:202})
+    }
+    if(part==='status'&&method==='GET'){
+      if(stopped)throw new TypeError('Worker status unavailable')
+      await f.control(f.original.runId,'cancel')
+      await new Promise(resolve=>{
+        if(options.signal.aborted)resolve()
+        else options.signal.addEventListener('abort',resolve,{once:true})
+      })
+      throw new TypeError('poll interrupted')
+    }
+  })
+  await f.runOnce()
+  const run=(await f.detail()).runs[0]
+  assert.equal(run.jobState,'outcome_unknown')
+  assert.equal(run.controlRequested,null)
+  assert.deepEqual(run.recovery.actions,[])
+  await f.post(f.route+'/rerun/'+run.id,{},409)
+  assert.equal(f.calls.filter(call=>call.method==='PUT').length,1)
+  assert.equal(f.calls.filter(call=>call.method==='DELETE').length,1)
+  assert.equal(new Set(f.calls.map(call=>call.key)).size,1)
+  assert.deepEqual(await f.counts(),{versions:0,groups:0})
+})
+
+test('cancel accepted before Worker result prevents publication and settles the step',async t=>{
+  const f=await skillExecution(t,async({method,part})=>{
+    if(method==='GET'&&part==='manifest'){
+      await f.control(f.original.runId,'cancel')
+      await f.control(f.original.runId,'pause',409)
+    }
+  })
+  await f.runOnce()
+  const detail=await f.detail(),run=detail.runs[0]
+  assert.equal(run.jobState,'cancelled')
+  assert.equal(run.steps[0].status,'cancelled')
+  assert.deepEqual(run.deliveries,[])
+  assert.equal(detail.messages.length,1)
+  assert.deepEqual(await f.counts(),{versions:0,groups:0})
+  const invocations=await f.pool.query("SELECT status,payload->>'error' AS error FROM agent_invocations WHERE task_run_id=$1",[run.id])
+  assert.deepEqual(invocations.rows,[{status:'failed',error:'ASSET_PUBLICATION_CANCELLED'}])
+})
+
+test('cancel after the publication checkpoint preserves its version and canvas group',async t=>{
+  const f=await skillExecution(t,async({method})=>{
+    if(method==='PUT')await f.control(f.original.runId,'pause')
+  })
+  await f.runOnce()
+  assert.equal((await f.detail()).runs[0].jobState,'paused')
+  assert.deepEqual(await f.counts(),{versions:1,groups:1})
+  await f.control(f.original.runId,'cancel')
+  const run=(await f.detail()).runs[0]
+  assert.equal(run.jobState,'cancelled')
+  assert.equal(run.steps[0].status,'succeeded')
+  assert.deepEqual(run.deliveries.map(d=>d.kind),['asset-version'])
+  assert.deepEqual(await f.counts(),{versions:1,groups:1})
 })
