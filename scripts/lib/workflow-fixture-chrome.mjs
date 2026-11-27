@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {existsSync} from 'node:fs'
-import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises'
+import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises'
 import {once} from 'node:events'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -63,9 +63,14 @@ export async function openChrome({headed=false}={}){
     await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100})
   }
   try{
-    let port
-    child.stderr.on('data',chunk=>{port??=String(chunk).match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)/)?.[1]})
-    await until(()=>port,'Chrome port')
+    child.stderr.resume()
+    const port=await until(async()=>{
+      assert.ok(child.exitCode===null&&child.signalCode===null,'Chrome exited before exposing its debugging port')
+      try{
+        const activePort=await readFile(join(profile,'DevToolsActivePort'),'utf8')
+        return /^(\d+)\r?\n/.exec(activePort)?.[1]
+      }catch(error){if(error.code!=='ENOENT')throw error}
+    },'Chrome debugging port',45_000)
     const response=await fetch(`http://127.0.0.1:${port}/json/new?about:blank`,{method:'PUT'})
     assert.ok(response.ok,`Chrome fixture tab creation failed: ${response.status}`)
     const target=await response.json()
@@ -108,6 +113,17 @@ export async function openChrome({headed=false}={}){
       return result.result.value
     }
     const wait=(expression,label)=>until(()=>evaluate(expression),label)
+    async function reload(){
+      const {frameTree:{frame}}=await call('Page.getFrameTree')
+      let loaded=false
+      const unsubscribe=onEvent('Page.lifecycleEvent',event=>{
+        if(event.frameId===frame.id&&event.loaderId!==frame.loaderId&&event.name==='load')loaded=true
+      })
+      try{
+        await call('Page.reload',{ignoreCache:true})
+        await until(()=>loaded,'reloaded main frame')
+      }finally{unsubscribe()}
+    }
     async function navigate(url){
       const target=new URL(url).href,loaded=new Set()
       const unsubscribe=onEvent('Page.lifecycleEvent',event=>{
@@ -166,7 +182,7 @@ export async function openChrome({headed=false}={}){
     }
     for(const domain of ['Page','Runtime','Network'])await call(domain+'.enable')
     await call('Page.setLifecycleEventsEnabled',{enabled:true})
-    return {call,onEvent,evaluate,wait,navigate,click,clickSelector,activate,type,capture,requests,errors,close}
+    return {call,onEvent,evaluate,wait,navigate,reload,click,clickSelector,activate,type,capture,requests,errors,close}
   }catch(error){
     await close()
     throw error

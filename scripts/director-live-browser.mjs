@@ -19,16 +19,7 @@ try{
   await installDirectorFixture(browser,realReply)
   await browser.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
   const address=new URL('?view=canvas&project=project&canvas=canvas',vite.resolvedUrls.local[0]).href
-  async function reload(){
-    const previous=await browser.evaluate('performance.timeOrigin')
-    const loaded=new Promise(resolve=>{
-      const unsubscribe=browser.onEvent('Page.loadEventFired',()=>{unsubscribe();resolve()})
-    })
-    await browser.call('Page.reload')
-    await loaded
-    await browser.wait(`performance.timeOrigin!==${previous} && document.readyState!=='loading'`,'new fixture document')
-  }
-  const navigate=browser.navigate
+  const {reload,navigate}=browser
   await navigate(address)
   const run='.server-director-thread.is-compact [data-run-id="run"]'
   const query=selector=>`document.querySelector(${JSON.stringify(selector)})`
