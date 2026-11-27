@@ -71,7 +71,7 @@ test('public projection extracts partial text, preserving escape and Unicode bou
 })
 
 test('director.plan transport fields retain their public prefix when alphabetized',()=>{
-  const keys=['answerMode','answerText','artifact','contextUpdate','intent','steps']
+  const keys=['answerMode','answerText','artifact','contextUpdate','intent','steps','suggestedActions']
   assert.deepEqual(Object.keys(directorSchema.properties),keys)
   assert.deepEqual(directorSchema.required,keys)
   assert.deepEqual([...keys].sort(),keys)
@@ -92,7 +92,7 @@ test('TokenBox adapter forwards fragmented JSON before DONE with a single reques
     const body=JSON.parse(options.body)
     assert.equal(body.stream,true)
     assert.equal(body.response_format.type,'json_schema')
-    assert.deepEqual(Object.keys(body.response_format.json_schema.schema.properties),['answerMode','answerText','artifact','contextUpdate','intent','steps'])
+    assert.deepEqual(Object.keys(body.response_format.json_schema.schema.properties),['answerMode','answerText','artifact','contextUpdate','intent','steps','suggestedActions'])
     return new Response(stream,{headers:{'content-type':'text/event-stream'}})
   })
   const result=provider.structuredStreaming({projectId:'p',taskId:'t',prompt:'战士',context:'',schema:directorSchema,onContent:async json=>{last=directorReplyPreview(json,true)}})
@@ -118,7 +118,7 @@ test('a provider-truncated stream cannot report a complete reply even if its JSO
 
 test('verified image facts never accept negation, invented files or untrusted prose',()=>{
   const verified={image:1,text:0,candidates:0}
-  assert.equal(validateDeliverySummary({...verified,next:'review'},verified),'review')
+  assert.equal(validateDeliverySummary({...verified,next:'review'},verified).next,'review')
   for(const response of [{...verified,image:0,next:'none'},{...verified,image:2,next:'review'},
     {...verified,next:'review',message:'没有图片'}, {...verified,next:'compare'}]){
     assert.throws(()=>validateDeliverySummary(response,verified),/DIRECTOR_DELIVERY_CONFLICT/)
@@ -177,7 +177,7 @@ test('Director streams through the worker, durable conversation API and existing
       const payload=JSON.parse(body)
       const required=payload.response_format.json_schema.schema.required
       const receipt=required.includes('candidates')
-      const isReply=required.length===1||receipt
+      const isReply=required.includes('message')||receipt
       if(isReply){
         assert.match(payload.messages[0].content,/Report verified deliveries/)
         assert.doesNotMatch(payload.messages[0].content,/Never claim that tools were executed/)
@@ -287,7 +287,7 @@ test('Director streams through the worker, durable conversation API and existing
   assert.equal(cross.status,404)
   const viewerWrite=await call(f.actors.viewer,canvasPath,'PATCH',{expectedRevision:link.data.document.revision,upsert:[{...node,id:randomUUID()}],deleteIds:[]})
   assert.ok([403,404].includes(viewerWrite.status))
-  const outsider=await call(null,'/api/v1/auth/register','POST',{email:`artifact-${randomUUID()}@example.test`,password:'Artifact-Fixture-1234!',displayName:'Artifact outsider'})
+  const outsider=await call(null,'/api/v1/auth/register','POST',{email:`artifact-${randomUUID()}@example.test`,password:randomUUID(),displayName:'Artifact outsider'})
   const outsiderActor={...outsider.data,cookie:outsider.headers.getSetCookie().map(value=>value.split(';')[0]).join('; ')}
   const denied=await call(outsiderActor,root+'/conversations/'+artifact.conversation.id)
   assert.ok([403,404].includes(denied.status))
@@ -554,9 +554,10 @@ test('split Director persists independent Markdown, checkpoints interruptions an
   const metadata={type:'design',title:'战斗设计文档',summary:'盾牌机制'}
   const imageSteps=[
     {title:'读取项目',tool:'project_context.get',input:'{}',dependsOn:[],expectedOutput:'上下文',completionCriteria:'已读取'},
-    {title:'生成盾牌图',tool:'canvas_object.generate_image',input:JSON.stringify({documentId:canvas.id,name:'盾牌图',prompt:'银边盾牌'}),dependsOn:[0],expectedOutput:'图片',completionCriteria:'已保存'},
+    {title:'生成盾牌图',tool:'canvas_object.generate_image',input:JSON.stringify({documentId:canvas.id,name:'盾牌图',prompt:'银边盾牌',aspectRatio:'16:9'}),dependsOn:[0],expectedOutput:'图片',completionCriteria:'已保存'},
   ]
-  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aFl0AAAAASUVORK5CYII=','base64')
+  const sharp=(await import('sharp')).default
+  const png=await sharp({create:{width:32,height:32,channels:3,background:'#555'}}).png().toBuffer()
   const objects=new Map()
   const storage=new StorageService({
     putObject:async(key,bytes)=>{objects.set(key,Buffer.from(bytes))},
@@ -570,7 +571,7 @@ test('split Director persists independent Markdown, checkpoints interruptions an
     const draws=mode==='image'||mode==='mixed'
     const content=mode==='artifact'?long.padEnd(48000,'盾'):long
     const key=randomUUID()
-    const body={canvasId:canvas.id,prompt:mode==='deferral'?'先不生成图片，只聊盾牌配色':mode==='mixed'?'先设计盾牌，再生成概念图':draws?'生成一张盾牌图片':'请分析盾反机制'}
+    const body={canvasId:canvas.id,...(mode==='image'?{generationType:'image'}:{}),prompt:mode==='deferral'?'先不生成图片，只聊盾牌配色':mode==='mixed'?'先设计盾牌，再生成概念图':draws?'生成一张盾牌图片':'请分析盾反机制'}
     const submitted=await call(owner,root+'/conversations','POST',body,key)
     assert.equal(submitted.status,202)
     const {conversationId,runId}=submitted.data
@@ -629,7 +630,13 @@ test('split Director persists independent Markdown, checkpoints interruptions an
     assert.equal(imageCalls,draws?1:0)
     if(draws){
       assert.equal(snapshot.runs[0].jobState,'completed')
-      assert.equal(snapshot.runs[0].deliveries[0].kind,'image')
+      const delivery=snapshot.runs[0].deliveries[0]
+      assert.equal(delivery.kind,'image')
+      assert.deepEqual([delivery.width,delivery.height,delivery.canvasObjectId],[320,180,delivery.id])
+      const material=(await pool.query('SELECT storage_key FROM material_metadata WHERE project_id=$1 AND material_id=$2',[projectId,delivery.materialId])).rows[0]
+      const metadata=await sharp(objects.get(material.storage_key)).metadata()
+      assert.equal(metadata.width/metadata.height,16/9)
+      assert.equal(snapshot.messages[1].suggestedActions.length,2)
       assert.match(snapshot.messages[1].content,/已保存1 个图片产物/)
       assert.equal(snapshot.messages[1].content.includes(long),mode==='mixed')
       assert.equal(requests,mode==='mixed'?4:3)
@@ -655,6 +662,32 @@ test('split Director persists independent Markdown, checkpoints interruptions an
     }
     assert.equal((await call(owner,root+'/conversations','POST',body,key)).data.runId,runId)
     assert.equal(await worker.runOnce(projectId),false)
+    if(mode==='mixed'){
+      const image=snapshot.runs[0].deliveries[0]
+      for(const reference of [{referenceObjectId:image.id},{referenceMaterialId:image.materialId},{quotedReplyId:snapshot.messages[1].id}]){
+        const response=await call(owner,route+'/messages','POST',{prompt:'讨论这幅图',...reference})
+        assert.equal(response.status,202,JSON.stringify(response.error))
+        const detail=(await pool.query('SELECT payload FROM agent_run_details WHERE task_run_id=$1',[response.data.runId])).rows[0].payload.director
+        assert.equal(detail.referenceMaterialId,image.materialId)
+        if(!reference.referenceMaterialId)assert.equal(detail.contextObjectId,image.id)
+        const readProvider=new TokenBoxAdapter(env,async(_url,init)=>{
+          const request=JSON.parse(init.body)
+          if(request.response_format){
+            if(reference.quotedReplyId)assert.match(request.messages[1].content,/"images":\[\{"name":"盾牌图"/)
+            return new Response(frame(JSON.stringify({answerMode:'reply',brief:'讨论画面',intent:'discussion',artifact:null,steps:[],contextUpdate:update,
+              suggestedActions:[{label:'讨论布局',prompt:'讨论盾牌的布局。'},{label:'讨论色调',prompt:'讨论盾牌的色调。'}]}))+done)
+          }
+          return new Response(frame('建议强化盾牌轮廓。')+done)
+        })
+        await new ServerAgentRunner(pool,identity,{provider:readProvider,tools,environment:'test'}).runOnce(projectId)
+        const completed=(await call(owner,route)).data
+        assert.equal(completed.runs.at(-1).jobState,'completed')
+        assert.equal(completed.messages.at(-1).suggestedActions[0].label,'讨论布局')
+      }
+      for(const invalid of [{referenceObjectId:image.id,referenceMaterialId:randomUUID()},{referenceMaterialId:randomUUID()},{referenceObjectId:image.id,generationType:'text'}]){
+        assert.equal((await call(owner,route+'/messages','POST',{prompt:'讨论',...invalid})).status,422)
+      }
+    }
   }
 })
 

@@ -1,14 +1,15 @@
+import { MaterialThumbnail } from '@/server-mode/MaterialThumbnail'
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import { isWorkflowImageSize, supportsImageSizeSelection, workflowImageSizes, workflowImageQualityOptions, workflowImageRatios, workflowImageRatioOptions, type WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import { useId, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, FileInput, Sparkles, X } from 'lucide-react'
+import { ArrowUp, FileInput, Sparkles, Type, X } from 'lucide-react'
 import { DropdownMenu, Popover } from 'radix-ui'
 import { Button } from '@/components/ui/button'
 import { AgentOptionButton } from './AgentOptionButton'
 import { parseCanvasRatio } from '@/infrastructure/repository/canvas-generation'
 import { agentCommands, findAgentCommandQuery, type AgentCommand, type AgentModels, type GenerationType } from './agent-commands'
 
-const defaultAgentImageRatio='16:9'
+export type ReferencedObject={id?:string;name:string;kind:'image'|'text';materialId?:string;previewUrl?:string;source?:'canvas'|'reply'}
 export type { GenerationType } from './agent-commands'
 export type AgentTaskOptions={
  productionSource?:string
@@ -17,6 +18,8 @@ export type AgentTaskOptions={
  imageCount?:number
  imageSize?:WorkflowImageSize
  aspectRatio?:string
+ contextObjectId?:string
+ referenceMaterialId?:string
  referenceObjectId?:string
 }
 
@@ -24,7 +27,9 @@ export type ComposerOptions={
  commandModels?:AgentModels|null
  pendingOptions?:AgentTaskOptions|null
  toolItems?:ReactNode
- referenceImage?:{id:string;name:string}|null
+ projectId?:string
+ referencedObject?:ReferencedObject|null
+ onReference?:(object:ReferencedObject)=>void
  onClearReference?:()=>void
 }
 const autoOption={value:'auto',label:'自动'}
@@ -32,12 +37,12 @@ const imageCounts=[autoOption,...[1,2,3,4].map(count=>({value:String(count),labe
 const imageRatios=[autoOption,...workflowImageRatioOptions]
 
 export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,commandModels,pendingOptions,
- toolItems,referenceImage,onClearReference,generating=false,sendLabel='发送'}:ComposerOptions&{
+ toolItems,referencedObject,projectId,onClearReference,generating=false,sendLabel='发送'}:ComposerOptions&{
  label:string;value:string;onChange:(value:string)=>void;onSend:(options:AgentTaskOptions)=>void|Promise<boolean>;disabled:boolean;readOnly?:boolean;sendLabel?:string;generating?:boolean
 }){
  const [tool,setTool]=useState<AgentCommand|null>(null),[modelSettings,setModelSettings]=useState<AgentCommand|null>(null)
  const [modelChoice,setModelChoice]=useState('auto'),[imageCount,setImageCount]=useState<number|undefined>(1)
- const [imageSize,setImageSize]=useState<WorkflowImageSize>(),[aspectRatio,setAspectRatio]=useState<string|undefined>(defaultAgentImageRatio)
+ const [imageSize,setImageSize]=useState<WorkflowImageSize>(),[aspectRatio,setAspectRatio]=useState<string|undefined>(undefined)
  const [query,setQuery]=useState<ReturnType<typeof findAgentCommandQuery>>(null),[active,setActive]=useState(0)
  const [submitting,setSubmitting]=useState(false)
  const composing=useRef(false),textarea=useRef<HTMLTextAreaElement>(null),submitLock=useRef(false)
@@ -64,7 +69,7 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
   setActive(0)
  }
  function clearTool(){
-  setTool(null);setImageCount(1);setImageSize(undefined);setAspectRatio(defaultAgentImageRatio);setModelChoice('auto')
+  setTool(null);setImageCount(1);setImageSize(undefined);setAspectRatio(undefined);setModelChoice('auto')
  }
  function pick(command:AgentCommand){
   if(!query)return
@@ -81,7 +86,9 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
   try{
    if(await onSend(pendingOptions??{
     ...(sourceFile?{productionSource:sourceFile.text}:{}),generationType,modelId:showModel?selectedModel:undefined,
-    ...(image?{imageCount,imageSize:showSize?imageSize:undefined,aspectRatio,referenceObjectId:referenceImage?.id}:{}),
+    contextObjectId:referencedObject?.id,
+    ...(referencedObject?.kind==='image'&&generationType!=='text'?(referencedObject.id?{referenceObjectId:referencedObject.id}:{referenceMaterialId:referencedObject.materialId}):{}),
+    ...(image?{imageCount,imageSize:showSize?imageSize:undefined,aspectRatio}:{}),
    })){
     clearTool();setModelSettings(null);setQuery(null);setSourceFile(null)
    }
@@ -106,7 +113,7 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
     {(tool||pendingOptions?.generationType)&&<span>{tool?.label??(generationType==='image'?'创建图片':'文本创作')}{!locked&&<Button type="button" size="icon-xs" variant="ghost" aria-label="移除创作工具" onClick={()=>{clearTool();textarea.current?.focus()}}><X size={14}/></Button>}</span>}
     {modelSettings&&<span>{modelSettings.label}{!locked&&<Button type="button" size="icon-xs" variant="ghost" aria-label="关闭模型设置" onClick={()=>{setModelSettings(null);if(!image)setModelChoice('auto');textarea.current?.focus()}}><X size={14}/></Button>}</span>}
    </div>}
-   {image&&referenceImage&&<div className="canvas-agent-reference"><span>{referenceImage.name}</span><Button type="button" size="icon-xs" variant="ghost" disabled={locked} aria-label="移除参考图" onClick={onClearReference}><X size={14}/></Button></div>}
+   {referencedObject&&<div className="canvas-agent-reference">{referencedObject.kind==='text'?<Type size={18}/>:referencedObject.previewUrl?<img src={referencedObject.previewUrl} alt=""/>:projectId&&referencedObject.materialId?<MaterialThumbnail projectId={projectId} materialId={referencedObject.materialId}/>:null}<span>{referencedObject.name}</span><Button type="button" size="icon-xs" variant="ghost" disabled={locked} aria-label={referencedObject.kind==='image'?'移除参考图':'移除参考文本'} onClick={onClearReference}><X size={14}/></Button></div>}
    <textarea ref={textarea} aria-label={label} placeholder={enabled?'描述你想完成的任务，输入 / 调用工具…':'描述你想做的修改…'} rows={2} maxLength={12000}
     aria-autocomplete={enabled?'list':undefined} aria-controls={menuOpen?listId:undefined} aria-activedescendant={menuOpen?`${listId}-${active}`:undefined}
     value={value} readOnly={locked} onChange={event=>{onChange(event.target.value);updateQuery(event.target)}}

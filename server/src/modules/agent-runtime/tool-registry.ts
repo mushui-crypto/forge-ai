@@ -6,7 +6,7 @@ import { productionWorkflowContext } from './production-context.ts'
 import type {CanvasObject} from '../../../../src/infrastructure/repository/domain.ts'
 import type {Json} from '../../../../src/infrastructure/repository/contract.ts'
 import {canvasNodeLifetime,readCanvasOutputDraft} from '../../../../src/infrastructure/repository/canvas-generation.ts'
-import { reserveCanvasGeneration, type CanvasGeneration, type CanvasGenerationCandidate } from '../../../../src/infrastructure/repository/canvas-generation.ts'
+import { canvasImageSize,reserveCanvasGeneration, type CanvasGeneration, type CanvasGenerationCandidate } from '../../../../src/infrastructure/repository/canvas-generation.ts'
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import type { ServerToolName } from './server-tool-contract.ts'
@@ -49,26 +49,32 @@ export class ServerToolRegistry{
     if(!validateSkillInput(parameters))throw new ServerToolError('TOOL_INPUT','Asset Skill input is invalid.')
     await this.authorization.authorizeProject(client,scope.actorId,scope.projectId,'agent.execute',true)
     await this.authorization.authorizeProject(client,scope.actorId,scope.projectId,'asset.write',true)
-    if(typeof parameters.canvas_id==='string'){
-      await this.authorization.authorizeProject(client,scope.actorId,scope.projectId,'canvas.write',true)
-      await service.canvas(scope.projectId,parameters.canvas_id)
+    const canvasId=typeof parameters.canvas_id==='string'?parameters.canvas_id:undefined
+    if(canvasId)await this.authorization.authorizeProject(client,scope.actorId,scope.projectId,'canvas.write',true)
+    const canvas=canvasId?await service.canvas(scope.projectId,canvasId):undefined
+    const assetId=String(parameters.source_asset_id??parameters.source_canvas_object_id)
+    let sourceVersionId:string|undefined,materialId:string
+    if(parameters.source_asset_id){
+      const {asset,versions}=await service.asset(scope.projectId,assetId)
+      sourceVersionId=typeof parameters.source_asset_version_id==='string'?parameters.source_asset_version_id:asset.currentVersionId
+      const material=versions.find(version=>version.id===sourceVersionId)?.material
+      if(asset.deletedAt||!material||material.mock)throw new ServerToolError('NOT_FOUND','Verified source asset is unavailable.')
+      materialId=material.id
+    }else{
+      const content=canvas?.objects.find(object=>object.kind==='image'&&object.id===assetId)?.content
+      const material=content&&typeof content==='object'&&!Array.isArray(content)?content.material:null
+      if(!material||typeof material!=='object'||Array.isArray(material)||material.mock||typeof material.id!=='string'||
+        !['image/png','image/jpeg','image/webp'].includes(String(material.mediaType)))throw new ServerToolError('NOT_FOUND','Verified canvas image is unavailable.')
+      materialId=material.id
     }
-    const assetId=String(parameters.source_asset_id)
-    const {asset,versions}=await service.asset(scope.projectId,assetId)
-    const sourceVersionId=typeof parameters.source_asset_version_id==='string'?parameters.source_asset_version_id:asset.currentVersionId
-    const sourceVersion=versions.find(version=>version.id===sourceVersionId)
-    const material=sourceVersion?.material
-    if(asset.deletedAt||!material||material.mock)throw new ServerToolError('NOT_FOUND','Verified source asset is unavailable.')
-    const source=await this.readImage(client,scope.projectId,material.id)
-    if(!sourceVersion)throw new ServerToolError('NOT_FOUND','Pinned source AssetVersion is unavailable.')
+    const source=await this.readImage(client,scope.projectId,materialId)
     let repair:undefined|{direction:string;baseAssetId:string;baseVersionId:string;characterGroupId:string;baseBundle:Uint8Array;repairNotes?:string}
     if(typeof parameters.direction==='string'){
       const baseAssetId=String(parameters.base_asset_id),baseVersionId=String(parameters.base_version_id),groupId=String(parameters.character_group_id)
-      const canvas=typeof parameters.canvas_id==='string'?await service.canvas(scope.projectId,parameters.canvas_id):undefined
       const group=canvas?.objects.find(object=>object.id===groupId&&object.kind==='result')
       const groupContent=group?.content&&typeof group.content==='object'&&!Array.isArray(group.content)?group.content as Record<string,unknown>:{}
       const preview=groupContent.characterPreview&&typeof groupContent.characterPreview==='object'&&!Array.isArray(groupContent.characterPreview)?groupContent.characterPreview as Record<string,unknown>:{}
-      if(!canvas||!group||preview.output_asset_id!==baseAssetId||preview.source_asset_id!==assetId||preview.source_asset_version_id!==sourceVersionId)
+      if(!canvas||!group||preview.output_asset_id!==baseAssetId||(parameters.source_asset_id?preview.source_asset_id!==assetId||preview.source_asset_version_id!==sourceVersionId:preview.source_canvas_object_id!==assetId))
         throw new ServerToolError('NOT_FOUND','八方向画布组与指定源资产/候选资产不匹配。')
       const base=await service.asset(scope.projectId,baseAssetId),baseVersion=base.versions.find(version=>version.id===baseVersionId)
       const linked=base.versionMaterials[baseVersionId] as Array<{materialId?:string;mediaType?:string;storageState?:string}>|undefined
@@ -81,7 +87,7 @@ export class ServerToolRegistry{
     return {assetId,skill:normalizeSkill(parameters.skill)!,intent:String(parameters.intent),bytes:source.bytes,...(repair?{repair}:{})}
   }
 
-  async execute(input:{tool:ServerToolName;parameters:unknown;scope:ServerToolScope;client:PoolClient;service:ServerModeService;generation?:CanvasGeneration;generatedImage?:{bytes:Uint8Array;revisedPrompt:string|null};assetSkill?:Awaited<ReturnType<typeof runAssetWorker>>;canvasCandidates?:CanvasGenerationCandidate[]}):Promise<unknown>{
+  async execute(input:{tool:ServerToolName;parameters:unknown;scope:ServerToolScope;client:PoolClient;service:ServerModeService;generation?:CanvasGeneration;imageRatio?:number;generatedImage?:{bytes:Uint8Array;revisedPrompt:string|null};assetSkill?:Awaited<ReturnType<typeof runAssetWorker>>;canvasCandidates?:CanvasGenerationCandidate[]}):Promise<unknown>{
     const {tool,parameters,scope,client,service}=input
     if(!this.names.includes(tool)||!validateServerToolInput(tool,parameters))throw new ServerToolError('TOOL_INPUT','Tool name or parameters do not match Server Tool Registry schema version 1.')
     const action:ProjectAction=['asset_skill.execute','canvas_object.create_text','canvas_object.generate_image','asset_specification.create','canvas_object.update','asset.create','asset_version.create','material_reference.create'].includes(tool)?'agent.execute':'agent.read'
@@ -210,7 +216,7 @@ export class ServerToolRegistry{
         schema_version:'0.5',reference_spec:manifest.profile?.observations?.character_reference_spec??null,
         consistency_report:manifest.profile?.observations?.consistency_report??null,
         checks:manifest.checks??[],issues:manifest.issues??[],layout:'4x2',directions:manifest.profile?.observations?.consistency_report?.view_statuses??[],
-        source_asset_id:String(args.source_asset_id),source_asset_version_id:typeof args.source_asset_version_id==='string'?args.source_asset_version_id:null,
+        source_asset_id:args.source_asset_id??null,...(args.source_canvas_object_id?{source_canvas_object_id:args.source_canvas_object_id}:{}),source_asset_version_id:typeof args.source_asset_version_id==='string'?args.source_asset_version_id:null,
         output_asset_id:null,output_version_id:null,candidates:{},history:{},
       }:undefined
       const source={kind:'task' as const,taskId:scope.taskId,taskRunId:scope.taskRunId}
@@ -218,7 +224,7 @@ export class ServerToolRegistry{
       const archive=await this.storage.saveGenerated(client,{projectId:scope.projectId,fileName:'asset-skill.zip',mediaType:'application/zip',bytes:bundle,source})
       const created=await service.createAsset(scope.projectId,{name,type,description:'',tags:[],
         material:{id:saved.materialId,uri:saved.uri,mediaType:saved.mediaType,mock:false},actual:saved.actual,source,
-        specification:{usage:name,visualStyle:'',target:{width:saved.actual.width,height:saved.actual.height,format:'png',engine:null},constraints:[],referenceAssetIds:[String(args.source_asset_id)]},
+        specification:{usage:name,visualStyle:'',target:{width:saved.actual.width,height:saved.actual.height,format:'png',engine:null},constraints:[],referenceAssetIds:args.source_asset_id?[String(args.source_asset_id)]:[]},
         changeNote:'Asset Skill v0.3'})
       if(characterPreview){characterPreview.output_asset_id=created.asset.id;characterPreview.output_version_id=created.version.id}
       for(const material of [saved,archive])await this.storage.linkVersion(client,scope.projectId,created.asset.id,created.version.id,material.materialId)
@@ -294,14 +300,16 @@ export class ServerToolRegistry{
     if(tool==='canvas_object.generate_image'&&input.canvasCandidates){
       const candidates=input.canvasCandidates
       if(input.generation?.type!=='image'||candidates.length!==input.generation.slots.length)throw new ServerToolError('IMAGE_RESULT_REQUIRED','The image batch is incomplete.')
-      return {kind:'canvas_image_candidates',candidates,materialId:candidates[0]?.materialId,materialIds:candidates.map(candidate=>candidate.materialId)}
+      return {kind:'canvas_image_candidates',documentId:String(args.documentId),candidates,materialId:candidates[0]?.materialId,materialIds:candidates.map(candidate=>candidate.materialId)}
     }
     if(!input.generatedImage)throw new ServerToolError('IMAGE_RESULT_REQUIRED','Asset creation requires a verified server generated image.')
     if(tool==='canvas_object.generate_image'){
       const documentId=String(args.documentId)
       if(targetId)await client.query('SELECT id FROM canvas_documents WHERE project_id=$1 AND id=$2 FOR UPDATE',[scope.projectId,documentId])
       const canvas=await service.canvas(scope.projectId,documentId)
-      const [slot]=input.generation?.type==='image'?input.generation.slots:reserveCanvasGeneration('image',1,canvas.objects.map(object=>({...object.position,...object.size}))).slots
+      const reserved=input.generation?.type==='image'?input.generation.slots[0]:undefined
+      const slot=reserved?{...reserved,...(input.imageRatio?canvasImageSize(input.imageRatio):{})}:
+        reserveCanvasGeneration('image',1,canvas.objects.map(object=>({...object.position,...object.size})),input.imageRatio).slots[0]
       const source=canvas.objects.find(item=>item.id===input.generation?.sourceObjectId)
       if(!targetId&&input.generation?.sourceObjectId&&!source)throw new ServerToolError('NOT_FOUND','来源图层已不存在。')
       const target=targetId?canvas.objects.find(item=>item.id===targetId):undefined

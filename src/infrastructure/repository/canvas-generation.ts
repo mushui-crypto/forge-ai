@@ -12,8 +12,13 @@ export type CanvasGeneration = {
  slots:{x:number;y:number;width:number;height:number}[]
 }
 
+export function canvasImageSize(ratio:number){
+ return {width:Math.round(320*Math.min(1,ratio)),height:Math.round(320/Math.max(1,ratio))}
+}
+
 export function reserveCanvasGeneration(type:CanvasGeneration['type'],count:number,occupied:CanvasGeneration['slots'],ratio=1):CanvasGeneration{
- const width=type==='image'?Math.round(320*Math.min(1,ratio)):320,height=type==='image'?Math.round(320/Math.max(1,ratio)):150,gap=24,columns=Math.min(2,count)
+ const {width,height}=type==='image'?canvasImageSize(ratio):{width:320,height:150}
+ const gap=24,columns=Math.min(2,count)
  const footprint={width:columns*(width+gap)-gap,height:Math.ceil(count/columns)*(height+gap)-gap}
  const overlaps=(x:number,y:number)=>occupied.some(box=>x<box.x+box.width&&x+footprint.width>box.x&&y<box.y+box.height&&y+footprint.height>box.y)
  let index=0

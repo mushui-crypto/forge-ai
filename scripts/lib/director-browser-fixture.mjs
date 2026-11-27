@@ -9,7 +9,10 @@ export async function installDirectorFixture(browser,realReply,initialMode="plan
     const doc={id:'canvas',projectId:project.id,revision:1,objectIds:[],createdAt:now,updatedAt:now}
     const savedText={id:'design-note',projectId:'project',documentId:'canvas',kind:'text',revision:1,position:{x:60,y:60},size:{width:320,height:160},
       content:{name:'废土设计',text:'## 已保存的正文'},source:{kind:'task',taskId:'task',taskRunId:'run'},references:[]}
-    const objects=JSON.parse(storage.getItem('fixture-canvas-objects')||'null')??[savedText]
+    const material={id:'generated-material',uri:'forge://generated-material',mediaType:'image/png',mock:false}
+    const savedImage={...savedText,id:'generated-image',kind:'image',content:{name:'横版场景',material},position:{x:300,y:220},size:{width:256,height:144}}
+    const assetLayer=(id,versionId,y)=>({...savedImage,id,position:{x:80,y},references:[{assetId:'scene-asset',versionId}]})
+    const objects=JSON.parse(storage.getItem('fixture-canvas-objects')||'null')??(fixture.mode==='image-delivery'?[savedImage,savedText,assetLayer('current-layer','current-version',400),assetLayer('stale-layer','old-version',600)]:[savedText])
     doc.objectIds=objects.map(object=>object.id)
     const prompt='为当前游戏设计战士角色。\\n'+('覆盖定位、轮廓、技能和战斗反馈。'.repeat(45))
     const conversation={id:'thread',projectId:'project',canvasId:'canvas',title:prompt.slice(0,80)}
@@ -27,6 +30,11 @@ export async function installDirectorFixture(browser,realReply,initialMode="plan
       let data={plans:[],items:[],assets:[],drafts:[],bindings:[],definitions:[],executions:[],runs:[]}
       if(path.endsWith('/auth/me'))data={user}
       else if(path.endsWith('/projects'))data={projects:[project]}
+      else if(path.endsWith('/assets/scene-asset'))data={asset:{id:'scene-asset',currentVersionId:'current-version'},versions:[{id:'current-version',material}],versionMaterials:{'current-version':[{materialId:material.id,storageState:'verified'}]}}
+      else if(path.endsWith('/storage/materials/generated-material/preview')){
+        const c=document.createElement('canvas');c.width=640;c.height=360
+        data={state:'ready',url:c.toDataURL(),expiresIn:300}
+      }
       else if(path.endsWith('/canvases'))data={canvases:[doc]}
       else if(path.endsWith('/canvases/canvas')){
         if(options?.method==='PATCH'){
@@ -65,13 +73,13 @@ export async function installDirectorFixture(browser,realReply,initialMode="plan
       else if(path.endsWith('/conversations/thread')){
         fixture.reads++
         if(fixture.mode==='offline')throw new TypeError('offline')
-        const complete=['done','artifact','r4-real','clarification','game-plan'].includes(fixture.mode), cancelled=fixture.mode==='cancelled'
+        const complete=['image-delivery','done','artifact','r4-real','clarification','game-plan'].includes(fixture.mode), cancelled=fixture.mode==='cancelled'
         const failed=['failed','workflow-failed','partial-delivery'].includes(fixture.mode), paused=fixture.mode==='paused'
         const preview=['reply','cancelled','failed','workflow-failed'].includes(fixture.mode)?partial:null
         const savedPartial=fixture.mode==='failed'?partial+'继续保存的正文。'.repeat(1800)+'完整读取到结尾。':null
         const messages=[{id:'prompt',role:'user',kind:'prompt',content:prompt}]
         if(complete)messages.push({id:'final',runId:'run',role:'assistant',kind:fixture.mode==='clarification'?'clarification':'reply',
-          ...(fixture.mode==='artifact'?{artifact:{type:'design',title:'盾牌设计文档',summary:'核心循环与反馈'},content:partial+'## 验收清单\\n\\n'+('完整段落。'.repeat(3000))+'保留结尾。'}
+          ...(fixture.mode==='image-delivery'?{content:'已保存横版场景。',suggestedActions:[{label:'生成夜景',prompt:'把这幅场景改为夜景。'},{label:'讨论配色',prompt:'讨论这个场景的配色。'}]}:fixture.mode==='artifact'?{artifact:{type:'design',title:'盾牌设计文档',summary:'核心循环与反馈'},content:partial+'## 验收清单\\n\\n'+('完整段落。'.repeat(3000))+'保留结尾。'}
             :fixture.mode==='game-plan'?{artifact:{type:'design',title:'回声港 · 游戏策划',summary:'探索循环、制作任务与交付验收'},content:'# 回声港 · 游戏策划\\n\\n## 核心循环\\n玩家在雾港规划航线、收集信标，带回物资后升级船只。每次出航的风险和返航收益由潮汐共同决定。\\n\\n## 资产清单\\n首关需要港口场景、两艘船、三种信标，以及启航和返航的音效。\\n\\n## 交付验收\\n玩家能在十分钟内完成一次往返，理解潮汐预警，结算后保留升级与物资。'}:fixture.mode==='clarification'?{content:'请补充上一条策划正文，我才能从第十二章继续。'}:fixture.mode==='r4-real'?{content:fixture.r4Reply}:{content:partial+'- 最终建议：强化盾反。'})})
         const events=[
           {id:'plan',type:'director.plan',at:past,status:fixture.mode==='plan'?'pending':'succeeded'},
@@ -83,7 +91,11 @@ export async function installDirectorFixture(browser,realReply,initialMode="plan
         const recovery=cancelled?{actions:['rerun'],reason:'执行中断。原调用结果和费用可能未知。'}
           :paused?{actions:['resume'],reason:'可从已保存的执行进度继续。'}
           :failed?{actions:[],reason:'当前执行路径不支持安全重试。已完成成果仍可使用。'}:{actions:[],reason:''}
-        data={conversation,messages,runs:[{id:'run',messageId:'prompt',jobState,failureReason:cancelled?'stream_timeout':null,workflowFailure:fixture.mode==='workflow-failed'?'partial':null,recovery,deliveries:complete||fixture.mode==='partial-delivery'?[{id:savedText.id,kind:'text',name:'废土设计'}]:[],steps:[],startedAt:past,completedAt:complete||cancelled||paused||failed?now:null}],invocations:[],progress:{version:1,runs:[{runId:'run',preview,partial:savedPartial,events}]}}
+        data={conversation,messages,runs:[{id:'run',messageId:'prompt',jobState,failureReason:cancelled?'stream_timeout':null,workflowFailure:fixture.mode==='workflow-failed'?'partial':null,recovery,deliveries:fixture.mode==='image-delivery'?[{id:savedImage.id,kind:'image',name:savedImage.content.name,canvasObjectId:savedImage.id,materialId:material.id,...savedImage.size}]:complete||fixture.mode==='partial-delivery'?[{id:savedText.id,kind:'text',name:'废土设计'}]:[],steps:[],startedAt:past,completedAt:complete||cancelled||paused||failed?now:null}],invocations:[],progress:{version:1,runs:[{runId:'run',preview,partial:savedPartial,events}]}}
+        if(fixture.mode==='game-plan'&&fixture.decomposeState){
+          data.runs.push({id:'new-run',messageId:'convert',conversionSourceId:'final',jobState:fixture.decomposeState,steps:[],startedAt:now})
+          if(fixture.decomposeState==='completed')data.convertedPlans={final:'converted-plan'}
+        }
         if(['resuming','resumed'].includes(fixture.mode)){
           const finished=fixture.mode==='resumed'
           const content=partial+'续写的段落。'

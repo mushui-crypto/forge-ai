@@ -816,6 +816,7 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 .canvas-agent-command-menu [role=option]>span{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 8px}
 .canvas-agent-command-menu code,.canvas-agent-command-menu small{color:#b5bfc8;font-size:11px}
 .canvas-agent-reference{display:flex;align-items:center;gap:4px;min-width:0;max-width:100%;justify-self:start;padding-inline:6px 2px;border-radius:5px;background:#303b46;font-size:12px}
+.canvas-agent-reference>img,.canvas-agent-reference .server-material-thumbnail,.canvas-agent-reference .server-material-thumbnail img{width:28px;height:28px;object-fit:cover;flex:none;border-radius:4px}
 .canvas-agent-reference span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .canvas-generation{position:absolute;z-index:2}
 .canvas-generation-tile{position:absolute;display:grid;place-items:center;overflow:hidden;border:1px solid #48535d;border-radius:9px;background:#20262e;color:#d2dbe3}

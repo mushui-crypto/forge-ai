@@ -40,7 +40,7 @@ test('D03-C migrates a populated 031 database and rolls back an interrupted 032'
   const after=await rows()
   assert.deepEqual(after.slice(0,before.length),before)
   assert.deepEqual(after.slice(before.length).map(row=>row.version),
-    ['032_production_batch_control.sql','033_production_task_selections.sql','034_workflow_canvas_outputs.sql','035_immutable_task_creator.sql','037_material_image_derivatives.sql','038_project_deletion.sql','039_director_reply_previews.sql','040_director_conversation_deletion.sql','041_agent_rerun_message.sql','042_director_long_reply_preview.sql','043_agent_message_artifacts.sql','044_director_content_checkpoint.sql','045_production_task_attempts.sql','046_production_task_outputs.sql','047_production_task_reviews.sql','048_production_task_review_material_references.sql','049_production_plan_archive.sql'])
+    ['032_production_batch_control.sql','033_production_task_selections.sql','034_workflow_canvas_outputs.sql','035_immutable_task_creator.sql','037_material_image_derivatives.sql','038_project_deletion.sql','039_director_reply_previews.sql','040_director_conversation_deletion.sql','041_agent_rerun_message.sql','042_director_long_reply_preview.sql','043_agent_message_artifacts.sql','044_director_content_checkpoint.sql','045_production_task_attempts.sql','046_production_task_outputs.sql','047_production_task_reviews.sql','048_production_task_review_material_references.sql','049_production_plan_archive.sql','050_agent_message_suggested_actions.sql'])
   assert.deepEqual(await expect(200,revision),history)
   assert.deepEqual(await expect(200,runs,'POST',{confirmationId:confirmation.id}),first)
   await expect(200,plan+'/draft','PATCH',{...draft,title:'Old API still writes',expectedDraftVersion:4})

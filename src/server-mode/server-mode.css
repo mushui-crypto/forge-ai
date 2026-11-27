@@ -255,6 +255,17 @@
 .director-reply tbody tr:last-child td { border-bottom: 0; }
 .director-reply th { background: rgb(255 255 255 / 4%); color: var(--director-heading-color); font-weight: 600; }
 
+.director-delivery-image{margin:8px 0;min-width:0}
+.director-delivery-image>button:has(img){display:block;width:100%;padding:0;background:transparent;cursor:zoom-in}
+.director-delivery-image img{display:block;width:100%;height:auto;max-height:280px;object-fit:contain;border-radius:4px}
+.director-image-skeleton{height:96px;border-radius:4px;background:var(--muted)}
+.director-image-overlay{position:fixed;inset:0;background:#000b;z-index:90}
+.director-image-lightbox{position:fixed;z-index:91;inset:50% auto auto 50%;transform:translate(-50%,-50%);width:max-content;max-width:96vw;padding:12px;background:var(--background);color:var(--foreground);border-radius:6px}
+.director-image-lightbox header,.director-suggested-actions{display:flex;align-items:center;gap:6px}
+.director-image-lightbox header{justify-content:space-between;margin-bottom:8px}
+.director-image-lightbox img{display:block;max-width:90vw;max-height:80vh;object-fit:contain}
+.director-suggested-actions{flex-wrap:wrap;margin-top:10px}
+.director-suggested-actions button{white-space:normal;height:auto;min-height:28px;text-align:start}
 .director-reply-actions{display:flex;align-items:center;flex-wrap:wrap;gap:2px 4px;margin-block-start:8px;color:var(--director-secondary-color);font-size:12px}
 .director-reply-actions button{min-height:28px;padding-inline:6px;font-family:inherit;font-size:12px}
 .director-reply-feedback{color:#9ca3af;font-size:12px;overflow-wrap:anywhere}
