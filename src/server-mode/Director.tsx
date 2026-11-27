@@ -14,12 +14,13 @@ import { apiClient, ApiClientError } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import type { WorkspaceProject } from './CreationHome'
 import { parseProjectContextProposal, parseProjectContextProposalResolution, requestedProjectContextProposalAction, type ProjectContextChange, type ProjectContextProposalResolution } from '@/agent/project-context-proposal'
+import { isProductionPlanConfirmationReply, resolveConfirmationPlanId, type ProductionPlanResult } from './director-reply-actions'
 
 export type DirectorTarget={projectId:string;conversationId:string;canvasId:string}
 type Conversation=Omit<DirectorTarget,'conversationId'>&{id:string;title:string;lastMessageAt:string}
 type Message={id:string;role:'user'|'assistant';kind:string;content:string;runId?:string|null;artifact?:unknown}
 type Delivery={id:string;kind:'text'|'image'|'asset-version'|'asset-candidate';name:string|null;version?:number|null;canvasObjectId?:string|null}
-type Run={conversionSourceId?:string;continueFrom?:string|null;failureReason?:string|null;deliveries?:Delivery[];workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
+type Run={conversionSourceId?:string;productionPlanResult?:ProductionPlanResult|null;continueFrom?:string|null;failureReason?:string|null;deliveries?:Delivery[];workflowFailure?:'partial'|'failed'|null;recovery?:{actions:string[];reason:string};id:string;messageId:string;status:string;jobState:string;controlRequested:string|null;startedAt?:string|null;completedAt?:string|null;configurationError?:string|null;steps:{id:string;title:string;status:string}[]}
 type Usage={inputTokens?:number|null;outputTokens?:number|null;totalTokens?:number|null}
 type Invocation={intent?:string|null;id:string;runId:string;model:string|null;usage:Usage|null;status:string;name:string}
 type Detail={convertedPlans?:Record<string,string>;conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[];progress?:{version:1;runs:{runId:string;preview:string|null;partial?:string|null;previewUpdatedAt?:string|null;events:DirectorEvent[]}[]}}
@@ -251,10 +252,20 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
   },[active.projectId,active.conversationId,onCompleted])
 
   const readingOpener=useRef<HTMLElement|null>(null)
-  const [reading,setReading]=useState<(ArtifactContent&{linkToCanvas?:boolean})|null>(null),[actionStatus,setActionStatus]=useState('')
-  function openReading(content:ArtifactContent&{linkToCanvas?:boolean},opener:HTMLElement){
+  const [reading,setReading]=useState<(ArtifactContent&{linkToCanvas?:boolean;allowAddToCanvas?:boolean})|null>(null),[actionStatus,setActionStatus]=useState('')
+  function openReading(content:ArtifactContent&{linkToCanvas?:boolean;allowAddToCanvas?:boolean},opener:HTMLElement){
     readingOpener.current=opener
     setReading(content)
+  }
+  function openPlanBoard(planId:string){
+    if(canvasActions?.current){
+      if(!canvasActions.current.locatePlan(planId))setActionStatus('当前画布未显示这个制作规划。')
+      return
+    }
+    if(!detail)return
+    const url=new URL(location.href)
+    url.searchParams.set('view','canvas');url.searchParams.set('project',detail.conversation.projectId);url.searchParams.set('canvas',detail.conversation.canvasId)
+    url.hash='plan-'+encodeURIComponent(planId);location.assign(url.href)
   }
   function addArtifact(ref:ArtifactMessageReference,title:string){
     const added=Boolean(canvasActions?.current?.addArtifact(ref,title))
@@ -385,6 +396,8 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
           const proposalResolution=proposalRunId?proposalStates[proposalRunId]??savedResolution:undefined
           const visibleMessage=contextProposal?.message??reply?.content??progress?.partial??progress?.preview
           const artifact=reply&&!contextProposal?readArtifactMetadata(reply.artifact):undefined
+          const planConfirmation=isProductionPlanConfirmationReply({kind:reply?.kind,text:visibleMessage,intent:run?planIntent.get(run.id):undefined,productionPlanResult:run?.productionPlanResult})
+          const confirmationPlanId=planConfirmation?resolveConfirmationPlanId({productionPlanResult:run?.productionPlanResult,conversionSourceId:run?.conversionSourceId,convertedPlans:detail.convertedPlans}):undefined
           const messageRef:ArtifactMessageReference|undefined=reply?{kind:'agent-message',conversationId:detail.conversation.id,messageId:reply.id}:undefined
           const partial=Boolean(interrupted&&!reply&&visibleMessage)
           const failureDetail=run?.failureReason?failureReasons[run.failureReason]:undefined
@@ -418,17 +431,13 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 :visibleMessage&&<DirectorReply text={visibleMessage}/>}
               {reply&&visibleMessage&&!artifact&&<div className="director-reply-actions" role="group" aria-label="回复操作">
                 <Button type="button" size="sm" variant="ghost" onClick={()=>void copyReply(visibleMessage)}>复制</Button>
-                {canWrite&&canvasActions&&<Button type="button" size="sm" variant="ghost" onClick={()=>setActionStatus(canvasActions.current?.addText(visibleMessage)?'已添加到画布，等待保存。':'当前画布无法添加文字，请检查画布保存状态。')}>添加到画布</Button>}
+                {planConfirmation&&confirmationPlanId&&<Button type="button" size="sm" variant="ghost" onClick={()=>openPlanBoard(confirmationPlanId)}>{canvasActions?'定位制作规划':'查看制作画布'}</Button>}
+                {!planConfirmation&&canWrite&&canvasActions&&<Button type="button" size="sm" variant="ghost" onClick={()=>setActionStatus(canvasActions.current?.addText(visibleMessage)?'已添加到画布，等待保存。':'当前画布无法添加文字，请检查画布保存状态。')}>添加到画布</Button>}
                 {canWrite&&<Button type="button" size="sm" variant="ghost" disabled={busy||retrying} onClick={()=>quoteReply(reply.id)}>引用回复</Button>}
-                <Button type="button" size="sm" variant="ghost" onClick={event=>openReading({reference:messageRef!,title:'完整回复',text:visibleMessage},event.currentTarget)}>完整阅读</Button>
+                <Button type="button" size="sm" variant="ghost" onClick={event=>openReading({reference:messageRef!,title:'完整回复',text:visibleMessage,allowAddToCanvas:!planConfirmation},event.currentTarget)}>完整阅读</Button>
               </div>}
               {reply?.kind==='reply'&&visibleMessage&&canWrite&&!contextProposal&&(!run||run.jobState==='completed')&&isProductionBrief(visibleMessage,artifact,run?planIntent.get(run.id):undefined)&&<Button type="button" className="director-decompose" disabled={blocked} aria-busy={waiting} title={blocked?(waiting?'正在拆解任务…':'请先完成当前会话操作。'):undefined} onClick={async()=>{
-                if(linkedPlan){
-                  if(canvasActions?.current?.locatePlan(linkedPlan))return
-                  const url=new URL(location.href)
-                  url.searchParams.set('view','canvas');url.searchParams.set('project',detail.conversation.projectId);url.searchParams.set('canvas',detail.conversation.canvasId)
-                  url.hash='plan-'+encodeURIComponent(linkedPlan);location.assign(url.href);return
-                }
+                if(linkedPlan){openPlanBoard(linkedPlan);return}
                 if(writing.current)return
                 setConversion({id:reply.id,previous:conversionRun?.id})
                 if(!await send({},reply.id))setConversion({id:reply.id,error:true})
@@ -492,7 +501,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     </>}
     {actionStatus&&<p className="director-reply-feedback" role="status">{actionStatus}</p>}
     {reading&&<ArtifactReader content={reading} opener={readingOpener.current} onClose={()=>setReading(null)}
-      onAdd={canWrite&&canvasActions&&reading.reference.kind==='agent-message'?()=>
+      onAdd={canWrite&&canvasActions&&reading.allowAddToCanvas!==false&&reading.reference.kind==='agent-message'?()=>
         reading.reference.kind==='agent-message'&&(reading.linkToCanvas
           ?addArtifact(reading.reference,reading.title):Boolean(canvasActions.current?.addText(reading.text))):undefined}
       onQuote={canWrite&&!busy&&!retrying?()=>{

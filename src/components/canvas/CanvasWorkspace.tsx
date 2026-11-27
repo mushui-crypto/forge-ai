@@ -31,6 +31,7 @@ import { AlertDialog, ContextMenu, Dialog, DropdownMenu, Popover } from 'radix-u
 import { CanvasPanelResizeHandle } from './CanvasPanelResizeHandle'
 import { layerFamily, layerRows, rootLayers } from './layer-hierarchy'
 import { arrangeSelection, normalizeRotation, selectionBounds, snapAxis, snapSpacing, transformLayer, visualBounds, type Arrangement, type SpacingGuide } from './selection-geometry'
+import { computeFramedViewport, computeSafeViewportRect, productionPlanFrameBounds, type FramingMode } from './viewport-framing'
 import { CanvasResourceLibrary } from './CanvasResourceLibrary'
 import { resolveCanvasResource, useCanvasResources, type CanvasResource } from '@/app/service-access/canvas-resources'
 import { AgentComposer } from './AgentComposer'
@@ -543,6 +544,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const pendingViewportRef=useRef<CanvasViewport|null>(null)
  const viewportFrameRef=useRef<number|null>(null)
  const viewportSlideRef=useRef<number|null>(null)
+ const hadSavedWorkspaceStateRef=useRef<{key:string;hadSaved:boolean}|null>(null)
+ const userAdjustedViewportRef=useRef(false)
  const revealedGenerationRuns=useRef<{projectId:string;canvasId:string;pending:Set<string>;saved:Set<string>;hasSnapshot:boolean}|null>(null)
  const [panel,setPanel]=useState<CanvasPanel>(()=>server?.openDirector?'agent':'info')
  const [flowList,setFlowList]=useState<HTMLDivElement|null>(null)
@@ -654,9 +657,13 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   setCameraPosition(x,y)
  }
  useEffect(()=>{
+  userAdjustedViewportRef.current=false
+ },[project.id,canvas.document?.id])
+ useEffect(()=>{
   if(!workspaceStateKey){setHydratedWorkspaceStateKey(null);return}
   if(canvas.status!=='ready'||hydratedWorkspaceStateKey===workspaceStateKey)return
   const saved=readCanvasWorkspaceState(workspaceStateKey)
+  hadSavedWorkspaceStateRef.current={key:workspaceStateKey,hadSaved:Boolean(saved)}
   if(saved){
    writeViewport(saved.viewport)
    const validSelection=saved.selected.filter(id=>canvas.objects.some(object=>object.id===id))
@@ -1131,7 +1138,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const [nodeRuns,setNodeRuns]=useState<CanvasNodeRun[]>([])
  const patch=(id:string,changes:Partial<CanvasObject>)=>commit(objectsRef.current.map(o=>o.id===id&&(!lockedIds.has(o.id)||Object.keys(changes).every(key=>key==='locked'||key==='hidden'))?{...o,...changes}:o))
  const startPanAt=(clientX:number,clientY:number)=>{flushPendingViewport();drag.current={mode:'pan',startX:clientX,startY:clientY,before:clone(objectsRef.current),ids:[],panX:cameraRef.current.x,panY:cameraRef.current.y,changed:false};setIsPanning(true)}
- const movePanTo=(clientX:number,clientY:number)=>{const current=drag.current;if(!current||current.mode!=='pan')return;const dx=clientX-current.startX,dy=clientY-current.startY;if(Math.abs(dx)+Math.abs(dy)<1)return;current.changed=true;setCameraPosition(current.panX+dx,current.panY+dy)}
+ const movePanTo=(clientX:number,clientY:number)=>{const current=drag.current;if(!current||current.mode!=='pan')return;const dx=clientX-current.startX,dy=clientY-current.startY;if(Math.abs(dx)+Math.abs(dy)<1)return;current.changed=true;userAdjustedViewportRef.current=true;setCameraPosition(current.panX+dx,current.panY+dy)}
  const startObjectDragAt=(id:string,clientX:number,clientY:number)=>{if(!canEdit||objectsRef.current.find(object=>object.id===id)?.locked)return;flushPendingViewport();const ids=(selected.includes(id)?selected:[id]).filter(key=>objectsRef.current.some(object=>object.id===key&&!object.locked&&!object.hidden));setSelected(ids);drag.current={mode:'move',startX:clientX,startY:clientY,before:clone(objectsRef.current),ids,panX:cameraRef.current.x,panY:cameraRef.current.y,changed:false}}
  const moveObjectTo=(clientX:number,clientY:number)=>{const current=drag.current;if(!current||current.mode!=='move')return;const dx=clientX-current.startX,dy=clientY-current.startY;if(Math.abs(dx)+Math.abs(dy)<2)return;current.changed=true;const scale=zoomRef.current/100,next=current.before.map(object=>!current.ids.includes(object.id)?object:{...object,x:Math.round(object.x+dx/scale),y:Math.round(object.y+dy/scale)});objectsRef.current=next;setObjects(next)}
  const startDrag=(e:ReactPointerEvent,mode:'move'|'resize'|'pan',id?:string,resizeDirection=resizeCorners[3])=>{
@@ -1786,25 +1793,33 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   }))
   commit(objectsRef.current.map(object=>changes.has(object.id)?{...object,...changes.get(object.id)}:object))
  }
- const fitSelection=(bounds:typeof selectedBounds,mode:'fit'|'workflow'|'layer'='fit')=>{
+ const measureSafeViewportRect=(board:HTMLElement)=>{
+  const viewport=board.getBoundingClientRect()
+  const toBox=(element:Element|null|undefined)=>{
+   if(!element)return null
+   const rect=element.getBoundingClientRect()
+   if(rect.width<=0||rect.height<=0)return null
+   return {left:rect.left-viewport.left,top:rect.top-viewport.top,right:rect.right-viewport.left,bottom:rect.bottom-viewport.top,width:rect.width,height:rect.height}
+  }
+  const boxes=(root:ParentNode|null|undefined,selector:string)=>
+   Array.from(root?.querySelectorAll(selector)??[]).map(toBox).filter((box):box is NonNullable<typeof box>=>Boolean(box))
+  const workspace=workspaceRef.current
+  const zoomBoxes=boxes(workspace,'.canvas-zoom')
+  return computeSafeViewportRect({width:board.clientWidth,height:board.clientHeight},{
+   top:[...boxes(workspace,'.canvas-ruler-top, .canvas-topbar'),...zoomBoxes.filter(box=>box.bottom<=board.clientHeight/2)],
+   topLeft:toBox(workspace?.querySelector('.canvas-project-context')),
+   bottom:[...boxes(workspace,'.canvas-ai-dock'),...boxes(document,'.pp-selection-bar'),...zoomBoxes.filter(box=>box.top>board.clientHeight/2)],
+   left:[...boxes(workspace,'.canvas-left-panel'),...boxes(board.parentElement,'.canvas-ruler-left')],
+   right:boxes(workspace,'.canvas-side:not(.closed)'),
+  })
+ }
+ const fitSelection=(bounds:typeof selectedBounds,mode:FramingMode='fit')=>{
   const board=boardRef.current
   if(!board||!bounds)return
   flushPendingViewport()
-  let left=0,right=board.clientWidth
-  if(mode!=='fit'){
-   const viewport=board.getBoundingClientRect()
-   const dock=board.parentElement?.querySelector('.canvas-left-panel')?.getBoundingClientRect()
-   const inspector=workspaceRef.current?.querySelector('.canvas-side:not(.closed)')?.getBoundingClientRect()
-   const ruler=mode==='layer'?board.parentElement?.querySelector('.canvas-ruler-left')?.getBoundingClientRect():undefined
-   const usableLeft=Math.max(0,(dock?.right??viewport.left)-viewport.left,(ruler?.right??viewport.left)-viewport.left)
-   const usableRight=inspector?.width?Math.min(right,inspector.left-viewport.left):right
-   if(usableRight-usableLeft>=(mode==='layer'?1:120)){left=usableLeft;right=usableRight}
-  }
+  const safeRect=measureSafeViewportRect(board)
   const from={...cameraRef.current,zoom:zoomRef.current}
-  const fittedScale=Math.max(.01,Math.min(256,(right-left-80)/Math.max(1,bounds.width),(board.clientHeight-80)/Math.max(1,bounds.height)))
-  const nextZoom=mode==='layer'?from.zoom:mode==='workflow'?Math.min(from.zoom,fittedScale*100):fittedScale*100
-  const scale=nextZoom/100
-  const to={zoom:nextZoom,x:(left+right)/2-(bounds.x+50+bounds.width/2)*scale,y:board.clientHeight/2-(bounds.y+68+bounds.height/2)*scale}
+  const to=computeFramedViewport({bounds,safeRect,currentZoom:from.zoom,mode})
   const moveViewport=(position:CanvasViewport)=>{
    if(mode==='layer')setCameraPosition(position.x,position.y)
    else writeViewport(position)
@@ -1834,14 +1849,19 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    const linked=plans.find(p=>location.hash==='#plan-'+encodeURIComponent(p.id))
    if(linked){
      history.replaceState(history.state,'',location.pathname+location.search)
-     fitSelection({...linked.draft.board,width:308,height:140},'layer')
+     fitSelection(productionPlanFrameBounds(linked),'plan')
      return
    }
    const latest=added.at(-1)
    if(latest){
-     const b=latest.draft.board
-     const bounds=selectionBounds([{x:b.x,y:b.y,width:308,height:130},...b.groups.slice(0,3).map(g=>({x:g.x,y:g.y,...(b.layout==='rows'?stageGeometry(latest.draft.tasks.filter(t=>t.groupId===g.id).length):{width:308,height:300})}))])
-     fitSelection(bounds,'workflow')
+     fitSelection(productionPlanFrameBounds(latest),'plan')
+     return
+   }
+   const hadSaved=hadSavedWorkspaceStateRef.current?.key===workspaceStateKey
+     ?hadSavedWorkspaceStateRef.current.hadSaved
+     :Boolean(workspaceStateKey&&readCanvasWorkspaceState(workspaceStateKey))
+   if(previous?.canvas!==canvasId&&plans.length>0&&canvas.status==='ready'&&canvas.objects.length===0&&objectsRef.current.length===0&&!hadSaved&&!userAdjustedViewportRef.current){
+     fitSelection(productionPlanFrameBounds(plans[0]!),'plan')
    }
  }
  const receiveBoards=useCallback((plans:CanvasPlan[])=>receiveBoardsRef.current(plans),[])
@@ -1943,9 +1963,16 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       return {...selected,revision:plan.head_revision??0}
   },
   locatePlan:id=>{
-    const b=boardPlans.find(p=>p.id===id)?.draft.board
-    if(!b)return false
-    fitSelection({x:b.x,y:b.y,width:308,height:140},'layer')
+    const plan=boardPlans.find(p=>p.id===id)
+    if(!plan)return false
+    const bounds=productionPlanFrameBounds(plan)
+    if(window.innerWidth<=800&&inspectorOpen){
+      setInspectorOpen(false)
+      server?.onDirectorToggle?.(false)
+      requestAnimationFrame(()=>fitSelection(bounds,'plan'))
+    }else{
+      fitSelection(bounds,'plan')
+    }
     return true
   },
   selectedContextId:()=>selectedObjects.length===1&&!selectedObjects[0]!.id.startsWith('draft:')
@@ -2090,9 +2117,9 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const agentIds=selected.length?selected:objects.filter(o=>o.group==='concept').map(o=>o.id)
  const agentTargets=objects.filter(o=>agentIds.includes(o.id))
  const zoomLevels=[1,2,5,10,20,25,50,75,100,125,150,200,400,800,1600,3200,6400,12800,25600]
- const changeZoom=(value:number,point?:{x:number;y:number})=>{flushPendingViewport();const next=Math.min(25600,Math.max(1,Math.round(value*10000)/10000));const currentZoom=zoomRef.current;if(!Number.isFinite(next)||next===currentZoom)return;const board=boardRef.current;if(board&&view==='canvas'){const rect=board.getBoundingClientRect();const target=point||pointerRef.current;const x=target?Math.min(rect.right,Math.max(rect.left,target.x))-rect.left:rect.width/2;const y=target?Math.min(rect.bottom,Math.max(rect.top,target.y))-rect.top:rect.height/2;const current=cameraRef.current;const factor=next/currentZoom;setCameraPosition(x-(x-current.x)*factor,y-(y-current.y)*factor)}zoomRef.current=next;setZoom(next)}
+ const changeZoom=(value:number,point?:{x:number;y:number})=>{userAdjustedViewportRef.current=true;flushPendingViewport();const next=Math.min(25600,Math.max(1,Math.round(value*10000)/10000));const currentZoom=zoomRef.current;if(!Number.isFinite(next)||next===currentZoom)return;const board=boardRef.current;if(board&&view==='canvas'){const rect=board.getBoundingClientRect();const target=point||pointerRef.current;const x=target?Math.min(rect.right,Math.max(rect.left,target.x))-rect.left:rect.width/2;const y=target?Math.min(rect.bottom,Math.max(rect.top,target.y))-rect.top:rect.height/2;const current=cameraRef.current;const factor=next/currentZoom;setCameraPosition(x-(x-current.x)*factor,y-(y-current.y)*factor)}zoomRef.current=next;setZoom(next)}
  const zoomBy=(direction:number)=>{const current=pendingViewportRef.current?.zoom??zoomRef.current;const next=direction>0?zoomLevels.find(level=>level>current):[...zoomLevels].reverse().find(level=>level<current);if(next!==undefined)changeZoom(next)}
- const resetCanvasView=()=>{flushPendingViewport();writeViewport({zoom:100,x:window.innerWidth>1000&&layersOpen?215:35,y:30});boardRef.current?.scrollTo({left:0,top:0})}
+ const resetCanvasView=()=>{userAdjustedViewportRef.current=true;flushPendingViewport();writeViewport({zoom:100,x:window.innerWidth>1000&&layersOpen?215:35,y:30});boardRef.current?.scrollTo({left:0,top:0})}
  useEffect(()=>{
   const workspace=workspaceRef.current
   if(!workspace)return
@@ -2116,6 +2143,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     return
    }
    cancelViewportSlide()
+   userAdjustedViewportRef.current=true
    const rect=board.getBoundingClientRect()
    const unit=e.deltaMode===WheelEvent.DOM_DELTA_LINE?40:e.deltaMode===WheelEvent.DOM_DELTA_PAGE?800:1
    const dx=e.deltaX*unit,dy=e.deltaY*unit
