@@ -13,6 +13,7 @@ import {apiClient} from '@/api/client'
 import {Button} from '@/components/ui/button'
 import {InlineName} from '@/components/ui/inline-name'
 import {DirectorReply} from '@/components/artifact/DirectorReply'
+import {snapAxis} from './selection-geometry'
 import {stageGeometry} from '@/production/domain'
 import type {CanvasPlan,PlanGroup,ProductionTask} from '@/production/domain'
 import {ProductionResults} from '@/server-mode/ProductionResults'
@@ -40,12 +41,12 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans,onLocat
   const panelPlan=plans.find(p=>p.id===batchPanel?.planId&&p.head_revision===batchPanel.revision)
   const latest=useRef<CanvasPlan[]>([])
   const layoutWrites=useRef(Promise.resolve())
-  function collapse(planId:string,groupId:string,collapsed:boolean){
+  function updateLayout(planId:string,groupId:string,layout:Partial<Pick<PlanGroup,'x'|'y'|'collapsed'>>){
     const write=layoutWrites.current.then(async()=>{
       const current=latest.current.find(p=>p.id===planId)
       if(!current)throw Error('规划已不可用。')
-      const result=await apiClient.post<{draftVersion:number}>(path,{action:'patch',planId,expectedDraftVersion:current.draft_version,ops:[{action:'group.layout',id:groupId,collapsed}]})
-      const next=latest.current.map(p=>p.id!==planId||p.draft_version>result.draftVersion?p:{...p,draft_version:result.draftVersion,draft:{...p.draft,board:{...p.draft.board,groups:p.draft.board.groups.map(g=>g.id===groupId?{...g,collapsed}:g)}}})
+      const result=await apiClient.post<{draftVersion:number}>(path,{action:'patch',planId,expectedDraftVersion:current.draft_version,ops:[{action:'group.layout',id:groupId,...layout}]})
+      const next=latest.current.map(p=>p.id!==planId||p.draft_version>result.draftVersion?p:{...p,draft_version:result.draftVersion,draft:{...p.draft,board:{...p.draft.board,groups:p.draft.board.groups.map(g=>g.id===groupId?{...g,...layout}:g)}}})
       setSelected(selection=>selection?.planId===planId&&selection.version===current.draft_version?{...selection,version:result.draftVersion}:selection)
       latest.current=next
       setPlans(next)
@@ -101,7 +102,7 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans,onLocat
           toggle:id=>setSelection(last=>{const ids=last?.planId===p.id&&last.revision===p.head_revision?last.ids:[]
             return {planId:p.id,revision:p.head_revision!,ids:ids.includes(id)?ids.filter(value=>value!==id):[...ids,id]}}),
           open:ids=>setBatchPanel({planId:p.id,revision:p.head_revision!,ids})
-        }:undefined} collapse={value=>collapse(p.id,group.id,value)}
+        }:undefined} updateLayout={layout=>updateLayout(p.id,group.id,layout)}
         onOpen={target=>{if(target.taskId)onSelectTask(p.id,target.taskId);setSelected({...target,version:p.draft_version})}} save={ops=>save(p,ops)}/>)}
     </div>)}
     {selection?.ids.length&&plans.some(p=>p.id===selection.planId&&p.head_revision===selection.revision)?createPortal(<div role="toolbar" aria-label="已选制作任务" className="pp-selection-bar">
@@ -174,9 +175,30 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans,onLocat
   </div>
 }
 
-function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,collapse,batch}:{batch?:{selected:string[];toggle:(id:string)=>void;open:(ids:string[])=>void};collapse:(value:boolean)=>Promise<void>;projectId:string;plan:CanvasPlan;group:PlanGroup;zoom:number;canEdit:boolean;save:(ops:Op[])=>Promise<boolean>;onOpen:(s:Selected)=>void}){
-  const [renaming,rename]=useState(false),[delta,setDelta]=useState<{x:number;y:number}|null>(null)
-  const drag=useRef<{x:number;y:number}|null>(null)
+function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,updateLayout,batch}:{batch?:{selected:string[];toggle:(id:string)=>void;open:(ids:string[])=>void};updateLayout:(layout:Partial<Pick<PlanGroup,'x'|'y'|'collapsed'>>)=>Promise<void>;projectId:string;plan:CanvasPlan;group:PlanGroup;zoom:number;canEdit:boolean;save:(ops:Op[])=>Promise<boolean>;onOpen:(s:Selected)=>void}){
+  const [renaming,rename]=useState(false)
+  type Position={x:number;y:number}
+  const [position,setPosition]=useState<Position|null>(null)
+  const [guides,setGuides]=useState<{x?:number;y?:number}>({})
+  const moving=useRef(0)
+  const drag=useRef<{pointer:number;start:Position;origin:Position;rect:DOMRect;xs:number[];ys:number[]}|null>(null)
+  function dragPosition(e:React.PointerEvent){
+    const d=drag.current
+    if(!d||e.pointerId!==d.pointer)return
+    const dx=e.clientX-d.start.x,dy=e.clientY-d.start.y
+    const {left,top,width,height}=d.rect
+    const x=snapAxis([left+dx,left+dx+width/2,left+dx+width],d.xs,5)
+    const y=snapAxis([top+dy,top+dy+height/2,top+dy+height],d.ys,5)
+    return {point:{x:d.origin.x+(dx+x.offset)/zoom,y:d.origin.y+(dy+y.offset)/zoom},guides:{x:x.guide,y:y.guide}}
+  }
+  async function commitPosition(point:Position){
+    const revision=++moving.current
+    setPosition(point)
+    setFailure('')
+    try{await updateLayout(point)}
+    catch(error){if(revision===moving.current)setFailure(message(error))}
+    finally{if(revision===moving.current&&!drag.current)setPosition(null)}
+  }
   const tasks=plan.draft.tasks.filter(t=>t.groupId===g.id)
   const [pending,setPending]=useState<boolean|null>(null),[failure,setFailure]=useState('')
   const sequence=useRef(0)
@@ -184,19 +206,37 @@ function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,collapse,batch}:
   async function toggle(){
     const value=!collapsed,id=++sequence.current
     setPending(value);setFailure('')
-    try{await collapse(value)}catch(e){if(sequence.current===id)setFailure(message(e))}
+    try{await updateLayout({collapsed:value})}catch(e){if(sequence.current===id)setFailure(message(e))}
     finally{if(sequence.current===id)setPending(null)}
   }
   const geometry=plan.draft.board.layout==='rows'?stageGeometry(tasks.length):null
-  return <section className="pp-stage" data-stage={g.id} style={{width:geometry?.width,left:g.x+50+(delta?.x??0),top:g.y+68+(delta?.y??0)}}>
+  return <section className="pp-stage" data-stage={g.id} style={{width:geometry?.width,left:(position?.x??g.x)+50,top:(position?.y??g.y)+68}}>
+    {(guides.x!==undefined||guides.y!==undefined)&&createPortal(<div className="pp-drag-guides" aria-hidden="true">
+      {guides.x!==undefined&&<i className="canvas-snap-guide vertical" style={{left:guides.x}}/>}
+      {guides.y!==undefined&&<i className="canvas-snap-guide horizontal" style={{top:guides.y}}/>}
+    </div>,document.body)}
     <header><Button variant="ghost" size="icon-xs" className="pp-handle" aria-label={`移动${g.title}`} disabled={!canEdit}
       onKeyDown={e=>{const steps:Record<string,number[]>={ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]}
-        const d=steps[e.key];if(d){e.preventDefault();void save([{action:'group.layout',id:g.id,x:g.x+d[0],y:g.y+d[1]}])}}}
-      onPointerDown={e=>{drag.current={x:e.clientX,y:e.clientY};e.currentTarget.setPointerCapture(e.pointerId)}}
-      onPointerMove={e=>{if(drag.current)setDelta({x:(e.clientX-drag.current.x)/zoom,y:(e.clientY-drag.current.y)/zoom})}}
-      onPointerUp={e=>{if(drag.current){const dx=e.clientX-drag.current.x,dy=e.clientY-drag.current.y
-        if(dx||dy)void save([{action:'group.layout',id:g.id,x:g.x+dx/zoom,y:g.y+dy/zoom}])}drag.current=null;setDelta(null)}}
-      onPointerCancel={()=>{drag.current=null;setDelta(null)}}><GripVertical size={16}/></Button>
+        const d=steps[e.key];if(d){e.preventDefault();void commitPosition({x:(position?.x??g.x)+d[0],y:(position?.y??g.y)+d[1]})}}}
+      onPointerDown={e=>{
+        if(e.button!==0||drag.current)return
+        const stage=e.currentTarget.closest('section')!
+        const peers=Array.from(stage.closest('.pp-board')!.querySelectorAll('.pp-stage,.pp-overview')).filter(el=>el!==stage).map(el=>el.getBoundingClientRect())
+        e.preventDefault()
+        drag.current={pointer:e.pointerId,start:{x:e.clientX,y:e.clientY},origin:position??{x:g.x,y:g.y},rect:stage.getBoundingClientRect(),
+          xs:peers.flatMap(r=>[r.left,r.left+r.width/2,r.right]),ys:peers.flatMap(r=>[r.top,r.top+r.height/2,r.bottom])}
+        e.currentTarget.setPointerCapture(e.pointerId)
+      }}
+      onPointerMove={e=>{const next=dragPosition(e);if(next){setPosition(next.point);setGuides(next.guides)}}}
+      onPointerUp={e=>{
+        const d=drag.current,next=dragPosition(e)
+        if(!d||!next)return
+        drag.current=null
+        setGuides({})
+        if(e.clientX!==d.start.x||e.clientY!==d.start.y)void commitPosition(next.point)
+        else setPosition(null)
+      }}
+      onLostPointerCapture={e=>{if(drag.current?.pointer===e.pointerId){drag.current=null;setPosition(null);setGuides({})}}}><GripVertical size={16}/></Button>
       <InlineName fill value={g.title} edit={renaming?{label:'阶段名称',maxLength:160,onCancel:()=>rename(false),onCommit:title=>{rename(false);if(title.trim()&&title!==g.title)void save([{action:'group.update',id:g.id,title}])}}:undefined}/>
       {batch&&tasks.length>0&&<Button size="sm" variant="ghost" disabled={tasks.some(t=>!plan.results?.[t.id]?.matchesHead)} onClick={()=>batch.open(tasks.map(t=>t.id))}>执行阶段</Button>}
       {canEdit&&<Button variant="ghost" size="icon-xs" aria-label="重命名阶段" onClick={()=>rename(true)}><Pencil/></Button>}
