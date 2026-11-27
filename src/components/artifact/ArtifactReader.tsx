@@ -49,7 +49,7 @@ export function ArtifactReaderPanel({content,title,children,onAdd,onQuote}:{
    <div className="artifact-reader-layout" data-toc={headings.length>0||undefined}>
     {headings.length>0&&<details className="artifact-toc" open><summary>目录</summary>
      <nav aria-label="文档目录">{headings.map(({element,label,level},index)=>
-      <button type="button" key={index} style={{paddingInlineStart:Math.min(level-1,3)*8+4}}
+      <button type="button" key={index} style={{paddingInlineStart:Math.min(level-1,3)*10+8}}
        onClick={()=>element.scrollIntoView({block:'start',behavior:'instant'})}>{label}</button>)}</nav>
     </details>}
     <div className="artifact-reader-body" tabIndex={0} role="region" aria-label="完整正文" ref={setBody}>

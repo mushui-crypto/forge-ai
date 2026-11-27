@@ -1,11 +1,12 @@
 import { lazy, memo, Suspense } from 'react'
+import { remarkCjkBold } from './cjk-markdown'
 
 const Markdown = lazy(async () => {
   const [{default: ReactMarkdown}, {default: remarkGfm}] = await Promise.all([
     import('react-markdown'), import('remark-gfm'),
   ])
   return {default: function DirectorMarkdown({text}:{text:string}){
-    return <ReactMarkdown skipHtml disallowedElements={['img']} remarkPlugins={[remarkGfm]}
+    return <ReactMarkdown skipHtml disallowedElements={['img']} remarkPlugins={[remarkGfm, remarkCjkBold]}
       components={{table:({children})=><div className="director-table-scroll" role="region" aria-label="回复表格" tabIndex={0}><table>{children}</table></div>}}>
       {text}
     </ReactMarkdown>

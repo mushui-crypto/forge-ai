@@ -4,7 +4,7 @@ import { ArtifactCard } from '@/components/artifact/ArtifactCard'
 import { readArtifactMetadata, type ArtifactMessageReference } from '@/agent/artifact'
 import { DirectorElapsed, DirectorProgress, directorPhase, type DirectorEvent } from './DirectorProgress'
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
-import type { CanvasOutputRequest } from '@/infrastructure/repository/canvas-generation'
+import { notifyCanvasGenerationsChanged, type CanvasOutputRequest } from '@/infrastructure/repository/canvas-generation'
 import { ArrowRight, History, Pause, Pencil, Play, Plus, Square, Trash2 } from 'lucide-react'
 import { Popover } from 'radix-ui'
 import type { DirectorCanvasActions } from '@/components/canvas/CanvasWorkspace'
@@ -84,6 +84,7 @@ export async function submitDirector(userId:string,input:Omit<Submission,'key'>,
     // Retain the acknowledged result until the destination has been persisted.
     rememberDirectorTarget(userId,result,scope)
     clearDirectorSubmission(userId,scope)
+    notifyCanvasGenerationsChanged(result.projectId,result.canvasId)
     return result
   }catch(error){
     if(error instanceof ApiClientError&&[401,403,404,409,422].includes(error.status))clearDirectorSubmission(userId,scope)
@@ -307,13 +308,17 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     writing.current=true;setBusy(true);setError('')
     try{
       await apiClient.post(`${path(active.projectId)}/conversations/${encodeURIComponent(active.conversationId)}/${action}/${encodeURIComponent(id)}`,{})
+      notifyCanvasGenerationsChanged(active.projectId,active.canvasId)
       onSubmitted(active)
     }catch(error){setError(error instanceof Error?error.message:action==='continue'?'继续生成失败。':'重新执行失败。')}
     finally{writing.current=false;setBusy(false)}
   }
   async function control(id:string,action:'pause'|'cancel'|'resume'){
     setBusy(true);setError('')
-    try{await apiClient.post(`${path(active.projectId)}/runs/${encodeURIComponent(id)}/control`,{action})}
+    try{
+      await apiClient.post(`${path(active.projectId)}/runs/${encodeURIComponent(id)}/control`,{action})
+      notifyCanvasGenerationsChanged(active.projectId,active.canvasId)
+    }
     catch(reason){setError(reason instanceof Error?reason.message:'更新任务失败。')}
     finally{setBusy(false)}
   }
@@ -404,9 +409,9 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                   {run.startedAt&&<DirectorElapsed startedAt={run.startedAt} completedAt={run.completedAt} running={active} lastActivity={lastActivity}/>}
                 </div>
                 {controllable&&<div className="director-run-controls" role="group" aria-label="任务操作">
-                  {run.jobState==='running'&&<Button type="button" variant="ghost" size="icon-xs" title="暂停" aria-label="暂停" disabled={busy} onClick={()=>void control(run.id,'pause')}><Pause/></Button>}
-                  {run.recovery?.actions.includes('resume')&&<Button type="button" variant="ghost" size="icon-xs" title="继续" aria-label="继续" disabled={busy} onClick={()=>void control(run.id,'resume')}><Play/></Button>}
-                  <Button type="button" variant="ghost" size="icon-xs" title="取消" aria-label="取消" disabled={busy} onClick={()=>void control(run.id,'cancel')}><Square/></Button>
+                  {run.jobState==='running'&&<Button type="button" variant="ghost" size="xs" data-action="pause" title="暂停" aria-label="暂停" disabled={busy} onClick={()=>void control(run.id,'pause')}><Pause aria-hidden="true"/><span>暂停</span></Button>}
+                  {run.recovery?.actions.includes('resume')&&<Button type="button" variant="ghost" size="xs" data-action="resume" title="继续" aria-label="继续" disabled={busy} onClick={()=>void control(run.id,'resume')}><Play aria-hidden="true"/><span>继续</span></Button>}
+                  <Button type="button" variant="ghost" size="xs" data-action="cancel" title="取消" aria-label="取消" disabled={busy} onClick={()=>void control(run.id,'cancel')}><Square aria-hidden="true"/><span>取消</span></Button>
                 </div>}
               </div>}
               {run&&<DirectorProgress events={events} collapse={Boolean(visibleMessage)||!['running','queued','paused'].includes(run.jobState)} interrupted={interrupted}/>}

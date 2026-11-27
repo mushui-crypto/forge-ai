@@ -4,6 +4,11 @@ import type { WorkflowBindingProjection } from '../../infrastructure/repository/
 export type RunSummary = {id:string;workflowId:string;definitionRevision:number;status:string;createdAt:string;completedAt?:string|null;nodeCount:number}
 export type RunNode = {id:string;nodeId:string;status:string;attempts:number;error:string|null;outputs?:unknown}
 export type RunDetail = {execution:RunSummary;revision:number;canCancel:boolean;cancelRequested:boolean;recoveryState:string;workerActive:boolean;mode:string;nodes:RunNode[];definition?:{name?:string;nodes:{id:string;type:string;name?:string;nodeSchemaVersion?:number;registryVersion?:string;inputs?:WorkflowDefinitionV2['nodes'][number]['inputs'];parameters?:{canvasId?:unknown};outputs?:WorkflowDefinitionV2['nodes'][number]['outputs']}[];edges?:WorkflowDefinitionV2['edges'];workflowOutputs?:WorkflowDefinitionV2['workflowOutputs']};committedOutputCount?:number}
+const activeExecutionStatuses=new Set(['pending','running','awaiting_review'])
+const settledExecutionStatuses=new Set(['succeeded','failed','cancelled','paused'])
+export function isWorkflowExecutionActive(status?:string|null):boolean{
+  return typeof status==='string'&&activeExecutionStatuses.has(status)
+}
 export const runStatusLabels:Record<string,string>={
   pending:'等待',running:'运行中',paused:'已暂停',succeeded:'成功',failed:'失败',
   cancelled:'已取消',skipped:'未执行',awaiting_review:'等待审核',needs_revision:'待修订',
@@ -70,7 +75,15 @@ export class CanvasExecutionController {
     if(saved&&typeof saved.definitionId==='string'&&(saved.executionId===null||typeof saved.executionId==='string'))this.patch({definitionId:saved.definitionId,executionId:saved.executionId})
     if(pending&&typeof pending.key==='string'&&pending.command&&typeof pending.command.definitionId==='string')this.patch({pending})
   }catch{this.storageError=true;this.patch({error:'命令恢复记录不可读；启动已禁用，请保留记录并检查浏览器存储。'})}await this.refresh()}
-  close(){this.alive=false;this.epoch++;clearTimeout(this.timer);this.abort?.abort()}
+  close(){this.alive=false;this.epoch++;clearTimeout(this.timer);this.abort?.abort();this.reading=undefined}
+  pausePolling(){clearTimeout(this.timer)}
+  resume(){if(!this.alive)return;void this.refresh()}
+  private shouldPoll(){
+    const detail=this.state.detail
+    if(detail&&(isWorkflowExecutionActive(detail.execution.status)||
+      detail.cancelRequested&&!settledExecutionStatuses.has(detail.execution.status)))return true
+    return this.state.history.some(run=>isWorkflowExecutionActive(run.status))
+  }
   selectDefinition(id:string,keepUnbound=false){
     if(this.state.busy||this.state.pending)return
     if(keepUnbound&&this.keepUnboundSelection&&this.state.definitionId===id)return
@@ -88,13 +101,14 @@ export class CanvasExecutionController {
     if(!this.alive)return Promise.resolve();if(this.reading)return this.reading
     clearTimeout(this.timer);const epoch=this.epoch,abort=new AbortController();this.abort=abort
     const current=()=>this.alive&&epoch===this.epoch&&!abort.signal.aborted
+    let retryableError=false
     const work=(async()=>{try{
       const [bindings,caps]=await Promise.all([this.port.bindings(abort.signal),this.port.capabilities(abort.signal)])
       if(!current())return
       const groups=executionGroups(bindings),id=this.keepUnboundSelection||groups.some(g=>g.id===this.state.definitionId)?this.state.definitionId:groups[0]?.id??''
       const changed=id!==this.state.definitionId
       this.patch({groups,definitionId:id,canExecute:caps.canExecute&&!this.storageError,mode:caps.mode,...(changed?{executionId:null,detail:null,check:null}:{})})
-      if(!id){this.patch({history:[],detail:null,executionId:null,loading:false});return}
+      if(!id){this.failures=0;this.patch({history:[],detail:null,executionId:null,loading:false});return}
       const history={items:[] as RunSummary[],nextCursor:null as string|null}
       for(let page=0;page<this.historyDepth;page++){const next=await this.port.history(id,history.nextCursor,abort.signal);history.items.push(...next.items);history.nextCursor=next.nextCursor;if(!current())return;if(!next.nextCursor)break}
       const executionId=this.state.executionId??history.items[0]?.id??null
@@ -102,8 +116,24 @@ export class CanvasExecutionController {
       if(executionId){detail=await this.port.detail(executionId,abort.signal);if(detail.execution.workflowId!==id)throw Error('运行与所选 Workflow 不匹配。');detail={...detail,nodes:await this.port.nodes(executionId,abort.signal)}}
       if(!current())return
       this.failures=0;this.patch({history:history.items,nextCursor:history.nextCursor,executionId,detail,loading:false,error:this.storageError?this.state.error:''});this.persistSelection()
-    }catch(error){if(current()){this.failures++;this.patch({loading:false,error:message(error),check:null});if(error&&typeof error==='object'&&'status' in error&&[401,403,404].includes(Number(error.status)))this.patch({detail:null,history:[],canExecute:false})}}
-    finally{if(current()){this.reading=undefined;this.timer=setTimeout(()=>{void this.refresh()},Math.min(30000,this.interval*2**Math.min(this.failures,5)))}}})()
+    }catch(error){
+      if(current()){
+        this.failures++
+        const fatal=Boolean(error&&typeof error==='object'&&'status' in error&&[401,403,404].includes(Number(error.status)))
+        retryableError=!fatal&&transient(error)&&this.failures<=5
+        this.patch({loading:false,error:message(error),check:null})
+        if(fatal)this.patch({detail:null,history:[],canExecute:false})
+      }
+    }
+    finally{
+      if(current()){
+        this.reading=undefined
+        const hidden=typeof document!=='undefined'&&document.hidden
+        if(!hidden&&(this.shouldPoll()||retryableError)){
+          this.timer=setTimeout(()=>{void this.refresh()},Math.min(30000,this.interval*2**Math.min(this.failures,5)))
+        }
+      }
+    }})()
     this.reading=work;return work
   }
   async more(){if(!this.state.nextCursor||this.state.busy)return;this.historyDepth++;await this.refresh()}

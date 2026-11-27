@@ -79,8 +79,29 @@ export function CanvasExecutionPanel({projectId,canvasId,actorId,authEpoch,revis
   const controller=useMemo(()=>new CanvasExecutionController(serverExecutionPort(projectId,canvasId,actorId,authEpoch),localStorage),[projectId,canvasId,actorId,authEpoch])
   const state=useSyncExternalStore(controller.subscribe,controller.snapshot)
   const [scope,setScope]=useState<RunCommand['scope']['kind']>('all'),[target,setTarget]=useState(''),[expanded,setExpanded]=useState<string|null>(null)
-  useEffect(()=>{void controller.open();return()=>controller.close()},[controller])
-  useEffect(()=>{controller.invalidate();void controller.refresh()},[controller,revision,canvasSaved,preferredDefinitionId])
+  const latestProps=useRef({revision,canvasSaved,preferredDefinitionId})
+  latestProps.current={revision,canvasSaved,preferredDefinitionId}
+  const initialized=useRef<{controller:CanvasExecutionController;revision:number;canvasSaved:boolean;preferredDefinitionId?:string}|null>(null)
+  useEffect(()=>{
+    initialized.current={controller,...latestProps.current}
+    void controller.open()
+    const onVisibility=()=>{
+      if(document.hidden)controller.pausePolling()
+      else controller.resume()
+    }
+    document.addEventListener('visibilitychange',onVisibility)
+    return()=>{
+      document.removeEventListener('visibilitychange',onVisibility)
+      controller.close()
+    }
+  },[controller])
+  useEffect(()=>{
+    const current=initialized.current
+    if(current?.controller===controller&&current.revision===revision&&current.canvasSaved===canvasSaved&&current.preferredDefinitionId===preferredDefinitionId)return
+    initialized.current={controller,revision,canvasSaved,preferredDefinitionId}
+    controller.invalidate()
+    void controller.refresh()
+  },[controller,revision,canvasSaved,preferredDefinitionId])
   useEffect(()=>{onProjection(state.detail);return()=>onProjection(null)},[state.detail,onProjection])
   const selectedCreated=useRef<string|undefined>(undefined)
   useEffect(()=>{

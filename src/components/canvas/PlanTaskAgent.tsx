@@ -4,6 +4,7 @@ import {Button} from '@/components/ui/button'
 import {DangerConfirmation,type DangerAction} from '@/components/ui/danger-confirmation'
 import {Disclosure} from '@/components/ui/disclosure'
 import {DirectorReply} from '@/components/artifact/DirectorReply'
+import {notifyCanvasGenerationsChanged} from '@/infrastructure/repository/canvas-generation'
 import {MaterialThumbnail} from '@/server-mode/MaterialThumbnail'
 import {missingTaskCapability,type CanvasPlan,type ProductionTask,type TaskAttempt,type TaskOutput} from '@/production/domain'
 import {traceLocation} from '@/server-mode/AgentTraceViewer'
@@ -31,6 +32,7 @@ export function PlanTaskAgent({projectId,plan,task,onPublish,onLocate,onRefresh,
       sessionStorage.setItem(keyName,key)
       try{
         await apiClient.post(`${base}/conversations`,{canvasId,prompt:'执行当前选中的制作任务。',productionTask:{planId:plan.id,taskId:task.id,revision:plan.head_revision}},key)
+        notifyCanvasGenerationsChanged(projectId,canvasId)
       }catch(e){if(e instanceof ApiClientError&&[401,403,404,409,422].includes(e.status))sessionStorage.removeItem(keyName);throw e}
       // Retain the acknowledgement key until the board observes this run.
     })

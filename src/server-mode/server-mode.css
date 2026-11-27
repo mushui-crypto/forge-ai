@@ -120,15 +120,13 @@
 .server-director-thread.is-compact .server-director-messages .is-user{align-self:flex-end;max-width:92%;padding:8px 10px;border-radius:8px;background:#293138}
 .canvas-server-director form.canvas-agent-composer{gap:10px}
 
-.director-run-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:6px}
+.director-run-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 8px}
 .director-run-timing>[role=status]{min-height:24px;line-height:24px;color:var(--director-status-color);font-size:var(--director-meta-size)}
-.director-run-controls{display:flex;gap:2px}
-.director-run-controls button{color:#c1cbd4}
-.director-run-controls button:hover{background:#39434c;color:#fff}
-@media(hover:hover){
- .director-run-controls{opacity:0;pointer-events:none}
- .server-director-messages article:hover .director-run-controls,.server-director-messages article:focus-within .director-run-controls{opacity:1;pointer-events:auto}
-}
+.director-run-controls{display:inline-flex;flex:none;align-items:center;gap:4px}
+.director-run-controls button{min-height:26px;height:26px;padding-inline:7px;gap:4px;border:1px solid #4e5b68;border-radius:6px;background:#252f38;color:#eef2f6;font-size:12px;line-height:1}
+.director-run-controls button svg{width:12px;height:12px}
+.director-run-controls button:hover:not(:disabled){border-color:#748596;background:#33404d;color:#fff}
+.director-run-controls button[data-action="cancel"]:hover:not(:disabled){border-color:color-mix(in srgb,var(--color-danger,#ee6b72) 65%,transparent);background:color-mix(in srgb,var(--color-danger,#ee6b72) 18%,#252f38);color:#ffd5d8}
 
 .director-context-proposal{display:grid;gap:10px;min-width:0;margin-top:10px;padding:10px;border:1px solid #414b55;border-radius:6px;background:#20262e}
 .director-context-proposal h4{margin:0;color:#eef1f4;font-size:12px;font-weight:600}
@@ -193,7 +191,7 @@
 .director-progress summary { cursor: pointer; }
 .director-progress ol { margin: 6px 0; padding-inline-start: 20px; }
 .director-progress li + li { margin-top: 4px; }
-.director-run-timing { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; }
+.director-run-timing { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; min-width: 0; }
 .director-message-text {
   min-width: 0;
   margin: 8px 0 0;
@@ -226,11 +224,36 @@
 .director-reply li > :is(ul,ol) { margin-block-start: 6px; padding-inline-start: 16px; }
 .director-reply :is(pre,code,table) { font-size: calc(13em / 14); }
 .director-reply :is(pre,table) code { font-size: inherit; }
-.director-reply pre, .director-table-scroll { max-width: 100%; overflow-x: auto; }
-.director-reply pre { white-space: pre; overflow-wrap: normal; }
-.director-reply table { width: max-content; min-width: 100%; border-collapse: collapse; }
-.director-reply :is(th,td) { padding: 4px 8px; border-bottom: 1px solid var(--canvas-panel-glass-border); text-align: start; }
-.director-reply th { color: var(--director-heading-color); font-weight: 600; }
+.director-reply pre { max-width: 100%; overflow-x: auto; white-space: pre; overflow-wrap: normal; }
+.director-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--canvas-panel-glass-border, #3a444f);
+  border-radius: 8px;
+  background: rgb(15 20 26 / 35%);
+  scrollbar-width: thin;
+  scrollbar-color: #5b6875 #1a2129;
+}
+.director-table-scroll::-webkit-scrollbar { height: 8px; }
+.director-table-scroll::-webkit-scrollbar-track { background: #1a2129; border-radius: 0 0 7px 7px; }
+.director-table-scroll::-webkit-scrollbar-thumb { background: #5b6875; border-radius: 999px; border: 2px solid #1a2129; }
+.director-reply table { width: 100%; border-collapse: collapse; table-layout: auto; }
+.director-reply :is(th,td) {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--canvas-panel-glass-border, #353f4a);
+  border-inline-end: 1px solid var(--canvas-panel-glass-border, #2c353f);
+  text-align: start;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+  min-width: 84px;
+  line-height: 1.55;
+}
+.director-reply :is(th,td):last-child { border-inline-end: 0; }
+.director-reply tbody tr:last-child td { border-bottom: 0; }
+.director-reply th { background: rgb(255 255 255 / 4%); color: var(--director-heading-color); font-weight: 600; }
 
 .director-reply-actions{display:flex;align-items:center;flex-wrap:wrap;gap:2px 4px;margin-block-start:8px;color:var(--director-secondary-color);font-size:12px}
 .director-reply-actions button{min-height:28px;padding-inline:6px;font-family:inherit;font-size:12px}
