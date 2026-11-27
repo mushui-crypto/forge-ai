@@ -6,6 +6,26 @@ import {readProductionTaskOutput} from './task-outputs.ts'
 import {readOutputContent} from '../workflow-runtime/output-reader.ts'
 import {satisfiedDependencies} from './executions.ts'
 import {currentTaskReviews} from './task-review-state.ts'
+import {truncateWithHeadAndTail} from '../agent-runtime/production-canvas-context.ts'
+
+const MAX_UPSTREAM_TOTAL_CHARS = 64_000
+const MAX_UPSTREAM_ITEM_CHARS = 24_000
+
+export function budgetUpstream<T extends {outputId:string}>(entries:T[], texts:Map<string,string>) {
+  const result = entries.map(entry => ({...entry, text:texts.get(entry.outputId), truncated:false}))
+  // Allocate shortest first so unused shares go to the remaining documents.
+  const documents = result.flatMap(entry => entry.text === undefined ? [] : [{entry, text:entry.text}])
+    .sort((a,b) => a.text.length - b.text.length)
+  let remaining = MAX_UPSTREAM_TOTAL_CHARS
+  for (const [index, {entry,text}] of documents.entries()) {
+    const limit = Math.min(MAX_UPSTREAM_ITEM_CHARS, Math.floor(remaining / (documents.length - index)))
+    const bounded = truncateWithHeadAndTail(text, limit)
+    entry.text = bounded.text
+    entry.truncated = bounded.truncated
+    remaining -= bounded.text.length
+  }
+  return result
+}
 
 export async function taskAttempts(db:PoolClient,project:string,planId:string){
   const {rows}=await db.query<TaskAttempt>(`SELECT r.id AS "runId",attempt.task_id AS "taskId",attempt.plan_revision AS revision,
@@ -82,11 +102,11 @@ export async function freezeTask(db:PoolClient,project:string,canvas:string,acto
     upstream.push({...item,output})
   }
   const textIds=upstream.map(row=>row.outputId)
-  const texts=await db.query<{id:string;text:string}>(`SELECT id,left(content,6000) AS text FROM agent_messages WHERE project_id=$1 AND id=ANY($2::text[])
-    `,[project,textIds])
+  const messages=await db.query<{id:string;text:string}>(`SELECT id,content AS text FROM agent_messages WHERE project_id=$1 AND id=ANY($2::text[])`,[project,textIds])
+  const texts=new Map(messages.rows.map(row=>[row.id,row.text]))
   for(const output of reviewOutputs.filter(row=>row.source_kind==='canvas_text')){
     const frozen=await readProductionTaskOutput(db,{projectId:project,planId:plan.id,planRevision:output.plan_revision,taskId:output.task_id},output.id,output.task_run_id,actor)
-    if('content' in frozen && typeof frozen.content==='string')texts.rows.push({id:output.id,text:frozen.content.slice(0,6000)})
+    if('content' in frozen && typeof frozen.content==='string')texts.set(output.id,frozen.content)
   }
   const workflowOutputs=(await db.query(`SELECT DISTINCT ON(task_id) task_id,workflow_execution_id execution_id,workflow_output_id output_id,material_id
     FROM production_task_outputs WHERE project_id=$1 AND plan_id=$2 AND plan_revision<=$3 AND task_id=ANY($4::text[])
@@ -95,7 +115,7 @@ export async function freezeTask(db:PoolClient,project:string,canvas:string,acto
   for(const row of workflowOutputs){
     if(row.material_id)continue
     const content=await readOutputContent(db,project,row.execution_id,row.output_id,actor,undefined,true) as {value?:unknown}
-    if(typeof content.value==='string')texts.rows.push({id:row.output_id,text:content.value.slice(0,6000)})
+    if(typeof content.value==='string')texts.set(row.output_id,content.value)
   }
   const legacyWorkflowOutputs=(await db.query(`SELECT DISTINCT ON(task_id) task_id,execution_id,output_id,material_id FROM production_task_selection_items
     WHERE project_id=$1 AND plan_id=$2 AND plan_revision<=$3 AND task_id=ANY($4::text[]) AND role='primary'
@@ -104,5 +124,5 @@ export async function freezeTask(db:PoolClient,project:string,canvas:string,acto
         AND o.id=production_task_selection_items.output_id)
     ORDER BY task_id,revision DESC`,[project,plan.id,revision,task.dependsOn])).rows
   return {planId:plan.id,taskId:task.id,revision,source:head.board.source,brief:head.brief,stage:head.board.groups.find(g=>g.id===task.groupId)?.title,task:published,
-    dependencies:head.tasks.filter(t=>task.dependsOn.includes(t.id)),pins,assetInputs,upstream:upstream.map(p=>({...p,text:texts.rows.find(row=>row.id===p.outputId)?.text})),workflowOutputs:[...workflowOutputs,...legacyWorkflowOutputs]}
+    dependencies:head.tasks.filter(t=>task.dependsOn.includes(t.id)),pins,assetInputs,upstream:budgetUpstream(upstream,texts),workflowOutputs:[...workflowOutputs,...legacyWorkflowOutputs]}
 }

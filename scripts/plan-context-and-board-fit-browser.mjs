@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { checkStageOneBoard } from './lib/stage-one-board-browser.mjs'
 import { createServer } from 'vite'
 import { openChrome } from './lib/workflow-fixture-chrome.mjs'
 
@@ -53,8 +54,21 @@ async function installBoardFitFixture(browser) {
         },
       }
 
-      const fixture = window.boardFitFixture = {
-        planCreated: false,
+      const stageOne = new URL(location.href).searchParams.has('stage1')
+      const fixture = window.boardFitFixture = { planCreated: stageOne }
+      if (stageOne) {
+        localStorage.removeItem('forge.canvas.workspace.v1:'+JSON.stringify([project.id,doc.id]))
+        const tasks=createdPlan.draft.tasks
+        tasks.push(...makeStageTasks(3,9).slice(4))
+        tasks[0].title = 'T01 验证转换表中每一种能力的输入条件和验收规则以及阶段结束时的奖励清单'
+        tasks[0].instructions = '检查交付文件与原始规则。'.repeat(8)
+        const preview = '# 奖励规格\\n\\n**交付内容：**保留 \`reward_id\` 与 [验收规则](#contract)。'
+        const output={id:'out',name:'奖励规格',kind:'artifact',preview}
+        createdPlan.results=Object.fromEntries(tasks.map(t=>[t.id,{
+          status:'已完成',published:true,matchesHead:true,historyRevisions:[],
+          ...(t===tasks[0]?{primary:{outputId:output.id,label:preview},attempts:[{runId:'run',revision:1,state:'completed',outputs:[output]}]}:{})
+        }]))
+        sessionStorage.setItem('forge-production-batch:project:canvas', JSON.stringify({planId:createdPlan.id,revision:1,id:'batch'}))
       }
       if (!sessionStorage.getItem('fixture-seeded')) {
         sessionStorage.setItem('forge-director-target:user', JSON.stringify({ projectId: 'project', canvasId: 'canvas', conversationId: 'thread' }))
@@ -75,8 +89,12 @@ async function installBoardFitFixture(browser) {
         else if (path.endsWith('/agent-models')) data = { text: 'fixture-text', image: 'gpt-image-2.6' }
         else if (path.endsWith('/conversations')) data = { conversations: [conversation] }
         else if (path.endsWith('/production-plans/canvas/canvas')) {
-          data = { plans: fixture.planCreated ? [createdPlan] : [], productionBatchEnabled: false }
-        } else if (path.endsWith('/conversations/thread')) {
+          data = { plans: fixture.planCreated ? [createdPlan] : [], productionBatchEnabled: stageOne }
+        } else if (stageOne && path.endsWith('/'+createdPlan.id)) data={briefConfirmed:true,draft_version:createdPlan.draft_version}
+        else if (stageOne && path.endsWith('/revisions')) {createdPlan.head_revision=1;data={revision:1}}
+        else if (stageOne && path.endsWith('/batches')) data={enabled:true,projectCapacity:2,batches:[{id:'batch',state:'completed',createdAt:now,items:[]}]}
+        else if (stageOne && path.endsWith('/outputs/out/content')) data={content:'# 奖励规格\\n\\n\`\`\`json\\n'+JSON.stringify({contract:'长'.repeat(500)})+'\\n\`\`\`\\n\\n\`\`\`gdscript\\nvar configuration = '+JSON.stringify('reward_'.repeat(100))+'\\n\`\`\`'}
+        else if (path.endsWith('/conversations/thread')) {
           const messages = [
             { id: 'u1', role: 'user', kind: 'prompt', content: '撰写《魂契》R1 方案 v0.1' },
             { id: 'a1', runId: 'run-1', role: 'assistant', kind: 'reply', artifact: { type: 'design', title: '《魂契 SoulPact》R1 方案 v0.1', summary: '4 阶段生产方案' }, content: '# 《魂契》R1 方案 v0.1\\n\\n完整规划正文。' },
@@ -220,6 +238,8 @@ let browser
 try {
   await vite.listen()
   browser = await openChrome()
+  const consoleErrors=[]
+  browser.onEvent('Runtime.consoleAPICalled',event=>{if(event.type==='error')consoleErrors.push(event.args.map(arg=>arg.value??arg.description).join(' '))})
   await installBoardFitFixture(browser)
 
   // 1. Live bug repro desktop viewport: 1500x950
@@ -279,6 +299,10 @@ try {
   await waitForStableBoard(browser)
   await assertBoardUnobstructed(browser, 'Mobile 390x844 after locatePlan')
 
+  for (const [width,height] of [[1440,900],[950,760],[390,844]]) {
+    await checkStageOneBoard(browser,url,width,height,waitForStableBoard,assertBoardUnobstructed)
+  }
+  assert.deepEqual(consoleErrors, [])
   assert.deepEqual(browser.errors, [])
   console.log('PASS plan-context-and-board-fit browser regression (1500x950, 1440x900, 390x844, Bug #6 & #7)')
 } finally {

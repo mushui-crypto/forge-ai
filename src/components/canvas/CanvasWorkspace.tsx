@@ -532,6 +532,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const selectedIconGradientId=useId()
  const [rulersOn,setRulersOn]=useState(true)
  const selectedBoardTask=useRef<{planId:string;taskId:string}|null>(null)
+ const [batchStatusHost,setBatchStatusHost]=useState<HTMLDivElement|null>(null)
  const [boardPlans,setBoardPlans]=useState<CanvasPlan[]>([])
  const [zoom,setZoom]=useState(100)
  const [zoomDraft,setZoomDraft]=useState('100')
@@ -1017,6 +1018,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const resultObjects=objects.filter(o=>o.result)
  const referenced=objects.filter(o=>reference.includes(o.id))
  useEffect(()=>{if(!message)return;const timer=window.setTimeout(()=>setMessage(''),3500);return()=>window.clearTimeout(timer)},[message])
+ const planNodeSelected=boardPlans.some(plan=>selected.includes(plan.id)||plan.draft.board.groups.some(group=>selected.includes(plan.id+':'+group.id)))
+ const canDeleteSelection=canEdit&&(planNodeSelected||selectedObjects.some(object=>!lockedIds.has(object.id)))
  const familyIds=(ids:string[])=>layerFamily(objectsRef.current,ids).map(item=>item.id)
  const [renamingLayer,setRenamingLayer]=useState<{id:string;surface:'canvas'|'sidebar'}|null>(null)
  const startLayerRename=(id:string,surface:'canvas'|'sidebar')=>{
@@ -1837,6 +1840,25 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   }
   viewportSlideRef.current=requestAnimationFrame(slide)
  }
+ const framePlan=(plan:CanvasPlan,onlyIfObscured=false)=>{
+  const board=boardRef.current
+  if(!board)return
+  const hasNarrowPanel=window.innerWidth<=800&&(inspectorOpen||layersOpen)
+  if(onlyIfObscured&&!hasNarrowPanel){
+   const bounds=board.getBoundingClientRect(), safe=measureSafeViewportRect(board)
+   const node=board.querySelector(`[data-production-plan="${CSS.escape(plan.id)}"]`)
+   const headers=[node?.querySelector('.pp-overview'),node?.querySelector('.pp-stage header')]
+   if(headers.every(el=>{
+    const rect=el?.getBoundingClientRect()
+    return rect&&rect.left>=bounds.left+safe.left-1&&rect.right<=bounds.left+safe.right+1&&rect.top>=bounds.top+safe.top-1&&rect.bottom<=bounds.top+safe.bottom+1
+   }))return
+  }
+  const fit=()=>fitSelection(productionPlanFrameBounds(plan),'plan')
+  if(hasNarrowPanel){
+   setInspectorOpen(false);setLayersOpen(false);server?.onDirectorToggle?.(false)
+   requestAnimationFrame(fit)
+  }else fit()
+ }
  const knownBoardIds=useRef<{canvas:string;ids:Set<string>}|null>(null)
  const receiveBoardsRef=useRef<(plans:CanvasPlan[])=>void>(()=>{})
  receiveBoardsRef.current=plans=>{
@@ -1849,19 +1871,19 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    const linked=plans.find(p=>location.hash==='#plan-'+encodeURIComponent(p.id))
    if(linked){
      history.replaceState(history.state,'',location.pathname+location.search)
-     fitSelection(productionPlanFrameBounds(linked),'plan')
+     framePlan(linked)
      return
    }
    const latest=added.at(-1)
    if(latest){
-     fitSelection(productionPlanFrameBounds(latest),'plan')
+     framePlan(latest)
      return
    }
    const hadSaved=hadSavedWorkspaceStateRef.current?.key===workspaceStateKey
      ?hadSavedWorkspaceStateRef.current.hadSaved
      :Boolean(workspaceStateKey&&readCanvasWorkspaceState(workspaceStateKey))
    if(previous?.canvas!==canvasId&&plans.length>0&&canvas.status==='ready'&&canvas.objects.length===0&&objectsRef.current.length===0&&!hadSaved&&!userAdjustedViewportRef.current){
-     fitSelection(productionPlanFrameBounds(plans[0]!),'plan')
+     framePlan(plans[0]!)
    }
  }
  const receiveBoards=useCallback((plans:CanvasPlan[])=>receiveBoardsRef.current(plans),[])
@@ -1965,14 +1987,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   locatePlan:id=>{
     const plan=boardPlans.find(p=>p.id===id)
     if(!plan)return false
-    const bounds=productionPlanFrameBounds(plan)
-    if(window.innerWidth<=800&&inspectorOpen){
-      setInspectorOpen(false)
-      server?.onDirectorToggle?.(false)
-      requestAnimationFrame(()=>fitSelection(bounds,'plan'))
-    }else{
-      fitSelection(bounds,'plan')
-    }
+    framePlan(plan)
     return true
   },
   selectedContextId:()=>selectedObjects.length===1&&!selectedObjects[0]!.id.startsWith('draft:')
@@ -2351,7 +2366,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    dropResource(event)
   }}>
    {view==='canvas'?<div className="canvas-world-space" onPointerDown={startBlankGesture} style={{width:'100%',height:'100%','--canvas-zoom-scale':zoom/100} as CSSProperties}><div className="canvas-world" style={{transform:`translate(${camera.x}px, ${camera.y}px) scale(${zoom/100})`}} onPointerDown={startBlankGesture}>
-    {server&&canvas.document&&canvas.document.revision>0&&canEdit&&<ProductionBoard onMoveNodes={movePlanSelection} selectedNodes={selected} refreshVersion={planRefresh} onRemoveNode={(planId,groupId,taskId)=>deleteSelected({planId,groupId,taskId})}
+    {server&&canvas.document&&canvas.document.revision>0&&canEdit&&<ProductionBoard onReturnToPlan={plan=>framePlan(plan,true)} statusHost={batchStatusHost} onMoveNodes={movePlanSelection} selectedNodes={selected} refreshVersion={planRefresh} onRemoveNode={(planId,groupId,taskId)=>deleteSelected({planId,groupId,taskId})}
      onSelectNode={(id,shift,keep)=>{boardRef.current?.focus({preventScroll:true});setSelected(current=>shift?current.includes(id)?current.filter(item=>item!==id):[...current,id]:keep&&current.includes(id)?current:[id])}} onSelectTask={(planId,taskId)=>{selectedBoardTask.current={planId,taskId}}} onLocate={id=>{
       const object=objects.find(o=>o.id===id)
       if(object){setSelected([id]);fitSelection(displayedBoundsFor(object),'layer')}
@@ -2747,7 +2762,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
         openWorkflowOutputPicker.current?.({sourceId:selectedObject.id,x:selectedBounds.x+selectedBounds.width+72,
          y:selectedBounds.y,clientX:anchor.right,clientY:anchor.top})
        }}><GitBranch size={15} aria-hidden="true"/></button>}
-     <button disabled={!canEdit||!selectedObjects.some(object=>!lockedIds.has(object.id))} onClick={()=>deleteSelected()} aria-label="删除对象"><Trash2 size={15}/></button>
+     <button disabled={!canDeleteSelection} onClick={()=>deleteSelected()} aria-label="删除对象"><Trash2 size={15}/></button>
     </div>}
    </div>:<div className="iteration-view"><Button className="iteration-back" variant="outline" size="sm" onClick={()=>{setView('canvas');setPanel('info')}}><ArrowLeft size={14}/>返回画布</Button><div className="iteration-track" tabIndex={0} role="region" aria-label="画布版本">{[objects.find(o=>o.group==='reference'),...resultObjects,objects.find(o=>o.id==='ref-spear')].filter((o):o is CanvasObject=>!!o).map((o,i)=><button className={`iteration-card ${selected.includes(o.id)?'selected':''}`} key={`${o.id}-${i}`} onClick={()=>{setSelected([o.id]);openPanel('compare')}}>{o.image?<img src={o.image} alt=""/>:<div className="iteration-empty"/>}<strong>{o.name}</strong><small>{o.caption||'画布参考'}</small></button>)}</div><div className="iteration-line"><span>版本关系</span>{resultObjects.map((o,i)=><button key={o.id} className={selected.includes(o.id)?'selected':''} onClick={()=>setSelected([o.id])}>V{String(i+1).padStart(2,'0')} {o.name}</button>)}<button onClick={()=>{setReference(selected);setView('canvas');openPanel('generate');setMessage('填写指令后生成演示结果')}}><Plus size={14}/> 新版本</button></div></div>}
   </div></ContextMenu.Trigger>
@@ -2756,7 +2771,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     event.preventDefault()
     boardRef.current?.focus({preventScroll:true})
    }}>
-    {selected.some(id=>boardPlans.some(plan=>plan.id===id||id.startsWith(plan.id+':')))?<ContextMenu.Item onSelect={()=>deleteSelected()}>删除</ContextMenu.Item>:menuOnObject&&selectedObject?<>
+    {planNodeSelected?<ContextMenu.Item onSelect={()=>deleteSelected()}>删除</ContextMenu.Item>:menuOnObject&&selectedObject?<>
      <ContextMenu.Item onSelect={()=>openPanel('properties')}>属性</ContextMenu.Item>
      <ContextMenu.Item onSelect={zoomSelection}>缩放到选区</ContextMenu.Item>
      <ContextMenu.Separator/>
@@ -2805,7 +2820,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      {label:'重做',icon:Redo2,keys:shortcutModifier+'Shift+Z',ariaKeys:'Meta+Shift+Z Control+Shift+Z Control+Y',disabled:!canChangeHistory||!future.length,run:redo},
      {label:'复制',icon:Copy,keys:shortcutModifier+'C',ariaKeys:'Meta+C Control+C',disabled:!selectedObjects.length,run:copySelection},
      {label:'粘贴',icon:ClipboardPaste,keys:shortcutModifier+'V',ariaKeys:'Meta+V Control+V',disabled:!canEdit||!canPaste,run:()=>pasteLayers(clipboard.current)},
-     {label:'删除',icon:Trash2,keys:'Delete / Backspace',ariaKeys:'Delete Backspace',disabled:!canEdit||!selectedObjects.some(object=>!lockedIds.has(object.id)),run:()=>deleteSelected()},
+     {label:'删除',icon:Trash2,keys:'Delete / Backspace',ariaKeys:'Delete Backspace',disabled:!canDeleteSelection,run:()=>deleteSelected()},
      {label:'替换图片',icon:ImageUp,keys:shortcutModifier+'Alt+R',ariaKeys:'Meta+Alt+R Control+Alt+R',disabled:!canReplace,run:(event:MouseEvent<HTMLButtonElement>)=>openReplace(event.currentTarget)},
      {label:'全选',icon:Scan,keys:shortcutModifier+'A',ariaKeys:'Meta+A Control+A',disabled:!selectableLayers.length,run:selectAll},
     ].map(({label,icon:Icon,keys,ariaKeys,disabled,run})=><button key={label} type="button" onClick={run}
@@ -3223,6 +3238,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    <ContextMenu.Item onSelect={()=>{setInspectorOpen(false);server?.onDirectorToggle?.(false)}}>关闭右侧栏</ContextMenu.Item>
   </ContextMenu.Content></ContextMenu.Portal>
   </ContextMenu.Root></div>
+  <div className="pp-status-host" ref={setBatchStatusHost}/>
   <AlertDialog.Root open={!!confirmPlanDelete} onOpenChange={open=>{if(!open)setConfirmPlanDelete(null)}}>
    <AlertDialog.Portal><AlertDialog.Overlay className="canvas-resource-delete-overlay"/>
     <AlertDialog.Content className="modal canvas-resource-delete-dialog" onCloseAutoFocus={event=>{event.preventDefault();boardRef.current?.focus()}}>

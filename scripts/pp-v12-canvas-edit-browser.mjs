@@ -258,6 +258,37 @@ try {
   assert.deepEqual((await api(path)).data.document.objectIds,[])
   assert.deepEqual((await api(planPath)).data.plans,[])
   console.log('PASS mixed marquee, deduplicated deletion, transaction rollback, undo, redo and refresh')
+
+  for(const [width,height] of [[1440,900],[950,760],[390,844]]){
+    await call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<=640})
+    const created=await api(planPath,'POST',{action:'create',plan:fixture,source:'Focused deletion regression'})
+    assert.equal(created.status,200)
+    // The explicit link frames this new plan inside the active viewport.
+    await call('Page.navigate',{url:`${origin}/?view=canvas&project=${project.id}&canvas=${canvas.id}#plan-${created.data.planId}`})
+    await find('.pp-overview-open')
+    for(const [selector,useToolbar] of [['.pp-stage .pp-handle',false],['.pp-overview-open',true]]){
+      const point=await wait(selector=>{
+        const target=document.querySelector(selector)
+        if(!target)return false
+        const r=target.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2
+        return target.contains(document.elementFromPoint(x,y))&&{x,y}
+      },'unobstructed '+selector,selector)
+      await mouse('mousePressed',point)
+      await mouse('mouseReleased',point)
+      await wait(()=>!document.querySelector('.canvas-topbar [aria-label="删除"]').disabled,'toolbar delete enabled')
+      if(useToolbar)await run(()=>document.querySelector('.canvas-topbar [aria-label="删除"]').click())
+      else{
+        await run(selector=>document.querySelector(selector).focus({preventScroll:true}),selector)
+        await key('Backspace','Backspace')
+      }
+      await button('删除','[role=alertdialog]')
+      await wait(remaining=>document.querySelectorAll('.pp-stage').length===remaining,'confirmed deletion',useToolbar?0:fixture.groups.length-1)
+      const stored=(await api(planPath)).data.plans
+      if(useToolbar)assert.deepEqual(stored,[])
+      else assert.equal(stored[0].draft.board.groups.length,fixture.groups.length-1)
+    }
+    console.log('PASS persisted stage Backspace and toolbar plan deletion at '+width+'x'+height)
+  }
 } finally {
   socket?.close()
   browser?.kill()

@@ -155,6 +155,6 @@ export function ProductionBatchStatus({path,id,onOpen,onClose}:{path:ProductionA
     <strong>{batch?batchLabels[batch.state]??batch.state:'读取生产进度'}</strong>
     {batch&&<span>{batch.items.filter(i=>i.state==='succeeded').length}/{batch.items.length} 完成 · {batch.items.filter(i=>i.state==='waiting_review').length} 待确认 · {batch.items.filter(i=>i.state==='failed').length} 失败</span>}
     {error&&<span role="alert">{error}</span>}
-    <Button size="sm" onClick={onOpen}>生产控制</Button><Button size="sm" variant="ghost" onClick={onClose}>收起</Button>
+    <div className="pp-batch-status-actions"><Button size="sm" onClick={onOpen}>生产控制</Button><Button size="sm" variant="ghost" onClick={onClose}>收起</Button></div>
   </aside>
 }
