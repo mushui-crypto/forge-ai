@@ -31,11 +31,20 @@ export function publishedGeometryRebase(base:ConnectionCanvas,fresh:ConnectionCa
     updates.set(object.id,{before:canvasObjectView(old),after:canvasObjectView(object)})
   }
   if(!updates.size)throw conflict
-  return (objects:CanvasObjectView[])=>objects.map(item=>{
-    const update=updates.get(item.id)
-    if(!update||item.domainSource?.taskRunId===update.after.domainSource?.taskRunId)return item
-    const geometry={x:item.x,y:item.y,width:item.width,height:item.height}
-    if(!same(canvasObjectInput({...update.before,...geometry}),canvasObjectInput(item)))throw conflict
-    return {...update.after,...geometry}
-  })
+  return (objects:CanvasObjectView[])=>{
+    if([...updates.keys()].some(id=>!objects.some(object=>object.id===id)))throw conflict
+    return objects.map(item=>{
+      const update=updates.get(item.id)
+      if(!update||item.domainSource?.taskRunId===update.after.domainSource?.taskRunId)return item
+      const geometry={x:item.x,y:item.y,width:item.width,height:item.height}
+      if(!same(canvasObjectInput({...update.before,...geometry}),canvasObjectInput(item)))throw conflict
+      const merged={...update.after}
+      for(const key of ['x','y','width','height'] as const){
+        if(item[key]===update.before[key])continue
+        if(update.after[key]!==update.before[key]&&item[key]!==update.after[key])throw conflict
+        merged[key]=item[key]
+      }
+      return merged
+    })
+  }
 }

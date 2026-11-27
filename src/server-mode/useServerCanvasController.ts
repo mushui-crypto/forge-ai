@@ -12,6 +12,12 @@ import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
 import { canvasObjectInput, canvasObjectView, resolveSnapshotIds, type CanvasObjectView } from '@/presentation/canvas-mapper'
 
 type Controller = ReturnType<typeof useCanvasController>
+type Rebase=(snapshot:CanvasObjectView[])=>CanvasObjectView[]
+type PendingPatch={
+  changes:NonNullable<ReturnType<typeof canvasChanges>>
+  key:string
+  publicationBase?:{canvas:ConnectionCanvas;objects:CanvasObjectView[]}
+}
 const unavailable = async () => ({ ok: false as const, message: '请使用项目中的对应操作。' })
 
 // Imports append objects and bindings only change workflowBinding. Fold either into edits
@@ -53,7 +59,7 @@ export function requestCanvasTextImage(projectId:string,canvasId:string,objectId
 
 export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=false}:{
   data:ConnectionCanvas;actorId:string;canEdit:boolean;direct?:boolean;onSaved:(data?:ConnectionCanvas)=>Promise<void>
-}): Controller & {isSavePending:()=>boolean;directSave:ReturnType<typeof useDirectCanvasSave>} {
+}): Controller & {isSavePending:()=>boolean;retrySave?:()=>void;discardChanges?:()=>Promise<boolean>;directSave:ReturnType<typeof useDirectCanvasSave>} {
   const {projectId,id}=data.document
   const path=`/api/v1/projects/${encodeURIComponent(projectId)}` as const
   const route=`${path}/canvases/${encodeURIComponent(id)}` as const
@@ -73,17 +79,30 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
   const blocked=useRef(false)
   const latest=useRef<{objects:CanvasObjectView[];hasHistoryIntent:boolean}|null>(null)
   const inFlight=useRef(false)
+  const pendingPatch=useRef<PendingPatch|null>(null)
+  const rebases=useRef<Rebase[]>([])
+  const [retryable,setRetryable]=useState(false)
   const commandCount=useRef(0)
   const objectIdMap=useRef<Record<string,string>>({})
   const active=useRef(true)
   const directSave=useDirectCanvasSave(direct,data,onSaved)
-  const regularSavePending=useCallback(()=>Boolean(inFlight.current||latest.current),[])
+  const regularSavePending=useCallback(()=>Boolean(inFlight.current||latest.current||pendingPatch.current||blocked.current),[])
   const canvasBusy=useCallback(()=>regularSavePending()||commandCount.current>0,[regularSavePending])
   const isSavePending=direct?directSave.dirty:canvasBusy
   useEffect(()=>{active.current=true;return()=>{active.current=false}},[])
   useEffect(()=>{
     if(!regularSavePending()&&data.document.revision>=canonical.current.document.revision)canonical.current=data
   },[data,regularSavePending,saveState])
+  useEffect(()=>{
+    if(direct)return
+    const warn=(event:BeforeUnloadEvent)=>{
+      if(!regularSavePending())return
+      event.preventDefault()
+      event.returnValue=''
+    }
+    window.addEventListener('beforeunload',warn)
+    return ()=>window.removeEventListener('beforeunload',warn)
+  },[direct,regularSavePending])
   const [previews,setPreviews]=useState<Record<string,string>>({})
   const objects=useMemo(()=>data.document.objectIds.flatMap(id=>{
     const object=data.objects.find(item=>item.id===id)
@@ -151,7 +170,7 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
   // Reads and mutations that depend on a confirmed revision share the same queue as PATCH.
   const runCommand=useCallback(<T,>(work:()=>Promise<T>)=>{
     commandCount.current++
-    setSaveState('Saving')
+    if(!blocked.current)setSaveState('Saving')
     return enqueue(async()=>{
       try{return await work()}
       finally{
@@ -160,57 +179,89 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
       }
     })
   },[enqueue,canvasBusy])
-  const load=useCallback(()=>runCommand(async()=>{
-    if(!active.current)return
-    if(direct){await onSaved();return}
+  const readCanvas=useCallback((discard:boolean)=>runCommand(async()=>{
+    if(!active.current||blocked.current&&!discard)return false
+    if(direct){await onSaved();return true}
+    if(discard)setSaveState('Saving')
     try{
       const fresh=await apiClient.get<ConnectionCanvas>(route)
-      if(!active.current)return
-      canonical.current=fresh
+      if(!active.current)return false
       await onSaved(fresh)
+      canonical.current=fresh
+      if(discard){
+        latest.current=null
+        pendingPatch.current=null
+        rebases.current=[]
+        setRetryable(false)
+      }
       blocked.current=false
       setError('')
+      return true
     }catch(reason){
       if(active.current){blocked.current=true;setError(reason instanceof Error?reason.message:'读取画布失败。');setSaveState('Error')}
+      return false
     }
   }),[runCommand,direct,route,onSaved])
+  const load=useCallback(async()=>{await readCanvas(false)},[readCanvas])
 
-  async function drainSaves(start:ConnectionCanvas){
+  async function sendPatch(request:PendingPatch){
+    try{return await apiClient.patch<ConnectionCanvas>(route,request.changes,request.key)}
+    catch(reason){
+      if(!request.publicationBase||!(reason instanceof ApiClientError)||reason.status!==409)throw reason
+      const fresh=await apiClient.get<ConnectionCanvas>(route)
+      const {canvas,objects}=request.publicationBase
+      const rebase=publishedGeometryRebase(canvas,fresh,reason)
+      const changes=canvasChanges(fresh,rebase(objects))
+      rebases.current.push(rebase)
+      if(!changes)return fresh
+      const retry={changes,key:crypto.randomUUID()}
+      pendingPatch.current=retry
+      return apiClient.patch<ConnectionCanvas>(route,retry.changes,retry.key)
+    }
+  }
+  async function drainSaves(start?:ConnectionCanvas){
     try{
-      if(blocked.current){latest.current=null;return}
-      const rebaseQueued=commandChanges(start,canonical.current)
-      const rebases:ReturnType<typeof publishedGeometryRebase>[]=[]
-      while(active.current&&!blocked.current&&latest.current){
-        const target=latest.current
-        latest.current=null
-        const base=canonical.current
-        const objects=rebases.reduce((snapshot,rebase)=>rebase(snapshot),rebaseQueued(target.objects))
-        const changes=canvasChanges(base,objects)
-        if(changes){
-          let result:ConnectionCanvas
-          try{result=await apiClient.patch<ConnectionCanvas>(route,changes)}
-          catch(reason){
-            if(target.hasHistoryIntent||!(reason instanceof ApiClientError)||reason.status!==409)throw reason
-            const fresh=await apiClient.get<ConnectionCanvas>(route)
-            const rebase=publishedGeometryRebase(base,fresh,reason)
-            const retry=canvasChanges(fresh,rebase(objects))
-            result=retry?await apiClient.patch<ConnectionCanvas>(route,retry):fresh
-            rebases.push(rebase)
+      if(blocked.current)return
+      if(start)rebases.current=[commandChanges(start,canonical.current)]
+      do{
+        while(active.current&&(pendingPatch.current||latest.current)){
+          if(!pendingPatch.current&&latest.current){
+            const target=latest.current
+            const base=canonical.current
+            const objects=rebases.current.reduce((snapshot,rebase)=>rebase(snapshot),target.objects)
+            const changes=canvasChanges(base,objects)
+            latest.current=null
+            if(!changes)continue
+            pendingPatch.current={changes,key:crypto.randomUUID(),publicationBase:target.hasHistoryIntent?undefined:{canvas:base,objects}}
           }
+          const result=await sendPatch(pendingPatch.current!)
           if(!active.current)return
+          pendingPatch.current=null
           canonical.current=result
           lastOwnSaveRevision.current=result.document.revision
         }
-        if(!latest.current)await onSaved(canonical.current)
-      }
-      if(active.current&&!blocked.current&&!commandCount.current)setSaveState('Saved')
+        if(!active.current)return
+        await onSaved(canonical.current)
+      }while(active.current&&latest.current)
+      rebases.current=[]
+      if(active.current&&!commandCount.current)setSaveState('Saved')
     }catch(reason){
       if(!active.current)return
       blocked.current=true
-      latest.current=null
+      const conflict=reason instanceof ApiClientError&&reason.status===409
+      setRetryable(!conflict&&reason instanceof ApiClientError&&(reason.retryable||reason.code==='INVALID_RESPONSE'))
       setError(reason instanceof Error?reason.message:'保存画布失败。')
-      setSaveState(reason instanceof ApiClientError&&reason.status===409?'Conflict':'Error')
+      setSaveState(conflict?'Conflict':'Error')
     }finally{inFlight.current=false}
+  }
+  function retrySave(){
+    if(!retryable||inFlight.current||commandCount.current)return
+    blocked.current=false
+    inFlight.current=true
+    setRetryable(false)
+    setError('')
+    setSaveState('Saving')
+    void enqueue(()=>drainSaves())
   }
   const persist:Controller['persist']=(next,intent='edit')=>{
     if(!canEdit||blocked.current)return
@@ -270,7 +321,7 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
           lastOwnSaveRevision.current=saved.document.revision
           await onSaved(saved)
         }
-        return {ok:true as const,objectId,materialId:material.materialId}
+        return {ok:true as const,objectId,materialId:material.materialId,object:canvasObjectView(saved.objects.find(object=>object.id===objectId)!)}
       }catch(reason){
         return {ok:false as const,message:reason instanceof Error?reason.message:'导入图片失败。'}
       }
@@ -322,7 +373,7 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
     }
   })
   return {
-    document:data.document,isSavePending,directSave,objects,status:'ready',error:direct?directSave.error:error,saveState:direct?directSave.status:saveState,load,persist,readyProjectId:projectId,
+    document:data.document,isSavePending,retrySave:!direct&&retryable?retrySave:undefined,discardChanges:direct?undefined:()=>readCanvas(true),directSave,objects,status:'ready',error:direct?directSave.error:error,saveState:direct?directSave.status:saveState,load,persist,readyProjectId:projectId,
     connectionPort:port,refreshConnections:load,workflowDefinitions,workflowBindings,workflowBindingError,retryWorkflowBindings:()=>setBindingRefresh(value=>value+1),objectIdMap:objectIdMap.current,
     bindWorkflowNode:({objectId,...input})=>binding(objectId,input),unbindWorkflowNode:objectId=>binding(objectId),
     async trashResource(assetId){

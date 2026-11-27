@@ -25,7 +25,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
-      - run: node --experimental-strip-types --test scripts/modal-component-guard.test.mjs
+      - run: node --experimental-strip-types --test scripts/modal-component-guard.test.mjs scripts/instant-canvas-history.test.mjs
       - name: Production task inputs and board framing
         env:
           DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
@@ -47,6 +47,23 @@ jobs:
           fixture_db="forge_canvas_history_$(openssl rand -hex 8)"
           createdb "$fixture_db"
           FORGE_CANVAS_HISTORY_FIXTURE_DATABASE="postgresql://postgres@127.0.0.1:54330/$fixture_db" node --experimental-strip-types scripts/pp-v12-canvas-edit-browser.mjs
+      - name: IndexedDB and project canvas history with RustFS in Chrome
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 54330
+          PGUSER: postgres
+        run: |
+          fixture_id=$(openssl rand -hex 8)
+          fixture_db="forge_canvas_history_$fixture_id"
+          createdb "$fixture_db"
+          export FORGE_CANVAS_HISTORY_FIXTURE_DATABASE="postgresql://postgres@127.0.0.1:54330/$fixture_db"
+          export FORGE_S3_BUCKET="forge-canvas-history-$fixture_id"
+          export FORGE_S3_ACCESS_KEY_ID=$(openssl rand -hex 10) FORGE_S3_SECRET_ACCESS_KEY=$(openssl rand -hex 24)
+          storage=$(docker run -d -p 127.0.0.1::9000 -e RUSTFS_ACCESS_KEY="$FORGE_S3_ACCESS_KEY_ID" -e RUSTFS_SECRET_KEY="$FORGE_S3_SECRET_ACCESS_KEY" rustfs/rustfs@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74 /data)
+          trap 'docker rm -fv "$storage" >/dev/null' EXIT
+          export FORGE_S3_ENDPOINT="http://$(docker port "$storage" 9000/tcp)"
+          curl -fsS --retry 30 --retry-all-errors "$FORGE_S3_ENDPOINT/health"
+          node --experimental-strip-types scripts/canvas-history-browser.mjs
       - name: Modal layout, nested focus and menu layering in Chrome
         env:
           PGHOST: 127.0.0.1

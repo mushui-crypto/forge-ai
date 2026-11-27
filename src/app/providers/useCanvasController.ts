@@ -167,7 +167,7 @@ export function useCanvasController(projectId:string){
   const result=await api.canvas.importMaterial({projectId,documentId:doc.id,expectedRevision:doc.revision,mode:replacing?'replace':'create',objectId:replacing?.id??null,object:canvasObjectInput(nextView),bytes:input.bytes,fileName:input.fileName,mediaType:input.bytes.type||null,mock:false,actorId:'local-user',idempotencyKey:`canvas-material:${projectId}:${crypto.randomUUID()}`})
   if(!result.ok){if(result.error.recoveryId){setRecoveryWarning('图片已暂存，导入操作等待恢复。');recovery.retry()}return{ok:false as const,message:result.error.message,recoveryId:result.error.recoveryId}}
   const mapped=await mapObjects(api,result.value.objects,projectId);trimUrls(mapped,materials);documentRef.current=result.value.document;objectsRef.current=mapped;setDocument(result.value.document);setObjects(mapped);setSaveState('Saved');setError('');setRecoveryWarning('')
-  return{ok:true as const,objectId:result.value.object.id,materialId:result.value.material.id}
+  return{ok:true as const,objectId:result.value.object.id,materialId:result.value.material.id,object:mapped.find(object=>object.id===result.value.object.id)!}
  },[mapObjects,materials,projectId,recovery,trimUrls])
 
  const addMaterialReference=useCallback((choice:CanvasMaterialChoice,position:{x:number;y:number})=>{

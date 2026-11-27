@@ -10,18 +10,18 @@ const child={id:'draft:c',parentId:group.id}
 const linked={id:'link',references:[{objectId:child.id,assetId:'asset'}]}
 const before=[group,child,linked]
 const after=[{...linked,references:[{assetId:'asset'}]}]
-const deletion={before,after,deleted:[group,child]}
+const deletion={before,after}
 
 test('local edits step during pending writes; connection and plan history require an idle saved revision',()=>{
   for(const state of ['Unsaved','Pending','Saving','Saved','Error','Conflict','Creating']){
     for(const pending of [true,false]){
       const allowed=['Unsaved','Pending','Saving','Saved'].includes(state)
-      for(const entry of [before,deletion])assert.equal(historyStepAllowed(entry,true,false,state,()=>pending),allowed)
+      for(const entry of [{before,after:before},deletion])assert.equal(historyStepAllowed(entry,true,false,state,()=>pending),allowed)
       for(const entry of [{connection:true},{...deletion,planInverse:'inverse'}]){
         assert.equal(historyStepAllowed(entry,true,false,state,()=>pending),state==='Saved'&&!pending)
       }
-      assert.equal(historyStepAllowed(before,false,false,state),false)
-      assert.equal(historyStepAllowed(before,true,true,state),false)
+      assert.equal(historyStepAllowed(deletion,false,false,state),false)
+      assert.equal(historyStepAllowed(deletion,true,true,state),false)
       assert.equal(historyStepAllowed(undefined,true,false,state),false)
     }
   }
@@ -35,7 +35,7 @@ test('undo and redo normalize draft identity, hierarchy and object references wi
   assert.equal(restored[1].parentId,'group')
   assert.deepEqual(restored[2].references,[{objectId:'child',assetId:'asset'}])
   assert.deepEqual(historyObjects(restored,deletion,false,aliases),after)
-  assert.deepEqual(historyObjects([],before,false,aliases),normalized)
+  assert.deepEqual(historyObjects([],{before:[],after:before},false,aliases),normalized)
   assert.equal(child.parentId,'draft:g')
   assert.equal(linked.references[0].objectId,'draft:c')
 })
@@ -68,4 +68,39 @@ test('publication rebase carries the generated output through queued geometry ed
   }
   assert.throws(()=>rebase([{...canvasObjectView(node),text:'another edit'}]),conflict)
   assert.throws(()=>publishedGeometryRebase(base,canvas({...published,content:{...published.content,generationLifetime:'other'}},2),conflict),conflict)
+})
+
+test('a publication retry changes only locally edited axes and omits an independently moved and published neighbour',()=>{
+  const a={...node,id:'a'}
+  const b={...node,id:'b',position:{x:600,y:20}}
+  const remote={...b,revision:3,position:{x:700,y:20},source:{kind:'task',taskRunId:'run'},content:{...b.content,text:'published text'}}
+  const pair=(other,revision)=>({document:{...canvas(a,revision).document,objectIds:['a','b']},objects:[a,other]})
+  const fresh=pair(remote,5),conflict=Error('overlapping geometry')
+  const merge=publishedGeometryRebase(pair(b,3),fresh,conflict)
+  const local=[{...canvasObjectView(a),x:1},canvasObjectView(b)]
+  const merged=merge(local)
+  assert.deepEqual(canvasChanges(fresh,merged).upsert.map(o=>o.id),['a'])
+  assert.deepEqual(merged[1],canvasObjectView(remote))
+  assert.equal(merge([local[0],{...local[1],y:21}])[1].x,700)
+  assert.equal(merge([local[0],{...local[1],x:700}])[1].x,700)
+  assert.throws(()=>merge([local[0],{...local[1],x:601}]),conflict)
+  assert.throws(()=>merge([local[0]]),conflict)
+  const edit={before:[canvasObjectView(a),local[1]],after:local}
+  for(const undo of [true,false]){
+    const step=historyObjects(merged,edit,undo,{})
+    assert.equal(step[0].x,undo?0:1)
+    assert.deepEqual(step[1],canvasObjectView(remote))
+  }
+})
+
+test('history preserves unrelated order, metadata and new references while reversing one edit',()=>{
+  const a={id:'a',domainContent:{binding:1},references:[{assetId:'first'}]},b={id:'b'},c={id:'c'},d={id:'d'}
+  const edited={...a,domainContent:{binding:2},references:[{assetId:'second'}]}
+  const entry={before:[a,b,c,d],after:[b,edited,c,d]}
+  const remote={...edited,domainContent:{binding:2,output:'new'},references:[...edited.references,{assetId:'remote'}]}
+  const current=[d,b,remote,c]
+  const undone=historyObjects(current,entry,true,{})
+  assert.deepEqual(undone.map(o=>o.id),['d','a','b','c'])
+  assert.deepEqual(undone[1].domainContent,{binding:1,output:'new'})
+  assert.deepEqual(undone[1].references,[{assetId:'remote'},{assetId:'first'}])
 })

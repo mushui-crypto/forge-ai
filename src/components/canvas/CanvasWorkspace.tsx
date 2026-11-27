@@ -47,7 +47,7 @@ import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { Select } from '@/components/ui/select'
 import { DotMatrix, type DotMatrixHandle } from './DotMatrix'
 import type {useCanvasController} from '@/app/providers/useCanvasController'
-import {resolveSnapshotIds,canvasObjectInput,canvasTextDefaultSize,canvasTextPurposes,canvasTextFonts,canvasTextWeights,normalizeCanvasTextSize,normalizeCanvasTextMetric,type CanvasObjectView,type ImageFillMode,type ImageCrop} from '@/presentation/canvas-mapper'
+import {resolveSnapshotIds,canvasObjectView,canvasObjectInput,canvasTextDefaultSize,canvasTextPurposes,canvasTextFonts,canvasTextWeights,normalizeCanvasTextSize,normalizeCanvasTextMetric,type CanvasObjectView,type ImageFillMode,type ImageCrop} from '@/presentation/canvas-mapper'
 import {cropFromPlacement,cropImageEdge,imagePlacement,resizeImageFrame} from './image-geometry'
 import layersSelectedIcon from './icons/layers-selected.svg'
 import pointerSelectedIcon from './icons/pointer-selected.svg'
@@ -462,13 +462,13 @@ export type DirectorCanvasActions={
 }
 
 export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
- canvas:ReturnType<typeof useCanvasController>&{isSavePending?:()=>boolean}
+ canvas:ReturnType<typeof useCanvasController>&{isSavePending?:()=>boolean;retrySave?:()=>void;discardChanges?:()=>Promise<boolean>}
  server?:{directorCanvasActions?:Ref<DirectorCanvasActions>;workflowNodes?:ProjectWorkflowNodes;workflowLocationRef?:Ref<(ids:string[])=>void>;onSelectCanvasNode?:(objectId:string)=>void;onAgentObjectSelect?:(object:CanvasAgentSelection|null)=>void;onAssetSkillSelection?:(source:CanvasAssetSkillSource|null,hint?:string)=>void;onRegenerateCharacterDirection?:(input:{canvasId:string;groupId:string;sourceAssetId?:string;sourceAssetVersionId?:string;sourceCanvasObjectId?:string;outputAssetId:string;baseVersionId:string;direction:string;notes:string})=>Promise<void>;onAdoptCharacterDirection?:(input:{canvasId:string;groupId:string;outputAssetId:string;direction:string;versionId:string})=>Promise<void>;onDropWorkflow?:(id:string,position:{x:number;y:number})=>void;directDraft?:boolean;draftStatus?:ReactNode;draftFeedback?:ReactNode;onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onTextToImage?:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;directorHistory?:ReactNode;aiToolItems?:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
 }){
  const [textImageId,setTextImageId]=useState<string|null>(null)
  const [importingImages,setImportingImages]=useState(false)
  const imageImportRequest=useRef<object|null>(null)
- const canEdit=(server?.canEdit??true)&&!textImageId&&!importingImages
+ const canEdit=(server?.canEdit??true)&&!textImageId&&!importingImages&&canvas.saveState!=='Error'&&canvas.saveState!=='Conflict'&&!(canvas.saveState==='Saving'&&canvas.error)
  useEffect(()=>{
   setImportingImages(false)
   return()=>{imageImportRequest.current=null}
@@ -503,7 +503,18 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   lastProjectId.current=project.id
   lastDocumentId.current=canvas.document?.id??null
   const saved=resolveSnapshotIds(canvas.objects,canvas.objectIdMap)
-  setObjects(saved);objectsRef.current=saved
+  const gesture=drag.current
+  let visible=saved
+  if(!projectChanged&&!documentChanged&&gesture&&gesture.mode!=='pan'){
+   const aliases=canvas.objectIdMap
+   const projectGesture=(after:CanvasObject[])=>historyObjects(saved,{before:gesture.before,after},false,aliases)
+   if(gesture.changed)visible=projectGesture(objectsRef.current)
+   if(gesture.resizeBefore)gesture.resizeBefore=projectGesture(gesture.resizeBefore)
+   gesture.before=saved
+   gesture.ids=gesture.ids.map(id=>aliases[id]??id)
+   if(gesture.clickObjectId)gesture.clickObjectId=aliases[gesture.clickObjectId]??gesture.clickObjectId
+  }
+  setObjects(visible);objectsRef.current=visible
   const ids=new Set(saved.map(object=>object.id))
   setSelected(current=>projectChanged?[]:current.map(id=>canvas.objectIdMap[id]??id).filter(id=>ids.has(id)))
   setFocusedGameId(current=>projectChanged?null:current?canvas.objectIdMap[current]??current:null)
@@ -1106,7 +1117,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    return {...object,height}
   })
  }
- const commit=(next:CanvasObject[],before=objectsRef.current)=>{if(!canEdit||planEditBusy.current)return;next=fitTextHeights(next,before);setPast(p=>[...p.slice(-39),clone(before)]);setFuture([]);objectsRef.current=next;setObjects(next);canvas.persist(next)}
+ const commit=(next:CanvasObject[],before=objectsRef.current)=>{if(!canEdit||planEditBusy.current)return;next=fitTextHeights(next,before);setPast(p=>[...p.slice(-39),{before,after:next}]);setFuture([]);objectsRef.current=next;setObjects(next);canvas.persist(next)}
  const canStepHistory=(entry:CanvasHistory|undefined):entry is CanvasHistory=>
   historyStepAllowed(entry,canEdit,planEditBusy.current,canvas.saveState,isSavePending)
  const undo=()=>{
@@ -1114,14 +1125,13 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   if(!canStepHistory(entry))return
   if('connection' in entry){boardRef.current?.dispatchEvent(new CustomEvent('forge-connection-history',{detail:'undo'}));return}
   const current=objectsRef.current
-  const snapshot=Array.isArray(entry)?clone(current):entry
   const previous=historyObjects(current,entry,true,canvas.objectIdMap)
-  if(!Array.isArray(entry)&&entry.planInverse){
+  if(entry.planInverse){
    void persistPlanEdit(previous,{inverse:entry.planInverse}).then(planInverse=>{
     setPast(stack=>stack.slice(0,-1));setFuture(stack=>[...stack,{...entry,planInverse}])
    }).catch(error=>setMessage(error.message));return
   }
-  setFuture(f=>[...f,snapshot]);setPast(p=>p.slice(0,-1))
+  setFuture(f=>[...f,entry]);setPast(p=>p.slice(0,-1))
   objectsRef.current=previous;setObjects(previous);canvas.persist(previous,'history');setSelected([]);if(panel!=='agent')setPanel('info')
  }
  const redo=()=>{
@@ -1129,14 +1139,13 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   if(!canStepHistory(entry))return
   if('connection' in entry){boardRef.current?.dispatchEvent(new CustomEvent('forge-connection-history',{detail:'redo'}));return}
   const current=objectsRef.current
-  const snapshot=Array.isArray(entry)?clone(current):entry
   const next=historyObjects(current,entry,false,canvas.objectIdMap)
-  if(!Array.isArray(entry)&&entry.planInverse){
+  if(entry.planInverse){
    void persistPlanEdit(next,{inverse:entry.planInverse}).then(planInverse=>{
     setFuture(stack=>stack.slice(0,-1));setPast(stack=>[...stack,{...entry,planInverse}])
    }).catch(error=>setMessage(error.message));return
   }
-  setPast(p=>[...p,snapshot]);setFuture(f=>f.slice(0,-1))
+  setPast(p=>[...p,entry]);setFuture(f=>f.slice(0,-1))
   objectsRef.current=next;setObjects(next);canvas.persist(next,'history');setSelected([])
  }
  const [outputSubmitting,setOutputSubmitting]=useState<string|null>(null)
@@ -1493,7 +1502,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    x:center.x-(columns*280-20)/2,
    y:center.y-(Math.ceil(files.length/columns)*210-20)/2,
   }
-  const imported:string[]=[],failures:string[]=[]
+  const imported:CanvasObject[]=[],failures:string[]=[]
   try{
    for(const file of files){
     if(imageImportRequest.current!==request)return
@@ -1505,7 +1514,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     const position={x:Math.round(start.x+index%columns*280),y:Math.round(start.y+Math.floor(index/columns)*210)}
     try{
      const result=await canvas.importImage({bytes:file,fileName:file.name,position})
-     if(result.ok)imported.push(result.objectId)
+     if(result.ok)imported.push(result.object)
      else{
       failures.push(`${file.name}：${result.message}`)
       if(result.recoveryId)break
@@ -1516,9 +1525,9 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    }
    if(imageImportRequest.current!==request)return
    if(imported.length){
-    setPast(p=>[...p.slice(-39),before])
+    setPast(p=>[...p.slice(-39),{before,after:[...before,...imported]}])
     setFuture([])
-    setSelected(imported)
+    setSelected(imported.map(object=>object.id))
     openPanel('properties')
     setMessage(`已导入 ${imported.length} 张图片`)
    }
@@ -1563,7 +1572,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   try{
    const result=await canvas.importImage({bytes:file,fileName:file.name,objectId:imageReplaceObjectId})
    if(!result.ok){setImageUploadError(result.message);return}
-   setPast(p=>[...p.slice(-39),before])
+   setPast(p=>[...p.slice(-39),{before,after:before.map(object=>object.id===result.objectId?result.object:object)}])
    setFuture([])
    setSelected([result.objectId])
    openPanel('properties')
@@ -1732,7 +1741,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   const moving=new Set(familyIds(ids.filter(id=>!lockedIds.has(id))))
   const after=before.map(object=>moving.has(object.id)?{...object,x:object.x+dx,y:object.y+dy}:object)
   return persistPlanEdit(after,{plans}).then(planInverse=>{
-   setPast(stack=>[...stack.slice(-39),{before,after,deleted:[],movement:true,planInverse}])
+   setPast(stack=>[...stack.slice(-39),{before,after,planInverse}])
    setFuture([])
    setSelected(ids)
   })
@@ -1758,7 +1767,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    return reference.assetId||reference.versionId?[{assetId:reference.assetId,versionId:reference.versionId}]:[]
   })}
  })
- const entry={deleted:before.filter(object=>removed.has(object.id)),before,after}
+ const entry={before,after}
  if(plans.length){
   setConfirmPlanDelete({description:`将移除 ${removed.size} 个普通对象、${plans.filter(plan=>plan.remove).length} 份规划、${plans.reduce((sum,p)=>sum+p.groupCount,0)} 个阶段和 ${plans.reduce((sum,p)=>sum+p.taskCount,0)} 项任务。`,
    run:()=>{setConfirmPlanDelete(null);if(objectsRef.current!==before){setMessage('画布已更新，请重新选择要删除的对象。');return}
@@ -1767,7 +1776,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    }).catch(error=>setMessage(error.message))}})
   return
  }
- setPast(p=>[...p.slice(-39),{deleted:before.filter(object=>removed.has(object.id)),before,after}])
+ setPast(p=>[...p.slice(-39),entry])
  setFuture([]);objectsRef.current=after;setObjects(after);canvas.persist(after)
  setSelected([]);setReference(r=>r.filter(id=>!selected.includes(id)));if(panel!=='agent')setPanel('info');if(runningNodeRemoved){setNodeRuns(current=>current.filter(run=>!removed.has(run.targetId)));setMessage('已删除 Output，正在运行的结果不会写回画布。')}}
  const pasteLayers=(items:CanvasObject[],suffix='')=>{
@@ -2090,7 +2099,11 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   try{
    if(!canvas.document)return
    const result=await server.onRemoveBackground(imageShortcut.id,canvas.document.revision)
-   if(objectsRef.current===before){setPast(p=>[...p.slice(-39),clone(before)]);setFuture([])}
+   const changed=result.objects.find(object=>object.id===imageShortcut.id)
+   if(changed&&objectsRef.current===before){
+    const after=before.map(object=>object.id===changed.id?canvasObjectView(changed):object)
+    setPast(p=>[...p.slice(-39),{before,after}]);setFuture([])
+   }
    await server.onGeneratedCanvasSaved(result)
    setMessage('已移除背景。')
   }catch(error){setMessage(error instanceof Error?error.message:'移除背景失败。')}
@@ -2138,7 +2151,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    await server.onGeneratedCanvasSaved(result)
    const image=result.objects.find(item=>item.id===object.id)
    if(image)fitSelection(visualBounds({...image.position,...image.size,rotation:object.rotation}),'layer')
-   setPast(p=>[...p.slice(-39),before])
+   if(image)setPast(p=>[...p.slice(-39),{before,after:before.map(item=>item.id===object.id?canvasObjectView(image):item)}])
    setFuture([])
    setMessage('已替换为图片，可撤销。')
   }catch(error){setMessage(error instanceof Error?error.message:'生成失败，请重试。')}
@@ -2316,7 +2329,15 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   {server?.error&&<div className="canvas-toast" role="alert">{server.error}</div>}
   {importingImages&&<div className="canvas-toast" role="status">正在导入图片…</div>}
   {fileImportError&&<div className="canvas-toast canvas-import-error" role="alert">{fileImportError}<button type="button" className="canvas-icon" aria-label="关闭导入提示" onClick={()=>setFileImportError('')}><X size={15}/></button></div>}
-  {storageError&&!server?.directDraft&&<div className="toast" role="alert"><span>{storageError}</span>{(storageError||canvas.saveState==='Conflict'||canvas.saveState==='Error')&&<div className="button-row"><Button className="ui-button" onClick={()=>{void canvas.load().then(()=>{setPast([]);setFuture([])})}}>重新读取画布</Button><small>重新读取将丢弃未保存的画布更改。</small></div>}</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='recovering'&&<div className="canvas-toast" role="status">正在恢复项目操作 · 已处理 {canvas.recovery.recovered}</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='completed'&&canvas.recovery.recovered>0&&<div className="canvas-toast" role="status">恢复完成 · {canvas.recovery.recovered} 项</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='failed'&&<div className="canvas-toast" role="alert"><strong>恢复失败，需要处理</strong>{canvas.recovery.failures.map((failure,index)=><div key={failure.operationId||index}><p>{failure.operationId||'恢复队列'}：{failure.message}</p>{failure.canRetainAgentAsset&&<Button className="ui-button" onClick={()=>void canvas.recovery.retainAgentAsset(failure.operationId)}>保留资产并结束关联</Button>}</div>)}<p>数据已保留，请检查素材与画布冲突后重试。</p><Button className="ui-button" onClick={canvas.recovery.retry}>重试恢复</Button></div>}
+  {storageError&&!server?.directDraft&&<div className="toast" role="alert"><span>{storageError}</span><div className="button-row">
+    {canvas.retrySave&&<Button className="ui-button" disabled={canvas.saveState==='Saving'} onClick={canvas.retrySave}>重试保存</Button>}
+    <Button className="ui-button" disabled={canvas.saveState==='Saving'} onClick={async()=>{
+     if(canvas.discardChanges){if(!await canvas.discardChanges())return}
+     else await canvas.load()
+     setPast([]);setFuture([])
+    }}>{canvas.discardChanges?'放弃修改并重新读取':'重新读取画布'}</Button>
+    {!canvas.discardChanges&&<small>重新读取将丢弃未保存的画布更改。</small>}
+   </div></div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='recovering'&&<div className="canvas-toast" role="status">正在恢复项目操作 · 已处理 {canvas.recovery.recovered}</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='completed'&&canvas.recovery.recovered>0&&<div className="canvas-toast" role="status">恢复完成 · {canvas.recovery.recovered} 项</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='failed'&&<div className="canvas-toast" role="alert"><strong>恢复失败，需要处理</strong>{canvas.recovery.failures.map((failure,index)=><div key={failure.operationId||index}><p>{failure.operationId||'恢复队列'}：{failure.message}</p>{failure.canRetainAgentAsset&&<Button className="ui-button" onClick={()=>void canvas.recovery.retainAgentAsset(failure.operationId)}>保留资产并结束关联</Button>}</div>)}<p>数据已保留，请检查素材与画布冲突后重试。</p><Button className="ui-button" onClick={canvas.recovery.retry}>重试恢复</Button></div>}
   {message&&<div className="canvas-toast" role="status">{message}</div>}
   </div>
   <div className={`canvas-layout ${inspectorOpen?'':'inspector-closed'} ${layersOpen?'':'layers-closed'}`}><div className="canvas-main"><ContextMenu.Root modal={false}><ContextMenu.Trigger asChild disabled={view!=='canvas'}><div className={`canvas-stage-scroll ${view==='compare'?'is-compare':''} ${isPanning?'is-panning':handMode?'is-hand-mode':drawingTool?'is-drawing-mode':''}${fileDragActive&&canImportImages?' is-file-drop-target':''}`} ref={boardRef} tabIndex={-1} onContextMenu={event=>{

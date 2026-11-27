@@ -69,9 +69,13 @@ try {
     socket.addEventListener('error',reject,{once:true})
   })
   let sequence=0
-  const pending=new Map(),errors=[]
+  const pending=new Map(),errors=[],dialogs=[]
   socket.addEventListener('message',event=>{
     const response=JSON.parse(event.data), request=pending.get(response.id)
+    if(response.method==='Page.javascriptDialogOpening'){
+      dialogs.push(response.params.type)
+      void call('Page.handleJavaScriptDialog',{accept:false})
+    }
     if(response.method==='Runtime.exceptionThrown')errors.push(response.params.exceptionDetails.exception?.description??response.params.exceptionDetails.text)
     if(response.method==='Runtime.consoleAPICalled'&&response.params.type==='error')errors.push(response.params.args.map(arg=>arg.value??arg.description).join(' '))
     if(response.method==='Log.entryAdded'&&response.params.entry.level==='error')errors.push(response.params.entry.text+' '+response.params.entry.url)
@@ -181,7 +185,7 @@ try {
     await call('Page.navigate',{url:`${origin}/?view=canvas&project=${gestureProject.id}&canvas=${gestureCanvas.id}`})
     await find(layerSelector(image.id))
   }
-  await instantCanvasHistory({call,run,wait,key,mouse,path:gesturePath,id:image.id,api,open:openGestureCanvas,reload,errors})
+  await instantCanvasHistory({call,run,wait,key,mouse,path:gesturePath,id:image.id,api,open:openGestureCanvas,reload,errors,dialogs,until,button})
   await openServer()
   await find('.pp-stage')
   const focus=selector=>run(s=>document.querySelector(s).focus({preventScroll:true}),selector)

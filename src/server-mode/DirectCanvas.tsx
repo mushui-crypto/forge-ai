@@ -120,8 +120,8 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
       },key,{timeoutMs:30000}))
       const object=result.canvas.objects.find(candidate=>candidate.id===objectId)
       const materialId=object&&canvasObjectView(object).material?.id
-      if(!materialId)throw Error('无法读取已保存的素材。')
-      return {ok:true,objectId,materialId}
+      if(!object||!materialId)throw Error('无法读取已保存的素材。')
+      return {ok:true,objectId,materialId,object:canvasObjectView(object)}
     }catch(error){
       return {ok:false,message:error instanceof Error?error.message:'无法保存图片。'}
     }
