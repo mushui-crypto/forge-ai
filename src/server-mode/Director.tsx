@@ -1,5 +1,6 @@
 import { DirectorDeliveryImage } from './DirectorDeliveryImage'
 import { fallbackReplySuggestedActions,readSuggestedActions,type DirectorSuggestedAction } from '@/agent/suggested-actions'
+import {DangerConfirmation, type DangerAction} from '@/components/ui/danger-confirmation'
 import { ArtifactReader, type ArtifactContent } from '@/components/artifact/ArtifactReader'
 import { DirectorReply } from '@/components/artifact/DirectorReply'
 import { ArtifactCard } from '@/components/artifact/ArtifactCard'
@@ -342,8 +343,15 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。');return false}
     finally{writing.current=false;setBusy(false)}
   }
+  const [confirmation,setConfirmation]=useState<DangerAction|null>(null)
   async function rerun(id:string,action:'rerun'|'continue'='rerun'){
-    if(writing.current||action==='rerun'&&!window.confirm('重新执行会创建独立执行记录，可能产生额外费用。继续？'))return
+    if(writing.current)return
+    if(action==='rerun'){
+      setConfirmation({title:'重新执行？',description:'重新执行会创建独立执行记录，可能产生额外费用。',confirmLabel:'重新执行',opener:document.activeElement instanceof HTMLElement?document.activeElement:null,run:()=>executeRun(id,action)})
+    }else await executeRun(id,action)
+  }
+  async function executeRun(id:string,action:'rerun'|'continue'){
+    if(writing.current)return
     writing.current=true;setBusy(true);setError('')
     try{
       await apiClient.post(`${path(active.projectId)}/conversations/${encodeURIComponent(active.conversationId)}/${action}/${encodeURIComponent(id)}`,{})
@@ -389,6 +397,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
   const finalReplies=new Map((detail?.messages??[]).flatMap(message=>message.runId?[[message.runId,message] as const]:[]))
   const progressByRun=new Map(detail?.progress?.runs.map(row=>[row.runId,row]))
   return <section className={`server-director-thread ${compact?'is-compact':''}`} aria-label="当前对话">
+    {confirmation&&<DangerConfirmation action={confirmation} onClose={()=>setConfirmation(null)}/>}
     {compact&&<DirectorSessionBar title={detail?.conversation.title} onNew={onNew} disabled={busy||retrying}/>}
     {readError&&<p className="server-error" role="status">{readError}</p>}
     {!detail&&!readError&&<p role="status">正在读取对话…</p>}

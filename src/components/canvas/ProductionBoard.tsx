@@ -1,3 +1,4 @@
+import {ModalDialog, ModalHeader, ModalBody, ModalFooter} from '@/components/ui/modal'
 import {ProductionBatches,ProductionBatchStatus,ProductionTaskToggle} from '@/server-mode/ProductionBatches'
 import {createPortal} from 'react-dom'
 import {PlanTaskAgent} from './PlanTaskAgent'
@@ -7,7 +8,7 @@ import {MaterialThumbnail} from '@/server-mode/MaterialThumbnail'
 import {ProductionTaskRuns} from '@/server-mode/ProductionTaskRuns'
 import {PlanAssetPicker,PlanWorkflowPicker} from './PlanAssetPicker'
 import {useEffect,useRef,useState} from 'react'
-import {Dialog,DropdownMenu} from 'radix-ui'
+import {DropdownMenu} from 'radix-ui'
 import {ChevronDown,ChevronRight,GripVertical,MoreHorizontal,Pencil,Plus} from 'lucide-react'
 import {apiClient} from '@/api/client'
 import {Button} from '@/components/ui/button'
@@ -136,72 +137,73 @@ export function ProductionBoard({onReturnToPlan,statusHost,projectId,canvasId,zo
     {statusHost&&batchEnabled&&activeBatch&&!batchPanel&&!selection?.ids.length&&plans.some(p=>p.id===activeBatch.planId&&p.head_revision===activeBatch.revision)&&createPortal(
       <ProductionBatchStatus key={activeBatch.id} id={activeBatch.id} path={`${base}/${encodeURIComponent(activeBatch.planId)}/revisions/${activeBatch.revision}/batches`}
         onOpen={()=>setBatchPanel({...activeBatch,ids:[]})} onClose={()=>{sessionStorage.removeItem(statusKey);setActiveBatch(null)}}/>,statusHost)}
-    <Dialog.Root open={Boolean(panelPlan)} onOpenChange={open=>{if(!open)setBatchPanel(null)}}>
-      {panelPlan&&batchPanel&&<Dialog.Portal><Dialog.Overlay className="director-reading-overlay"/><Dialog.Content className="pp-dialog pp-batch-panel" aria-describedby={undefined}>
-        <header><Dialog.Title>生产控制</Dialog.Title><Dialog.Close asChild><Button variant="ghost">关闭</Button></Dialog.Close></header>
+    {panelPlan&&batchPanel&&<ModalDialog open onOpenChange={open=>{if(!open)setBatchPanel(null)}} size="xl" contentClassName="pp-dialog pp-batch-panel">
+      <ModalHeader title="生产控制" closeLabel="关闭"/>
+      <ModalBody>
         <ProductionBatches key={panelPlan.id+batchPanel.revision} projectId={projectId} compact current initialSelection={batchPanel.ids} onStarted={id=>{
-            const active={planId:panelPlan.id,revision:batchPanel.revision,id}
-            setActiveBatch(active);sessionStorage.setItem(statusKey,JSON.stringify(active));setSelection(null);setBatchPanel(null);setEpoch(n=>n+1)
-          }}
+          const active={planId:panelPlan.id,revision:batchPanel.revision,id}
+          setActiveBatch(active);sessionStorage.setItem(statusKey,JSON.stringify(active));setSelection(null);setBatchPanel(null);setEpoch(n=>n+1)
+        }}
           tasks={panelPlan.draft.tasks.filter(t=>panelPlan.results?.[t.id]?.matchesHead)}
           path={`${base}/${encodeURIComponent(panelPlan.id)}/revisions/${batchPanel.revision}/batches`}/>
-      </Dialog.Content></Dialog.Portal>}
-    </Dialog.Root>
-    <Dialog.Root open={Boolean(plan)} onOpenChange={v=>{if(!v)closePlanDialog()}}>
-      {plan&&<Dialog.Portal><Dialog.Overlay className="director-reading-overlay"/><Dialog.Content className="pp-dialog" aria-describedby={undefined} onCloseAutoFocus={()=>{
-        const target=returnToPlan.current
-        returnToPlan.current=null
-        if(target)requestAnimationFrame(()=>onReturnToPlan(target))
-      }}>
-        <header><Dialog.Title>{selected?.addTo?'添加任务':task?.title??plan.title}</Dialog.Title><Dialog.Close asChild><Button variant="ghost">关闭</Button></Dialog.Close></header>
+      </ModalBody>
+    </ModalDialog>}
+    {plan&&<ModalDialog open onOpenChange={v=>{if(!v)closePlanDialog()}} size="lg" busy={busy} contentClassName="pp-dialog" onCloseAutoFocus={()=>{
+      const target=returnToPlan.current
+      returnToPlan.current=null
+      if(target)requestAnimationFrame(()=>onReturnToPlan(target))
+    }}>
+      <ModalHeader title={selected?.addTo?'添加任务':task?.title??plan.title} closeLabel="关闭"/>
+      <ModalBody>
         {error&&<p role="alert">{error}</p>}
         {selected?.addTo?<TaskForm disabled={busy} onSave={async fields=>{
           if(await save(plan,[{action:'task.add',id:crypto.randomUUID(),groupId:selected.addTo,...fields}],selected?.version))closePlanDialog()
         }}/>:task?<>
-          {canEdit&&<PlanTaskAgent batchEnabled={batchEnabled} key={'agent:'+task.id} projectId={projectId} plan={plan} task={task} onLocate={id=>{onLocate(id);setSelected(null)}} onPublish={()=>setSelected({planId:plan.id})} onRefresh={()=>setEpoch(n=>n+1)}/>}
-          <TaskForm key={task.id} task={task} disabled={busy||!canEdit} onSave={async fields=>{
-          if(await save(plan,[{action:'task.update',id:task.id,...fields}],selected?.version))closePlanDialog()
-        }}/>
-          {canEdit&&<PlanWorkflowPicker projectId={projectId} reference={task.workflowRef} onChange={async reference=>{
-            if(busy)return
-            setBusy(true);setError('')
-            try{await apiClient.post(path,{action:'patch',planId:plan.id,expectedDraftVersion:plan.draft_version,workflow:{taskId:task.id,reference}})}
-            catch(e){setError(message(e))}finally{setBusy(false);setEpoch(n=>n+1)}
-          }}/>}
-          {task.kind==='workflow'&&plan.results?.[task.id]?.matchesHead&&<ProductionTaskRuns projectId={projectId} taskTitle={task.title} current
-            path={`${base}/${encodeURIComponent(plan.id)}/revisions/${plan.head_revision}/tasks/${encodeURIComponent(task.id)}/runs`}/>}
-          {task.dependsOn.length>0&&<p>前置任务 · {task.dependsOn.map(id=>plan.draft.tasks.find(t=>t.id===id)?.title).join('、')}</p>}
-          {plan.draft.board.pins?.filter(p=>p.taskId===task.id).map(p=><p key={p.versionId}>{p.name} v{p.versionNumber} · 原规划 v{p.planRevision} {p.primary?' · 主要成果':<Button disabled={busy} onClick={()=>void pin(p.assetId,p.versionId)}>设为主要成果</Button>}</p>)}
-          {plan.draft.board.assetSelections?.some(s=>s.taskId===task.id)&&<Disclosure title="主要成果选择历史"><ol>{plan.draft.board.assetSelections.filter(s=>s.taskId===task.id).map(s=><li key={s.revision}>选择 v{s.revision} · 规划 v{s.planRevision} · {plan.draft.board.pins?.find(p=>p.versionId===s.versionId)?.name} v{plan.draft.board.pins?.find(p=>p.versionId===s.versionId)?.versionNumber}</li>)}</ol></Disclosure>}
-          {task.kind==='manual'&&plan.results?.[task.id]?.matchesHead&&<PlanAssetPicker projectId={projectId} disabled={busy||!canEdit} onChoose={pin}/>}
-          {task.kind==='manual'&&!plan.results?.[task.id]?.attempts?.length&&plan.results?.[task.id]?.matchesHead&&plan.results[task.id].status!=='已完成'&&<Button disabled={busy||!canEdit} onClick={async()=>{
-            setBusy(true);try{await apiClient.post(`${base}/${plan.id}/revisions/${plan.head_revision}/tasks/${encodeURIComponent(task.id)}/completion`,{});setEpoch(n=>n+1)}
-            catch(e){setError(message(e))}finally{setBusy(false)}
-          }}>确认任务完成</Button>}
-          {plan.results?.[task.id]?.primary&&<p>主要成果来自规划 v{plan.results[task.id].primary!.planRevision} · 选择 v{plan.results[task.id].primary!.selectionRevision}</p>}
-          {plan.results?.[task.id]?.historyRevisions.filter(rev=>rev!==plan.head_revision).map(rev=><section key={rev}><h3>规划 v{rev} 成果</h3><ProductionResults projectId={projectId} current={false}
-            path={`${base}/${plan.id}/revisions/${rev}/tasks/${encodeURIComponent(task.id)}/results`}/></section>)}
-          {task.kind==='workflow'&&plan.results?.[task.id]?.published&&plan.head_revision&&canEdit&&<ProductionResults projectId={projectId} current
-            path={`${base}/${encodeURIComponent(plan.id)}/revisions/${plan.head_revision}/tasks/${encodeURIComponent(task.id)}/results`}/>}
-        </>:<><p>{plan.draft.board.goal}</p>{plan.draft.board.groups.map(g=><section key={g.id}><h3>{g.title}</h3><p>{g.description}</p>
-          <ul>{plan.draft.tasks.filter(t=>t.groupId===g.id).map(t=><li key={t.id}><b>{t.title}</b> · {t.instructions} <small>{t.completionCriteria}</small></li>)}</ul></section>)}
-          <Disclosure title="原始需求全文"><DirectorReply text={plan.draft.board.source}/></Disclosure>
-          {canEdit&&<footer className="pp-dialog-actions">
-            <Button variant="ghost" disabled={busy} onClick={()=>void save(plan,[{action:'board.arrange',id:plan.id}])}>重新排列</Button>
-            <Button disabled={busy} onClick={async()=>{
-            setBusy(true);setError('')
-            try{const planPath=`${base}/${encodeURIComponent(plan.id)}` as const
-              const detail=await apiClient.get<{briefConfirmed:boolean;draft_version:number}>(planPath)
-              if(detail.draft_version!==plan.draft_version)throw Error('规划已更新，请重新读取。')
-              let version=detail.draft_version
-              if(!detail.briefConfirmed)version=(await apiClient.post<{draftVersion:number}>(`${planPath}/brief`,{expectedDraftVersion:version})).draftVersion
-              await apiClient.post(`${planPath}/revisions`,{expectedDraftVersion:version})
-              closePlanDialog({...plan,head_revision:(plan.head_revision??0)+1})
-            }catch(e){setError(message(e))}finally{setBusy(false);setEpoch(n=>n+1)}
-          }}>确认需求并发布版本{(plan.head_revision??0)+1}</Button></footer>}
-        </>}
-      </Dialog.Content></Dialog.Portal>}
-    </Dialog.Root>
+            {canEdit&&<PlanTaskAgent batchEnabled={batchEnabled} key={'agent:'+task.id} projectId={projectId} plan={plan} task={task} onLocate={id=>{onLocate(id);setSelected(null)}} onPublish={()=>setSelected({planId:plan.id})} onRefresh={()=>setEpoch(n=>n+1)}/>}
+            <TaskForm key={task.id} task={task} disabled={busy||!canEdit} onSave={async fields=>{
+              if(await save(plan,[{action:'task.update',id:task.id,...fields}],selected?.version))closePlanDialog()
+            }}/>
+            {canEdit&&<PlanWorkflowPicker projectId={projectId} reference={task.workflowRef} onChange={async reference=>{
+              if(busy)return
+              setBusy(true);setError('')
+              try{await apiClient.post(path,{action:'patch',planId:plan.id,expectedDraftVersion:plan.draft_version,workflow:{taskId:task.id,reference}})}
+              catch(e){setError(message(e))}finally{setBusy(false);setEpoch(n=>n+1)}
+            }}/>}
+            {task.kind==='workflow'&&plan.results?.[task.id]?.matchesHead&&<ProductionTaskRuns projectId={projectId} taskTitle={task.title} current
+              path={`${base}/${encodeURIComponent(plan.id)}/revisions/${plan.head_revision}/tasks/${encodeURIComponent(task.id)}/runs`}/>}
+            {task.dependsOn.length>0&&<p>前置任务 · {task.dependsOn.map(id=>plan.draft.tasks.find(t=>t.id===id)?.title).join('、')}</p>}
+            {plan.draft.board.pins?.filter(p=>p.taskId===task.id).map(p=><p key={p.versionId}>{p.name} v{p.versionNumber} · 原规划 v{p.planRevision} {p.primary?' · 主要成果':<Button disabled={busy} onClick={()=>void pin(p.assetId,p.versionId)}>设为主要成果</Button>}</p>)}
+            {plan.draft.board.assetSelections?.some(s=>s.taskId===task.id)&&<Disclosure title="主要成果选择历史"><ol>{plan.draft.board.assetSelections.filter(s=>s.taskId===task.id).map(s=><li key={s.revision}>选择 v{s.revision} · 规划 v{s.planRevision} · {plan.draft.board.pins?.find(p=>p.versionId===s.versionId)?.name} v{plan.draft.board.pins?.find(p=>p.versionId===s.versionId)?.versionNumber}</li>)}</ol></Disclosure>}
+            {task.kind==='manual'&&plan.results?.[task.id]?.matchesHead&&<PlanAssetPicker projectId={projectId} disabled={busy||!canEdit} onChoose={pin}/>}
+            {task.kind==='manual'&&!plan.results?.[task.id]?.attempts?.length&&plan.results?.[task.id]?.matchesHead&&plan.results[task.id].status!=='已完成'&&<Button disabled={busy||!canEdit} onClick={async()=>{
+              setBusy(true);try{await apiClient.post(`${base}/${plan.id}/revisions/${plan.head_revision}/tasks/${encodeURIComponent(task.id)}/completion`,{});setEpoch(n=>n+1)}
+              catch(e){setError(message(e))}finally{setBusy(false)}
+            }}>确认任务完成</Button>}
+            {plan.results?.[task.id]?.primary&&<p>主要成果来自规划 v{plan.results[task.id].primary!.planRevision} · 选择 v{plan.results[task.id].primary!.selectionRevision}</p>}
+            {plan.results?.[task.id]?.historyRevisions.filter(rev=>rev!==plan.head_revision).map(rev=><section key={rev}><h3>规划 v{rev} 成果</h3><ProductionResults projectId={projectId} current={false}
+              path={`${base}/${plan.id}/revisions/${rev}/tasks/${encodeURIComponent(task.id)}/results`}/></section>)}
+            {task.kind==='workflow'&&plan.results?.[task.id]?.published&&plan.head_revision&&canEdit&&<ProductionResults projectId={projectId} current
+              path={`${base}/${encodeURIComponent(plan.id)}/revisions/${plan.head_revision}/tasks/${encodeURIComponent(task.id)}/results`}/>}
+          </>:<><p>{plan.draft.board.goal}</p>{plan.draft.board.groups.map(g=><section key={g.id}><h3>{g.title}</h3><p>{g.description}</p>
+            <ul>{plan.draft.tasks.filter(t=>t.groupId===g.id).map(t=><li key={t.id}><b>{t.title}</b> · {t.instructions} <small>{t.completionCriteria}</small></li>)}</ul></section>)}
+              <Disclosure title="原始需求全文"><DirectorReply text={plan.draft.board.source}/></Disclosure>
+            </>}
+      </ModalBody>
+      {!selected?.addTo&&!task&&canEdit&&<ModalFooter className="pp-dialog-actions">
+        <Button variant="ghost" disabled={busy} onClick={()=>void save(plan,[{action:'board.arrange',id:plan.id}])}>重新排列</Button>
+        <Button disabled={busy} onClick={async()=>{
+          setBusy(true);setError('')
+          try{const planPath=`${base}/${encodeURIComponent(plan.id)}` as const
+            const detail=await apiClient.get<{briefConfirmed:boolean;draft_version:number}>(planPath)
+            if(detail.draft_version!==plan.draft_version)throw Error('规划已更新，请重新读取。')
+            let version=detail.draft_version
+            if(!detail.briefConfirmed)version=(await apiClient.post<{draftVersion:number}>(`${planPath}/brief`,{expectedDraftVersion:version})).draftVersion
+            await apiClient.post(`${planPath}/revisions`,{expectedDraftVersion:version})
+            closePlanDialog({...plan,head_revision:(plan.head_revision??0)+1})
+          }catch(e){setError(message(e))}finally{setBusy(false);setEpoch(n=>n+1)}
+        }}>确认需求并发布版本{(plan.head_revision??0)+1}</Button>
+      </ModalFooter>}
+    </ModalDialog>}
   </div>
 }
 

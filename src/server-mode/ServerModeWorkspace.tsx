@@ -1,3 +1,4 @@
+import {ModalDialog, ModalHeader, ModalBody, ModalFooter} from '@/components/ui/modal'
 import { ArtifactReader } from '@/components/artifact/ArtifactReader'
 import type { CanvasAgentSelection, CanvasAssetSkillSource, DirectorCanvasActions } from '@/components/canvas/CanvasWorkspace'
 import type { ReviewPlanDetail, ReviewValidation } from '@/agent/plan-review-contract'
@@ -186,12 +187,13 @@ const integrationTimeout=import.meta.env.DEV&&import.meta.env.VITE_C02_04B_INTEG
 
 type WorkflowOutputRef={executionId:string;outputId:string}
 
-function WorkflowOutputRows({executionId,run,path,userId,onPromote,onAddToOutput}:{
+function WorkflowOutputRows({projectId,executionId,run,path,userId,onPromote,onCardAdded}:{
   run:RunDetail
-  onAddToOutput?:(items:WorkflowOutputRef[],opener:HTMLElement)=>void
+  projectId:string;onCardAdded?:(id:string)=>void
   executionId:string;path:string;userId:string
   onPromote:(executionId:string,outputId:string,name:string)=>Promise<void>
 }){
+  const [cardSelection,setCardSelection]=useState<{items:WorkflowOutputRef[];opener:HTMLButtonElement}|null>(null)
   const [selected,setSelected]=useState(new Set<string>())
   const [rows,setRows]=useState<(OutputRow&{nodeRunId:string;attempt?:number})[]>([])
   const [page,setPage]=useState({cursor:null as string|null,loading:true,error:''})
@@ -282,15 +284,15 @@ function WorkflowOutputRows({executionId,run,path,userId,onPromote,onAddToOutput
     })}</ul>:<p className="d02-meta">未设置 Workflow 输出</p>}
   </section>}
   <section className="workflow-step-list" aria-label="运行步骤">
-    <header><h3>运行步骤</h3>{onAddToOutput&&<>
+    <header><h3>运行步骤</h3>{onCardAdded&&<>
       <Button variant="outline" size="sm" disabled={!chosen.length||saving} onClick={()=>void saveSelection()}>{saving?'正在保存…':'存入资产库'}</Button>
-      <Button variant="outline" size="sm" disabled={!chosen.length||chosen.length>100||saving} onClick={event=>onAddToOutput(chosen.map(({outputId})=>({executionId,outputId})),event.currentTarget)}>加入 Output 卡片</Button>
+      <Button variant="outline" size="sm" disabled={!chosen.length||chosen.length>100||saving} onClick={event=>setCardSelection({items:chosen.map(({outputId})=>({executionId,outputId})),opener:event.currentTarget})}>加入 Output 卡片</Button>
     </>}</header>
-    {onAddToOutput&&<p className="d02-meta">勾选步骤后，存入资产库可在后续创作中复用；加入 Output 卡片可把所选结果整理到一起，供查看和导出。</p>}
+    {onCardAdded&&<p className="d02-meta">勾选步骤后，存入资产库可在后续创作中复用；加入 Output 卡片可把所选结果整理到一起，供查看和导出。</p>}
     {chosen.length>100&&<p>每张 Output 卡片一次最多添加 100 项。</p>}
     {feedback&&<p role="status">{feedback}</p>}
     <div className="step-table-scroll"><table className="step-results-table"><thead><tr>
-      <th scope="col"><input aria-label="全选步骤" type="checkbox" disabled={!onAddToOutput||saving||!selectable.length||page.loading||!!page.cursor||!!page.error} checked={!!selectable.length&&chosen.length===selectable.length}
+      <th scope="col"><input aria-label="全选步骤" type="checkbox" disabled={!onCardAdded||saving||!selectable.length||page.loading||!!page.cursor||!!page.error} checked={!!selectable.length&&chosen.length===selectable.length}
         ref={input=>{if(input)input.indeterminate=chosen.length>0&&chosen.length<selectable.length}}
         onChange={event=>setSelected(event.target.checked?new Set(selectable.map(row=>row.outputId)):new Set())}/></th>
       <th scope="col">步骤</th><th scope="col">输入内容</th><th scope="col">输出内容</th></tr></thead><tbody>{steps.map((node,index)=>{
@@ -310,7 +312,7 @@ function WorkflowOutputRows({executionId,run,path,userId,onPromote,onAddToOutput
       const result=status==='succeeded'&&upstream?.status==='succeeded'&&outputPort
         ?inputs.filter(row=>row.nodeRunId===upstream.id&&row.portId===outputPort.id):[]
       const outputStatus=workflowOutputStatus(!!outputPort,status,upstream?.status,result.length>0)
-      return <tr key={node.id}><td><input type="checkbox" aria-label={'选择第 '+(index+1)+' 步'} disabled={!onAddToOutput||saving||!ownSelectable.length} checked={!!ownSelectable.length&&ownSelectable.every(row=>selected.has(row.outputId))}
+      return <tr key={node.id}><td><input type="checkbox" aria-label={'选择第 '+(index+1)+' 步'} disabled={!onCardAdded||saving||!ownSelectable.length} checked={!!ownSelectable.length&&ownSelectable.every(row=>selected.has(row.outputId))}
         onChange={event=>{const checked=event.target.checked;setSelected(current=>{
           const next=new Set(current)
           for(const row of ownSelectable){if(checked)next.add(row.outputId);else next.delete(row.outputId)}
@@ -325,7 +327,10 @@ function WorkflowOutputRows({executionId,run,path,userId,onPromote,onAddToOutput
     })}</tbody></table></div>
     {page.loading&&<p className="server-note" role="status">正在加载输出…</p>}
     {page.error&&<div><p className="server-note" role="alert">{page.error}</p><Button className="ui-button" onClick={()=>void loadPage(page.cursor)}>重试读取</Button></div>}
-  </section></>
+  </section>
+  {cardSelection&&onCardAdded&&<Suspense fallback={null}><CanvasOutputCardDialog projectId={projectId}
+    source={{items:cardSelection.items}} opener={cardSelection.opener} onClose={()=>setCardSelection(null)} onAdded={onCardAdded}/></Suspense>}
+  </>
 }
 
 function savedProject(userId: string) {
@@ -348,9 +353,7 @@ export default function ServerModeWorkspace() {
   const [communityPublishDirty,setCommunityPublishDirty]=useState(false)
   const [danger,setDanger]=useState<DangerAction|null>(null)
   const materialDangerMenu=useRef<string|null>(null)
-  const workflowOutputOpener=useRef<HTMLElement|null>(null)
   const newProjectOpener=useRef<HTMLElement|null>(null)
-  const [workflowOutputTarget,setWorkflowOutputTarget]=useState<WorkflowOutputRef[]|null>(null)
   // undefined is an unchecked session, null is a confirmed sign-out.
   const [user,setUser]=useState<User|null>(),[projects,setProjects]=useState<Project[]>([]),[projectId,setProjectId]=useState(''),[tab,setTab]=useState<Tab>(()=>new URLSearchParams(location.search).has('invite')?'members':'home')
   const [startup,setStartup]=useState<'session'|'route'|'ready'|'signed-out'|'error'>('session')
@@ -829,7 +832,6 @@ export default function ServerModeWorkspace() {
     workflowCanvasTarget.current=target.canvasId??null
     setRouteWorkflowId('')
     setEditingProject(false)
-    setWorkflowOutputTarget(null)
     setSidebarExport(next==='exports'&&fromSidebar)
     if(next==='assets')setAssetCategory('all')
     setSidebarOpen(false)
@@ -1207,14 +1209,13 @@ export default function ServerModeWorkspace() {
     setAssetTarget({projectId,id})
   }
   function openOutputCard(id:string){
-    setWorkflowOutputTarget(null)
     setActiveOutputCard({projectId,id})
     showTab('output')
   }
-  const renderWorkflowPromotions=(executionId:string,run:RunDetail)=><WorkflowOutputRows run={run} key={JSON.stringify([executionId,workflowOutputRefresh])} executionId={executionId}
+  const renderWorkflowPromotions=(executionId:string,run:RunDetail)=><WorkflowOutputRows projectId={projectId} run={run} key={JSON.stringify([executionId,workflowOutputRefresh])} executionId={executionId}
     path={path} userId={user?.id??''}
     onPromote={promoteOutput}
-    onAddToOutput={canDirect?(items,opener)=>{workflowOutputOpener.current=opener;setWorkflowOutputTarget(items)}:undefined}/>
+    onCardAdded={canDirect?openOutputCard:undefined}/>
   const matchesAssetCategory=(asset:AssetRecord)=>assetCategory==='all'||classifyProjectAsset(asset)===assetCategory
   const projectAssets=(data as {assets?:AssetRecord[]}|null)?.assets
   const visibleAssets=tab==='assets'?projectAssets?.filter(matchesAssetCategory):undefined
@@ -1631,11 +1632,6 @@ export default function ServerModeWorkspace() {
           </form>}
           {renderAgentTasks()}
         </section>:tab==='overview'?<div className="server-project-management">
-          <Dialog.Root open={editingProject} onOpenChange={open=>{
-            if(busy||danger)return
-            setEditingProject(open)
-            if(!open){setNewName('');setContextDraft(null)}
-          }}>
             <ProjectGameOverview key={`${project.id}:${authEpoch}`} projectId={project.id}
               context={context} updatedAt={overview?.project?.updatedAt??project.updatedAt}
               actions={<div className="server-actions">
@@ -1645,43 +1641,41 @@ export default function ServerModeWorkspace() {
                 showTab(destination,false,destination==='canvas'?{canvasId:id}:undefined)
                 if(destination==='assets'&&id)setAssetTarget({projectId:project.id,id})
               }}
-              editAction={canManageProject&&<Dialog.Trigger asChild>
-                <Button variant="outline" className="ui-button" disabled={busy||!context}>编辑</Button>
-              </Dialog.Trigger>}/>
-            <Dialog.Portal>
-              <Dialog.Overlay className="server-project-overlay"/>
-              <Dialog.Content className="server-card server-project-dialog server-project-editor" aria-describedby={undefined}
+              editAction={canManageProject&&<ModalDialog open={editingProject} onOpenChange={open=>{
+                if(busy||danger)return
+                setEditingProject(open)
+                if(!open){setNewName('');setContextDraft(null)}
+              }} trigger={<Button variant="outline" className="ui-button" disabled={busy||!context}>编辑</Button>} size="md" busy={busy} contentClassName="server-card server-project-dialog server-project-editor"
                 onEscapeKeyDown={event=>{if(danger)event.preventDefault()}}>
-                <Dialog.Title>编辑项目信息</Dialog.Title>
+                <ModalHeader title="编辑项目信息"/>
                 <form className="server-context-form" onSubmit={event=>{event.preventDefault();updateProject()}}>
-                  <label>项目名称<input value={newName||project.name} maxLength={120} onChange={event=>setNewName(event.target.value)} disabled={busy}/></label>
-                  <label>项目描述<textarea value={fields.description} onChange={event=>setContextDraft({...fields,description:event.target.value})} disabled={busy}/></label>
-                  <label>视觉风格<input value={fields.visualStyle} onChange={event=>setContextDraft({...fields,visualStyle:event.target.value})} disabled={busy}/></label>
-                  <label>创作约束<textarea value={fields.constraints} onChange={event=>setContextDraft({...fields,constraints:event.target.value})} disabled={busy}/></label>
-                  {error&&<p className="server-error" role="alert">{error}</p>}
-                  <div className="server-project-editor-actions">
+                  <ModalBody className="server-context-form">
+                    <label>项目名称<input value={newName||project.name} maxLength={120} onChange={event=>setNewName(event.target.value)} disabled={busy}/></label>
+                    <label>项目描述<textarea value={fields.description} onChange={event=>setContextDraft({...fields,description:event.target.value})} disabled={busy}/></label>
+                    <label>视觉风格<input value={fields.visualStyle} onChange={event=>setContextDraft({...fields,visualStyle:event.target.value})} disabled={busy}/></label>
+                    <label>创作约束<textarea value={fields.constraints} onChange={event=>setContextDraft({...fields,constraints:event.target.value})} disabled={busy}/></label>
+                    {error&&<p className="server-error" role="alert">{error}</p>}
+                  </ModalBody>
+                  <ModalFooter className="server-project-editor-actions">
                     {project.role==='owner'&&<Button type="button" variant="destructive" className="server-project-editor-delete"
                       disabled={busy||!context} onClick={event=>deleteProject(event.currentTarget)}>删除项目</Button>}
                     <Dialog.Close asChild><Button type="button" variant="outline" className="ui-button" disabled={busy}>取消</Button></Dialog.Close>
                     <Button className="ui-button primary" disabled={busy||!context}>保存</Button>
-                  </div>
+                  </ModalFooter>
                 </form>
-              </Dialog.Content>
-            </Dialog.Portal>
-          </Dialog.Root>
+                {danger&&<DangerConfirmation action={danger} onClose={()=>setDanger(null)} fallbackFocus={()=>document.querySelector<HTMLElement>('[aria-label="返回项目列表"]')}/>}
+              </ModalDialog>}/>
         </div>:<>{tab==='canvas'&&<div className="server-section-head"><h2>{tabs.find(item=>item.id===tab)?.label}</h2>{tab==='canvas'&&<div><ProjectPicker projects={projects} projectId={projectId} onSelect={id=>{if(id!==projectId){clearDirectorTarget(user.id);selectProject(id);setDirectorOpen(directorOpen)}}}/></div>}</div>}
         <div className="server-project-content" data-module={tab}>
           {tab==='assets'&&<div className="server-asset-filters" role="group" aria-label="资产分类">
             {projectAssetCategories.map(([id,label])=><Button key={id} type="button" className="ui-button"
               aria-pressed={assetCategory===id} onClick={()=>setAssetCategory(id)}>{label}</Button>)}
           </div>}
-          {tab==='workflows'?<>
+          {tab==='workflows'?
             <WorkflowManagement key={`${projectId}:${authEpoch}:${navigationRevision}`} project={project} canEdit={canDirect}
               initialWorkflowId={routeWorkflowId} onInitialRead={restoringRoute?finishWorkflowStartup:undefined} onWorkflowSelect={id=>writeWorkspaceLocation({tab:'workflows',projectId,workflowId:id||undefined})}
               onCanvas={id=>showTab('canvas',false,{canvasId:id})} onRun={refreshWorkflowExecutions} renderRunOutputs={renderWorkflowPromotions}/>
-          </>:tab!=='assets'&&tab!=='output'&&renderData()}
-          {tab==='workflows'&&canDirect&&workflowOutputTarget&&<CanvasOutputCardDialog projectId={projectId}
-            source={{items:workflowOutputTarget}} opener={workflowOutputOpener.current} onClose={()=>setWorkflowOutputTarget(null)} onAdded={openOutputCard}/>}
+            :tab!=='assets'&&tab!=='output'&&renderData()}
           {tab==='output'&&canDirect&&
             <WorkflowOutputCards projectPath={path} userId={user.id} initialCardId={activeOutputCard?.projectId===projectId?activeOutputCard.id:undefined}
               key={JSON.stringify([user.id,projectId,authEpoch])}/>}
@@ -1722,19 +1716,17 @@ export default function ServerModeWorkspace() {
                   </li>)}</ul>:<p className="server-note">{busy?'正在读取关联素材':linksChanged?'新版本至少需要一个素材文件。':'此版本暂无关联素材'}</p>}
                 </>:<p className="server-note">选择资产后查看关联素材</p>}
               </div>
-              <Dialog.Root open={materialPicker} onOpenChange={setMaterialPicker}>
-                <Dialog.Portal><Dialog.Overlay className="server-project-overlay"/>
-                  <Dialog.Content className="server-card server-project-dialog" aria-describedby={undefined}
-                    onCloseAutoFocus={event=>restoreDialogFocus(event,materialPickerTrigger.current,materialVersionBar.current?.querySelector('button'))}>
-                    <div className="server-card-head"><Dialog.Title>新增关联</Dialog.Title><Dialog.Close asChild><Button variant="outline" className="ui-button" aria-label="关闭"><X size={16}/></Button></Dialog.Close></div>
-                    <div className="server-linked-picker">
-                      {materials.filter(file=>['verified','referenced'].includes(file.storageState)&&!linkedFiles.some(existing=>existing.materialId===file.materialId)).map(file=>
-                        <Button key={file.materialId} variant="outline" className="ui-button" onClick={()=>updateLinkedFiles([...linkedFiles,file])}><Plus size={16}/>{file.originalFileName}</Button>)}
-                    </div>
-                    <Dialog.Close asChild><Button variant="outline" className="ui-button">完成</Button></Dialog.Close>
-                  </Dialog.Content>
-                </Dialog.Portal>
-              </Dialog.Root>
+              <ModalDialog open={materialPicker} onOpenChange={setMaterialPicker} size="md" contentClassName="server-card server-project-dialog"
+                onCloseAutoFocus={event=>restoreDialogFocus(event,materialPickerTrigger.current,materialVersionBar.current?.querySelector('button'))}>
+                <ModalHeader title="新增关联" className="server-card-head" closeLabel="关闭"/>
+                <ModalBody className="server-linked-picker">
+                  {materials.filter(file=>['verified','referenced'].includes(file.storageState)&&!linkedFiles.some(existing=>existing.materialId===file.materialId)).map(file=>
+                    <Button key={file.materialId} variant="outline" className="ui-button" onClick={()=>updateLinkedFiles([...linkedFiles,file])}><Plus size={16}/>{file.originalFileName}</Button>)}
+                </ModalBody>
+                <ModalFooter>
+                  <Dialog.Close asChild><Button variant="outline" className="ui-button">完成</Button></Dialog.Close>
+                </ModalFooter>
+              </ModalDialog>
               {linkedPreview&&['text/plain','text/markdown'].includes(linkedPreview.material.mediaType)?
                 <ArtifactReader title={linkedPreview.material.originalFileName} opener={linkedPreview.opener} onClose={()=>setLinkedPreview(null)}
                   content={linkedPreview.text===undefined?undefined:{
@@ -1743,18 +1735,16 @@ export default function ServerModeWorkspace() {
                     version:materialVersions.get(linkedPreview.material.materialId)?.length===1?materialVersions.get(linkedPreview.material.materialId)?.[0]:undefined,
                   }}>
                   {linkedPreview.error?<p role="alert">{linkedPreview.error}</p>:<p role="status">正在读取正文…</p>}
-                </ArtifactReader>:<Dialog.Root open={!!linkedPreview} onOpenChange={open=>{if(!open)setLinkedPreview(null)}}>
-                <Dialog.Portal><Dialog.Overlay className="server-project-overlay"/>
-                  <Dialog.Content className="server-card server-project-dialog server-material-preview" aria-describedby={undefined}>
-                    <div className="server-card-head"><Dialog.Title>{linkedPreview?.material.originalFileName}</Dialog.Title><Dialog.Close asChild><Button variant="outline" className="ui-button" aria-label="关闭"><X size={16}/></Button></Dialog.Close></div>
+                </ArtifactReader>:<ModalDialog open={!!linkedPreview} onOpenChange={open=>{if(!open)setLinkedPreview(null)}} size="lg" contentClassName="server-card server-project-dialog server-material-preview">
+                  <ModalHeader title={linkedPreview?.material.originalFileName} className="server-card-head" closeLabel="关闭"/>
+                  <ModalBody>
                     {linkedPreview?.error?<p role="alert">{linkedPreview.error}</p>:linkedPreview?.text!==undefined?<pre>{linkedPreview.text}</pre>:linkedPreview?.url?
                       linkedPreview.material.mediaType.startsWith('image/')&&linkedPreview.material.mediaType!=='image/svg+xml'?<img src={linkedPreview.url} alt={linkedPreview.material.originalFileName}/>:
-                      linkedPreview.material.mediaType.startsWith('audio/')?<audio controls src={linkedPreview.url}/>:
-                      linkedPreview.material.mediaType.startsWith('video/')?<video controls src={linkedPreview.url}/>:
-                      <Button variant="outline" className="ui-button" onClick={()=>downloadMaterial(linkedPreview.material)}>下载文件</Button>:<p role="status">正在加载预览…</p>}
-                  </Dialog.Content>
-                </Dialog.Portal>
-              </Dialog.Root>}
+                        linkedPreview.material.mediaType.startsWith('audio/')?<audio controls src={linkedPreview.url}/>:
+                          linkedPreview.material.mediaType.startsWith('video/')?<video controls src={linkedPreview.url}/>:
+                            <Button variant="outline" className="ui-button" onClick={()=>downloadMaterial(linkedPreview.material)}>下载文件</Button>:<p role="status">正在加载预览…</p>}
+                  </ModalBody>
+                </ModalDialog>}
             </section>
             <section className="server-asset-detail" aria-label="资产信息">
               <header className="server-asset-column-heading">
@@ -1836,14 +1826,9 @@ export default function ServerModeWorkspace() {
                   </DropdownMenu.Item>}
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>
-            </DropdownMenu.Root></article>})}</div>}{materialNextCursor&&<div className="workspace-page-actions"><Button variant="outline" className="ui-button" disabled={loadingMaterialPage} onClick={()=>void loadMoreMaterials()}>{loadingMaterialPage?'正在加载…':'加载更多素材'}</Button></div>}{visiblePreview&&<div className="server-material-preview"><div className="server-card-head"><strong>{visiblePreview.material.originalFileName}</strong><Button variant="outline" className="ui-button" onClick={()=>setPreview(null)}>关闭</Button></div>{visiblePreview.material.mediaType.startsWith('image/')&&visiblePreview.material.mediaType!=='image/svg+xml'?<img src={visiblePreview.url} alt={visiblePreview.material.originalFileName}/>:visiblePreview.material.mediaType.startsWith('audio/')?<audio controls src={visiblePreview.url}/>:visiblePreview.material.mediaType.startsWith('video/')?<video controls src={visiblePreview.url}/>:<p>此文件类型通过短时链接下载。</p>}</div>}</section>}{tab==='assets'&&<Dialog.Root open={!!materialLinkInfo} onOpenChange={open=>{if(!open)setMaterialLinkInfo(null)}}>
-            <Dialog.Portal>
-              <Dialog.Overlay className="server-project-overlay"/>
-              <Dialog.Content className="server-card server-project-dialog server-link-info" aria-describedby={undefined}>
-                <div className="server-card-head">
-                  <Dialog.Title>关联信息</Dialog.Title>
-                  <Dialog.Close asChild><Button variant="outline" className="ui-button" aria-label="关闭"><X size={16}/></Button></Dialog.Close>
-                </div>
+            </DropdownMenu.Root></article>})}</div>}{materialNextCursor&&<div className="workspace-page-actions"><Button variant="outline" className="ui-button" disabled={loadingMaterialPage} onClick={()=>void loadMoreMaterials()}>{loadingMaterialPage?'正在加载…':'加载更多素材'}</Button></div>}{visiblePreview&&<div className="server-material-preview"><div className="server-card-head"><strong>{visiblePreview.material.originalFileName}</strong><Button variant="outline" className="ui-button" onClick={()=>setPreview(null)}>关闭</Button></div>{visiblePreview.material.mediaType.startsWith('image/')&&visiblePreview.material.mediaType!=='image/svg+xml'?<img src={visiblePreview.url} alt={visiblePreview.material.originalFileName}/>:visiblePreview.material.mediaType.startsWith('audio/')?<audio controls src={visiblePreview.url}/>:visiblePreview.material.mediaType.startsWith('video/')?<video controls src={visiblePreview.url}/>:<p>此文件类型通过短时链接下载。</p>}</div>}</section>}{tab==='assets'&&<ModalDialog open={!!materialLinkInfo} onOpenChange={open=>{if(!open)setMaterialLinkInfo(null)}} size="sm" contentClassName="server-card server-project-dialog server-link-info">
+              <ModalHeader title="关联信息" className="server-card-head" closeLabel="关闭"/>
+              <ModalBody>
                 {materialLinkInfo&&selectedAsset&&<>
                   <div className="server-link-info-file"><File size={20} aria-hidden="true"/><strong>{materialLinkInfo.originalFileName}</strong></div>
                   <dl className="server-link-info-details">
@@ -1857,11 +1842,10 @@ export default function ServerModeWorkspace() {
                     <span>v{activeVersion.versionNumber} · {infoIsLinked?'新增关联':'移除关联'}</span>
                   </p>}
                 </>}
-              </Dialog.Content>
-            </Dialog.Portal>
-          </Dialog.Root>}{tab==='exports'&&canDirect&&<CloudExportWorkspace key={projectId} projectId={projectId}/>}{tab==='exports'&&!canDirect&&<TextExportPanel key={`${user.id}:${projectId}:${authEpoch}`} path={path} canExport={['owner','editor'].includes(project?.role??'')} records={(data as {exports?:TextExportRecord[]}|null)?.exports??[]} onSaved={loadTab}/>}</div>
+              </ModalBody>
+            </ModalDialog>}{tab==='exports'&&canDirect&&<CloudExportWorkspace key={projectId} projectId={projectId}/>}{tab==='exports'&&!canDirect&&<TextExportPanel key={`${user.id}:${projectId}:${authEpoch}`} path={path} canExport={['owner','editor'].includes(project?.role??'')} records={(data as {exports?:TextExportRecord[]}|null)?.exports??[]} onSaved={loadTab}/>}</div>
         </>)}</Suspense></div></>}</section>}</div></main>
-    {danger&&<DangerConfirmation action={danger} onClose={()=>setDanger(null)} fallbackFocus={()=>document.querySelector<HTMLElement>('[aria-label="返回项目列表"]')??document.querySelector<HTMLElement>('.server-tabbar [aria-selected="true"]')??document.querySelector<HTMLElement>('.server-global-nav button')}/>}
+    {!editingProject&&danger&&<DangerConfirmation action={danger} onClose={()=>setDanger(null)} fallbackFocus={()=>document.querySelector<HTMLElement>('[aria-label="返回项目列表"]')??document.querySelector<HTMLElement>('.server-tabbar [aria-selected="true"]')??document.querySelector<HTMLElement>('.server-global-nav button')}/>}
   </div></>
 }
 

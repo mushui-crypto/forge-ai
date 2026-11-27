@@ -1,3 +1,4 @@
+import {DangerConfirmation, type DangerAction} from '@/components/ui/danger-confirmation'
 import {Select} from '@/components/ui/select'
 import {EmptyState} from '@/components/ui/empty-state'
 import {RevisionLineagePanel} from './RevisionLineagePanel'
@@ -105,6 +106,11 @@ function PlanEditor({path,projectId,canEdit,onAssets,onChanged}:Omit<Props,'user
   const canWrite = Boolean(canEdit&&draft)
   const dirty = Boolean(plan && (title!==plan.title||JSON.stringify(draft)!==JSON.stringify(plan.draft)))
 
+  const [confirmation,setConfirmation]=useState<DangerAction|null>(null)
+  function confirmChanges(required:boolean,description:string,confirmLabel:string,run:()=>void|Promise<void>){
+    if(!required){void run();return}
+    setConfirmation({title:confirmLabel+'？',description,confirmLabel,opener:document.activeElement instanceof HTMLElement?document.activeElement:null,run:async()=>{await run()}})
+  }
   function receive(next:PlanDetail) {
     setPlan(next)
     setDraft(next.draft)
@@ -237,8 +243,9 @@ function PlanEditor({path,projectId,canEdit,onAssets,onChanged}:Omit<Props,'user
   const briefReady = plan?.briefConfirmed&&JSON.stringify(draft?.brief)===JSON.stringify(plan.draft?.brief)
   const confirmable = Boolean(draft&&(draft.brief.intentText.trim()||Object.values(draft.brief.fields).some(value=>value.trim())))
   return <div className="production-editor" aria-busy={busy}>
+    {confirmation&&<DangerConfirmation action={confirmation} onClose={()=>setConfirmation(null)}/>}
     {error&&<div className="production-feedback"><p className="server-error" role="alert">{error}</p>
-      <Button className="ui-button" disabled={busy} onClick={()=>{if(!dirty||window.confirm('重新读取将放弃当前未保存的修改。')){setError('');setReload(reload+1)}}}>重新读取</Button></div>}
+      <Button className="ui-button" disabled={busy} onClick={()=>confirmChanges(dirty,'重新读取将放弃当前未保存的修改。','重新读取',()=>{setError('');setReload(reload+1)})}>重新读取</Button></div>}
     {!plan&&!error&&<p role="status">正在读取计划详情…</p>}
     {plan&&<>
       <div className="production-toolbar">
@@ -251,7 +258,7 @@ function PlanEditor({path,projectId,canEdit,onAssets,onChanged}:Omit<Props,'user
         {canWrite&&!history&&<Button className="ui-button primary" disabled={busy||!dirty||!title.trim()} onClick={()=>void perform(async()=>{await saveDraft();setNotice('草稿已保存。')})}>保存草稿</Button>}
       </div>
       {canEdit&&<ProductionProposals jump={proposalJump} path={`${path}/proposals`} draftVersion={plan.draft_version} dirty={dirty}
-        onReload={()=>{if(!dirty||window.confirm('重新读取将放弃未保存的编辑。'))void perform(async()=>{await refreshPlan()})}}/>}
+        onReload={()=>confirmChanges(dirty,'重新读取将放弃未保存的编辑。','重新读取',()=>perform(async()=>{await refreshPlan()}))}/>}
       {notice&&<p className="production-notice" role="status">{notice}</p>}
        {history?<section className="production-section"><h3>版本 v{history.revision} · 只读</h3>
         {canEdit&&<RevisionLineagePanel key={history.revision} path={`${path}/revisions/${history.revision}/lineage`}
@@ -327,7 +334,7 @@ function PlanEditor({path,projectId,canEdit,onAssets,onChanged}:Omit<Props,'user
                   <Button className="ui-button" disabled={index===0} onClick={()=>move(task,-1)}>上移</Button>
                   <Button className="ui-button" disabled={index===tasks.length-1} onClick={()=>move(task,1)}>下移</Button>
                   <Button className="ui-button danger" onClick={()=>{
-                    if(!draft.tasks.some(item=>item.dependsOn.includes(task.id))||window.confirm('删除此任务将同时移除其他任务对它的依赖。'))removeTask(task.id)
+                    confirmChanges(draft.tasks.some(item=>item.dependsOn.includes(task.id)),'删除此任务将同时移除其他任务对它的依赖。','删除任务',()=>removeTask(task.id))
                   }}>删除任务</Button>
                 </div>
               </details>)}

@@ -1,3 +1,4 @@
+import {DangerConfirmation, type DangerAction} from '@/components/ui/danger-confirmation'
 import type {PromotedAsset} from './promotion-intent'
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react'
 import {apiClient} from '@/api/client'
@@ -125,10 +126,13 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
       return {ok:false,message:error instanceof Error?error.message:'无法保存图片。'}
     }
   }
-  const canLeave=()=>!canvas.isSavePending()||window.confirm('草稿还有未确认的保存。离开后未保存的内容可能丢失。')
-  function leave(){if(canLeave())onBack()}
+  const [confirmation,setConfirmation]=useState<DangerAction|null>(null)
+  function leave(next:()=>void){
+    if(!canvas.isSavePending()){next();return}
+    setConfirmation({title:'离开画布？',description:'草稿还有未确认的保存。离开后未保存的内容可能丢失。',confirmLabel:'离开', opener:document.activeElement instanceof HTMLElement?document.activeElement:null,run:async()=>next()})
+  }
   const saveLabels={Unsaved:'尚未保存',Creating:'正在创建草稿',Pending:'等待保存',Saving:'正在保存',Saved:'已保存',Error:'保存未确认',Conflict:'版本冲突'}
-  return <CanvasWorkspaceView project={{id,name,genre:'',style:''}} onNavigate={leave}
+  return <>{confirmation&&<DangerConfirmation action={confirmation} onClose={()=>setConfirmation(null)}/>}<CanvasWorkspaceView project={{id,name,genre:'',style:''}} onNavigate={()=>leave(onBack)}
     canvas={{...canvas,importImage,connectionPort:saved?canvas.connectionPort:null}}
     server={{onAgentObjectSelect,directorCanvasActions,directDraft:true,canEdit:true,onGeneratedCanvasSaved:onSaved,
       onTextToImage:(objectId,revision)=>requestCanvasTextImage(id,id,objectId,revision),onGenerateImage:unavailable,onRemoveBackground:unavailable,onImageAction:unavailable,
@@ -138,7 +142,7 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
         {canvas.error&&<span role="alert">{canvas.error}</span>}
         {canvas.saveState==='Error'&&<button type="button" onClick={directSave.retry}>重试保存</button>}
         {canvas.saveState==='Conflict'&&<button type="button" onClick={()=>{
-          if(window.confirm('读取服务端版本将丢弃本页未保存的修改。'))void directSave.discard().catch(()=>{})
+          setConfirmation({title:'读取已保存版本？',description:'读取服务端版本将丢弃本页未保存的修改。',confirmLabel:'读取已保存版本',opener:document.activeElement instanceof HTMLElement?document.activeElement:null,run:async()=>{await directSave.discard()}})
         }}>读取已保存版本</button>}
       </div>,
       execution:<>
@@ -164,7 +168,7 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
               await canvas.refreshConnections()
               setDefinitionId(workflowId)
             }}/>:null}
-          onCanvasProjected={refreshCanvas} onOpenAsset={target=>{if(canLeave())onOpenAsset(target)}}/>}
+          onCanvasProjected={refreshCanvas} onOpenAsset={target=>leave(()=>onOpenAsset(target))}/>}
       </>,
-    }}/>
+    }}/></>
 }

@@ -1,5 +1,5 @@
+import {ModalDialog, ModalHeader, ModalBody} from '@/components/ui/modal'
 import {canvasMainPromptLink,saveCanvasMainPromptLink} from './canvas-workflow-prompt-links'
-import {Dialog} from 'radix-ui'
 import {PenLine} from 'lucide-react'
 import {useEffect,useRef,useState} from 'react'
 import {apiClient} from '@/api/client'
@@ -386,17 +386,14 @@ export function CanvasWorkflowAuthoring({canvas,definitions,ready,onSaved,select
   return <>
     <Button ref={editorTrigger} type="button" variant="ghost" size="icon-sm" title="编辑 Workflow" aria-label={`编辑 ${name}`}
       disabled={busy||!ready||!selectedId} onClick={()=>{if(selectedId)void edit(selectedId)}}><PenLine size={16} aria-hidden="true"/></Button>
-    <Dialog.Root open={Boolean(draft)} onOpenChange={open=>{if(!open&&!disabled)setDraft(null)}}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="workflow-manager-overlay"/>
-        <Dialog.Content className="workflow-manager-dialog" aria-describedby={undefined} onCloseAutoFocus={event=>{
-          if(editorTrigger.current){event.preventDefault();editorTrigger.current.focus()}
-        }}>
-          <header><Dialog.Title>编辑 Workflow</Dialog.Title></header>
-          <div className="workflow-manager-dialog-body">{form}</div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    <ModalDialog open={Boolean(draft)} onOpenChange={open=>{if(!open&&!disabled)setDraft(null)}} size="lg" busy={disabled} contentClassName="workflow-manager-dialog" onCloseAutoFocus={event=>{
+      if(editorTrigger.current){event.preventDefault();editorTrigger.current.focus()}
+    }}>
+      <ModalHeader title="编辑 Workflow"/>
+      <ModalBody className="workflow-manager-dialog-body">
+        {form}
+      </ModalBody>
+    </ModalDialog>
     {!draft&&message&&<p className="canvas-workflow-action-error" role="alert">{message}</p>}
   </>
 }

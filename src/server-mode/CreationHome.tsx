@@ -1,11 +1,12 @@
+import {ModalDialog, ModalHeader, ModalBody, ModalFooter} from '@/components/ui/modal'
 import {EmptyState} from '@/components/ui/empty-state'
 import homeAgentsSelectedIcon from '@/assets/home-agents-selected.svg'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { demoCover } from './demo-covers'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useMaterialResource } from '@/app/service-access/material-preview'
-import { Dialog, Popover } from 'radix-ui'
-import { ArrowRight, Box, ClipboardCheck, ArrowDownToLine, Grid2X2, Layers3, Sparkles, Workflow, Check, ChevronDown, FolderKanban, Image, FileText, AudioLines, Film, PenLine, Plus, X } from 'lucide-react'
+import { Popover } from 'radix-ui'
+import { ArrowRight, Box, ClipboardCheck, ArrowDownToLine, Grid2X2, Layers3, Sparkles, Workflow, Check, ChevronDown, FolderKanban, Image, FileText, AudioLines, Film, PenLine, Plus } from 'lucide-react'
 import { classifyProjectAsset, type ProjectAssetCategory } from '@/presentation/project-asset-categories'
 import { apiClient, ApiClientError } from '@/api/client'
 import { Button } from '@/components/ui/button'
@@ -180,37 +181,34 @@ export function NewProjectDialog({ open, onOpenChange, onCreate, opener }: {
     onOpenChange(value)
   }
 
-  return <Dialog.Root open={open} onOpenChange={changeOpen}>
-    <Dialog.Portal>
-      <Dialog.Overlay className="server-project-overlay"/>
-      <Dialog.Content className="server-card server-project-dialog" aria-describedby={undefined}
-        onOpenAutoFocus={event => { event.preventDefault(); nameInput.current?.focus() }}
-        onCloseAutoFocus={event => restoreDialogFocus(event, opener)}>
-        <div className="server-card-head"><Dialog.Title asChild><h2>新建项目</h2></Dialog.Title>
-          <Dialog.Close asChild><Button type="button" className="ui-button" aria-label="关闭" disabled={busy}><X size={15}/></Button></Dialog.Close>
-        </div>
-        <form className="server-form" onSubmit={async event => {
-          event.preventDefault()
-          if (busy || !name.trim()) return
-          setBusy(true)
-          setError('')
-          try {
-            await onCreate(name.trim())
-            setName('')
-            onOpenChange(false)
-          } catch (reason) {
-            setError(reason instanceof Error ? reason.message : '创建项目失败。')
-          } finally {
-            setBusy(false)
-          }
-        }}>
-          <label>项目名称<input ref={nameInput} value={name} onChange={event => setName(event.target.value)} maxLength={120} required disabled={busy}/></label>
-          {error && <p role="alert" className="server-error">{error}</p>}
-          <Button className="ui-button primary" disabled={busy || !name.trim()}>{busy ? '正在创建…' : '创建项目'}</Button>
-        </form>
-      </Dialog.Content>
-    </Dialog.Portal>
-  </Dialog.Root>
+  return <ModalDialog open={open} onOpenChange={changeOpen} size="md" busy={busy} contentClassName="server-card server-project-dialog"
+    onOpenAutoFocus={event => { event.preventDefault(); nameInput.current?.focus() }}
+    onCloseAutoFocus={event => restoreDialogFocus(event, opener)}>
+    <ModalHeader title="新建项目" className="server-card-head" closeLabel="关闭"/>
+    <form className="server-form" onSubmit={async event => {
+      event.preventDefault()
+      if (busy || !name.trim()) return
+      setBusy(true)
+      setError('')
+      try {
+        await onCreate(name.trim())
+        setName('')
+        onOpenChange(false)
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : '创建项目失败。')
+      } finally {
+        setBusy(false)
+      }
+    }}>
+      <ModalBody className="server-form">
+        <label>项目名称<input ref={nameInput} value={name} onChange={event => setName(event.target.value)} maxLength={120} required disabled={busy}/></label>
+        {error && <p role="alert" className="server-error">{error}</p>}
+      </ModalBody>
+      <ModalFooter>
+        <Button className="ui-button primary" disabled={busy || !name.trim()}>{busy ? '正在创建…' : '创建项目'}</Button>
+      </ModalFooter>
+    </form>
+  </ModalDialog>
 }
 
 const homeTools = [

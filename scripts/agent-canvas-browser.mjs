@@ -25,10 +25,20 @@ try{
   assert.equal(await browser.evaluate("document.querySelectorAll('[role=menuitem][data-disabled]').length"),0)
   await browser.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
   await browser.clickSelector('[aria-label="移除参考图"]')
-  await browser.clickSelector(card+' button:has(img)')
-  await browser.wait("document.querySelector('[role=dialog] img')?.naturalWidth===640",'full-size preview')
-  await browser.click('关闭','[role=dialog] button')
-  await browser.wait("!document.querySelector('[role=dialog]') && document.activeElement?.closest('.director-delivery-image button:has(img)') !== null",'lightbox restores focus')
+  const thumbnail=card+' button:has(img)'
+  const lightbox='.forge-modal.director-image-lightbox[role=dialog][data-size=xl]'
+  for(const dismiss of ['button','Escape']){
+    if(dismiss==='button')await browser.clickSelector(thumbnail)
+    else await browser.activate('放大查看 横版场景',thumbnail)
+    await browser.wait(`document.querySelector('${lightbox} .forge-modal-body img')?.naturalWidth===640`,'image in the shared preview dialog')
+    if(dismiss==='button')await browser.clickSelector(lightbox+' button[aria-label="关闭图片预览"]')
+    else{
+      const escape={key:'Escape',code:'Escape',windowsVirtualKeyCode:27}
+      await browser.call('Input.dispatchKeyEvent',{type:'keyDown',...escape})
+      await browser.call('Input.dispatchKeyEvent',{type:'keyUp',...escape})
+    }
+    await browser.wait(`!document.querySelector('[role=dialog]') && document.activeElement===document.querySelector('${thumbnail}')`,`preview restores thumbnail focus after ${dismiss}`)
+  }
   await browser.click('引用此图',card+' button')
   await browser.wait(`document.querySelector('${chip}')?.naturalWidth>0`,'quoted image thumbnail loads')
   await browser.wait("document.activeElement.tagName==='TEXTAREA'",'quote image focuses composer')

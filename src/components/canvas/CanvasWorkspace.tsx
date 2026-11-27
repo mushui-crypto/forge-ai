@@ -1,3 +1,4 @@
+import {ModalDialog, AlertModalDialog, ModalHeader, ModalBody, ModalFooter} from '@/components/ui/modal'
 import {Disclosure} from '@/components/ui/disclosure'
 import {stageGeometry} from '@/production/domain'
 import type {CanvasPlan} from '@/production/domain'
@@ -27,7 +28,7 @@ import { workflowNodeRole, workflowNodeTitle } from '@/presentation/workflow-nod
 import type { WorkflowDefinitionV2 } from '@/infrastructure/repository/domain'
 import { useWorkflowImagePreviews } from './useWorkflowImagePreviews'
 import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
-import { AlertDialog, ContextMenu, Dialog, DropdownMenu, Popover } from 'radix-ui'
+import { AlertDialog, ContextMenu, DropdownMenu, Popover } from 'radix-ui'
 import { CanvasPanelResizeHandle } from './CanvasPanelResizeHandle'
 import { layerFamily, layerRows, rootLayers } from './layer-hierarchy'
 import { arrangeSelection, normalizeRotation, selectionBounds, snapAxis, snapSpacing, transformLayer, visualBounds, type Arrangement, type SpacingGuide } from './selection-geometry'
@@ -3285,72 +3286,55 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   </ContextMenu.Content></ContextMenu.Portal>
   </ContextMenu.Root></div>
   <div className="pp-status-host" ref={setBatchStatusHost}/>
-  <AlertDialog.Root open={!!confirmPlanDelete} onOpenChange={open=>{if(!open)setConfirmPlanDelete(null)}}>
-   <AlertDialog.Portal><AlertDialog.Overlay className="canvas-resource-delete-overlay"/>
-    <AlertDialog.Content className="modal canvas-resource-delete-dialog" onCloseAutoFocus={event=>{event.preventDefault();boardRef.current?.focus()}}>
-     <AlertDialog.Title>删除所选对象？</AlertDialog.Title>
-     <AlertDialog.Description>{confirmPlanDelete?.description}</AlertDialog.Description>
-     <AlertDialog.Cancel asChild><Button variant="outline">取消</Button></AlertDialog.Cancel>
-     <AlertDialog.Action asChild><Button variant="destructive" onClick={()=>confirmPlanDelete?.run()}>删除</Button></AlertDialog.Action>
-    </AlertDialog.Content>
-   </AlertDialog.Portal>
-  </AlertDialog.Root>
-  <AlertDialog.Root open={resourceDelete?.projectId===project.id} onOpenChange={open=>{if(!open&&!deleteRequest.current)setResourceDelete(null)}}>
-   <AlertDialog.Portal>
-    <AlertDialog.Overlay className="canvas-resource-delete-overlay"/>
-    <AlertDialog.Content className="modal canvas-resource-delete-dialog" onCloseAutoFocus={event=>{event.preventDefault();(resourceDelete?.fromImage?boardRef.current:document.querySelector<HTMLInputElement>('#canvas-resources input')??boardRef.current)?.focus()}} onEscapeKeyDown={event=>{if(deleteRequest.current)event.preventDefault()}}>
-     <AlertDialog.Title>{resourceDelete?.fromImage?'移除资产？':'删除资源？'}</AlertDialog.Title>
-     <AlertDialog.Description>{resourceDelete?.items.length===1?`「${resourceDelete.items[0]?.assetName}」`:`${resourceDelete?.items.length??0} 个资源`}将移入项目垃圾箱。画布中已使用的内容会保留。</AlertDialog.Description>
-     {resourceDeleteError&&<p role="alert">{resourceDeleteError}</p>}
-     <div className="modal-actions">
+  <AlertModalDialog open={!!confirmPlanDelete} onOpenChange={open=>{if(!open)setConfirmPlanDelete(null)}} size="sm" contentClassName="modal canvas-resource-delete-dialog" onCloseAutoFocus={event=>{event.preventDefault();boardRef.current?.focus()}}>
+    <ModalHeader title="删除所选对象？" description={confirmPlanDelete?.description}/>
+    <ModalFooter>
+      <AlertDialog.Cancel asChild><Button variant="outline">取消</Button></AlertDialog.Cancel>
+      <AlertDialog.Action asChild><Button variant="destructive" onClick={()=>confirmPlanDelete?.run()}>删除</Button></AlertDialog.Action>
+    </ModalFooter>
+  </AlertModalDialog>
+  <AlertModalDialog open={resourceDelete?.projectId===project.id} onOpenChange={open=>{if(!open&&!deleteRequest.current)setResourceDelete(null)}} size="sm" busy={deletingResources} contentClassName="modal canvas-resource-delete-dialog" onCloseAutoFocus={event=>{event.preventDefault();(resourceDelete?.fromImage?boardRef.current:document.querySelector<HTMLInputElement>('#canvas-resources input')??boardRef.current)?.focus()}} onEscapeKeyDown={event=>{if(deleteRequest.current)event.preventDefault()}}>
+    <ModalHeader title={resourceDelete?.fromImage?'移除资产？':'删除资源？'} description={<>{resourceDelete?.items.length===1?`「${resourceDelete.items[0]?.assetName}」`:`${resourceDelete?.items.length??0} 个资源`}将移入项目垃圾箱。画布中已使用的内容会保留。</>}/>
+    <ModalFooter error={resourceDeleteError} className="modal-actions">
       <AlertDialog.Cancel asChild><Button variant="outline" className="ui-button" disabled={deletingResources}>取消</Button></AlertDialog.Cancel>
       <AlertDialog.Action asChild><Button variant="destructive" className="canvas-resource-delete-confirm" disabled={deletingResources} onClick={event=>{event.preventDefault();void confirmResourceDelete()}}><Trash2 size={15}/>{deletingResources?'正在处理…':resourceDelete?.fromImage?'移除资产':'删除资源'}</Button></AlertDialog.Action>
-     </div>
-    </AlertDialog.Content>
-   </AlertDialog.Portal>
-  </AlertDialog.Root>
-  <Dialog.Root open={replaceImageOpen} onOpenChange={open=>{if(!open&&!imageUploading)setReplaceImageOpen(false)}}>
-   <Dialog.Portal>
-    <Dialog.Overlay className="modal-backdrop"/>
-    <Dialog.Content className="modal canvas-radix-dialog" aria-describedby={undefined} onCloseAutoFocus={closeCanvasDialog}>
-     <div className="modal-head"><Dialog.Title asChild><h2>替换图片</h2></Dialog.Title><button className="icon-btn" aria-label="关闭" disabled={imageUploading} onClick={()=>setReplaceImageOpen(false)}><X size={18}/></button></div>
-     <div className="form-stack">
+    </ModalFooter>
+  </AlertModalDialog>
+  <ModalDialog open={replaceImageOpen} onOpenChange={open=>{if(!open&&!imageUploading)setReplaceImageOpen(false)}} size="md" busy={imageUploading} contentClassName="modal canvas-radix-dialog" onCloseAutoFocus={closeCanvasDialog}>
+    <ModalHeader title="替换图片" className="modal-head" closeLabel="关闭"/>
+    <ModalBody className="form-stack">
       {(!server||server.directDraft)&&<label>上传本地图片<input aria-label="上传本地图片" type="file" accept={importImageTypes} disabled={!canImportImages} onChange={uploadReplacement}/></label>}
       {replaceOptions.length>0&&<>
-       <label>项目图片<Select label="选择替换图片" value={imageChoice} onValueChange={setImageChoice} options={replaceOptions.map(item=>({value:item.assetId,label:item.assetName}))}/></label>
-       <Button className="ui-button primary" disabled={!imageChoice||imageUploading||!canReplace} onClick={()=>void replaceFromResource()}>替换</Button>
+        <label>项目图片<Select label="选择替换图片" value={imageChoice} onValueChange={setImageChoice} options={replaceOptions.map(item=>({value:item.assetId,label:item.assetName}))}/></label>
+        <Button className="ui-button primary" disabled={!imageChoice||imageUploading||!canReplace} onClick={()=>void replaceFromResource()}>替换</Button>
       </>}
       {server&&!replaceOptions.length&&<p role="status">{serverResources?.error||(!serverResources?'正在读取项目资产…':'项目中暂无可替换的图片。')}</p>}
       {imageUploading&&<p role="status">正在保存图片并关联画布…</p>}
       {imageUploadError&&<p role="alert">{imageUploadError}</p>}
       {canvas.recoveryWarning&&<div role="alert"><p>{canvas.recoveryWarning}</p><Button className="ui-button" onClick={()=>{setReplaceImageOpen(false);canvas.recovery.retry()}}>恢复导入</Button></div>}
-     </div>
-    </Dialog.Content>
-   </Dialog.Portal>
-  </Dialog.Root>
-  <Dialog.Root open={batchAssets.length>0} onOpenChange={open=>{if(!open&&!assetSaving)setBatchAssets([])}}>
-   <Dialog.Portal>
-    <Dialog.Overlay className="modal-backdrop"/>
-    <Dialog.Content className="modal canvas-radix-dialog" aria-describedby={undefined} onCloseAutoFocus={closeCanvasDialog}>
-     <div className="modal-head"><Dialog.Title asChild><h2>添加 {batchAssets.length} 张图片进资产</h2></Dialog.Title></div>
-    <div className="form-stack">
-     <ul className="canvas-batch-assets-list">{batchAssets.map(object=><li key={object.id}>{object.name}</li>)}</ul>
-     <label>资产分类<Select label="批量资产分类" value={saveCategory} disabled={assetSaving} onValueChange={setSaveCategory} options={assetCategoryOptions}/></label>
-     <label>资产类型<Select label="批量资产类型" value={saveType} disabled={assetSaving} onValueChange={setSaveType} options={['角色','场景','道具','材质'].map(value=>({value,label:value}))}/></label>
-    </div>
-    <div className="modal-actions"><Button className="ui-button" disabled={assetSaving} onClick={()=>setBatchAssets([])}>取消</Button>
-     <Button className="ui-button primary" disabled={assetSaving} onClick={()=>void saveBatchAssets()}>{assetSaving?'正在添加…':'确认添加'}</Button></div>
-    </Dialog.Content>
-   </Dialog.Portal>
-  </Dialog.Root>
-  {selectedObject&&<Dialog.Root open={saveOpen} onOpenChange={open=>{if(!open&&!assetSaving)setSaveOpen(false)}}>
-   <Dialog.Portal>
-    <Dialog.Overlay className="modal-backdrop"/>
-    <Dialog.Content className="modal canvas-radix-dialog canvas-save-modal" onCloseAutoFocus={closeCanvasDialog}>
-     <div className="modal-head"><div><Dialog.Title asChild><h2>保存为资产</h2></Dialog.Title><Dialog.Description>将画布图层保存到项目资产库</Dialog.Description></div><button className="icon-btn" aria-label="关闭" disabled={assetSaving} onClick={()=>setSaveOpen(false)}><X size={18}/></button></div><div className="canvas-save-content"><div className="canvas-save-preview">{selectedObject.image&&<img src={selectedObject.image} alt=""/>}<strong>{selectedObject.name}</strong>{isTextLayer(selectedObject)&&<p className="canvas-save-text-preview">{selectedObject.text}</p>}</div><div className="form-stack">{!isTextLayer(selectedObject)&&<label>保存方式<Select label="保存方式" value={saveTarget} onValueChange={value=>{setSaveTarget(value);const existing=canvas.materials.find(a=>a.assetId===value);if(existing){setSaveName(existing.assetName)}else setSaveName(selectedObject.name)}} options={[{value:'new',label:'创建新资产'},...canvas.materials.map(a=>({value:a.assetId,label:`添加版本 · ${a.assetName}`}))]}/></label>}<label>资产名称<input value={saveName} onChange={e=>setSaveName(e.target.value)} readOnly={saveTarget!=='new'}/></label>{saveTarget==='new'&&<label>资产分类<Select label="保存资产分类" value={saveCategory} disabled={assetSaving} onValueChange={setSaveCategory} options={assetCategoryOptions}/></label>}{!isTextLayer(selectedObject)&&<label>资产类型<Select label="保存资产类型" value={saveType} onValueChange={setSaveType} disabled={saveTarget!=='new'} options={['角色','场景','道具','材质'].map(value=>({value,label:value}))}/></label>}<label>所属项目<input value={project.name} readOnly/></label><p className="muted">{saveTarget==='new'?'新资产 · V01':'新版本'} · 来源：{selectedObject.name}</p></div></div><div className="modal-actions"><Button className="ui-button" disabled={assetSaving} onClick={()=>setSaveOpen(false)}>取消</Button><Button className="ui-button primary" disabled={!saveName.trim()||assetSaving} onClick={()=>void save()}>保存资产</Button></div>
-    </Dialog.Content>
-   </Dialog.Portal>
-  </Dialog.Root>}
+    </ModalBody>
+  </ModalDialog>
+  <ModalDialog open={batchAssets.length>0} onOpenChange={open=>{if(!open&&!assetSaving)setBatchAssets([])}} size="md" busy={assetSaving} contentClassName="modal canvas-radix-dialog" onCloseAutoFocus={closeCanvasDialog}>
+    <ModalHeader title={<>添加 {batchAssets.length} 张图片进资产</>} className="modal-head"/>
+    <ModalBody className="form-stack">
+      <ul className="canvas-batch-assets-list">{batchAssets.map(object=><li key={object.id}>{object.name}</li>)}</ul>
+      <label>资产分类<Select label="批量资产分类" value={saveCategory} disabled={assetSaving} onValueChange={setSaveCategory} options={assetCategoryOptions}/></label>
+      <label>资产类型<Select label="批量资产类型" value={saveType} disabled={assetSaving} onValueChange={setSaveType} options={['角色','场景','道具','材质'].map(value=>({value,label:value}))}/></label>
+    </ModalBody>
+    <ModalFooter className="modal-actions">
+      <Button className="ui-button" disabled={assetSaving} onClick={()=>setBatchAssets([])}>取消</Button>
+      <Button className="ui-button primary" disabled={assetSaving} onClick={()=>void saveBatchAssets()}>{assetSaving?'正在添加…':'确认添加'}</Button>
+    </ModalFooter>
+  </ModalDialog>
+  {selectedObject&&<ModalDialog open={saveOpen} onOpenChange={open=>{if(!open&&!assetSaving)setSaveOpen(false)}} size="md" busy={assetSaving} contentClassName="modal canvas-radix-dialog canvas-save-modal" onCloseAutoFocus={closeCanvasDialog}>
+    <ModalHeader title="保存为资产" description="将画布图层保存到项目资产库" className="modal-head" closeLabel="关闭"/>
+    <ModalBody className="canvas-save-content">
+      <div className="canvas-save-preview">{selectedObject.image&&<img src={selectedObject.image} alt=""/>}<strong>{selectedObject.name}</strong>{isTextLayer(selectedObject)&&<p className="canvas-save-text-preview">{selectedObject.text}</p>}</div><div className="form-stack">{!isTextLayer(selectedObject)&&<label>保存方式<Select label="保存方式" value={saveTarget} onValueChange={value=>{setSaveTarget(value);const existing=canvas.materials.find(a=>a.assetId===value);if(existing){setSaveName(existing.assetName)}else setSaveName(selectedObject.name)}} options={[{value:'new',label:'创建新资产'},...canvas.materials.map(a=>({value:a.assetId,label:`添加版本 · ${a.assetName}`}))]}/></label>}<label>资产名称<input value={saveName} onChange={e=>setSaveName(e.target.value)} readOnly={saveTarget!=='new'}/></label>{saveTarget==='new'&&<label>资产分类<Select label="保存资产分类" value={saveCategory} disabled={assetSaving} onValueChange={setSaveCategory} options={assetCategoryOptions}/></label>}{!isTextLayer(selectedObject)&&<label>资产类型<Select label="保存资产类型" value={saveType} onValueChange={setSaveType} disabled={saveTarget!=='new'} options={['角色','场景','道具','材质'].map(value=>({value,label:value}))}/></label>}<label>所属项目<input value={project.name} readOnly/></label><p className="muted">{saveTarget==='new'?'新资产 · V01':'新版本'} · 来源：{selectedObject.name}</p></div>
+    </ModalBody>
+    <ModalFooter className="modal-actions">
+      <Button className="ui-button" disabled={assetSaving} onClick={()=>setSaveOpen(false)}>取消</Button><Button className="ui-button primary" disabled={!saveName.trim()||assetSaving} onClick={()=>void save()}>保存资产</Button>
+    </ModalFooter>
+  </ModalDialog>}
   {activeCharacterPreview&&<Suspense fallback={<div className="character-preview-loading" role="status">正在加载八方向预览…</div>}><CharacterMultiviewPreview key={activeCharacterPreview.id} frames={activeCharacterPreview.frames} payload={activeCharacterPreview.payload} projectId={project.id}
    onRegenerateDirection={server?.onRegenerateCharacterDirection?async(direction,notes)=>{
     const payload=activeCharacterPreview.payload
