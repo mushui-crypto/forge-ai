@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 
 // Installed before the API client captures fetch. Every PATCH still reaches the fixture API and PostgreSQL.
-function instrument(path){
+function instrument(path,objectId){
   const fetch=window.fetch.bind(window)
   const probe=window.historyProbe={patches:[],delay:0,keys:[]}
   window.fetch=async(url,options)=>{
@@ -23,11 +23,23 @@ function instrument(path){
       replace:!document.querySelector('.canvas-topbar [aria-label="替换图片"]').disabled,
       pending:probe.patches.some(p=>!p.finished)}
     probe.keys.push(entry)
+    const selector=`[data-canvas-object-id="${objectId}"]`
+    const current=document.querySelector(selector)
+    if(!current)return
+    const before=current.style.left
+    const observer=new MutationObserver(()=>{
+      const left=document.querySelector(selector)?.style.left
+      if(!left||left===before)return
+      entry.left=left
+      entry.latency=performance.now()-entry.at
+      observer.disconnect()
+    })
+    observer.observe(document.querySelector('.canvas-workspace'),{subtree:true,attributes:true,attributeFilter:['style'],childList:true})
   },true)
 }
 
 export async function instantCanvasHistory({call,run,wait,key,mouse,path,id,api,open,reload,errors}){
-  const {identifier}=await call('Page.addScriptToEvaluateOnNewDocument',{source:`(${instrument})(${JSON.stringify(path)})`})
+  const {identifier}=await call('Page.addScriptToEvaluateOnNewDocument',{source:`(${instrument})(${JSON.stringify(path)},${JSON.stringify(id)})`})
   const layer=`[data-canvas-object-id="${id}"]`
   const mod=process.platform==='darwin'?4:2
   const saved=()=>wait(()=>document.querySelector('.canvas-workspace')?.dataset.saveState==='Saved','canvas saved')
@@ -35,8 +47,9 @@ export async function instantCanvasHistory({call,run,wait,key,mouse,path,id,api,
   const select=()=>run(s=>{document.querySelector(s).click();document.querySelector('.canvas-stage-scroll').focus()},layer)
   const left=()=>run(s=>document.querySelector(s).style.left,layer)
   const checkPosition=async expected=>{
-    const {left,latency}=await run(s=>({left:document.querySelector(s).style.left,latency:performance.now()-historyProbe.keys.at(-1).at}),layer)
+    const {left,latency}=await run(()=>historyProbe.keys.at(-1))
     assert.equal(left,expected)
+    assert.equal(await run(s=>document.querySelector(s).style.left,layer),expected)
     assert.ok(latency>=0&&latency<100,'key to observed position '+latency+'ms')
     return latency
   }
@@ -53,6 +66,7 @@ export async function instantCanvasHistory({call,run,wait,key,mouse,path,id,api,
   await select()
   assert.equal(await run(()=>document.querySelector('.canvas-topbar [aria-label="替换图片"]').disabled),false)
   await key('2','Digit2',8)
+  await run(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))})
   const initial=await left()
   await start(700)
   const point=await run(s=>{
