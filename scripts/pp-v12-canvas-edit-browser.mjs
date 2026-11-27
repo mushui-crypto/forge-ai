@@ -172,6 +172,67 @@ try {
     const description=await run(()=>document.getElementById(document.querySelector('[role=alertdialog]').getAttribute('aria-describedby')).textContent)
     assert.equal(description,`将移除 ${objects} 个普通对象、${plans} 份规划、${stages} 个阶段和 ${tasks} 项任务。`)
   }
+  const toolbar=label=>`.canvas-topbar button[aria-label="${label}"]`
+  const clickToolbar=async label=>{
+    await wait(s=>document.querySelector(s)?.disabled===false,label,toolbar(label))
+    await run(s=>{const button=document.querySelector(s);button.focus();button.click()},toolbar(label))
+  }
+  const stage=plan.draft.board.groups.at(-1)
+  const stageHandle=`[data-stage="${stage.id}"] .pp-handle`
+  const object=layerSelector(old.id)
+  const label=`[data-canvas-label-id="${old.id}"] > button`
+  const layerItem=`[data-layer-id="${old.id}"] .canvas-layer-item`
+  const expectStoredIds=(objectIds,removedStage)=>until(async()=>{
+    assert.deepEqual((await api(path)).data.document.objectIds,objectIds)
+    const plans=(await api(planPath)).data.plans
+    assert.deepEqual(plans.map(p=>p.id),[plan.id])
+    assert.deepEqual(plans[0].draft.board.groups.map(g=>g.id),plan.draft.board.groups.filter(g=>g.id!==removedStage).map(g=>g.id))
+    assert.deepEqual(plans[0].draft.tasks.map(t=>t.id),plan.draft.tasks.filter(t=>!removedStage||t.groupId!==removedStage).map(t=>t.id))
+    return true
+  },'persisted object, plan, stage and task IDs')
+
+  for(const target of [object,label,layerItem]){
+    await focus(stageHandle)
+    await find(`[data-stage="${stage.id}"].pp-selected`)
+    if(target===object){
+      for(let tabs=0;tabs<60&&!await run(s=>document.activeElement.matches(s),object);tabs++)await key('Tab','Tab',0,9)
+    }else await focus(target)
+    assert.equal(await run(s=>document.activeElement.matches(s),target),true,target)
+    if(target===layerItem)await clickToolbar('删除')
+    else await key('Delete','Delete',0,46)
+    assert.equal(await run(()=>!!document.querySelector('[role=alertdialog]')),false,target)
+    await expectStoredIds([])
+    await clickToolbar('撤销')
+    await expectStoredIds([old.id])
+    await find(object)
+  }
+  await focus(stageHandle)
+  const layerPoint=await run(s=>{
+    const {left,top,width,height}=document.querySelector(s).getBoundingClientRect()
+    return {x:left+width/2,y:top+height/2}
+  },layerItem)
+  await mouse('mousePressed',layerPoint,8)
+  await mouse('mouseReleased',layerPoint,8)
+  for(const target of [layerItem,label,object]){
+    await focus(target)
+    assert.equal(await run(s=>document.activeElement.matches(s),target),true)
+    await find(object+'.selected')
+    await find(`[data-stage="${stage.id}"].pp-selected`)
+  }
+  const taskCount=plan.draft.tasks.filter(t=>t.groupId===stage.id).length
+  await key('Delete','Delete',0,46)
+  await expectImpact(1,0,1,taskCount)
+  await button('取消','[role=alertdialog]')
+  await expectStoredIds([old.id])
+  await clickToolbar('删除')
+  await expectImpact(1,0,1,taskCount)
+  await button('删除','[role=alertdialog]')
+  await expectStoredIds([],stage.id)
+  await clickToolbar('撤销')
+  await expectStoredIds([old.id])
+  console.log('PASS stage to text by native Tab, label and layer focus, mixed selection cancel/delete/undo with persisted IDs')
+  await openServer()
+  await find('.pp-stage')
   const taskButton=await run(()=>{
     const rect=document.querySelector('.pp-task-overflow button').getBoundingClientRect()
     return {x:rect.x+rect.width/2,y:rect.y+rect.height/2}
@@ -278,7 +339,6 @@ try {
     await call('Page.navigate',{url:`${origin}/?view=canvas&project=${project.id}&canvas=${canvas.id}#plan-${created.data.planId}`})
     await find('.pp-overview-open')
     await wait(()=>!location.hash,'plan link consumed')
-    const toolbar=label=>`.canvas-topbar button[aria-label="${label}"]`
     const clickNode=async(selector,modifiers=0)=>{
       const point=await wait(async selector=>{
         const target=document.querySelector(selector)
@@ -291,10 +351,6 @@ try {
       },'unobstructed '+selector,selector)
       await mouse('mousePressed',point,modifiers)
       await mouse('mouseReleased',point,modifiers)
-    }
-    const clickToolbar=async label=>{
-      await wait(s=>document.querySelector(s)?.disabled===false,label,toolbar(label))
-      await run(s=>{const button=document.querySelector(s);button.focus();button.click()},toolbar(label))
     }
     const storedPlan=async()=>{
       const {data}=await api(planPath)
@@ -354,6 +410,14 @@ try {
     assert.deepEqual((await storedPlan()).draft,original.draft)
     await clickToolbar('重做')
     await expectStageDeleted()
+    await wait((projectId,canvasId)=>{
+      const saved=JSON.parse(localStorage.getItem('forge.canvas.workspace.v1:'+JSON.stringify([projectId,canvasId])))
+      const matrix=new DOMMatrix(getComputedStyle(document.querySelector('.canvas-world')).transform)
+      const layout=document.querySelector('.canvas-layout')
+      return saved&&Math.abs(saved.viewport.x-matrix.e)<0.01&&Math.abs(saved.viewport.y-matrix.f)<0.01&&
+        Math.abs(saved.viewport.zoom/100-matrix.a)<0.001&&saved.inspectorOpen===!layout.classList.contains('inspector-closed')&&
+        saved.layersOpen===!layout.classList.contains('layers-closed')
+    },'framed viewport and panels saved before reload',project.id,canvas.id)
     await reload()
     await expectStageDeleted()
     await clickNode('.pp-overview-open')

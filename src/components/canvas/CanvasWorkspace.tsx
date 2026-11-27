@@ -71,6 +71,11 @@ type CanvasWorkspaceState={viewport:CanvasViewport;selected:string[];panel:Canva
 const canvasWorkspaceStateKey=(projectId:string,canvasId:string)=>`forge.canvas.workspace.v1:${JSON.stringify([projectId,canvasId])}`
 const canvasPanels:readonly CanvasPanel[]=['info','properties','generate','compare','agent','workflow']
 const canvasViews:readonly CanvasView[]=['canvas','compare']
+function focusedSelectionId(target:Element){
+ if(!(target instanceof HTMLElement))return
+ return target.dataset.planNodeHandle??target.dataset.canvasObjectId??target.dataset.canvasSelectionId
+}
+
 function readCanvasWorkspaceState(key:string):CanvasWorkspaceState|null{
  try{
   const raw=JSON.parse(localStorage.getItem(key)??'null') as Partial<CanvasWorkspaceState>|null
@@ -1152,7 +1157,11 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   e.stopPropagation();const roots=(id?(selected.includes(id)?selected:[id]):selected).filter(key=>!lockedIds.has(key)&&!hiddenIds.has(key));const ids=mode==='move'?familyIds(roots):roots
   if(mode!=='pan'&&id&&lockedIds.has(id))return
   if(!canEdit&&mode!=='pan'){if(id){selectSingleObject(id);openSelectionPanel()}return}
-  if(id&&e.shiftKey&&mode!=='resize'){setSelected(current=>current.includes(id)?current.filter(x=>x!==id):[...current,id]);openSelectionPanel();return}
+  if(id&&e.shiftKey&&mode!=='resize'){
+   e.preventDefault()
+   boardRef.current?.focus({preventScroll:true})
+   setSelected(current=>current.includes(id)?current.filter(x=>x!==id):[...current,id]);openSelectionPanel();return
+  }
   if(id){if(!selected.includes(id))setSelected([id]);openSelectionPanel();setInspectorOpen(true)}
   if(mode!=='pan'&&!ids.length)return
   if(mode!=='pan')boardRef.current?.focus({preventScroll:true})
@@ -1168,9 +1177,10 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const pressLayerLabel=(event:ReactPointerEvent<HTMLButtonElement>,object:CanvasObject)=>{
   if(event.button!==0)return
   layerLabelDragged.current=false
-  if(handMode){startDrag(event,'pan');return}
+  if(handMode){event.preventDefault();startDrag(event,'pan');return}
   if(tool!=='select')return
   if(lockedIds.has(object.id)){
+   if(event.shiftKey){event.preventDefault();boardRef.current?.focus({preventScroll:true})}
    setSelected(current=>event.shiftKey?(current.includes(object.id)?current.filter(id=>id!==object.id):[...current,object.id]):[object.id])
    return
   }
@@ -2276,13 +2286,16 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   if((e.metaKey||e.ctrlKey)&&!e.altKey&&['z','y'].includes(e.key.toLowerCase())){e.preventDefault();if(e.shiftKey||e.key.toLowerCase()==='y')redo();else undo()}
   else if((e.key==='Delete'||e.key==='Backspace')&&canEdit&&selected.length){
    const control=e.target instanceof Element?e.target.closest('button,[role=button],a[href],summary'):null
-   if(control&&!control.matches('[data-plan-node-handle],[data-canvas-object-id],.canvas-layer-item,[data-canvas-label-id] > button'))return
+   if(control&&!focusedSelectionId(control))return
    e.preventDefault()
    deleteSelected()
   }else if(!(e.target instanceof HTMLButtonElement)&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)&&selected.length){e.preventDefault();const dx=e.key==='ArrowLeft'?-1:e.key==='ArrowRight'?1:0,dy=e.key==='ArrowUp'?-1:e.key==='ArrowDown'?1:0;const moved=new Set(familyIds(selected.filter(id=>!lockedIds.has(id))));commit(objectsRef.current.map(o=>moved.has(o.id)?{...o,x:o.x+dx*(e.shiftKey?10:1),y:o.y+dy*(e.shiftKey?10:1)}:o))}}
  if(canvas.status==='loading'||canvas.status==='ready'&&canvas.readyProjectId!==project.id)return <main className="canvas-workspace" role="status">正在读取画布…</main>
  if(canvas.status==='error')return <main className="canvas-workspace" role="alert"><p>{canvas.error}</p><Button className="ui-button" onClick={()=>void canvas.load()}>重试</Button></main>
-  return <div ref={workspaceRef} data-direct-draft={server?.directDraft||undefined} className={`canvas-workspace${rulersVisible?' has-rulers':''}`} style={{'--canvas-left-panel-width':`${leftPanelWidth}px`,'--canvas-right-panel-width':`${rightPanelWidth}px`,'--canvas-selected-icon-stroke':'url("#'+selectedIconGradientId+'")'} as CSSProperties} onKeyDown={handleKey} onPointerMoveCapture={e=>{if(e.pointerType==='mouse')pointerRef.current={x:e.clientX,y:e.clientY}}}>
+  return <div ref={workspaceRef} data-direct-draft={server?.directDraft||undefined} className={`canvas-workspace${rulersVisible?' has-rulers':''}`} style={{'--canvas-left-panel-width':`${leftPanelWidth}px`,'--canvas-right-panel-width':`${rightPanelWidth}px`,'--canvas-selected-icon-stroke':'url("#'+selectedIconGradientId+'")'} as CSSProperties} onKeyDown={handleKey} onFocus={event=>{
+   const id=focusedSelectionId(event.target)
+   if(id)setSelected(current=>current.includes(id)?current:[id])
+  }} onPointerMoveCapture={e=>{if(e.pointerType==='mouse')pointerRef.current={x:e.clientX,y:e.clientY}}}>
   <svg className="canvas-icon-defs" width="0" height="0" aria-hidden="true" focusable="false">
    <defs>
     <linearGradient id={selectedIconGradientId} gradientUnits="userSpaceOnUse" x2="24" y2="11">
@@ -2300,10 +2313,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   {storageError&&!server?.directDraft&&<div className="toast" role="alert"><span>{storageError}</span>{(storageError||canvas.saveState==='Conflict'||canvas.saveState==='Error')&&<div className="button-row"><Button className="ui-button" onClick={()=>{void canvas.load().then(()=>{setPast([]);setFuture([])})}}>重新读取画布</Button><small>重新读取将丢弃未保存的画布更改。</small></div>}</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='recovering'&&<div className="canvas-toast" role="status">正在恢复项目操作 · 已处理 {canvas.recovery.recovered}</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='completed'&&canvas.recovery.recovered>0&&<div className="canvas-toast" role="status">恢复完成 · {canvas.recovery.recovered} 项</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='failed'&&<div className="canvas-toast" role="alert"><strong>恢复失败，需要处理</strong>{canvas.recovery.failures.map((failure,index)=><div key={failure.operationId||index}><p>{failure.operationId||'恢复队列'}：{failure.message}</p>{failure.canRetainAgentAsset&&<Button className="ui-button" onClick={()=>void canvas.recovery.retainAgentAsset(failure.operationId)}>保留资产并结束关联</Button>}</div>)}<p>数据已保留，请检查素材与画布冲突后重试。</p><Button className="ui-button" onClick={canvas.recovery.retry}>重试恢复</Button></div>}
   {message&&<div className="canvas-toast" role="status">{message}</div>}
   </div>
-  <div className={`canvas-layout ${inspectorOpen?'':'inspector-closed'} ${layersOpen?'':'layers-closed'}`}><div className="canvas-main"><ContextMenu.Root modal={false}><ContextMenu.Trigger asChild disabled={view!=='canvas'}><div className={`canvas-stage-scroll ${view==='compare'?'is-compare':''} ${isPanning?'is-panning':handMode?'is-hand-mode':drawingTool?'is-drawing-mode':''}${fileDragActive&&canImportImages?' is-file-drop-target':''}`} ref={boardRef} tabIndex={-1} onFocus={event=>{
-   const id=event.target.dataset.planNodeHandle
-   if(id)setSelected(current=>current.includes(id)?current:[id])
-  }} onContextMenu={event=>{
+  <div className={`canvas-layout ${inspectorOpen?'':'inspector-closed'} ${layersOpen?'':'layers-closed'}`}><div className="canvas-main"><ContextMenu.Root modal={false}><ContextMenu.Trigger asChild disabled={view!=='canvas'}><div className={`canvas-stage-scroll ${view==='compare'?'is-compare':''} ${isPanning?'is-panning':handMode?'is-hand-mode':drawingTool?'is-drawing-mode':''}${fileDragActive&&canImportImages?' is-file-drop-target':''}`} ref={boardRef} tabIndex={-1} onContextMenu={event=>{
    if(view!=='canvas')return
    const target=event.target as HTMLElement
    const planId=target.closest<HTMLElement>('[data-plan-node]')?.dataset.planNode
@@ -2579,14 +2589,20 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
        if(openImageCrop(e.currentTarget))return
       }
       selectSingleObject(o.id);openSelectionPanel();setInspectorOpen(true)
-     }} onClick={e=>{if(e.detail===0&&e.target===e.currentTarget){selectSingleObject(o.id);openSelectionPanel()}}} onFocusCapture={()=>{if(o.gameHtml)setSelected([o.id])}} onDoubleClick={event=>{
+     }} onClick={e=>{if(e.detail===0&&e.target===e.currentTarget){selectSingleObject(o.id);openSelectionPanel()}}} onFocusCapture={event=>{
+      if(o.gameHtml&&event.target!==event.currentTarget)setSelected(current=>current.includes(o.id)?current:[o.id])
+     }} onDoubleClick={event=>{
       if(event.target instanceof Element&&event.target.closest('.canvas-resize,.canvas-crop-editor,button'))return
       if(beginTextEdit()||openImageCrop(event.currentTarget))event.stopPropagation()
      }} onPointerDown={e=>{
       const target=e.target as HTMLElement
       if(ownsEditor&&(!e.currentTarget.contains(target)||target.closest('button,input,textarea,select,a,summary,[role=combobox]')))return
-      if(handMode)startDrag(e,'pan')
-      else if(tool==='select')startDrag(e,'move',pickLayer(o.id,e.altKey))
+      if(handMode){e.preventDefault();startDrag(e,'pan')}
+      else if(tool==='select'){
+       const id=pickLayer(o.id,e.altKey)
+       if(id!==o.id)e.preventDefault()
+       startDrag(e,'move',id)
+      }
      }} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={()=>{if(!cancelLayerDrag())endDrag()}}>
      {workflowCard??(workflowImage?<img className="canvas-workflow-image" src={workflowImage.src} alt={title+'的生成结果'} draggable={false}/>:outputDraft?<div className={`canvas-output-draft${imageGenerating?' is-image-generating':''}`} style={{'--canvas-output-layout-width':`${o.width}px`} as CSSProperties}>
       <strong>Output · {outputDraft.type==='image'?'图片':'文本'}</strong>
@@ -2687,7 +2703,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      return <div key={object.id} data-canvas-label-id={object.id}
       className={`canvas-layer-label${selected.includes(object.id)?' is-selected':''}${hoveredLayer?.id===object.id?' is-hovered':''}${isAssetMarked(object)?' is-asset':''}`}
       style={{left:camera.x+(bounds.x+50)*zoom/100,top:camera.y+(bounds.y+68)*zoom/100}}>
-      {editing?renderLayerName(object,true):<button type="button" aria-pressed={selected.includes(object.id)}
+      {editing?renderLayerName(object,true):<button type="button" data-canvas-selection-id={object.id} aria-pressed={selected.includes(object.id)}
        onPointerDown={event=>pressLayerLabel(event,object)}
        onPointerUp={()=>{layerLabelDragged.current=!!drag.current?.changed}}
        onClick={event=>{if(event.detail===0)selectSingleObject(object.id)}}
@@ -2946,7 +2962,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
          {collapsedLayerIds.has(object.id)?<ChevronRight size={13}/>:<ChevronDown size={13}/>}
         </button>:null}
         {editing?<div className={itemClass}>{itemContent}</div>:<button
-         className={itemClass}
+         className={itemClass} data-canvas-selection-id={object.id}
+         onMouseDown={event=>{if(event.shiftKey){event.preventDefault();boardRef.current?.focus({preventScroll:true})}}}
          onPointerEnter={event=>{if(event.pointerType==='mouse')setHoveredLayerId(object.id)}}
          onPointerLeave={()=>setHoveredLayerId(current=>current===object.id?null:current)}
          onDragStart={()=>setHoveredLayerId(null)}
