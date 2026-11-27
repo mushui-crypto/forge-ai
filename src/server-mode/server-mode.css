@@ -304,8 +304,8 @@
 .server-director-thread.is-compact .server-director-messages .is-user{border:1px solid var(--director-agent-bubble-border,#49484a);border-radius:12px 12px 4px 12px;background:var(--director-user-bg,#323032)}
 .director-reply-bubble :is(.director-table-scroll,pre){max-width:100%;overflow-x:auto}
 .director-reply-actions .director-action-icon{position:relative;width:28px;height:28px;padding:0;overflow:visible}
-.director-action-icon::after{content:attr(data-tooltip);position:absolute;bottom:100%;left:0;pointer-events:none;z-index:1;padding:4px 7px;border-radius:5px;background:#182027;color:white;white-space:nowrap;opacity:0;transform:translateY(3px);transition:opacity var(--duration-fast,150ms),transform var(--duration-fast,150ms)}
-.director-action-icon:is(:hover,:focus-visible)::after{opacity:1;transform:none}
+.director-tooltip{z-index:var(--layer-tooltip,100);max-width:calc(100vw - 16px);padding:4px 8px;background:#182027;color:#f3f5f7;border:1px solid #57616a;border-radius:5px;font-size:12px;line-height:1.5;box-shadow:0 2px 8px #0004;pointer-events:none}
+[data-theme="light"] .director-tooltip{background:#fff;color:#263039;border-color:#a8b2ba}
 .director-action-icon[data-tooltip="已复制"] svg{color:#39c6b2;animation:director-pop var(--duration-base,220ms) ease-out}
 @keyframes director-pop{50%{transform:scale(1.15)}}
 .director-suggested-actions button{min-width:0;max-width:100%;height:auto;padding:6px 10px;white-space:normal;text-align:start;background:var(--director-chip-bg,#26292c);border:1px solid rgb(240 138 60 / 32%);animation:director-chip-enter var(--duration-base,220ms) var(--ease-apple-enter,cubic-bezier(.22,1,.36,1)) backwards}
@@ -325,6 +325,7 @@
 .director-image-picker .server-material-thumbnail{width:28px;height:28px;flex:none}
 [data-theme="light"]{--director-agent-bubble-bg:#f7f9fa;--director-agent-bubble-border:#cbd1d6;--director-user-bg:#eae6e2;--director-chip-bg:#fffaf6}
 [data-theme="light"] :is(.director-reply-bubble,.director-image-picker,.server-director-messages .is-user){--director-body-color:#20272b;--director-heading-color:#172028;--director-secondary-color:#48535d;--director-status-color:#505d68}
-[data-theme="light"] :is(.director-action-icon,.director-suggested-actions button){color:#39434c}
+[data-theme="light"] .director-reply-actions .director-action-icon{color:var(--director-body-color)}
+[data-theme="light"] .server-director-thread .director-suggested-actions button{color:#39434c;background:var(--director-chip-bg)}
 @media(max-width:500px){.server-director-messages{padding-inline:4px}}
-@media(prefers-reduced-motion:reduce){.director-action-icon::after,.director-action-icon svg,.director-suggested-actions button,.director-suggested-actions button svg,.director-typewriter-caret .director-reply>:last-child::after{animation:none;transition:none}}
+@media(prefers-reduced-motion:reduce){.director-action-icon svg,.director-suggested-actions button,.director-suggested-actions button svg,.director-typewriter-caret .director-reply>:last-child::after{animation:none;transition:none}}

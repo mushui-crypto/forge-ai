@@ -767,11 +767,17 @@ test('split Director persists independent Markdown, checkpoints interruptions an
       const note={...document.objects.find(item=>item.id===image.id),id:nonImageId,kind:'text',content:{name:'说明',text:'说明'},source:{kind:'manual'}}
       const added=await call(owner,root+'/canvases/'+canvas.id,'PATCH',{expectedRevision:document.document.revision,upsert:[note],deleteIds:[],objectIds:[...document.document.objectIds,nonImageId]})
       assert.equal(added.status,200)
-      for(const source of ['attached','canvas','missing','text']){
+      for(const source of ['attached','canvas','missing','text','frozen-empty','frozen-multiple','explicit-output']){
         const referenceObjectId=source==='missing'?randomUUID():source==='text'?nonImageId:image.id
-        const invalid=source==='missing'||source==='text'
-        const submitted=await call(owner,root+'/conversations','POST',{canvasId:canvas.id,prompt:'扩展盾牌边缘',...(source==='attached'?{referenceMaterialId:image.materialId}:{})})
+        const frozen=source.startsWith('frozen-')||source==='explicit-output'
+        const invalid=source==='missing'||source==='text'||frozen
+        const submitted=await call(owner,root+'/conversations','POST',{canvasId:canvas.id,prompt:'扩展盾牌边缘',...(source==='attached'?{referenceMaterialId:image.materialId}:source==='explicit-output'?{generationType:'image',referenceObjectId:image.id,output:{sourceId:image.id,x:50,y:50}}:{})})
         assert.equal(submitted.status,202)
+        if(source.startsWith('frozen-')){
+          const pins=source==='frozen-empty'?[]:document.objects.filter(item=>item.kind==='image').slice(0,2).map(item=>({materialId:item.content.material.id}))
+          if(source==='frozen-multiple')assert.equal(pins.length,2)
+          await pool.query("UPDATE agent_run_details SET payload=jsonb_set(payload,'{director,productionTask}',$2::jsonb) WHERE task_run_id=$1",[submitted.data.runId,JSON.stringify({task:{expectedOutput:'PNG'},pins,upstream:[]})])
+        }
         let edits=0
         const provider=new TokenBoxAdapter({...env,TOKENBOX_IMAGE_API_KEY:randomUUID(),TOKENBOX_IMAGE_MODEL_ID:'fixture-image'},async(url,{body})=>{
           if(url.endsWith('/images/edits')){
@@ -784,6 +790,10 @@ test('split Director persists independent Markdown, checkpoints interruptions an
           const request=JSON.parse(body)
           if(request.response_format?.json_schema.schema.required.includes('candidates'))
             return new Response(frame(JSON.stringify({image:1,text:0,candidates:0,next:'review'}))+done)
+          if(frozen){
+            assert.match(request.messages[1].content,/Only use the frozen inputs/)
+            assert.doesNotMatch(request.messages[1].content,/execute canvas_object.generate_image with its referenceObjectId/)
+          }
           const steps=imageSteps.map(step=>step.tool==='canvas_object.generate_image'&&source!=='attached'
             ?{...step,input:JSON.stringify({...JSON.parse(step.input),referenceObjectId})}:step)
           return new Response(frame(JSON.stringify({answerMode:'execute',brief:'扩展边缘',contextUpdate:update,steps,intent:'image_edit',artifact:null}))+done)
@@ -792,6 +802,30 @@ test('split Director persists independent Markdown, checkpoints interruptions an
         const edited=(await call(owner,root+'/conversations/'+submitted.data.conversationId)).data
         assert.equal(edited.runs[0].jobState,invalid?'failed':'completed',JSON.stringify(edited.runs[0]))
         assert.equal(edits,invalid?0:1)
+        if(frozen){
+          const tool=(await pool.query("SELECT payload FROM agent_invocations WHERE task_run_id=$1 AND payload->>'name'='canvas_object.generate_image'",[submitted.data.runId])).rows[0]
+          assert.equal(tool.payload.error,'NOT_FOUND')
+          const retry=await call(owner,root+'/conversations/'+submitted.data.conversationId+'/rerun/'+submitted.data.runId,'POST',{})
+          assert.equal(retry.status,409)
+        }
+      }
+      for(const restriction of ['text','deferred','unavailable']){
+        const prompt=restriction==='deferred'?'先别画图，讨论配色':'生成盾牌图'
+        const submitted=await call(owner,root+'/conversations','POST',{canvasId:canvas.id,prompt,...(restriction==='text'?{generationType:'text'}:{})})
+        assert.equal(submitted.status,202)
+        let planPrompt=''
+        const provider=new TokenBoxAdapter({...env,...(restriction==='unavailable'?{}:{TOKENBOX_IMAGE_API_KEY:randomUUID(),TOKENBOX_IMAGE_MODEL_ID:'fixture-image'})},async(url,{body})=>{
+          assert.match(url,/chat\/completions$/)
+          planPrompt=JSON.parse(body).messages[1].content
+          return new Response(frame(JSON.stringify({answerMode:'execute',brief:'生成',contextUpdate:update,steps:imageSteps,intent:'image_generation',artifact:null}))+done)
+        })
+        await new ServerAgentRunner(pool,identity,{provider,tools,environment:'test'}).runOnce(projectId)
+        const guidance={text:'The selected output type is text. Do not generate images.',deferred:'Do not generate images on this turn.',unavailable:'Image generation is unavailable for this turn.'}
+        assert.ok(planPrompt.includes(guidance[restriction]))
+        assert.doesNotMatch(planPrompt,/execute canvas_object.generate_image with its referenceObjectId|Use canvas_object.generate_image with the requested edit/)
+        const run=(await call(owner,root+'/conversations/'+submitted.data.conversationId)).data
+        assert.equal(run.runs[0].jobState,'completed')
+        assert.equal(run.runs[0].deliveries.length,0)
       }
       const original=(await call(owner,root+'/canvases/'+canvas.id)).data
       const object=original.objects.find(row=>row.id===image.id)
@@ -832,6 +866,46 @@ test('split Director persists independent Markdown, checkpoints interruptions an
         await pool.query("UPDATE canvas_objects SET payload=jsonb_set(payload,'{content,material}',$2) WHERE id=$1",[ref.id,JSON.stringify(material)])
         assert.equal((await call(owner,route+'/messages','POST',{prompt:'讨论',generationType:'text',contextObjectId:ref.id})).status,422)
       }
+    }
+  }
+  for(const scenario of ['reject-first','reject-second','cancel-between','parallel-first']){
+    const submitted=await call(owner,root+'/conversations','POST',{canvasId:canvas.id,generationType:'image',imageCount:4,prompt:'生成四张候选图'})
+    assert.equal(submitted.status,202)
+    const {runId}=submitted.data
+    let calls=0,secondStarted
+    const secondSlot=new Promise(resolve=>{secondStarted=resolve})
+    const provider=new TokenBoxAdapter({...env,FORGE_AI_MAX_CONCURRENT:scenario==='parallel-first'?'2':'1',TOKENBOX_IMAGE_API_KEY:randomUUID(),TOKENBOX_IMAGE_MODEL_ID:'fixture-image'},async url=>{
+      if(url.endsWith('/images/generations')){
+        calls++
+        if(scenario==='parallel-first'){
+          if(calls===1){await secondSlot;return new Response(null,{status:400})}
+          secondStarted()
+        }
+        if(scenario==='reject-first'||scenario==='reject-second'&&calls===2)return new Response(null,{status:400})
+        return Response.json({data:[{b64_json:png.toString('base64')}]})
+      }
+      return new Response(frame(JSON.stringify({answerMode:'execute',brief:'生成候选',contextUpdate:update,steps:imageSteps,intent:'image_generation',artifact:null}))+done)
+    })
+    class CandidateTools extends ServerToolRegistry{
+      async markGeneratedCommitted(project,id){
+        await super.markGeneratedCommitted(project,id)
+        if(scenario==='cancel-between'){
+          const response=await call(owner,root+'/runs/'+runId+'/control','POST',{action:'cancel'})
+          assert.equal(response.status,202)
+        }
+      }
+    }
+    await new ServerAgentRunner(pool,identity,{provider,tools:new CandidateTools(new AuthorizationService(),storage),environment:'test'}).runOnce(projectId)
+    assert.equal(calls,scenario==='reject-second'||scenario==='parallel-first'?2:1)
+    const job=(await pool.query('SELECT state FROM server_agent_jobs WHERE task_run_id=$1',[runId])).rows[0]
+    assert.equal(job.state,scenario==='cancel-between'?'cancelled':'failed')
+    const tool=(await pool.query("SELECT payload FROM agent_invocations WHERE task_run_id=$1 AND payload->>'name'='canvas_object.generate_image'",[runId])).rows[0].payload
+    const candidates=tool.output?.candidates??[]
+    assert.equal(candidates.length,scenario==='reject-first'?0:1)
+    if(candidates.length){
+      assert.ok((scenario==='parallel-first'?[0,1]:[0]).includes(candidates[0].slotIndex))
+      const material=await pool.query('SELECT 1 FROM material_metadata WHERE project_id=$1 AND material_id=$2',[projectId,candidates[0].materialId])
+      assert.equal(material.rowCount,1)
     }
   }
   {

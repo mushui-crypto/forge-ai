@@ -34,10 +34,34 @@ try{
     await browser.wait("document.querySelector('.director-suggested-actions button')?.textContent==='生成夜景'",'historical image reply')
     for(const theme of ['dark','light']){
       await browser.evaluate('document.documentElement.dataset.theme='+JSON.stringify(theme))
-      assert.deepEqual(await browser.evaluate("Array.from(document.querySelectorAll('.director-action-icon'),el=>[el.title,el.textContent.trim()])"),[['复制',''],['添加到画布',''],['引用回复',''],['完整阅读','']])
+      assert.deepEqual(await browser.evaluate("Array.from(document.querySelectorAll('.director-action-icon'),el=>[el.getAttribute('aria-label'),el.textContent.trim()])"),[['复制',''],['添加到画布',''],['引用回复',''],['完整阅读','']])
       assert.ok(await browser.evaluate("Array.from(document.querySelectorAll('.director-reply-bubble,.server-director-messages')).every(el=>el.clientWidth>0&&el.scrollWidth<=el.clientWidth+1)"))
       await browser.capture(theme+'-'+width,process.env.FORGE_DIRECTOR_EVIDENCE_DIR,'.director-reply-bubble')
     }
+    await browser.evaluate(`(()=>{
+      const log=document.querySelector('.server-director-messages')
+      const row=document.querySelector('[aria-label="回复操作"]')
+      if(!row.previousElementSibling.matches('.director-reply-bubble')||!row.nextElementSibling.matches('.director-suggested-actions'))throw Error('Action bars must follow the reply bubble')
+      const spacer=document.createElement('div')
+      spacer.id='tooltip-scroll-fixture'
+      spacer.style.minHeight=log.clientHeight+'px'
+      log.appendChild(spacer)
+      if(innerWidth<=390)row.style.justifyContent='flex-end'
+      log.scrollTop+=row.getBoundingClientRect().top-log.getBoundingClientRect().top-2
+      log.style.scrollBehavior='auto'
+    })()`)
+    await browser.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))).then(()=>document.querySelector('[data-action=quote]').focus({preventScroll:true}))")
+    for(const type of ['keyDown','keyUp'])await browser.call('Input.dispatchKeyEvent',{type,key:'Tab',code:'Tab',windowsVirtualKeyCode:9})
+    await browser.wait("document.activeElement.matches('[data-action=read]:focus-visible') && Boolean(document.querySelector('.director-tooltip'))",'keyboard tooltip opens').catch(async error=>{console.error(width,await browser.evaluate("[document.activeElement.outerHTML,document.querySelector('.director-tooltip')?.outerHTML,document.activeElement.getBoundingClientRect().toJSON()]"));throw error})
+    await browser.wait(`(()=>{
+      const tip=document.querySelector('.director-tooltip'),log=document.querySelector('.server-director-messages')
+      if(!tip||log.contains(tip))return false
+      const r=tip.getBoundingClientRect(),panel=log.parentElement.getBoundingClientRect()
+      window.tooltipGeometry={r:r.toJSON(),panel:panel.toJSON(),width:innerWidth,height:innerHeight,viewport:visualViewport.width,trigger:document.activeElement.getBoundingClientRect().toJSON()}
+      return r.width>0&&r.left>=Math.max(0,panel.left)+7&&r.right<=Math.min(innerWidth,panel.right)-7&&r.top>=Math.max(0,panel.top)+7&&r.bottom<=Math.min(innerHeight,panel.bottom)-7
+    })()`,'tooltip fits the panel and viewport at the top scroll edge').catch(async error=>{console.error(await browser.evaluate('window.tooltipGeometry'));throw error})
+    await browser.capture('tooltip-'+width,process.env.FORGE_DIRECTOR_EVIDENCE_DIR,'.director-tooltip')
+    await browser.evaluate("document.activeElement.blur();document.querySelector('#tooltip-scroll-fixture').remove()")
     await browser.clickSelector('button[aria-label="添加参考图"]')
     await browser.wait("document.querySelector('.director-image-picker')?.textContent.includes('上传本地图片')",'upload available')
     await browser.clickSelector('.director-image-picker button:has(img)')

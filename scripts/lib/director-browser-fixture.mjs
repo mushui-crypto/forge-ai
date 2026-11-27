@@ -37,6 +37,15 @@ export async function installDirectorFixture(browser,realReply,initialMode="plan
       else if(path.endsWith('/assets/scene-asset'))data={asset:{id:'scene-asset',currentVersionId:fixture.currentVersion??'current-version'},versions:[{id:'current-version',material}],versionMaterials:{'current-version':[{materialId:material.id,storageState:'verified'}]}}
       else if(path.includes('/storage/materials/')&&(path.endsWith('/preview')||path.endsWith('/original'))){
         const c=document.createElement('canvas');c.width=640;c.height=360
+        const ctx=c.getContext('2d'),sky=ctx.createLinearGradient(0,0,0,360)
+        sky.addColorStop(0,'#164665');sky.addColorStop(1,'#efa16f')
+        ctx.fillStyle=sky;ctx.fillRect(0,0,640,360);ctx.fillStyle='#ffd49c'
+        ctx.beginPath();ctx.arc(458,118,43,0,Math.PI*2);ctx.fill()
+        for(const [color,points] of [['#526a7a',[[0,246],[130,132],[236,227],[372,116],[546,241],[640,168]]],['#254958',[[0,212],[96,262],[224,166],[310,246],[492,182],[640,237]]],['#15343e',[[0,280],[180,235],[334,302],[530,244],[640,265]]]]){
+          ctx.fillStyle=color;ctx.beginPath();ctx.moveTo(0,360)
+          for(const [x,y] of points)ctx.lineTo(x,y)
+          ctx.lineTo(640,360);ctx.fill()
+        }
         data={state:'ready',url:c.toDataURL(),expiresIn:300}
       }
       else if(path.endsWith('/canvases'))data={canvases:[doc]}

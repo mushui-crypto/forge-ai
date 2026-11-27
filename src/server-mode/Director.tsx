@@ -11,10 +11,10 @@ import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import { notifyCanvasGenerationsChanged, type CanvasOutputRequest } from '@/infrastructure/repository/canvas-generation'
 import {useTypewriterText} from './useTypewriterText'
 import { ArrowUpRight, Copy, Check, FilePlus2, Quote, Maximize2, ArrowRight, History, Pause, Pencil, Play, Plus, Square, Trash2 } from 'lucide-react'
-import { Popover } from 'radix-ui'
+import { Popover, Tooltip } from 'radix-ui'
 import type { DirectorCanvasActions } from '@/components/canvas/CanvasWorkspace'
 import { AgentComposer, type AgentTaskOptions, type ComposerOptions, type ReferencedObject } from '@/components/canvas/AgentComposer'
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type RefObject } from 'react'
 import { apiClient, ApiClientError } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import type { WorkspaceProject } from './CreationHome'
@@ -242,6 +242,13 @@ function statusLabel(run:Run){
 const contextFieldLabel:Record<ProjectContextChange['field'],string>={description:'项目描述',visualStyle:'视觉风格',constraints:'创作约束'}
 const contextValueText=(value:string|string[])=>Array.isArray(value)?value.join('\n'):value
 
+function ReplyAction({label,tooltip=label,action,boundary,...props}:ComponentProps<typeof Button>&{label:string;tooltip?:string;action:string;boundary:HTMLElement|null|undefined}){
+  return <Tooltip.Root>
+    <Tooltip.Trigger asChild><Button type="button" size="icon-xs" className="director-action-icon" variant="ghost" data-action={action} data-tooltip={tooltip} aria-label={label} {...props}/></Tooltip.Trigger>
+    <Tooltip.Portal><Tooltip.Content className="director-tooltip" side="top" sideOffset={6} collisionPadding={8} collisionBoundary={boundary??undefined} avoidCollisions hideWhenDetached>{tooltip}</Tooltip.Content></Tooltip.Portal>
+  </Tooltip.Root>
+}
+
 function LiveDirectorReply({text,live,onFrame}:{text:string;live:boolean;onFrame:()=>void}){
   const shown=useTypewriterText(text,live)
   useLayoutEffect(onFrame,[shown,onFrame])
@@ -427,6 +434,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
   }
   const messagesRef=useRef<HTMLDivElement>(null)
   const followMessages=useRef(true)
+  const followReply=useCallback(()=>{const list=messagesRef.current;if(compact&&list&&followMessages.current)list.scrollTop=list.scrollHeight},[compact])
   useLayoutEffect(()=>{const list=messagesRef.current;if(compact&&list&&followMessages.current)list.scrollTop=list.scrollHeight},[compact,detail])
   const invocations=detail?.invocations??[]
   const planIntent=new Map(invocations.filter(row=>row.intent).map(row=>[row.runId,row.intent]))
@@ -511,20 +519,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 onCopy={()=>void copyReply(visibleMessage)}
                 onAdd={canWrite&&canvasActions?()=>addArtifact(messageRef,artifact.title):undefined}
                 onQuote={canWrite&&!busy&&!retrying?()=>quoteReply(messageRef.messageId):undefined}/>
-                :visibleMessage&&<LiveDirectorReply key={run?.id??reply?.id} text={visibleMessage} live={Boolean(run&&history?.conversation===detail.conversation.id&&!history.ids.has(run.id))} onFrame={()=>{const list=messagesRef.current;if(compact&&list&&followMessages.current)list.scrollTop=list.scrollHeight}}/>}
-              {reply&&visibleMessage&&!artifact&&<div className="director-reply-actions" role="group" aria-label="回复操作">
-                <Button type="button" size="icon-xs" className="director-action-icon" data-action="copy" aria-label="复制" title="复制" data-tooltip={copied===reply.id?'已复制':'复制'} variant="ghost" onClick={()=>void copyReply(visibleMessage,false,reply.id)}>{copied===reply.id?<Check/>:<Copy/>}</Button>
-                {planConfirmation&&confirmationPlanId&&<Button type="button" size="sm" variant="ghost" onClick={()=>openPlanBoard(confirmationPlanId)}>{canvasActions?'定位制作规划':'查看制作画布'}</Button>}
-                {!planConfirmation&&canWrite&&canvasActions&&<Button type="button" size="icon-xs" className="director-action-icon" data-action="add-to-canvas" aria-label="添加到画布" title="添加到画布" data-tooltip="添加到画布" variant="ghost" onClick={()=>setActionStatus(canvasActions.current?.addText(visibleMessage)?'已添加到画布，等待保存。':'当前画布无法添加文字，请检查画布保存状态。')}><FilePlus2 aria-hidden="true"/></Button>}
-                {canWrite&&<Button type="button" size="icon-xs" className="director-action-icon" data-action="quote" aria-label="引用回复" title="引用回复" data-tooltip="引用回复" variant="ghost" disabled={busy||retrying} onClick={()=>quoteReply(reply.id)}><Quote aria-hidden="true"/></Button>}
-                <Button type="button" size="icon-xs" className="director-action-icon" data-action="read" aria-label="完整阅读" title="完整阅读" data-tooltip="完整阅读" variant="ghost" onClick={event=>openReading({reference:messageRef!,title:'完整回复',text:visibleMessage,allowAddToCanvas:!planConfirmation},event.currentTarget)}><Maximize2 aria-hidden="true"/></Button>
-              </div>}
-              {reply?.kind==='reply'&&visibleMessage&&canWrite&&!contextProposal&&(!run||run.jobState==='completed')&&isProductionBrief(visibleMessage,artifact,run?planIntent.get(run.id):undefined)&&<Button type="button" className="director-decompose" disabled={blocked} aria-busy={waiting} title={blocked?(waiting?'正在拆解任务…':'请先完成当前会话操作。'):undefined} onClick={async()=>{
-                if(linkedPlan){openPlanBoard(linkedPlan);return}
-                if(writing.current)return
-                setConversion({id:reply.id,previous:conversionRun?.id})
-                if(!await send({},reply.id))setConversion({id:reply.id,error:true})
-              }}>{linkedPlan?'查看制作画布':waiting?'正在拆解任务…':local?.error||conversionRun?'重新拆解任务':'自动拆解任务清单'}<ArrowRight aria-hidden="true" size={16}/></Button>}
+                :visibleMessage&&<LiveDirectorReply key={run?.id??reply?.id} text={visibleMessage} live={Boolean(run&&history?.conversation===detail.conversation.id&&!history.ids.has(run.id))} onFrame={followReply}/>}
               {run?.deliveries?.map((delivery,index)=>delivery.materialId&&delivery.kind!=='text'?<DirectorDeliveryImage key={delivery.id} projectId={detail.conversation.projectId} materialId={delivery.materialId} name={delivery.name??'画布图片'} version={delivery.version} candidate={delivery.kind==='asset-candidate'}
                 onQuote={canWrite&&!busy&&!retrying?url=>{setQuotedCanvasText(null);setQuotedReply(null);attach(deliveryReference(delivery,url)!)}:undefined}
                 onLocate={canvasActions&&delivery.canvasObjectId?()=>{if(!canvasActions.current?.locate(delivery.canvasObjectId!))setActionStatus('当前画布未显示这个对象。')}:undefined}/>:<div className="director-reply-actions" key={delivery.id} aria-label={delivery.kind==='text'?'文本产物':delivery.kind==='image'?'图片产物':'资产产物'}>
@@ -538,9 +533,6 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                   if(!canvasActions.current?.locate(delivery.canvasObjectId??delivery.id))setActionStatus('当前画布未显示这个对象。')
                 }}>定位画布</Button>}
               </div>)}
-              {reply&&reply.id===latestReply?.id&&(!run||run.jobState==='completed')&&canWrite&&!working&&!busy&&!retrying&&!pendingContextProposalId&&
-                <div className="director-suggested-actions" role="group" aria-label="下一步">{latestActions.map(action=><Button key={action.label} type="button" size="sm" variant="outline"
-                  onClick={()=>void send({},undefined,action.prompt,{quotedReplyId:reply.id,autoReferenceDelivery:imageForReply(reply.id),contextObjectId:run?.deliveries?.length===1&&run.deliveries[0]?.kind==='text'?run.deliveries[0].canvasObjectId??run.deliveries[0].id:undefined})}>{action.label}<ArrowUpRight size={13} aria-hidden="true"/></Button>)}</div>}
               {partial&&run&&visibleMessage&&<section className="director-recovery" aria-label="回复恢复">
                 <strong className="director-reply-incomplete">回复未完成</strong>
                 <p>已生成的内容已保留。</p>
@@ -575,6 +567,22 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 {!partial&&run.jobState==='failed'&&<p className="director-run-note">{run.configurationError==='STORAGE_UNAVAILABLE'?'服务端尚未连接对象存储，图片无法保存到画布。':run.configurationError==='MODEL_NOT_CONFIGURED'?'服务端尚未配置可用模型。':'可在执行记录中查看失败位置。'}</p>}
               </>}
               </div>
+              {reply&&visibleMessage&&!artifact&&<Tooltip.Provider delayDuration={200}><div className="director-reply-actions" role="group" aria-label="回复操作">
+                <ReplyAction boundary={messagesRef.current?.parentElement} action="copy" label="复制" tooltip={copied===reply.id?'已复制':'复制'} onClick={()=>void copyReply(visibleMessage,false,reply.id)}>{copied===reply.id?<Check/>:<Copy/>}</ReplyAction>
+                {planConfirmation&&confirmationPlanId&&<Button type="button" size="sm" variant="ghost" onClick={()=>openPlanBoard(confirmationPlanId)}>{canvasActions?'定位制作规划':'查看制作画布'}</Button>}
+                {!planConfirmation&&canWrite&&canvasActions&&<ReplyAction boundary={messagesRef.current?.parentElement} action="add-to-canvas" label="添加到画布" onClick={()=>setActionStatus(canvasActions.current?.addText(visibleMessage)?'已添加到画布，等待保存。':'当前画布无法添加文字，请检查画布保存状态。')}><FilePlus2 aria-hidden="true"/></ReplyAction>}
+                {canWrite&&<ReplyAction boundary={messagesRef.current?.parentElement} action="quote" label="引用回复" disabled={busy||retrying} onClick={()=>quoteReply(reply.id)}><Quote aria-hidden="true"/></ReplyAction>}
+                <ReplyAction boundary={messagesRef.current?.parentElement} action="read" label="完整阅读" onClick={event=>openReading({reference:messageRef!,title:'完整回复',text:visibleMessage,allowAddToCanvas:!planConfirmation},event.currentTarget)}><Maximize2 aria-hidden="true"/></ReplyAction>
+              </div></Tooltip.Provider>}
+              {reply?.kind==='reply'&&visibleMessage&&canWrite&&!contextProposal&&(!run||run.jobState==='completed')&&isProductionBrief(visibleMessage,artifact,run?planIntent.get(run.id):undefined)&&<Button type="button" className="director-decompose" disabled={blocked} aria-busy={waiting} title={blocked?(waiting?'正在拆解任务…':'请先完成当前会话操作。'):undefined} onClick={async()=>{
+                if(linkedPlan){openPlanBoard(linkedPlan);return}
+                if(writing.current)return
+                setConversion({id:reply.id,previous:conversionRun?.id})
+                if(!await send({},reply.id))setConversion({id:reply.id,error:true})
+              }}>{linkedPlan?'查看制作画布':waiting?'正在拆解任务…':local?.error||conversionRun?'重新拆解任务':'自动拆解任务清单'}<ArrowRight aria-hidden="true" size={16}/></Button>}
+              {reply&&reply.id===latestReply?.id&&(!run||run.jobState==='completed')&&canWrite&&!working&&!busy&&!retrying&&!pendingContextProposalId&&
+                <div className="director-suggested-actions" role="group" aria-label="下一步">{latestActions.map(action=><Button key={action.label} type="button" size="sm" variant="outline"
+                  onClick={()=>void send({},undefined,action.prompt,{quotedReplyId:reply.id,autoReferenceDelivery:imageForReply(reply.id),contextObjectId:run?.deliveries?.length===1&&run.deliveries[0]?.kind==='text'?run.deliveries[0].canvasObjectId??run.deliveries[0].id:undefined})}>{action.label}<ArrowUpRight size={13} aria-hidden="true"/></Button>)}</div>}
             </article>}
           </Fragment>
         })}
