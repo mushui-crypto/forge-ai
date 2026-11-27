@@ -38,6 +38,8 @@ jobs:
         run: |
           node --experimental-strip-types scripts/agent-canvas-browser.mjs
           node --experimental-strip-types scripts/direct-asset-skill-browser.mjs
+      - name: Canvas layer hierarchy and drag targets in Chrome
+        run: node --experimental-strip-types --test scripts/canvas-layer-hierarchy.test.mjs scripts/canvas-layer-hierarchy-browser.mjs
       - name: Production board browser regressions
         run: node --experimental-strip-types scripts/plan-context-and-board-fit-browser.mjs
       - name: Persisted canvas deletion and undo in Chrome
