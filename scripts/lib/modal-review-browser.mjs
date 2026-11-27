@@ -15,8 +15,22 @@ export async function checkComposition(browser,escape) {
     })()`))
     assert.equal(await browser.evaluate(`document.querySelector('[aria-label="Level 1 close count"]').value`),'0')
   }
+  await checkEscapeOnChildFocus(browser)
   await escape()
   await browser.wait(`!document.querySelector('.forge-modal') && document.querySelector('[aria-label="Level 1 close count"]').value==='1'`,'post-composition Escape closes once')
+}
+
+async function checkEscapeOnChildFocus(browser) {
+  await browser.evaluate(`document.addEventListener('focusin', function dismissChild(event) {
+    if (!event.target.closest('.forge-modal[data-modal-depth="1"]')) return
+    document.removeEventListener('focusin',dismissChild,true)
+    event.target.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))
+  },true)`)
+  await browser.click('Open level 2')
+  await browser.wait(`document.querySelectorAll('.forge-modal').length===1 &&
+    document.querySelector('[aria-label="Level 2 close count"]')?.value==='1'`,'first child focus Escape closes only level 2 once')
+  assert.equal(await browser.evaluate(`document.querySelector('[aria-label="Level 1 close count"]').value`),'0')
+  assert.equal(await browser.evaluate(`document.querySelector('[aria-label="Draft"]').value`),'中文草稿')
 }
 
 export async function checkLongConfirmation(browser) {
@@ -111,6 +125,28 @@ export async function checkIteration(browser,escape) {
   }
   await browser.wait('!document.querySelector(".forge-modal")','all three levels closed in order')
   await size(browser,1280,800)
+}
+
+export async function checkRunOutputCard(browser,escape,origin,projectId) {
+  await browser.navigate(origin+'/?view=workflows&project='+encodeURIComponent(projectId))
+  await browser.clickSelector('button.workflow-list-entry')
+  await browser.wait('!!document.querySelector(".workflow-run-table .output-card-excerpt")','committed result in the execution list')
+  await browser.click('查看详情','.workflow-run-table .workflow-record-open')
+  const parent='.workflow-run-dialog[data-modal-depth="0"]'
+  await browser.clickSelector(parent+' tbody input[type=checkbox]:not(:disabled)')
+  await browser.click('加入 Output 卡片',parent+' button')
+  await browser.wait(`!!document.activeElement.closest('.output-card-dialog[data-modal-depth="1"]')`,'Output card dialog focused inside Run Detail')
+  assert.ok(await browser.evaluate(`Number(getComputedStyle(document.querySelector('.forge-modal-overlay[data-modal-depth="1"]')).zIndex)>
+    Number(getComputedStyle(document.querySelector('${parent}')).zIndex)`))
+  await escape()
+  await browser.wait(`document.querySelectorAll('.forge-modal').length===1 && document.activeElement.closest('${parent}') &&
+    document.activeElement.textContent==='加入 Output 卡片'`,'Escape restores the Add to Output card button in Run Detail')
+  await browser.click('加入 Output 卡片',parent+' button')
+  await browser.type('.output-card-asset-form input','Run detail fixture')
+  await browser.click('添加到草稿','.output-card-dialog footer button')
+  await browser.wait(`new URLSearchParams(location.search).get('view')==='output' &&
+    document.querySelector('[aria-label="选择 Output 卡片"]')?.textContent==='Run detail fixture' &&
+    !!document.querySelector('.output-card-content .output-card-preview')`,'saved card selected with its step output')
 }
 
 export async function checkProjectDeletion(browser,origin,projectId) {

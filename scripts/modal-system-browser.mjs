@@ -7,7 +7,7 @@ import {createForgeServer} from '../server/src/index.ts'
 import {createPostgresPool, migratePostgres} from '../server/src/persistence/postgres.ts'
 import {openChrome, openProjectList, openTextWorkflowEditor} from './lib/workflow-fixture-chrome.mjs'
 
-import {checkComposition, checkLongConfirmation, checkOutputReader, checkIteration, checkProjectDeletion, checkImageFill} from './lib/modal-review-browser.mjs'
+import {checkRunOutputCard, checkComposition, checkLongConfirmation, checkOutputReader, checkIteration, checkProjectDeletion, checkImageFill} from './lib/modal-review-browser.mjs'
 
 const url = new URL(process.env.FORGE_MODAL_FIXTURE_DATABASE)
 assert.equal(url.hostname,'127.0.0.1')
@@ -103,6 +103,7 @@ try {
   await wait('!document.querySelector(".forge-modal")','Editor dismissed')
 
   await checkIteration(browser,escape)
+  await checkRunOutputCard(browser,escape,origin,projectId)
   await checkProjectDeletion(browser,origin,projectId)
   await evaluate(`(async()=>{
     const host=document.body.appendChild(document.createElement('div'))
@@ -137,7 +138,8 @@ try {
   await escape()
   await evaluate('window.unmountDepthFixture()')
   assert.deepEqual(browser.errors,[])
-  console.log('PASS IME draft preservation, image-fill selection, scrollable confirmation, viewport fullscreen, detached heading collection, iteration layout, three-level reader and project deletion focus')
+  console.log('PASS IME and first-focus Escape preserve the parent draft; Run Detail nests, dismisses and saves an Output card')
+  console.log('PASS image-fill selection, scrollable confirmation, viewport fullscreen, detached heading collection, iteration layout, three-level reader and project deletion focus')
   console.log('PASS New Project at 390×844 and 1280×800, modal Select, three nested portal levels, busy guard, Escape isolation and focus restoration')
 } finally {
   await browser?.close()

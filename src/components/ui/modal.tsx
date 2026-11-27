@@ -1,4 +1,4 @@
-import {createContext, useContext, useState, useRef, type ComponentProps, type CSSProperties, type ReactNode} from 'react'
+import {createContext, useCallback, useContext, useLayoutEffect, useState, useRef, type ComponentProps, type CSSProperties, type ReactNode} from 'react'
 import {AlertDialog, Dialog} from 'radix-ui'
 import {X} from 'lucide-react'
 import {Button} from './button'
@@ -8,6 +8,8 @@ import './modal.css'
 // The value counts enclosing panels. Portal children retain the React context.
 export const ModalDepthContext = createContext(0)
 export const useModalDepth = () => useContext(ModalDepthContext)
+// Radix can still have the parent's capture listener installed during the child's first focusin.
+const escapeOwners = new WeakMap<Element, {current: (event: KeyboardEvent) => void}>()
 const PanelContext = createContext({alert: false, busy: false})
 
 /** Portaled menus sit above their owning panel and below the next overlay. */
@@ -30,7 +32,7 @@ function isComposing(event: KeyboardEvent) {
 }
 
 function ModalRoot({alert, open, defaultOpen, onOpenChange, trigger, busy = false, size = 'md', opener, children, contentClassName, className,
-  overlayClassName, style, onOpenAutoFocus, onCloseAutoFocus, onEscapeKeyDown, onInteractOutside, onKeyDown, ...content}: ModalProps & {alert: boolean}) {
+  overlayClassName, style, ref, onOpenAutoFocus, onCloseAutoFocus, onEscapeKeyDown, onInteractOutside, onKeyDown, ...content}: ModalProps & {alert: boolean}) {
   const activeBeforeOpen = useRef<HTMLElement|null>(null)
   const depth = useModalDepth()
   const [triggerOpen, setTriggerOpen] = useState(defaultOpen ?? false)
@@ -42,17 +44,53 @@ function ModalRoot({alert, open, defaultOpen, onOpenChange, trigger, busy = fals
     onOpenChange?.(next)
   }
 
-  function handleEscape(event: KeyboardEvent) {
-    event.stopPropagation()
+  function guardEscape(event: KeyboardEvent) {
     if (busy || isComposing(event)) event.preventDefault()
     else onEscapeKeyDown?.(event)
+  }
+
+  function dismissFromKey(event: KeyboardEvent) {
+    if (event.defaultPrevented) return
+    guardEscape(event)
+    if (!event.defaultPrevented) changeOpen(false)
+  }
+
+  const contentRef = useRef<HTMLDivElement>(null)
+  const requestEscape = useRef(dismissFromKey)
+  useLayoutEffect(() => { requestEscape.current = dismissFromKey })
+  const attachContent = useCallback((node: HTMLDivElement | null) => {
+    contentRef.current = node
+    if (!node) return
+    escapeOwners.set(node, requestEscape)
+    const cleanup = typeof ref === 'function' ? ref(node) : undefined
+    if (ref && typeof ref !== 'function') ref.current = node
+    return () => {
+      escapeOwners.delete(node)
+      contentRef.current = null
+      if (typeof cleanup === 'function') cleanup()
+      else if (typeof ref === 'function') ref(null)
+      else if (ref) ref.current = null
+    }
+  }, [ref])
+
+  function handleEscape(event: KeyboardEvent) {
+    const target = event.target instanceof Element ? event.target : document.activeElement
+    const owner = target?.closest('.forge-modal')
+    if (contentRef.current && owner && owner !== contentRef.current) {
+      // Give the owner the original, still-vetoable key before cancelling Radix's stale dismiss.
+      escapeOwners.get(owner)?.current(event)
+      event.preventDefault()
+      return
+    }
+    event.stopPropagation()
+    if (!event.defaultPrevented) guardEscape(event)
   }
 
   return <Root open={open ?? triggerOpen} onOpenChange={changeOpen}>
     {trigger && <Trigger asChild>{trigger}</Trigger>}
     <Portal>
       <Overlay className={`forge-modal-overlay ${overlayClassName ?? ''}`} style={layer} data-modal-depth={depth}/>
-      <Content {...content} className={`forge-modal ${contentClassName ?? className ?? ''}`} style={{...style, ...layer}}
+      <Content {...content} ref={attachContent} className={`forge-modal ${contentClassName ?? className ?? ''}`} style={{...style, ...layer}}
         data-modal-depth={depth} data-size={size} aria-busy={busy} aria-describedby={content['aria-describedby']}
         onKeyDown={event => {
           onKeyDown?.(event)
@@ -60,8 +98,7 @@ function ModalRoot({alert, open, defaultOpen, onOpenChange, trigger, busy = fals
           // Focus can enter the new panel before Radix installs its document listener.
           if (event.key === 'Escape' && !isComposing(event.nativeEvent) && !event.defaultPrevented && event.target instanceof Element &&
               event.target.closest('.forge-modal') === event.currentTarget) {
-            handleEscape(event.nativeEvent)
-            if (!event.nativeEvent.defaultPrevented) changeOpen(false)
+            dismissFromKey(event.nativeEvent)
           }
         }}
         onEscapeKeyDown={handleEscape}

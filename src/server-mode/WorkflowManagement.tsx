@@ -5,7 +5,7 @@ import {WorkflowTopologyPreview} from './WorkflowTopologyPreview'
 import {OutputPreview} from './WorkflowOutputCards'
 import {DangerConfirmation,type DangerAction} from '@/components/ui/danger-confirmation'
 import {EmptyState} from '@/components/ui/empty-state'
-import {useEffect,useRef,useState,type ReactNode} from 'react'
+import {Suspense,useEffect,useRef,useState,type ReactNode} from 'react'
 import {Workflow,ExternalLink,X,Check,History,RefreshCw,ChevronLeft,ChevronRight,Pencil,Copy,Trash2} from 'lucide-react'
 import {useWorkflowRead,workflowReadError} from './workflow-read'
 import {Button} from '@/components/ui/button'
@@ -338,7 +338,9 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
               <td><ModalDialog onOpenChange={open=>{if(open)onSelection({...selection,runId:item.id})}} size="xl" contentClassName="workflow-manager-dialog workflow-run-dialog" trigger={<Button className="workflow-record-open" size="sm" variant="ghost" title="查看执行详情" aria-label={'查看 '+dateText(item.createdAt)+' 的运行'}>查看详情</Button>}>
                 <ModalHeader title={info.name} description={<>开始于 {dateText(item.createdAt)} · 流程版本 {item.definitionRevision}</>} closeLabel="关闭执行详情"/>
                 <ModalBody className="workflow-manager-dialog-body workflow-management">
-                  <ManagedRun root={root} workflowId={info.id} id={item.id} canReadContent={info.kind==='detail'} onCanvas={onCanvas} renderRunOutputs={renderRunOutputs}/>
+                  <Suspense fallback={<p className="server-note" role="status">正在读取…</p>}>
+                    <ManagedRun root={root} workflowId={info.id} id={item.id} canReadContent={info.kind==='detail'} onCanvas={onCanvas} renderRunOutputs={renderRunOutputs}/>
+                  </Suspense>
                 </ModalBody>
               </ModalDialog></td>
             </tr>)}</tbody></table></div>}

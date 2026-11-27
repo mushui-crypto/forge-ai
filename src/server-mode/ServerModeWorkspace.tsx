@@ -188,12 +188,13 @@ const integrationTimeout=import.meta.env.DEV&&import.meta.env.VITE_C02_04B_INTEG
 
 type WorkflowOutputRef={executionId:string;outputId:string}
 
-function WorkflowOutputRows({executionId,run,path,userId,onPromote,onAddToOutput}:{
+function WorkflowOutputRows({projectId,executionId,run,path,userId,onPromote,onCardAdded}:{
   run:RunDetail
-  onAddToOutput?:(items:WorkflowOutputRef[],opener:HTMLElement)=>void
+  projectId:string;onCardAdded?:(id:string)=>void
   executionId:string;path:string;userId:string
   onPromote:(executionId:string,outputId:string,name:string)=>Promise<void>
 }){
+  const [cardSelection,setCardSelection]=useState<{items:WorkflowOutputRef[];opener:HTMLButtonElement}|null>(null)
   const [selected,setSelected]=useState(new Set<string>())
   const [rows,setRows]=useState<(OutputRow&{nodeRunId:string;attempt?:number})[]>([])
   const [page,setPage]=useState({cursor:null as string|null,loading:true,error:''})
@@ -284,15 +285,15 @@ function WorkflowOutputRows({executionId,run,path,userId,onPromote,onAddToOutput
     })}</ul>:<p className="d02-meta">未设置 Workflow 输出</p>}
   </section>}
   <section className="workflow-step-list" aria-label="运行步骤">
-    <header><h3>运行步骤</h3>{onAddToOutput&&<>
+    <header><h3>运行步骤</h3>{onCardAdded&&<>
       <Button variant="outline" size="sm" disabled={!chosen.length||saving} onClick={()=>void saveSelection()}>{saving?'正在保存…':'存入资产库'}</Button>
-      <Button variant="outline" size="sm" disabled={!chosen.length||chosen.length>100||saving} onClick={event=>onAddToOutput(chosen.map(({outputId})=>({executionId,outputId})),event.currentTarget)}>加入 Output 卡片</Button>
+      <Button variant="outline" size="sm" disabled={!chosen.length||chosen.length>100||saving} onClick={event=>setCardSelection({items:chosen.map(({outputId})=>({executionId,outputId})),opener:event.currentTarget})}>加入 Output 卡片</Button>
     </>}</header>
-    {onAddToOutput&&<p className="d02-meta">勾选步骤后，存入资产库可在后续创作中复用；加入 Output 卡片可把所选结果整理到一起，供查看和导出。</p>}
+    {onCardAdded&&<p className="d02-meta">勾选步骤后，存入资产库可在后续创作中复用；加入 Output 卡片可把所选结果整理到一起，供查看和导出。</p>}
     {chosen.length>100&&<p>每张 Output 卡片一次最多添加 100 项。</p>}
     {feedback&&<p role="status">{feedback}</p>}
     <div className="step-table-scroll"><table className="step-results-table"><thead><tr>
-      <th scope="col"><input aria-label="全选步骤" type="checkbox" disabled={!onAddToOutput||saving||!selectable.length||page.loading||!!page.cursor||!!page.error} checked={!!selectable.length&&chosen.length===selectable.length}
+      <th scope="col"><input aria-label="全选步骤" type="checkbox" disabled={!onCardAdded||saving||!selectable.length||page.loading||!!page.cursor||!!page.error} checked={!!selectable.length&&chosen.length===selectable.length}
         ref={input=>{if(input)input.indeterminate=chosen.length>0&&chosen.length<selectable.length}}
         onChange={event=>setSelected(event.target.checked?new Set(selectable.map(row=>row.outputId)):new Set())}/></th>
       <th scope="col">步骤</th><th scope="col">输入内容</th><th scope="col">输出内容</th></tr></thead><tbody>{steps.map((node,index)=>{
@@ -312,7 +313,7 @@ function WorkflowOutputRows({executionId,run,path,userId,onPromote,onAddToOutput
       const result=status==='succeeded'&&upstream?.status==='succeeded'&&outputPort
         ?inputs.filter(row=>row.nodeRunId===upstream.id&&row.portId===outputPort.id):[]
       const outputStatus=workflowOutputStatus(!!outputPort,status,upstream?.status,result.length>0)
-      return <tr key={node.id}><td><input type="checkbox" aria-label={'选择第 '+(index+1)+' 步'} disabled={!onAddToOutput||saving||!ownSelectable.length} checked={!!ownSelectable.length&&ownSelectable.every(row=>selected.has(row.outputId))}
+      return <tr key={node.id}><td><input type="checkbox" aria-label={'选择第 '+(index+1)+' 步'} disabled={!onCardAdded||saving||!ownSelectable.length} checked={!!ownSelectable.length&&ownSelectable.every(row=>selected.has(row.outputId))}
         onChange={event=>{const checked=event.target.checked;setSelected(current=>{
           const next=new Set(current)
           for(const row of ownSelectable){if(checked)next.add(row.outputId);else next.delete(row.outputId)}
@@ -327,7 +328,10 @@ function WorkflowOutputRows({executionId,run,path,userId,onPromote,onAddToOutput
     })}</tbody></table></div>
     {page.loading&&<p className="server-note" role="status">正在加载输出…</p>}
     {page.error&&<div><p className="server-note" role="alert">{page.error}</p><Button className="ui-button" onClick={()=>void loadPage(page.cursor)}>重试读取</Button></div>}
-  </section></>
+  </section>
+  {cardSelection&&onCardAdded&&<Suspense fallback={null}><CanvasOutputCardDialog projectId={projectId}
+    source={{items:cardSelection.items}} opener={cardSelection.opener} onClose={()=>setCardSelection(null)} onAdded={onCardAdded}/></Suspense>}
+  </>
 }
 
 function savedProject(userId: string) {
@@ -350,9 +354,7 @@ export default function ServerModeWorkspace() {
   const [communityPublishDirty,setCommunityPublishDirty]=useState(false)
   const [danger,setDanger]=useState<DangerAction|null>(null)
   const materialDangerMenu=useRef<string|null>(null)
-  const workflowOutputOpener=useRef<HTMLElement|null>(null)
   const newProjectOpener=useRef<HTMLElement|null>(null)
-  const [workflowOutputTarget,setWorkflowOutputTarget]=useState<WorkflowOutputRef[]|null>(null)
   // undefined is an unchecked session, null is a confirmed sign-out.
   const [user,setUser]=useState<User|null>(),[projects,setProjects]=useState<Project[]>([]),[projectId,setProjectId]=useState(''),[tab,setTab]=useState<Tab>(()=>new URLSearchParams(location.search).has('invite')?'members':'home')
   const [startup,setStartup]=useState<'session'|'route'|'ready'|'signed-out'|'error'>('session')
@@ -828,7 +830,6 @@ export default function ServerModeWorkspace() {
     workflowCanvasTarget.current=target.canvasId??null
     setRouteWorkflowId('')
     setEditingProject(false)
-    setWorkflowOutputTarget(null)
     setSidebarExport(next==='exports'&&fromSidebar)
     if(next==='assets')setAssetCategory('all')
     setSidebarOpen(false)
@@ -1205,14 +1206,13 @@ export default function ServerModeWorkspace() {
     setAssetTarget({projectId,id})
   }
   function openOutputCard(id:string){
-    setWorkflowOutputTarget(null)
     setActiveOutputCard({projectId,id})
     showTab('output')
   }
-  const renderWorkflowPromotions=(executionId:string,run:RunDetail)=><WorkflowOutputRows run={run} key={JSON.stringify([executionId,workflowOutputRefresh])} executionId={executionId}
+  const renderWorkflowPromotions=(executionId:string,run:RunDetail)=><WorkflowOutputRows projectId={projectId} run={run} key={JSON.stringify([executionId,workflowOutputRefresh])} executionId={executionId}
     path={path} userId={user?.id??''}
     onPromote={promoteOutput}
-    onAddToOutput={canDirect?(items,opener)=>{workflowOutputOpener.current=opener;setWorkflowOutputTarget(items)}:undefined}/>
+    onCardAdded={canDirect?openOutputCard:undefined}/>
   const matchesAssetCategory=(asset:AssetRecord)=>assetCategory==='all'||classifyProjectAsset(asset)===assetCategory
   const projectAssets=(data as {assets?:AssetRecord[]}|null)?.assets
   const visibleAssets=tab==='assets'?projectAssets?.filter(matchesAssetCategory):undefined
@@ -1668,13 +1668,11 @@ export default function ServerModeWorkspace() {
             {projectAssetCategories.map(([id,label])=><Button key={id} type="button" className="ui-button"
               aria-pressed={assetCategory===id} onClick={()=>setAssetCategory(id)}>{label}</Button>)}
           </div>}
-          {tab==='workflows'?<>
+          {tab==='workflows'?
             <WorkflowManagement key={`${projectId}:${authEpoch}:${navigationRevision}`} project={project} canEdit={canDirect}
               initialWorkflowId={routeWorkflowId} onInitialRead={restoringRoute?finishWorkflowStartup:undefined} onWorkflowSelect={id=>writeWorkspaceLocation({tab:'workflows',projectId,workflowId:id||undefined})}
               onCanvas={id=>showTab('canvas',false,{canvasId:id})} onRun={refreshWorkflowExecutions} renderRunOutputs={renderWorkflowPromotions}/>
-          </>:tab!=='assets'&&tab!=='output'&&renderData()}
-          {tab==='workflows'&&canDirect&&workflowOutputTarget&&<CanvasOutputCardDialog projectId={projectId}
-            source={{items:workflowOutputTarget}} opener={workflowOutputOpener.current} onClose={()=>setWorkflowOutputTarget(null)} onAdded={openOutputCard}/>}
+            :tab!=='assets'&&tab!=='output'&&renderData()}
           {tab==='output'&&canDirect&&
             <WorkflowOutputCards projectPath={path} userId={user.id} initialCardId={activeOutputCard?.projectId===projectId?activeOutputCard.id:undefined}
               key={JSON.stringify([user.id,projectId,authEpoch])}/>}
