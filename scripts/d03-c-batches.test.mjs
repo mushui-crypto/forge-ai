@@ -92,7 +92,7 @@ test('D03-C pause and cancel serialize with selected but uncommitted dispatch', 
   const p=await plan([first,next])
   const batch=await p.prepare(null,1)
   await p.control(batch.id,'start')
-  const login=await f.call(null,'/api/v1/auth/login','POST',{email:f.actors.owner.user.email,password:'C0203-Test-Password-42!'})
+  const login=await f.call(null,'/api/v1/auth/login','POST',{email:f.actors.owner.user.email,password:f.ownerPassword})
   assert.equal(login.status,200)
   const controlSession={...login.data,cookie:login.headers.getSetCookie().map(value=>value.split(';')[0]).join('; ')}
   let coordinator

@@ -239,7 +239,7 @@ try {
   },url,method,body)
   const register=async()=>{
     const response=await api('/api/v1/auth/register','POST',{email:`canvas-${randomUUID()}@example.test`,
-      password:'Fixture-Canvas-History-42!',displayName:'Canvas Fixture'})
+      password:randomUUID(),displayName:'Canvas Fixture'})
     assert.equal(response.status,201,JSON.stringify(response.error))
     return response.data.user
   }

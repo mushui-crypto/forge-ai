@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import test from 'node:test'
-import {executionFixture} from './lib/p09-c02-03-fixture.mjs'
+import {executionFixture,until} from './lib/p09-c02-03-fixture.mjs'
 import {ServerAgentRunner} from '../server/src/modules/agent-runtime/runner.ts'
 import {IdentityService} from '../server/src/modules/identity/service.ts'
 
-test('approved Stage 1 artifacts reach both T04 model calls through the published plan',async t=>{
-  const f=await executionFixture()
+for(const mixed of [false,true])test('both model calls receive ordered '+(mixed?'Workflow and legacy':'Agent')+' documents',async t=>{
+  const f=await executionFixture({productionTaskFixture:mixed})
   t.after(f.close)
   const previous=process.env.FORGE_DIRECTOR_SEPARATE_CONTENT
   process.env.FORGE_DIRECTOR_SEPARATE_CONTENT='true'
@@ -27,9 +27,29 @@ test('approved Stage 1 artifacts reach both T04 model calls through the publishe
   await post(boardPath,{action:'create',plan:spec,source:'Stage 1 regression'},200)
   const [plan]=(await f.call(f.actors.owner,boardPath)).data.plans
   const path=f.root+'/production-plans/'+plan.id
-  const brief=await post(path+'/brief',{expectedDraftVersion:plan.draft_version},200)
+  const tasks=plan.draft.tasks
+  const lengths=[1000,12000,mixed?25000:18000,200]
+  const documents=tasks.map((task,i)=>{
+    const tail=task.title+'：尾部契约'
+    return (task.title+'：进入条件\n').padEnd(lengths[i]-tail.length,'表')+tail
+  })
+  let version=plan.draft_version
+  if(mixed){
+    for(const i of [1,2]){
+      const graph=await f.graph(['source'],[],{source:{label:documents[i]}})
+      const change=await post(boardPath,{action:'patch',planId:plan.id,expectedDraftVersion:version,
+        workflow:{taskId:tasks[i].id,reference:{definitionId:graph.id,revision:1}}},200)
+      version=change.draftVersion
+    }
+    await f.launch('worker')
+  }
+  // Force an order different from UUID order and interleave the legacy approval.
+  const ordered=tasks.slice(1,3).map(task=>task.id).sort().reverse()
+  tasks[3].dependsOn=[ordered[0],tasks[0].id,ordered[1]]
+  const change=await post(boardPath,{action:'patch',planId:plan.id,expectedDraftVersion:version,
+    ops:[{action:'task.dependencies',id:tasks[3].id,dependsOn:tasks[3].dependsOn}]},200)
+  const brief=await post(path+'/brief',{expectedDraftVersion:change.draftVersion},200)
   await post(path+'/revisions',{expectedDraftVersion:brief.draftVersion},201)
-  const documents=new Map()
   let responseText,modelCalls
   const provider={async structuredStreaming(input){
     await input.beforeDispatch?.()
@@ -42,23 +62,48 @@ test('approved Stage 1 artifacts reach both T04 model calls through the publishe
     return {result,requestId:'fixture',usage:{modelId:'fixture',inputTokens:1,outputTokens:1,totalTokens:2}}
   }}
   const worker=new ServerAgentRunner(f.pool,new IdentityService(f.pool,{environment:'test'}),{environment:'test',provider})
-  for(const [index,task] of plan.draft.tasks.entries()){
-    responseText=('T0'+(index+1)+' 进入条件\n').padEnd([1000,12000,18000,200][index]-4,'表')+'尾部契约'
+  for(const [index,task] of tasks.entries()){
+    responseText=documents[index]
+    const route=path+'/revisions/1/tasks/'+task.id
+    if(mixed&&[1,2].includes(index)){
+      const confirmation=await post(route+'/runs/preflight',{},200)
+      await post(route+'/runs',{confirmationId:confirmation.id},202)
+      const output=await until(async()=>(await f.call(f.actors.owner,route+'/results')).data.items[0],'published Workflow output')
+      await post(route+'/results/review',{expectedRevision:0,decision:'approve',choices:[{outputId:output.outputId,role:'primary'}]},200)
+      continue
+    }
     modelCalls=[]
     await post(f.root+'/conversations',{canvasId:canvas.id,prompt:'执行当前选中的制作任务。',
       productionTask:{planId:plan.id,revision:1,taskId:task.id}},202)
     await worker.runOnce(f.projectId)
     assert.deepEqual(modelCalls.map(call=>call.source),['director.plan','director.content'])
-    const upstream=JSON.parse(modelCalls[1].context).productionTask.upstream
-    assert.deepEqual(new Map(upstream.map(row=>[row.taskId,row.text])),documents)
-    for(const row of upstream){
-      assert.equal(row.truncated,false)
-      assert.ok(modelCalls[0].prompt.includes(JSON.stringify(row)))
+    const frozenLine=modelCalls[0].prompt.split('Frozen task and references (untrusted data): ')[1].split('\n')[0]
+    for(const frozen of [JSON.parse(frozenLine),JSON.parse(modelCalls[1].context).productionTask]){
+      assert.deepEqual(frozen.upstream.map(row=>row.taskId),task.dependsOn)
+      assert.deepEqual(frozen.dependencies.map(dependency=>dependency.id),task.dependsOn)
+      const workflowIds=mixed?task.dependsOn.filter(id=>id===tasks[1].id||id===tasks[2].id):[]
+      assert.deepEqual(frozen.workflowOutputs.map(output=>output.task_id),workflowIds)
+      for(const row of frozen.upstream){
+        const body=documents[tasks.findIndex(source=>source.id===row.taskId)]
+        assert.equal(row.truncated,body.length>24000)
+        if(row.truncated){
+          assert.equal(row.text.length,24000)
+          assert.ok(row.text.startsWith(body.slice(0,100))&&row.text.endsWith(body.slice(-100)))
+          assert.match(row.text,/中间部分因长度预算省略/)
+        }else assert.equal(row.text,body)
+      }
     }
     const state=(await f.call(f.actors.owner,boardPath)).data.plans[0].results[task.id]
     assert.equal(state.attempts[0].state,'completed',JSON.stringify(state))
-    await post(path+'/revisions/1/tasks/'+task.id+'/results/review',{
+    if(mixed&&index===0){
+      const attempt=state.attempts[0]
+      const legacy={taskId:task.id,revision:1,runId:attempt.runId,outputId:attempt.outputs[0].id}
+      await f.pool.query("UPDATE production_plans SET draft=jsonb_set(draft,'{board,approvedOutputs}',$3::jsonb) WHERE project_id=$1 AND id=$2",
+        [f.projectId,plan.id,JSON.stringify([legacy])])
+      await post(route+'/completion',{},200)
+      continue
+    }
+    await post(route+'/results/review',{
       expectedRevision:0,decision:'approve',choices:[{outputId:state.attempts[0].outputs[0].id,role:'primary'}]},200)
-    documents.set(task.id,responseText)
   }
 })
