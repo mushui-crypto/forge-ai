@@ -204,8 +204,16 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
   }),[runCommand,direct,route,onSaved])
   const load=useCallback(async()=>{await readCanvas(false)},[readCanvas])
 
+  async function patchWithRetry(request:PendingPatch){
+    const send=()=>apiClient.patch<ConnectionCanvas>(route,request.changes,request.key)
+    try{return await send()}
+    catch(reason){
+      if(!active.current||!(reason instanceof ApiClientError)||!reason.retryable||reason.status===409)throw reason
+      return send()
+    }
+  }
   async function sendPatch(request:PendingPatch){
-    try{return await apiClient.patch<ConnectionCanvas>(route,request.changes,request.key)}
+    try{return await patchWithRetry(request)}
     catch(reason){
       if(!request.publicationBase||!(reason instanceof ApiClientError)||reason.status!==409)throw reason
       const fresh=await apiClient.get<ConnectionCanvas>(route)
@@ -216,7 +224,7 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
       if(!changes)return fresh
       const retry={changes,key:crypto.randomUUID()}
       pendingPatch.current=retry
-      return apiClient.patch<ConnectionCanvas>(route,retry.changes,retry.key)
+      return patchWithRetry(retry)
     }
   }
   async function drainSaves(start?:ConnectionCanvas){

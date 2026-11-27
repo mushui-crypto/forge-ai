@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {historyObjects,historyStepAllowed} from '../src/components/canvas/canvas-history.ts'
 import {canvasChanges,publishedGeometryRebase} from '../src/server-mode/canvas-save-changes.ts'
-import {canvasObjectView,resolveSnapshotIds} from '../src/presentation/canvas-mapper.ts'
+import {canvasObjectInput,canvasObjectView,resolveSnapshotIds} from '../src/presentation/canvas-mapper.ts'
 
 const aliases={'draft:g':'group','draft:c':'child'}
 const group={id:'draft:g',container:'group'}
@@ -103,4 +103,41 @@ test('history preserves unrelated order, metadata and new references while rever
   assert.deepEqual(undone.map(o=>o.id),['d','a','b','c'])
   assert.deepEqual(undone[1].domainContent,{binding:1,output:'new'})
   assert.deepEqual(undone[1].references,[{assetId:'remote'},{assetId:'first'}])
+})
+
+
+test('history restores omitted content fields after acknowledgement and retains published fields',()=>{
+  const before=canvasObjectView(node)
+  const options={hidden:true,locked:true,rotation:90,flippedX:true,flippedY:true,container:'frame',
+    textMode:'canvas',textPurpose:'story',textAlign:'right',textSizing:'fixed',textBackground:null,
+    textFontSize:24,textFont:'mono',textLineHeight:32,textLetterSpacing:1,textVerticalAlign:'bottom',
+    textFontWeight:'bold',textFillColor:'#123456',textFillOpacity:50,textFillHidden:true,textFillRemoved:true,
+    imageFillMode:'crop',imageCrop:{x:0,y:0,width:.5,height:.5,aspect:1},imageRatioLocked:true,imageTileX:3,imageTileY:2,
+    shape:'pen',shapeFill:'#123456',shapeFillOpacity:50,shapeStroke:'#ffffff',shapeStrokeWidth:1,cornerRadius:2,
+    pathPoints:[{x:0,y:1}],fillHidden:true,fillRemoved:true,strokeHidden:true,strokeRemoved:true,strokeOpacity:40,strokePosition:'inside'}
+  const published={text:'new output',material:{id:'published',uri:'published-image'},source:'published',unmapped:{v:2}}
+  const after={...before,...options},entry={before:[before],after:[after]}
+  const stored={...node,...canvasObjectInput(after),revision:2,source:{kind:'task',taskRunId:'new-run'}}
+  for(const [field,value] of Object.entries(options))assert.deepEqual(stored.content[field],value,field)
+  stored.content={...stored.content,...published}
+  const [undone]=historyObjects([canvasObjectView(stored)],entry,true,{})
+  const content=canvasObjectInput(undone).content
+  const retained=Object.keys(options).filter(key=>Object.hasOwn(content,key))
+  assert.deepEqual(retained,[])
+  assert.deepEqual(content,{...canvasObjectInput(before).content,...published})
+  assert.deepEqual(undone.domainSource,stored.source)
+  const [redone]=historyObjects([canvasObjectView({...stored,content})],entry,false,{})
+  assert.deepEqual(canvasObjectInput(redone).content,stored.content)
+})
+
+test('undo removes newly assigned text, game, source and material fields from saved content',()=>{
+  const before=canvasObjectView(node)
+  const fields={text:'note',gameHtml:'<main></main>',source:'local',material:{id:'image'}}
+  const after={...before,...fields},entry={before:[before],after:[after]}
+  const stored={...node,...canvasObjectInput(after)}
+  for(const [field,value] of Object.entries(fields))assert.deepEqual(stored.content[field],value)
+  const [undone]=historyObjects([canvasObjectView(stored)],entry,true,{})
+  assert.deepEqual(canvasObjectInput(undone).content,canvasObjectInput(before).content)
+  const [redone]=historyObjects([undone],entry,false,{})
+  assert.deepEqual(canvasObjectInput(redone).content,stored.content)
 })

@@ -1,5 +1,5 @@
 import type {CanvasSaveState} from '../../app/providers/useCanvasController.ts'
-import {resolveSnapshotIds, type CanvasObjectView as CanvasObject} from '../../presentation/canvas-mapper.ts'
+import {canvasObjectInput,resolveSnapshotIds, type CanvasObjectView as CanvasObject} from '../../presentation/canvas-mapper.ts'
 import {isObject,same,stable} from '../../infrastructure/repository/shared.ts'
 
 type CanvasEdit={before:CanvasObject[];after:CanvasObject[];planInverse?:string}
@@ -27,6 +27,14 @@ function applyFields(current:Record<string,unknown>,from:Record<string,unknown>,
 function applyObject(current:CanvasObject,from:CanvasObject,to:CanvasObject):CanvasObject{
  if(from===to)return current
  const result=applyFields(current,from,to) as CanvasObject
+ // Apply the edit's serialized delta to the confirmed backing content too. A view field
+ // restored to undefined can otherwise inherit the last saved value during serialization.
+ if(isObject(result.domainContent)){
+  const oldContent=canvasObjectInput(from).content,targetContent=canvasObjectInput(to).content
+  if(isObject(oldContent)&&isObject(targetContent)){
+   result.domainContent=applyFields(result.domainContent,oldContent,targetContent) as typeof result.domainContent
+  }
+ }
  if(current.revision===undefined)delete result.revision
  else result.revision=current.revision
  if(!same(from.references,to.references)){

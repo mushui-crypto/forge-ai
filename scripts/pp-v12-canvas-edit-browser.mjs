@@ -113,12 +113,12 @@ try {
   await call('Page.enable');await call('Runtime.enable');await call('Log.enable')
   await call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
   await wait(()=>document.querySelectorAll('button').length>0,'local startup')
-  const api=(url,method='GET',body)=>run(async(url,method,body)=>{
+  const api=(url,method='GET',body,requestKey)=>run(async(url,method,body,requestKey)=>{
     const csrf=decodeURIComponent(document.cookie.match(/(?:^|; )forge_csrf=([^;]+)/)?.[1]??'')
-    const response=await fetch(url,{method,headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID(),'x-csrf-token':csrf},
+    const response=await fetch(url,{method,headers:{'content-type':'application/json','idempotency-key':requestKey??crypto.randomUUID(),'x-csrf-token':csrf},
       ...(body==null?{}:{body:JSON.stringify(body)})})
     return {status:response.status,...await response.json()}
-  },url,method,body)
+  },url,method,body,requestKey)
   const register=async()=>{
     const response=await api('/api/v1/auth/register','POST',{email:`canvas-${randomUUID()}@example.test`,
       password:randomUUID(),displayName:'Canvas Fixture'})

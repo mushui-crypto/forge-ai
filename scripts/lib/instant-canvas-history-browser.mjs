@@ -13,17 +13,21 @@ function instrument(path,objectId){
       return fetch(url,options)
     }
     const body=JSON.parse(options.body)
-    const patch={revision:body.expectedRevision,body,key:new Headers(options.headers).get('idempotency-key'),finished:false}
+    const patch={revision:body.expectedRevision,body,rawBody:options.body,key:new Headers(options.headers).get('idempotency-key'),finished:false}
     probe.patches.push(patch)
     const fail=probe.failNext,hold=probe.holdNext
-    probe.failNext=false
-    probe.holdNext=false
+    if(fail)probe.failNext--
+    const lose=probe.loseNext
+    probe.loseNext=false
+    probe.holdNext=!!lose
     const response=fail?unavailable():await fetch(url,options)
-    patch.status=response.status
+    patch.serverStatus=fail?null:response.status
+    if(lose||probe.captureSnapshot)patch.snapshot=(await response.clone().json()).data
+    patch.status=lose?503:response.status
     if(hold)await new Promise(resolve=>{probe.continuePatch=()=>{delete probe.continuePatch;resolve()}})
     if(probe.delay)await new Promise(resolve=>setTimeout(resolve,probe.delay))
     patch.finished=true
-    return response
+    return lose?unavailable():response
   }
   addEventListener('pointerup',event=>{probe.release=event.timeStamp},true)
   addEventListener('keydown',event=>{
@@ -229,7 +233,7 @@ export async function instantCanvasHistory({call,run,wait,key,mouse,path,id,api,
 
   // The failed undo and a subsequently queued local edit must both survive the failure.
   await select();await configure({holdNext:true});await arrow();await held();await undo()
-  await configure({failNext:true,holdNext:true});await releasePatch();await held()
+  await configure({failNext:2,holdNext:true});await releasePatch();await held()
   await select();await key('ArrowDown','ArrowDown')
   const desired=await ui()
   await releasePatch();await error()
@@ -242,19 +246,52 @@ export async function instantCanvasHistory({call,run,wait,key,mouse,path,id,api,
   assert.deepEqual(await ui(),desired)
   await button('重试保存');await saved()
   const attempts=await run(()=>historyProbe.patches)
-  assert.deepEqual(attempts.map(p=>p.status),[200,503,200,200])
-  assert.equal(attempts[1].key,attempts[2].key)
-  assert.deepEqual(attempts[1].body,attempts[2].body)
-  assert.equal(attempts[3].revision,attempts[2].revision+1)
+  assert.deepEqual(attempts.map(p=>p.status),[200,503,503,200,200])
+  assert.equal(attempts[1].key,attempts[3].key)
+  assert.deepEqual(attempts[1].body,attempts[3].body)
+  assert.equal(attempts[4].revision,attempts[3].revision+1)
   assertGeometry(await geometry(),desired)
   await undo();await saved()
   assert.deepEqual(await geometry(),origin,'failed reread kept undo history')
   console.log('PASS retry same undo payload/key after failed reread then drain next edit',JSON.stringify({statuses:attempts.map(p=>p.status),revisions:attempts.map(p=>p.revision),desired}))
-  await select();await configure({failNext:true});await arrow();await error()
+  await select();await configure({failNext:2});await arrow();await error()
   await button('放弃修改并重新读取');await saved()
   assertGeometry(await ui(),origin)
   assert.equal(await run(()=>document.querySelector('.canvas-topbar [aria-label="撤销"]').disabled),true)
 
+  await select();await arrow();await saved()
+  await start(0);await configure({loseNext:true,captureSnapshot:true})
+  await undo();await held()
+  const committed=await read()
+  assertGeometry(await geometry(),origin)
+  await select();await key('ArrowDown','ArrowDown')
+  const queued=await ui()
+  assert.ok(queued.y>origin.y)
+  await releasePatch()
+  await wait(()=>['Saved','Conflict','Error'].includes(document.querySelector('.canvas-workspace').dataset.saveState),'lost response retry settled')
+  const lost=await run(()=>historyProbe.patches)
+  assert.deepEqual(lost.map(p=>p.serverStatus),[200,200,200])
+  assert.deepEqual(lost.map(p=>p.status),[503,200,200])
+  assert.ok(lost[0].key)
+  assert.equal(lost[1].key,lost[0].key)
+  assert.equal(lost[1].rawBody,lost[0].rawBody)
+  assert.deepEqual(lost[0].snapshot,committed)
+  assert.deepEqual(lost[1].snapshot,committed)
+  assert.equal(lost[2].revision,committed.document.revision)
+  assert.notEqual(lost[2].key,lost[0].key)
+  assert.equal((await read()).document.revision,lost[0].revision+2)
+  await saved();await reload();await saved()
+  assertGeometry(await ui(),queued)
+  assertGeometry(await geometry(),queued)
+  const reordered=Object.fromEntries(Object.entries(lost[0].body).reverse())
+  const replay=await api(path,'PATCH',reordered,lost[0].key)
+  assert.equal(replay.status,200)
+  assert.deepEqual(replay.data,committed)
+  const reused=await api(path,'PATCH',{...reordered,expectedRevision:lost[2].revision},lost[0].key)
+  assert.equal(reused.status,409)
+  assert.equal(reused.error.code,'IDEMPOTENCY_CONFLICT')
+  assert.equal((await api(path,'PATCH',reordered,randomUUID())).status,409)
+  console.log('PASS replay committed undo and drain queued move',JSON.stringify({statuses:lost.map(p=>p.status),revisions:lost.map(p=>p.revision),queued}))
   const base=await read(),bId=randomUUID()
   const b={...base.objects.find(o=>o.id===id),id:bId,kind:'text',position:{x:600,y:170},content:{name:'Result',generationNode:true,text:'draft text'},source:{kind:'manual'}}
   const put=async(object,revision,objectIds)=>{
@@ -286,4 +323,46 @@ export async function instantCanvasHistory({call,run,wait,key,mouse,path,id,api,
   assert.ok(requests.every(p=>p.body.upsert.length===1&&p.body.upsert[0].id===id))
   console.log('PASS 409 retry, undo and redo touch only A',JSON.stringify(results))
   await call('Page.removeScriptToEvaluateOnNewDocument',{identifier})
+  const row=`[data-layer-id="${id}"]`
+  const click=async selector=>{
+    await wait(s=>document.querySelector(s)?.matches(':enabled'),selector,selector)
+    await run(s=>document.querySelector(s).click(),selector)
+    await saved()
+  }
+  const openLayers=async()=>{
+    if(!await run(()=>!!document.querySelector('#canvas-layers')))await click('[aria-controls="canvas-layers"]')
+  }
+  const setOptions=async()=>{
+    await openLayers()
+    await click(row+' .canvas-layer-item')
+    await button('属性','.canvas-inspector-tabs')
+    await click('button[aria-label="顺时针旋转 90°"]')
+    await click(row+' button[aria-label^="锁定 "]')
+    await click(row+' button[aria-label^="隐藏 "]')
+  }
+  const verifyOptions=async enabled=>{
+    await openLayers()
+    const stored=(await read()).objects.find(o=>o.id===id).content
+    for(const field of ['rotation','locked','hidden'])assert.equal(Object.hasOwn(stored,field),enabled,field)
+    if(enabled)assert.deepEqual([stored.rotation,stored.locked,stored.hidden],[90,true,true])
+    assert.equal(await run(s=>!!document.querySelector(s),layer),!enabled)
+    assert.ok(await run(s=>!!document.querySelector(s),row+` button[aria-label^="${enabled?'解锁':'锁定'} "]`))
+    if(!enabled)assert.equal(await run(s=>document.querySelector(s).style.transform,layer),'')
+  }
+  // Reload clears the page-local history. Repeat the same edits to verify a clean load of both endpoints.
+  await verifyOptions(false)
+  for(const verifyRedo of [false,true]){
+    await setOptions()
+    await verifyOptions(true)
+    if(verifyRedo)await run(()=>document.querySelector('.canvas-stage-scroll').focus())
+    for(let step=0;step<3;step++){
+      if(verifyRedo){await undo();await saved()}
+      else await click('.canvas-topbar [aria-label="撤销"]')
+    }
+    await verifyOptions(false)
+    if(verifyRedo)for(let step=0;step<3;step++)await click('.canvas-topbar [aria-label="重做"]')
+    await reload();await saved()
+    await verifyOptions(verifyRedo)
+  }
+  console.log('PASS saved legacy rotation/lock/hide: undo reload omits all three, redo reload restores 90/true/true')
 }

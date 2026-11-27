@@ -1,3 +1,4 @@
+import {stable} from '../../../src/infrastructure/repository/shared.ts'
 import {canvasPlans,boardCommand,editCanvasPlans} from '../modules/production-plans/board.ts'
 import { readArtifactMessageReference } from '../../../src/agent/artifact.ts'
 import { recoveryForRun } from '../modules/agent-runtime/recovery-policy.ts'
@@ -876,22 +877,24 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       }
       else if(tail[0]==='canvases'&&tail.length===2&&method==='PATCH'){
         result=await write('canvas.write','canvas',tail[1]!,async(service,repos,_audit,client)=>{
-          const isDraft=(await readCanvasDraftOwner(client,projectId))?.owner===actor.userId
-          const receiptKey=JSON.stringify([actor.userId,tail[1],key])
+          const canvasId=tail[1]!
+          const receiptKey=JSON.stringify([actor.userId,canvasId,key])
           const mixed=body.planEdit!==undefined
-          const payloadHash=isDraft||mixed?hash(JSON.stringify(body)):''
-          if(isDraft||mixed){
-            await client.query("SELECT pg_advisory_xact_lock(hashtextextended('canvas-draft:' || $1, 0))",[projectId])
-            const prior=await repos.journal.findReceipt(projectId,'CanvasDraft','patch',receiptKey)
-            if(prior){
-              if(prior.payload_hash!==payloadHash)throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','保存命令已用于其他编辑。')
-              return prior.result_snapshot
-            }
+          if(mixed)await authorization.authorizeProject(client,actor.userId,projectId,'production-plan.write',true)
+          const payloadHash=hash(stable(body))
+          // Draft creation and image insertion share a project lock. Other canvases only serialize duplicate commands.
+          const lock=canvasId===projectId?'canvas-draft:'+projectId:'canvas-patch:'+JSON.stringify([projectId,receiptKey])
+          await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',[lock])
+          const prior=await repos.journal.findReceipt(projectId,'CanvasDraft','patch',receiptKey)
+          if(prior){
+            // Previously committed draft and plan receipts hashed the original JSON field order.
+            if(prior.payload_hash!==payloadHash&&prior.payload_hash!==hash(JSON.stringify(body)))throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','保存命令已用于其他编辑。')
+            return prior.result_snapshot
           }
           const deletion=Array.isArray(body.deleteIds)?body.deleteIds.filter(value=>typeof value==='string') as string[]:[]
           if(Array.isArray(body.deleteIds)&&deletion.length!==body.deleteIds.length)throw new BusinessApiError(422,'VALIDATION','Canvas delete IDs are invalid.')
           for(const object of Array.isArray(body.upsert)?body.upsert as Record<string,unknown>[]:[]){
-            if(object.id&&!(await authorization.authorizeCanvasObjectUpsert(pool,projectId,tail[1]!,String(object.id))))throw new BusinessApiError(404,'NOT_FOUND','Canvas object not found in this project.')
+            if(object.id&&!(await authorization.authorizeCanvasObjectUpsert(client,projectId,tail[1]!,String(object.id))))throw new BusinessApiError(404,'NOT_FOUND','Canvas object not found in this project.')
             const content=object.content
             if(content&&typeof content==='object'&&'artifactReference'in content){
               const ref=readArtifactMessageReference(content)
@@ -907,17 +910,16 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
               }
             }
             for(const reference of Array.isArray(object.references)?object.references as Record<string,unknown>[]:[]){
-              if(typeof reference.assetId==='string'&&!await authorization.authorizeResource(pool,projectId,'assets',reference.assetId))throw new BusinessApiError(404,'NOT_FOUND','Canvas reference not found in this project.')
-              if(typeof reference.versionId==='string'&&(!await authorization.authorizeResource(pool,projectId,'asset_versions',reference.versionId,String(reference.assetId??''))))throw new BusinessApiError(404,'NOT_FOUND','Canvas reference not found in this project.')
-              if(typeof reference.objectId==='string'&&!await authorization.authorizeCanvasObjectUpsert(pool,projectId,tail[1]!,reference.objectId))throw new BusinessApiError(404,'NOT_FOUND','Canvas reference not found in this project.')
+              if(typeof reference.assetId==='string'&&!await authorization.authorizeResource(client,projectId,'assets',reference.assetId))throw new BusinessApiError(404,'NOT_FOUND','Canvas reference not found in this project.')
+              if(typeof reference.versionId==='string'&&(!await authorization.authorizeResource(client,projectId,'asset_versions',reference.versionId,String(reference.assetId??''))))throw new BusinessApiError(404,'NOT_FOUND','Canvas reference not found in this project.')
+              if(typeof reference.objectId==='string'&&!await authorization.authorizeCanvasObjectUpsert(client,projectId,tail[1]!,reference.objectId))throw new BusinessApiError(404,'NOT_FOUND','Canvas reference not found in this project.')
             }
           }
-          for(const objectId of deletion)if(!(await authorization.authorizeCanvasObjectUpsert(pool,projectId,tail[1]!,objectId)))throw new BusinessApiError(404,'NOT_FOUND','Canvas object not found in this project.')
-          if(mixed)await authorization.authorizeProject(client,actor.userId,projectId,'production-plan.write',true)
+          for(const objectId of deletion)if(!(await authorization.authorizeCanvasObjectUpsert(client,projectId,tail[1]!,objectId)))throw new BusinessApiError(404,'NOT_FOUND','Canvas object not found in this project.')
           const planInverse=mixed?await editCanvasPlans(client,repos,projectId,tail[1]!,actor.userId,key!,body.planEdit):undefined
           const canvas=await service.applyCanvas(projectId,tail[1]!,Number(body.expectedRevision),{upsert:body.upsert,deleteIds:deletion,objectIds:body.objectIds})
           const saved={...canvas,...(planInverse?{planInverse}:{})}
-          if(isDraft||mixed)await repos.journal.recordReceipt(projectId,{id:randomUUID(),service:'CanvasDraft',operationName:'patch',
+          await repos.journal.recordReceipt(projectId,{id:randomUUID(),service:'CanvasDraft',operationName:'patch',
             idempotencyKey:receiptKey,payloadHash,actorId:actor.userId,resultSnapshot:saved,committedAt:new Date().toISOString()})
           return saved
         })
