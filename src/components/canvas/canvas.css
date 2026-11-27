@@ -1327,7 +1327,8 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
   transition-timing-function: var(--ease-apple-enter);
 }
 
-:is(.canvas-tools, .canvas-zoom, .canvas-arrange, .canvas-topbar) button:enabled:active, .canvas-layer-item:active { transform: scale(.95); }
+:is(.canvas-tools, .canvas-zoom, .canvas-arrange, .canvas-topbar) button:enabled:active { transform: scale(.95); }
+.canvas-layer-item:active { background-color: var(--canvas-control-highlight); }
 .canvas-selection-toolbar > button:enabled:active { transform: scale(.94); }
 
 .canvas-inspector-tabs button[aria-pressed] { position: relative; }
