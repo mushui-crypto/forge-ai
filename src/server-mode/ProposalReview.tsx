@@ -1,3 +1,4 @@
+import {ModalDialog, ModalHeader, ModalBody, ModalFooter} from '@/components/ui/modal'
 import {useEffect,useRef,useState} from 'react'
 import {apiClient} from '@/api/client'
 import {Button} from '@/components/ui/button'
@@ -21,7 +22,9 @@ export function ProposalReview({path,draftVersion,dirty,onReload,onDecision,coun
   const [reload,setReload]=useState(0)
   const [action,setAction]=useState<Action>('apply')
   const [busy,setBusy]=useState(false)
-  const dialog=useRef<HTMLDialogElement>(null)
+  const [open,setOpen]=useState(false)
+  const opener=useRef<HTMLElement|null>(null)
+  const cancel=useRef<HTMLButtonElement>(null)
   const keys=useRef(new Map<string,string>())
   useEffect(()=>{
     const abort=new AbortController()
@@ -32,7 +35,8 @@ export function ProposalReview({path,draftVersion,dirty,onReload,onDecision,coun
   },[path,reload,draftVersion])
   function confirm(next:Action){
     setAction(next)
-    dialog.current?.showModal()
+    opener.current=document.activeElement instanceof HTMLElement?document.activeElement:null
+    setOpen(true)
   }
   async function decide(){
     if(busy)return
@@ -49,7 +53,7 @@ export function ProposalReview({path,draftVersion,dirty,onReload,onDecision,coun
     }catch(reason){
       setError(reason instanceof Error?reason.message:'审核未完成。请查看最新状态。')
     }finally{
-      dialog.current?.close()
+      setOpen(false)
       setBusy(false)
     }
   }
@@ -70,18 +74,19 @@ export function ProposalReview({path,draftVersion,dirty,onReload,onDecision,coun
       {(review?.status==='applied'||pending&&(versionChanged||review.status==='stale'))&&
         <Button type="button" variant="outline" onClick={onReload}>重新读取草稿</Button>}
     </div>
-    <dialog ref={dialog} className="production-proposal-dialog" aria-label={actionLabels[action]}
-      onCancel={event=>{if(busy)event.preventDefault()}}>
-      <h4>{actionLabels[action]}</h4>
-      {action==='apply'?<>
-        <p>新增 {counts.add} 项，修改 {counts.update} 项，移除 {counts.remove} 项。</p>
-        <p>变更 {counts.dependencies} 条依赖及 {counts.workflow} 项 Workflow 引用。</p>
-        <p>采纳只更新草稿，不会发布版本或执行任务。</p>
-      </>:<p>拒绝后仍可查看原始建议，草稿保持原样。</p>}
-      <div className="production-action-row">
-        <Button type="button" variant="outline" autoFocus disabled={busy} onClick={()=>dialog.current?.close()}>取消</Button>
+    <ModalDialog open={open} onOpenChange={setOpen} busy={busy} opener={opener.current} onOpenAutoFocus={event=>{event.preventDefault();cancel.current?.focus()}} size="sm" contentClassName="production-proposal-dialog">
+      <ModalHeader title={actionLabels[action]}/>
+      <ModalBody>
+        {action==='apply'?<>
+          <p>新增 {counts.add} 项，修改 {counts.update} 项，移除 {counts.remove} 项。</p>
+          <p>变更 {counts.dependencies} 条依赖及 {counts.workflow} 项 Workflow 引用。</p>
+          <p>采纳只更新草稿，不会发布版本或执行任务。</p>
+        </>:<p>拒绝后仍可查看原始建议，草稿保持原样。</p>}
+      </ModalBody>
+      <ModalFooter>
+        <Button type="button" variant="outline" ref={cancel} disabled={busy} onClick={()=>setOpen(false)}>取消</Button>
         <Button type="button" className="ui-button primary" disabled={busy} onClick={()=>void decide()}>{busy?'正在提交…':'确认'+actionLabels[action]}</Button>
-      </div>
-    </dialog>
+      </ModalFooter>
+    </ModalDialog>
   </section>
 }

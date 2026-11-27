@@ -25,6 +25,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
+      - run: node --experimental-strip-types --test scripts/modal-component-guard.test.mjs
       - name: Production task inputs and board framing
         env:
           DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
@@ -40,4 +41,13 @@ jobs:
           fixture_db="forge_canvas_history_$(openssl rand -hex 8)"
           createdb "$fixture_db"
           FORGE_CANVAS_HISTORY_FIXTURE_DATABASE="postgresql://postgres@127.0.0.1:54330/$fixture_db" node --experimental-strip-types scripts/pp-v12-canvas-edit-browser.mjs
+      - name: Modal layout, nested focus and menu layering in Chrome
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 54330
+          PGUSER: postgres
+        run: |
+          fixture_db="forge_modal_fixture_$(openssl rand -hex 8)"
+          createdb "$fixture_db"
+          FORGE_MODAL_FIXTURE_DATABASE="postgresql://postgres@127.0.0.1:54330/$fixture_db" node --experimental-strip-types scripts/modal-system-browser.mjs
       - run: npm run build

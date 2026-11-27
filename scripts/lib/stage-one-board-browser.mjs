@@ -30,11 +30,12 @@ export async function checkStageOneBoard(browser,url,width,height,stableBoard,un
   for(const scroll of [0,400]){
     const footer=await run(async scroll=>{
       const dialog=document.querySelector('.pp-dialog')
-      dialog.scrollTop=scroll
+      const body=dialog.querySelector('.forge-modal-body')
+      body.scrollTop=scroll
       await new Promise(requestAnimationFrame)
       await new Promise(requestAnimationFrame)
       const d=dialog.getBoundingClientRect()
-      return {long:dialog.scrollHeight>dialog.clientHeight,buttons:[...dialog.querySelectorAll('footer button')].map(b=>{
+      return {long:body.scrollHeight>body.clientHeight,buttons:[...dialog.querySelectorAll('footer button')].map(b=>{
         const r=b.getBoundingClientRect()
         const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)
         return {visible:r.top>=d.top&&r.bottom<=d.bottom&&b.contains(hit),box:r.toJSON(),hit:hit?.tagName,dialog:d.toJSON()}
