@@ -14,10 +14,10 @@ function instrument(path,objectId){
     patch.finished=true
     return response
   }
-  addEventListener('pointerup',()=>{probe.release=performance.now()},true)
+  addEventListener('pointerup',event=>{probe.release=event.timeStamp},true)
   addEventListener('keydown',event=>{
     if(!(event.metaKey||event.ctrlKey)||!['z','y'].includes(event.key.toLowerCase()))return
-    const entry={at:performance.now(),state:document.querySelector('.canvas-workspace').dataset.saveState,
+    const entry={at:event.timeStamp,state:document.querySelector('.canvas-workspace').dataset.saveState,
       undo:!document.querySelector('.canvas-topbar [aria-label="撤销"]').disabled,
       redo:!document.querySelector('.canvas-topbar [aria-label="重做"]').disabled,
       replace:!document.querySelector('.canvas-topbar [aria-label="替换图片"]').disabled,
@@ -68,6 +68,8 @@ export async function instantCanvasHistory({call,run,wait,key,mouse,path,id,api,
   await key('2','Digit2',8)
   await run(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))})
   const initial=await left()
+  await run(()=>document.querySelector('.canvas-agent-tab > button').click())
+  await wait(()=>document.querySelector('#canvas-inspector')?.dataset.panel==='agent','Agent conversation open')
   await start(700)
   const point=await run(s=>{
     const layer=document.querySelector(s)
@@ -91,6 +93,7 @@ export async function instantCanvasHistory({call,run,wait,key,mouse,path,id,api,
   assert.equal(keys[0].replace,false)
   const dispatchMs=keys[0].at-release
   assert.ok(dispatchMs>=0&&dispatchMs<50,'pointerup to Undo '+dispatchMs+'ms')
+  assert.equal(await run(()=>document.querySelector('#canvas-inspector').dataset.panel),'agent')
   const noOp=await checks(1)
   const final=(await api(path)).data.objects.find(o=>o.id===id).position
   await reload()

@@ -1,6 +1,6 @@
 // Chrome regression. Requires an empty, disposable loopback PostgreSQL database.
 import assert from 'node:assert/strict'
-import {spawn} from 'node:child_process'
+import {spawn,execFileSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {existsSync} from 'node:fs'
 import {mkdtemp, rm, readFile, writeFile} from 'node:fs/promises'
@@ -53,10 +53,12 @@ try {
     await new Promise(resolve=>server.listen(apiPort,local,resolve))
   }
   await switchServer(legacy??compat??createForgeServer)
-  vite=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host',local,'--port',String(webPort),'--strictPort'],
+  const viteBin='node_modules/vite/bin/vite.js',bundle=join(profile,'dist')
+  execFileSync(process.execPath,[viteBin,'build','--outDir',bundle,'--logLevel','warn'],{stdio:'inherit'})
+  vite=spawn(process.execPath,[viteBin,'preview','--outDir',bundle,'--host',local,'--port',String(webPort),'--strictPort'],
     {env:{PATH:process.env.PATH,FORGE_SERVER_PORT:String(apiPort)},stdio:'ignore'})
   await until(async()=>(await fetch(origin)).ok,'Vite')
-  const chromeArgs=['--headless=new','--disable-gpu',`--remote-debugging-port=${debugPort}`,`--user-data-dir=${profile}`,origin]
+  const chromeArgs=['--headless=new','--disable-gpu',`--remote-debugging-port=${debugPort}`,`--user-data-dir=${join(profile,'chrome')}`,origin]
   if(process.platform==='darwin')chromeArgs.unshift('--use-mock-keychain')
   if(process.platform==='linux'&&process.getuid()===0)chromeArgs.unshift('--no-sandbox')
   browser=spawn(chrome,chromeArgs,{stdio:'ignore'})
