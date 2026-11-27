@@ -3,7 +3,7 @@ import {apiClient,ApiClientError} from '@/api/client'
 import {Button} from '@/components/ui/button'
 import {DangerConfirmation,type DangerAction} from '@/components/ui/danger-confirmation'
 import {Disclosure} from '@/components/ui/disclosure'
-import {DirectorReply} from '@/components/artifact/DirectorReply'
+import {DirectorReply,MarkdownPreview} from '@/components/artifact/DirectorReply'
 import {notifyCanvasGenerationsChanged} from '@/infrastructure/repository/canvas-generation'
 import {MaterialThumbnail} from '@/server-mode/MaterialThumbnail'
 import {missingTaskCapability,type CanvasPlan,type ProductionTask,type TaskAttempt,type TaskOutput} from '@/production/domain'
@@ -73,7 +73,7 @@ export function PlanTaskAgent({projectId,plan,task,onPublish,onLocate,onRefresh,
       {a.state==='completed'&&!a.outputs.length&&<p>本次执行没有可确认的成果。</p>}
       {a.outputs.map(o=><div className="pp-agent-output" key={o.id}><div className="pp-agent-output-heading"><strong>{o.name??o.kind}</strong>
         {state?.primary?.outputId===o.id&&<span>当前确认成果</span>}</div>{o.materialId&&<MaterialThumbnail projectId={projectId} materialId={o.materialId}/>}
-        {o.preview&&<p>{o.preview}</p>}
+        {o.preview&&<p><MarkdownPreview text={o.preview}/></p>}
         <div className="pp-agent-output-actions">
           {['artifact','text','image'].includes(o.kind)&&<Button onClick={()=>void read(a,o)}>{o.kind==='artifact'?'阅读正文':'定位画布节点'}</Button>}
           {a.state==='completed'&&state?.matchesHead&&a.revision===plan.head_revision&&state.primary?.outputId!==o.id&&<>

@@ -7,6 +7,15 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        ports:
+          - 127.0.0.1:54330:5432
+        env:
+          POSTGRES_DB: forge_ai_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -16,5 +25,19 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
-      # Add the test command here when meaningful automated tests exist.
+      - name: Production task inputs and board framing
+        env:
+          DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
+        run: node --experimental-strip-types --test scripts/production-upstream-budget.test.mjs scripts/production-upstream-runner.test.mjs scripts/plan-context-and-board-fit.test.mjs
+      - name: Production board browser regressions
+        run: node --experimental-strip-types scripts/plan-context-and-board-fit-browser.mjs
+      - name: Persisted canvas deletion and undo in Chrome
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 54330
+          PGUSER: postgres
+        run: |
+          fixture_db="forge_canvas_history_$(openssl rand -hex 8)"
+          createdb "$fixture_db"
+          FORGE_CANVAS_HISTORY_FIXTURE_DATABASE="postgresql://postgres@127.0.0.1:54330/$fixture_db" node --experimental-strip-types scripts/pp-v12-canvas-edit-browser.mjs
       - run: npm run build

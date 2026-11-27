@@ -153,9 +153,7 @@ export function computeFramedViewport({
 
 export function productionPlanFrameBounds(plan: CanvasPlan): WorldBox {
   const board = plan.draft.board
-  const overview: WorldBox = plan.head_revision
-    ? { x: board.x, y: board.y - 42, width: 308, height: 182 }
-    : { x: board.x, y: board.y, width: 308, height: 140 }
+  const overview: WorldBox = { x: board.x, y: board.y, width: 308, height: plan.head_revision ? 182 : 140 }
   const stageBoxes: WorldBox[] = board.groups.slice(0, 3).map((group) => {
     const geometry =
       board.layout === 'rows'
