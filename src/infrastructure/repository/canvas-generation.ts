@@ -109,3 +109,18 @@ export function readCanvasReferenceSelection(content:unknown){
  return content&&typeof content==='object'&&'referenceSourceId' in content&&typeof content.referenceSourceId==='string'
   ?content.referenceSourceId:undefined
 }
+
+export const CANVAS_GENERATIONS_REFRESH_EVENT = 'forge-canvas-generations-refresh'
+
+export function hasActiveCanvasGenerations(
+ runs:readonly Pick<CanvasGenerationRun,'ready'|'interrupted'>[],
+ nodeRuns:readonly Pick<CanvasNodeRun,'state'>[] = [],
+): boolean {
+ return runs.some(run=>!run.ready&&!run.interrupted)||
+  nodeRuns.some(run=>run.state==='queued'||run.state==='running')
+}
+
+export function notifyCanvasGenerationsChanged(projectId:string,canvasId:string){
+ if(typeof window==='undefined')return
+ window.dispatchEvent(new CustomEvent(CANVAS_GENERATIONS_REFRESH_EVENT,{detail:{projectId,canvasId}}))
+}

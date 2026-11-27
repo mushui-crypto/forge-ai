@@ -2329,7 +2329,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       if(object){setSelected([id]);fitSelection(displayedBoundsFor(object),'layer')}
       else setMessage('当前画布未显示这个成果。')
     }} onPlans={receiveBoards} key={project.id+canvas.document.id} projectId={project.id} canvasId={canvas.document.id} zoom={zoom/100} canEdit={canEdit}/>}
-    {server&&canvas.document&&canvas.document.revision>0&&<CanvasGenerationOverlay key={`${project.id}/${canvas.document.id}`} projectId={project.id} canvasId={canvas.document.id} canEdit={canEdit}
+    {server&&canvas.document&&canvas.document.revision>0&&<CanvasGenerationOverlay key={`${project.id}/${canvas.document.id}`} projectId={project.id} canvasId={canvas.document.id} revision={canvas.document.revision} canEdit={canEdit}
      onNodeRuns={setNodeRuns} onFocusGeneration={focusPendingGeneration} canConfirm={canvas.saveState==='Saved'} onSaved={server.onGeneratedCanvasSaved} onError={setMessage}/>}
     {canvas.connectionPort&&<WorkflowConnections key={canvas.connectionPort.scope} outputPickerRef={openWorkflowOutputPicker} port={canvas.connectionPort} objects={visibleObjects.map(displayObject)} allObjects={objects} onDefinitions={setPinnedDefinitions}
      formalOutputObjectIds={formalOutputObjectIds} formalInputObjectIds={formalInputObjectIds} showFormalAnchors={tool==='select'&&!liveCropEditor}

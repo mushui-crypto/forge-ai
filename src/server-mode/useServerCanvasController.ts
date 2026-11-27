@@ -1,5 +1,6 @@
 import {useDirectCanvasSave} from './useDirectCanvasSave'
 import { canvasNodeLifetime, isCanvasGenerationNode } from '@/infrastructure/repository/canvas-generation'
+import { readWorkflowBinding } from '@/infrastructure/repository/workflow-binding'
 import { canvasResourcePreview, invalidateCanvasResourceCache } from '@/app/service-access/canvas-resources'
 import { uploadProjectMaterial } from '@/app/service-access/project-material-upload'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -88,13 +89,16 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
   const port=useMemo(()=>serverConnectionPort(projectId,id,actorId,canEdit,!direct),[projectId,id,actorId,canEdit,direct])
   const [workflowBindingError,setWorkflowBindingError]=useState('')
   const [bindingRefresh,setBindingRefresh]=useState(0)
+  const hasWorkflowBindings=useMemo(()=>data.objects.some(object=>Boolean(readWorkflowBinding(object))),[data.objects])
   useEffect(()=>{
     if(!data.document.revision)return
     const controller=new AbortController()
     setWorkflowBindingError('')
     void Promise.all([
       apiClient.get<{definitions:Controller['workflowDefinitions']}>(`${path}/workflows/definitions`,controller.signal),
-      apiClient.get<{bindings:Controller['workflowBindings']}>(`${route}/workflow-bindings`,controller.signal),
+      hasWorkflowBindings
+        ?apiClient.get<{bindings:Controller['workflowBindings']}>(`${route}/workflow-bindings`,controller.signal)
+        :Promise.resolve({bindings:[] as Controller['workflowBindings']}),
     ]).then(([definitions,bindings])=>{
       if(controller.signal.aborted)return
       setDefinitions(definitions.definitions.filter(item=>Array.isArray(item.nodes)))
@@ -103,7 +107,7 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
       if(!controller.signal.aborted)setWorkflowBindingError(reason instanceof Error?reason.message:'读取 Workflow 节点失败。')
     })
     return ()=>controller.abort()
-  },[path,route,data.document.revision,bindingRefresh])
+  },[path,route,data.document.revision,hasWorkflowBindings,bindingRefresh])
 
   const load=useCallback(async()=>{
     await queue.current

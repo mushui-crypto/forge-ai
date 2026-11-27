@@ -1,13 +1,21 @@
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { apiClient } from '@/api/client'
 import { getMaterialPreview } from '@/app/service-access/material-preview'
 import { Button } from '@/components/ui/button'
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
-import type { CanvasGenerationRun, CanvasNodeRun } from '@/infrastructure/repository/canvas-generation'
+import {
+ CANVAS_GENERATIONS_REFRESH_EVENT,
+ hasActiveCanvasGenerations,
+ notifyCanvasGenerationsChanged,
+ type CanvasGenerationRun,
+ type CanvasNodeRun,
+} from '@/infrastructure/repository/canvas-generation'
 import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
 
-export function CanvasGenerationOverlay({projectId,canvasId,canEdit,canConfirm,onSaved,onError,onNodeRuns,onFocusGeneration}:{
- projectId:string;canvasId:string;canEdit:boolean;canConfirm:boolean;onSaved:(data:ConnectionCanvas)=>Promise<void>;onError:(message:string)=>void;onNodeRuns:(runs:CanvasNodeRun[])=>void
+export { CANVAS_GENERATIONS_REFRESH_EVENT, hasActiveCanvasGenerations, notifyCanvasGenerationsChanged }
+
+export function CanvasGenerationOverlay({projectId,canvasId,revision,canEdit,canConfirm,onSaved,onError,onNodeRuns,onFocusGeneration}:{
+ projectId:string;canvasId:string;revision?:number;canEdit:boolean;canConfirm:boolean;onSaved:(data:ConnectionCanvas)=>Promise<void>;onError:(message:string)=>void;onNodeRuns:(runs:CanvasNodeRun[])=>void
  onFocusGeneration:(runs:CanvasGenerationRun[])=>void
 }){
  const [runs,setRuns]=useState<CanvasGenerationRun[]>([])
@@ -17,23 +25,47 @@ export function CanvasGenerationOverlay({projectId,canvasId,canEdit,canConfirm,o
  const path=`/api/v1/projects/${encodeURIComponent(projectId)}` as const
  const route=`${path}/canvases/${encodeURIComponent(canvasId)}/generations` as const
  const focusGeneration=useEffectEvent(onFocusGeneration)
+ const handleSaved=useEffectEvent(onSaved)
+ const handleNodeRuns=useEffectEvent(onNodeRuns)
+ const hasKnownNodeRunsRef=useRef(false)
+ const pollTriggerRef=useRef<(()=>void)|null>(null)
+ const lastRevisionRef=useRef(revision)
  useEffect(()=>{if(runs.length)focusGeneration(runs)},[runs])
  useEffect(()=>{
   const controller=new AbortController()
   const previewRequests=new Set<string>()
   const loadedResults=new Set<string>()
-  let timer:ReturnType<typeof setTimeout>
+  let timer:ReturnType<typeof setTimeout>|undefined
+  let inFlight=false
+  let queuedRefresh=false
+  let consecutiveErrors=0
+  let activeWork=false
+  function schedulePoll(delay:number){
+   clearTimeout(timer)
+   if(controller.signal.aborted||document.hidden)return
+   timer=setTimeout(()=>{void poll()},delay)
+  }
   async function poll(){
+   if(controller.signal.aborted)return
+   if(inFlight){
+    queuedRefresh=true
+    return
+   }
+   inFlight=true
+   clearTimeout(timer)
    try{
     const data=await apiClient.get<{runs:CanvasGenerationRun[];nodeRuns?:CanvasNodeRun[]}>(route,controller.signal)
     if(controller.signal.aborted)return
+    consecutiveErrors=0
+    const nextNodeRuns=data.nodeRuns??[]
+    hasKnownNodeRunsRef.current=nextNodeRuns.length>0
     setRuns(data.runs)
-    onNodeRuns(data.nodeRuns??[])
-    const finished=(data.nodeRuns??[]).filter(run=>run.state==='completed'&&!loadedResults.has(run.runId))
+    handleNodeRuns(nextNodeRuns)
+    const finished=nextNodeRuns.filter(run=>run.state==='completed'&&!loadedResults.has(run.runId))
     if(finished.length){
      const canvas=await apiClient.get<ConnectionCanvas>(`${path}/canvases/${encodeURIComponent(canvasId)}`,controller.signal)
      if(controller.signal.aborted)return
-     await onSaved(canvas)
+     await handleSaved(canvas)
      finished.forEach(run=>loadedResults.add(run.runId))
     }
     const materialIds=data.runs.flatMap(run=>run.candidates?.map(candidate=>candidate.materialId)??[])
@@ -44,12 +76,52 @@ export function CanvasGenerationOverlay({projectId,canvasId,canEdit,canConfirm,o
       .then(({url})=>{if(!controller.signal.aborted)setPreviews(current=>({...current,[id]:url}))})
       .catch(()=>previewRequests.delete(id))
     }
-   }catch{/* Preserve the current canvas while retrying. */}
-   finally{if(!controller.signal.aborted)timer=setTimeout(poll,1500)}
+    activeWork=hasActiveCanvasGenerations(data.runs,nextNodeRuns)
+   }catch{/* Preserve the current canvas while retrying. */
+    if(!controller.signal.aborted)consecutiveErrors++
+   }finally{
+    inFlight=false
+    if(!controller.signal.aborted){
+     if(queuedRefresh){
+      queuedRefresh=false
+      void poll()
+     }else if(activeWork){
+      schedulePoll(consecutiveErrors>0?Math.min(30000,1500*2**Math.min(consecutiveErrors,4)):1500)
+     }else if(consecutiveErrors>0&&consecutiveErrors<=2){
+      schedulePoll(1500*2**(consecutiveErrors-1))
+     }
+    }
+   }
   }
+  const trigger=()=>{
+   consecutiveErrors=0
+   void poll()
+  }
+  pollTriggerRef.current=trigger
+  const handleRefreshEvent=(event:Event)=>{
+   const detail=(event as CustomEvent<{projectId?:string;canvasId?:string}>).detail
+   if(detail?.projectId===projectId&&detail?.canvasId===canvasId)trigger()
+  }
+  const handleVisibility=()=>{
+   if(document.hidden)clearTimeout(timer)
+   else trigger()
+  }
+  window.addEventListener(CANVAS_GENERATIONS_REFRESH_EVENT,handleRefreshEvent)
+  document.addEventListener('visibilitychange',handleVisibility)
   void poll()
-  return ()=>{controller.abort();clearTimeout(timer)}
- },[route,path,canvasId,onNodeRuns,onSaved])
+  return ()=>{
+   if(pollTriggerRef.current===trigger)pollTriggerRef.current=null
+   window.removeEventListener(CANVAS_GENERATIONS_REFRESH_EVENT,handleRefreshEvent)
+   document.removeEventListener('visibilitychange',handleVisibility)
+   controller.abort()
+   clearTimeout(timer)
+  }
+ },[route,path,projectId,canvasId])
+ useEffect(()=>{
+  if(lastRevisionRef.current===revision)return
+  lastRevisionRef.current=revision
+  if(hasKnownNodeRunsRef.current)pollTriggerRef.current?.()
+ },[revision])
  return runs.filter(run=>!run.generation.targetObjectId).map(run=>{
   const first=run.generation.slots[0]
   if(!first)return null
