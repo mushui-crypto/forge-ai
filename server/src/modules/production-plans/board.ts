@@ -17,7 +17,7 @@ const xy=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=1e7?
 const digest=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 export async function canvasPlans(db:PoolClient,project:string,canvas:string,actor?:string):Promise<CanvasPlan[]> {
   const plans=(await db.query<CanvasPlan>(`SELECT id,title,draft_version,head_revision,draft FROM production_plans
-    WHERE project_id=$1 AND draft->'board'->>'canvasId'=$2 ORDER BY created_at,id`,[project,canvas])).rows
+    WHERE project_id=$1 AND draft->'board'->>'canvasId'=$2 AND archived_at IS NULL ORDER BY created_at,id`,[project,canvas])).rows
   if(actor)for(const p of plans)p.results=await resultStates(db,project,actor,p)
   return plans
 }
@@ -150,7 +150,7 @@ export async function boardCommand(db:PoolClient,repos:PostgresRepositorySet,pro
   }else if(body.action==='patch'){
     planId=str(body.planId,160)
     const {rows:[plan]}=await db.query<CanvasPlan>(`SELECT id,title,draft_version,draft,head_revision FROM production_plans
-      WHERE project_id=$1 AND id=$2 AND draft->'board'->>'canvasId'=$3 FOR UPDATE`,[project,planId,canvas])
+      WHERE project_id=$1 AND id=$2 AND draft->'board'->>'canvasId'=$3 AND archived_at IS NULL FOR UPDATE`,[project,planId,canvas])
     if(!plan)throw new ProductionPlanError(404,'NOT_FOUND','找不到此画布中的规划。')
     if(plan.draft_version!==body.expectedDraftVersion)conflict()
     if(body.approveOutput!==undefined){

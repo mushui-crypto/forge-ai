@@ -39,7 +39,7 @@ export async function freezeTask(db:PoolClient,project:string,canvas:string,acto
   if(reference!==undefined&&(!ref||typeof ref.planId!=='string'||typeof ref.taskId!=='string'||!Number.isSafeInteger(ref.revision)))
     throw new ProductionPlanError(422,'INVALID_TASK','任务引用无效。')
   const {rows}=await db.query<CanvasPlan>(`SELECT id,title,draft_version,head_revision,draft FROM production_plans
-    WHERE project_id=$1 AND draft->'board'->>'canvasId'=$2 AND ($3::text IS NULL OR id=$3)
+    WHERE project_id=$1 AND draft->'board'->>'canvasId'=$2 AND archived_at IS NULL AND ($3::text IS NULL OR id=$3)
     ORDER BY id FOR SHARE`,[project,canvas,ref?.planId??null])
   const matches=rows.flatMap(plan=>plan.draft.tasks.filter(t=>ref?t.id===ref.taskId:t.title===name||t.title===name+'任务'||!!requestedOutput&&(t.title===requestedOutput||t.expectedOutput===requestedOutput)).map(task=>({plan,task})))
   if(!ref&&!matches.length&&!/当前选中/.test(name??''))return
