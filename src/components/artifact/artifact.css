@@ -54,3 +54,5 @@
   animation: forge-fade-in 180ms var(--ease-apple-enter);
   transition: none;
 }
+/* Release the reader's document tree and heading references on dismissal. */
+.forge-modal.artifact-reader[data-size][data-state="closed"] { animation: none; }
