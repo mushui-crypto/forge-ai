@@ -223,7 +223,7 @@ function usageText(rows:Invocation[]){
 }
 
 function skillStatus(run:Run,label:string,hasReply:boolean){
-  if(run.controlRequested==='cancel')return `${label} · 正在请求取消`
+  if(['running','queued'].includes(run.jobState)&&run.controlRequested==='cancel')return `${label} · 正在请求取消`
   if(run.jobState==='running'&&run.controlRequested==='pause')return `${label} · 等待当前步骤完成后暂停`
   if(run.jobState==='paused')return `已暂停 · ${label}`
   if(run.jobState==='completed')return `已完成 ${label}`
@@ -232,8 +232,7 @@ function skillStatus(run:Run,label:string,hasReply:boolean){
 }
 
 function statusLabel(run:Run){
-  if(run.failureReason==='user_cancelled')return '已取消'
-  if(run.controlRequested)return run.controlRequested==='cancel'?'取消中':'暂停中'
+  if(['running','queued'].includes(run.jobState)&&run.controlRequested)return run.controlRequested==='cancel'?'取消中':'暂停中'
   return ({queued:'排队中',running:'执行中',completed:'已完成',failed:'执行失败',paused:'已暂停',cancelled:'已取消',
     outcome_unknown:'执行中断'} as Record<string,string>)[run.jobState]??run.status
 }

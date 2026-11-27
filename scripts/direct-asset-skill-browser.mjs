@@ -20,9 +20,10 @@ try{
       const q=selector=>'document.querySelector('+JSON.stringify(selector)+')'
       await browser.wait(q(panel+' .is-user')+' !== null','normal chat loaded')
       await browser.evaluate('directorFixture.trackSkillTurn=true')
-      for(const [skill,label,trigger,cancelWhilePausing] of [['game-ui-layer-reconstruction','游戏界面重建','.canvas-topbar-ai-tools'],
+      for(const [skill,label,trigger,cancelOutcome] of [['game-ui-layer-reconstruction','游戏界面重建','.canvas-topbar-ai-tools'],
         ['character-layer-separation','人物图层拆分','.canvas-agent-tools-trigger'],
-        ['game-ui-layer-reconstruction','游戏界面重建','.canvas-topbar-ai-tools',true]]){
+        ['game-ui-layer-reconstruction','游戏界面重建','.canvas-topbar-ai-tools','cancelled'],
+        ['game-ui-layer-reconstruction','游戏界面重建','.canvas-topbar-ai-tools','expired']]){
         const layer='[data-canvas-selection-id="generated-image"]'
         if(!await browser.evaluate(q(layer)+'?.getClientRects().length'))await browser.click('图层','.canvas-topbar-group button')
         await browser.activate('选择图片',layer)
@@ -52,18 +53,22 @@ try{
         await browser.clickSelector(card+' details summary')
         assert.ok(await browser.evaluate(q(card+' details')+'.innerText.includes('+JSON.stringify('正在执行 '+label)+')'))
         await browser.clickSelector(card+' details summary')
-        if(cancelWhilePausing){
+        if(cancelOutcome){
+          if(cancelOutcome==='expired')await browser.evaluate('directorFixture.skillTurn.expireOnCancel=true')
+          const controlStart=await browser.evaluate('directorFixture.skillControls?.length??0')
           const pause=card+' button[data-action="pause"]',cancel=card+' button[data-action="cancel"]'
           await browser.clickSelector(pause)
           await browser.wait(q(card+' [role=status]')+'?.textContent==='+JSON.stringify(label+' · 等待当前步骤完成后暂停'),'pause pending')
           assert.equal(await browser.evaluate(q(pause)+'.disabled'),true)
           assert.ok(await browser.evaluate(q(cancel)+'?.getClientRects().length && !'+q(cancel)+'.disabled'))
           await browser.clickSelector(cancel)
-          await browser.wait(q(card+' [role=status]')+'?.textContent==='+JSON.stringify(label+' · 已取消'),'cancelled from card')
-          assert.deepEqual(await browser.evaluate('directorFixture.skillControls'),['pause','cancel'].map(action=>({
+          const expected=label+(cancelOutcome==='expired'?' · 执行中断':' · 已取消')
+          await browser.wait(q(card+' [role=status]')+'?.textContent==='+JSON.stringify(expected),'settled control result')
+          assert.equal(await browser.evaluate(q(card+' .director-run-controls')+'===null'),true)
+          assert.deepEqual(await browser.evaluate('directorFixture.skillControls.slice('+controlStart+')'),['pause','cancel'].map(action=>({
             path:'/api/v1/projects/project/runs/new-run/control',body:{action},
           })))
-          console.log(width+'px · '+label+' · pause POST, waiting state, disabled pause, cancel POST and cancelled status passed')
+          console.log(width+'px · pause POST, waiting state, cancel POST · '+expected+' · no pending controls')
           continue
         }
         await browser.evaluate('directorFixture.skillTurn.finished=true')

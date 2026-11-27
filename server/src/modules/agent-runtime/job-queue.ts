@@ -55,7 +55,7 @@ export class AgentJobQueue {
         await AgentJobQueue.event(client,job.project_id,job.id,'requeued',null,{reason,attempt:job.attempts,completedStepsSkipped:completedSteps})
         continue
       }
-      await client.query(`UPDATE server_agent_jobs SET state='outcome_unknown',lease_owner=NULL,lease_expires_at=NULL,last_error='Worker lease expired; execution was not replayed.',updated_at=now() WHERE id=$1`,[job.id])
+      await client.query(`UPDATE server_agent_jobs SET state='outcome_unknown',control_requested=NULL,lease_owner=NULL,lease_expires_at=NULL,last_error='Worker lease expired; execution was not replayed.',updated_at=now() WHERE id=$1`,[job.id])
       await client.query(`UPDATE task_runs SET status='paused',payload=jsonb_set(payload,'{status}','"paused"'::jsonb,true),completed_at=NULL WHERE project_id=$1 AND id=$2 AND status IN ('pending','running')`,[job.project_id,job.task_run_id])
       await client.query(`UPDATE agent_invocations SET status='outcome_unknown',completed_at=now(),payload=jsonb_set(payload,'{status}','"outcome_unknown"'::jsonb,true) WHERE project_id=$1 AND task_run_id=$2 AND status='pending'`,[job.project_id,job.task_run_id])
       await client.query(`INSERT INTO server_agent_recovery_records(id,project_id,job_id,reason,previous_state,recovered_state,payload) VALUES($1,$2,$3,'lease_expired','running','outcome_unknown',$4)`,[randomUUID(),job.project_id,job.id,{taskRunId:job.task_run_id,attempt:job.attempts,automaticReplay:false}])

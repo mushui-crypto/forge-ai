@@ -289,6 +289,7 @@ export class ServerAgentRunner {
         const publicationCancelled=cause instanceof Error&&cause.message==='ASSET_PUBLICATION_CANCELLED'
         const diagnostic={phase:failurePhase,source:step.tool,stepIndex:index,completedSteps:completed.size,
           ...(director?.directSkill?{retrySafe:failurePhase==='skill_source'||error instanceof AssetWorkerDefiniteFailure||publicationCancelled}:{}),
+          ...(error instanceof AssetWorkerDefiniteFailure&&error.name==='ASSET_WORKER_BUSY'?{workerRejectionCode:error.name}:{}),
           candidateCount:candidates.length,errorType:error instanceof Error?error.name:typeof error}
         console.error(JSON.stringify({event:'agent.tool.interrupted',jobId:job.id,runId:job.task_run_id,invocationId:invocation.id,diagnostic}))
         if(error&&typeof error==='object'&&'outcomeUnknown'in error)throw error

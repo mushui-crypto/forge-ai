@@ -86,8 +86,9 @@ export async function installDirectorFixture(browser,realReply,initialMode="plan
         fixture.skillControls.push({path,body})
         if(body.action==='pause')fixture.skillTurn.controlRequested='pause'
         if(body.action==='cancel'){
-          fixture.skillTurn.cancelled=true
-          fixture.skillTurn.controlRequested=null
+          fixture.skillTurn.cancelled=!fixture.skillTurn.expireOnCancel
+          fixture.skillTurn.expired=fixture.skillTurn.expireOnCancel
+          fixture.skillTurn.controlRequested=fixture.skillTurn.expired?'cancel':null
         }
       }
       else if(path.endsWith('/runs/run/control')){fixture.writes++;fixture.change('cancelled')}
@@ -118,10 +119,10 @@ export async function installDirectorFixture(browser,realReply,initialMode="plan
           if(fixture.deliveries[0]?.kind==='text')messages[1].suggestedActions=[{label:'提取任务清单',prompt:'提取交付文本中的任务清单。'},{label:'检查遗漏',prompt:'检查交付文本遗漏的条件。'}]
         }
         if(fixture.skillTurn){
-          const {label,skill,sourceName,finished,cancelled,controlRequested}=fixture.skillTurn
+          const {label,skill,sourceName,finished,cancelled,expired,controlRequested}=fixture.skillTurn
           const runId='new-run'
           messages.push({id:'skill-message',role:'user',kind:'prompt',content:'执行「'+label+'」'})
-          data.runs.push({id:runId,messageId:'skill-message',directSkill:{label,skill,sourceName},controlRequested,jobState:cancelled?'cancelled':finished?'completed':'running',
+          data.runs.push({id:runId,messageId:'skill-message',directSkill:{label,skill,sourceName},controlRequested,jobState:expired?'outcome_unknown':cancelled?'cancelled':finished?'completed':'running',
             steps:[{id:'skill-step',title:'执行 '+label,status:cancelled?'cancelled':finished?'succeeded':'running'}],startedAt:now,completedAt:finished||cancelled?now:null,
             deliveries:finished?[{id:'skill-version',kind:'asset-version',version:1,name:label,materialId:material.id,canvasObjectId:savedImage.id}]:[]})
           data.progress.runs.push({runId,events:[{id:'skill-step',type:'asset_skill.execute',at:now,status:finished?'succeeded':'pending'}]})

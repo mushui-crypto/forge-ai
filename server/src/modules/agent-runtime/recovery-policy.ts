@@ -42,7 +42,9 @@ export async function recoveryForRun(db:Pick<import('pg').PoolClient,'query'>,pr
         AND NOT EXISTS (SELECT 1 FROM agent_invocations i WHERE i.project_id=j.project_id
           AND i.task_run_id=j.task_run_id AND i.kind='tool'
           AND NOT (d.payload->'director' ? 'directSkill' AND j.state IN ('failed','cancelled') AND i.status='failed'
-            AND i.payload #> '{diagnostic,retrySafe}' IS NOT DISTINCT FROM 'true'::jsonb))) AS plain
+            AND i.payload #> '{diagnostic,retrySafe}' IS NOT DISTINCT FROM 'true'::jsonb
+            AND (i.payload->>'error' IS DISTINCT FROM 'ASSET_WORKER_BUSY'
+              OR i.payload #>> '{diagnostic,workerRejectionCode}' IS NOT DISTINCT FROM 'ASSET_WORKER_BUSY')))) AS plain
     FROM server_agent_jobs j LEFT JOIN agent_conversation_runs l USING(project_id,task_run_id)
     LEFT JOIN agent_conversations c ON c.project_id=l.project_id AND c.id=l.conversation_id AND c.deleted_at IS NULL
     LEFT JOIN agent_run_details d ON d.project_id=j.project_id AND d.task_run_id=j.task_run_id

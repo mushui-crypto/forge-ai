@@ -3,7 +3,11 @@ import {createHash,randomUUID} from 'node:crypto'
 import {readdir,readFile} from 'node:fs/promises'
 import test from 'node:test'
 import sharp from 'sharp'
-import {executionFixture} from './lib/p09-c02-03-fixture.mjs'
+import {fork} from 'node:child_process'
+import {createServer} from 'node:net'
+import {once} from 'node:events'
+import {AgentJobQueue} from '../server/src/modules/agent-runtime/job-queue.ts'
+import {executionFixture,until} from './lib/p09-c02-03-fixture.mjs'
 import {normalizeDirectSkill} from '../server/src/modules/asset-skills/contract.ts'
 import {ServerAgentRunner} from '../server/src/modules/agent-runtime/runner.ts'
 import {renderDeliverySummary,fallbackDeliverySuggestedActions} from '../server/src/modules/agent-runtime/director-delivery-summary.ts'
@@ -144,7 +148,7 @@ async function skillExecution(t,onWorkerRequest){
     (SELECT count(*)::int FROM canvas_objects WHERE project_id=$1 AND payload#>>'{content,container}'='group') AS groups`,[projectId])).rows[0]
   const control=(runId,action,status=202)=>post('/runs/'+runId+'/control',{action},status)
   const runOnce=()=>runner.runOnce(projectId)
-  return {pool,projectId,post,control,original,route,detail,request,canvas,calls,counts,runOnce}
+  return {pool,repos:f.repos,projectId,post,control,original,route,detail,request,canvas,calls,counts,runOnce}
 }
 
 test('pause followed by a definite 503 offers rerun; a committed pause resumes with one delivery',async t=>{
@@ -301,4 +305,101 @@ test('cancel after the publication checkpoint preserves its version and canvas g
   assert.equal(run.steps[0].status,'succeeded')
   assert.deepEqual(run.deliveries.map(d=>d.kind),['asset-version'])
   assert.deepEqual(await f.counts(),{versions:1,groups:1})
+})
+
+for(const disconnected of [false,true]){
+  test('accepted Worker PUT with an unmarked 503 '+(disconnected?'cannot replay when queries fail':'recovers its original result'),async t=>{
+    const actualFetch=globalThis.fetch,token=randomUUID(),headers={authorization:'Bearer '+token}
+    const socket=createServer()
+    socket.listen(0,'127.0.0.1')
+    await once(socket,'listening')
+    const port=socket.address().port,origin='http://127.0.0.1:'+port
+    await new Promise(resolve=>socket.close(resolve))
+    const child=fork(new URL('./lib/pp-v11-skill-worker.mjs',import.meta.url),[],{stdio:'pipe',env:{
+      PATH:process.env.PATH,NODE_ENV:'test',FORGE_ASSET_WORKER_PORT:String(port),FORGE_ASSET_WORKER_TOKEN:token,
+      FORGE_AI_ENABLED:'true',TOKENBOX_BASE_URL:'https://skill-fixture.invalid',TOKENBOX_LLM_MODEL_ID:'fixture',TOKENBOX_LLM_API_KEY:randomUUID(),
+    }})
+    t.after(()=>child.kill())
+    await until(()=>actualFetch(origin+'/health',{headers}).then(r=>r.ok).catch(()=>false),'real Worker ready')
+    const accepted=[]
+    const f=await skillExecution(t,async({method,key,part},options)=>{
+      if(disconnected&&method==='GET')throw new TypeError('proxy dropped status query')
+      const path='/jobs/'+key+(part==='status'?'':'/'+part)
+      const actual=await actualFetch(origin+path,{...options,headers:{...options.headers,...headers}})
+      if(method!=='PUT')return actual
+      const acceptedStatus=actual.status
+      await actual.body?.cancel()
+      if(acceptedStatus===202)accepted.push(key)
+      return new Response('Service Unavailable',{status:503})
+    })
+    await f.runOnce()
+    assert.equal(accepted.length,1)
+    assert.deepEqual([...new Set(f.calls.map(c=>c.key))],accepted)
+    assert.equal(f.calls.filter(c=>c.method==='PUT').length,1)
+    const reads=f.calls.filter(c=>c.method==='GET'&&c.part==='status').length
+    assert.ok(reads>0)
+    const workerState=await until(async()=>{
+      const state=await (await actualFetch(origin+'/jobs/'+accepted[0],{headers})).json()
+      return ['needs_review','passed'].includes(state.status)&&state.status
+    },'original Worker completed')
+    const run=(await f.detail()).runs[0], delivered=disconnected?0:1
+    assert.equal(run.jobState,disconnected?'outcome_unknown':'completed')
+    assert.deepEqual(run.recovery.actions,[])
+    await f.post(f.route+'/rerun/'+run.id,{},409)
+    assert.equal(await f.runOnce(),false)
+    assert.equal(accepted.length,1)
+    assert.equal(run.deliveries.length,delivered)
+    assert.deepEqual(await f.counts(),{versions:delivered,groups:delivered})
+    const invocations=await f.pool.query('SELECT id,status FROM agent_invocations WHERE task_run_id=$1',[run.id])
+    assert.deepEqual(invocations.rows,[{id:accepted[0],status:disconnected?'outcome_unknown':'succeeded'}])
+    t.diagnostic(JSON.stringify({acceptedJobs:accepted.length,workerState,reads,jobState:run.jobState,deliveries:delivered,rerunHTTP:409}))
+  })
+}
+
+test('a historical 503 failure without a verified Worker rejection cannot replay',async t=>{
+  const f=await skillExecution(t,()=>assert.fail('Legacy invocation must not be dispatched'))
+  const workerId='legacy-worker',queue=new AgentJobQueue(f.pool)
+  const job=await queue.claim(workerId,f.projectId),id=f.original.runId
+  assert.equal(job.task_run_id,id)
+  const at=new Date().toISOString()
+  // The earlier client stored this terminal invocation for every HTTP 503.
+  await f.repos.invocations.save(f.projectId,{id:randomUUID(),projectId:f.projectId,taskId:job.task_id,taskRunId:id,
+    kind:'tool',name:'asset_skill.execute',status:'failed',startedAt:at,completedAt:at,provider:'forge-tool-registry',
+    input:{stepIndex:0},error:'ASSET_WORKER_BUSY',diagnostic:{phase:'skill_execute',retrySafe:true,errorType:'ASSET_WORKER_BUSY'}})
+  assert.equal(await queue.finishExecution(job,workerId,'failed','ASSET_WORKER_BUSY'),true)
+  assert.deepEqual((await f.detail()).runs[0].recovery.actions,[])
+  await f.post(f.route+'/rerun/'+id,{},409)
+  assert.equal(await f.runOnce(),false)
+  assert.equal(f.calls.length,0)
+})
+
+test('lease recovery settles an accepted cancel and projects the interrupted result for old rows',async t=>{
+  const started=Promise.withResolvers(),release=Promise.withResolvers()
+  const f=await skillExecution(t,async({method})=>{
+    if(method==='PUT'){started.resolve();await release.promise}
+  })
+  const running=f.runOnce(),id=f.original.runId
+  try{
+    await started.promise
+    await f.control(id,'cancel')
+    assert.equal((await f.detail()).runs[0].controlRequested,'cancel')
+    await f.pool.query("UPDATE server_agent_jobs SET lease_expires_at=now()-interval '1 second' WHERE task_run_id=$1",[id])
+    assert.equal(await new AgentJobQueue(f.pool).recoverExpired(f.projectId),1)
+    const job=await f.pool.query('SELECT state,control_requested FROM server_agent_jobs WHERE task_run_id=$1',[id])
+    assert.deepEqual(job.rows,[{state:'outcome_unknown',control_requested:null}])
+    const invocation=await f.pool.query('SELECT status FROM agent_invocations WHERE task_run_id=$1',[id])
+    assert.deepEqual(invocation.rows,[{status:'outcome_unknown'}])
+    const interrupted=(await f.detail()).runs[0]
+    assert.equal(interrupted.jobState,'outcome_unknown')
+    assert.equal(interrupted.failureReason,'worker_interrupted')
+    assert.equal(interrupted.controlRequested,null)
+    assert.deepEqual(interrupted.recovery.actions,[])
+    // Before this fix the terminal row held its pending cancel indefinitely.
+    await f.pool.query("UPDATE server_agent_jobs SET control_requested='cancel' WHERE task_run_id=$1",[id])
+    assert.deepEqual((await f.detail()).runs[0],interrupted)
+    await f.post(f.route+'/rerun/'+id,{},409)
+    await f.control(id,'resume',409)
+  }finally{release.resolve();await running}
+  assert.deepEqual(await f.counts(),{versions:0,groups:0})
+  assert.equal(f.calls.filter(c=>c.method==='PUT').length,1)
 })

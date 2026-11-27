@@ -64,9 +64,11 @@ export async function runAssetWorker(input: {
         character_group_id:input.repair.characterGroupId,repair_notes:input.repair.repairNotes,base_bundle:Buffer.from(input.repair.baseBundle).toString('base64')}:{}),
       image: Buffer.from(input.bytes).toString('base64'),
     })}).catch(() => undefined)
-    await receipt?.body?.cancel().catch(()=>{})
+    if (receipt?.status === 503 && receipt.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()==='application/json') {
+      const refusal=await readBounded(receipt,1024).then(json).catch(()=>null)
+      if (refusal?.code==='ASSET_WORKER_BUSY') throw new AssetWorkerDefiniteFailure('ASSET_WORKER_BUSY')
+    } else await receipt?.body?.cancel().catch(()=>{})
     if (receipt?.status === 409) throw new AssetWorkerOutcomeUnknown()
-    if (receipt?.status === 503) throw new AssetWorkerDefiniteFailure('ASSET_WORKER_BUSY')
     if (receipt && [400,401,403,413,422].includes(receipt.status)) throw new AssetWorkerDefiniteFailure('ASSET_WORKER_HTTP')
     while (true) {
       const state = await read('',8192,json) as {status: string; code?: string;events?:SkillModelEvent[]}
