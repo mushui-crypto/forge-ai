@@ -73,3 +73,6 @@
 
 .pp-drag-guides{position:fixed;inset:0;pointer-events:none;z-index:5}
 .pp-handle{user-select:none}
+.pp-stage.pp-selected,.pp-overview.pp-selected{outline:2px solid var(--color-accent-cyan)}
+.pp-task-overflow{opacity:0}
+.pp-task-card:hover .pp-task-overflow,.pp-task-card:focus-within .pp-task-overflow{opacity:1}

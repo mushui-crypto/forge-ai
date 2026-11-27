@@ -2,6 +2,7 @@ import {stageGeometry} from '../../../../src/production/domain.ts'
 import {saveTaskReview} from './task-reviews.ts'
 import {taskAttempts} from './agent-task.ts'
 import {requirements,resultStates} from './board-results.ts'
+import {isDeepStrictEqual} from 'node:util'
 import {randomUUID,createHash} from 'node:crypto'
 import type {PoolClient} from 'pg'
 import type {CanvasPlan,PlanGroup,ProductionTask} from '../../../../src/production/domain.ts'
@@ -17,7 +18,7 @@ const xy=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=1e7?
 const digest=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 export async function canvasPlans(db:PoolClient,project:string,canvas:string,actor?:string):Promise<CanvasPlan[]> {
   const plans=(await db.query<CanvasPlan>(`SELECT id,title,draft_version,head_revision,draft FROM production_plans
-    WHERE project_id=$1 AND draft->'board'->>'canvasId'=$2 ORDER BY created_at,id`,[project,canvas])).rows
+    WHERE project_id=$1 AND draft->'board'->>'canvasId'=$2 AND archived_at IS NULL ORDER BY created_at,id`,[project,canvas])).rows
   if(actor)for(const p of plans)p.results=await resultStates(db,project,actor,p)
   return plans
 }
@@ -150,7 +151,7 @@ export async function boardCommand(db:PoolClient,repos:PostgresRepositorySet,pro
   }else if(body.action==='patch'){
     planId=str(body.planId,160)
     const {rows:[plan]}=await db.query<CanvasPlan>(`SELECT id,title,draft_version,draft,head_revision FROM production_plans
-      WHERE project_id=$1 AND id=$2 AND draft->'board'->>'canvasId'=$3 FOR UPDATE`,[project,planId,canvas])
+      WHERE project_id=$1 AND id=$2 AND draft->'board'->>'canvasId'=$3 AND archived_at IS NULL FOR UPDATE`,[project,planId,canvas])
     if(!plan)throw new ProductionPlanError(404,'NOT_FOUND','找不到此画布中的规划。')
     if(plan.draft_version!==body.expectedDraftVersion)conflict()
     if(body.approveOutput!==undefined){
@@ -222,4 +223,74 @@ export async function boardCommand(db:PoolClient,repos:PostgresRepositorySet,pro
   const result={planId,draftVersion}
   await repos.journal.recordReceipt(project,{id:randomUUID(),service,operationName:'write',idempotencyKey:receipt,payloadHash:hash,resultSnapshot:result,actorId:actor,committedAt:new Date().toISOString()})
   return result
+}
+
+// This runs inside the same transaction as the regular canvas patch. Receipts
+// hold the authoritative inverse so clients cannot submit arbitrary draft JSON.
+export async function editCanvasPlans(db:PoolClient,repos:PostgresRepositorySet,project:string,canvas:string,actor:string,key:string,raw:unknown){
+  const body=obj(raw)
+  const service='CanvasPlanEdit'
+  const receipt=digest([actor,canvas,key])
+  let changes: {planId:string;version:number;draft:CanvasPlan['draft'];archivedAt:string|null;expectedDraft:CanvasPlan['draft'];expectedArchived:boolean}[]=[]
+  await db.query('SELECT id FROM canvas_documents WHERE project_id=$1 AND id=$2 FOR UPDATE',[project,canvas])
+  if(body.inverse!==undefined){
+    if(body.plans!==undefined)invalid('撤销或重做不能同时指定其他规划变更。')
+    const prior=await repos.journal.findReceipt(project,service,'inverse',str(body.inverse,64))
+    if(!prior||prior.payload?.actorId!==actor){throw new ProductionPlanError(404,'NOT_FOUND','找不到此画布的历史操作。')}
+    const snapshot=prior.result_snapshot as {canvas:string;changes:typeof changes}
+    if(snapshot.canvas!==canvas)invalid('历史操作不属于此画布。')
+    changes=snapshot.changes
+  }
+  const targets=body.inverse!==undefined?changes.map(change=>({id:change.planId,version:change.version})):list(body.plans,100).map(obj)
+  const seen=new Set<string>()
+  const inverse:typeof changes=[]
+  for(const target of targets){
+    const id=str(target.id,160)
+    if(seen.has(id))invalid('规划操作重复。')
+    seen.add(id)
+    const {rows:[plan]}=await db.query<CanvasPlan & {archived_at:string|null}>(`SELECT id,title,draft,draft_version,head_revision,archived_at
+      FROM production_plans WHERE project_id=$1 AND id=$2 AND draft->'board'->>'canvasId'=$3 FOR UPDATE`,[project,id,canvas])
+    const restored=changes.find(change=>change.planId===id)
+    if(!plan||(!restored&&plan.draft_version!==target.version)||
+      (restored&&(!isDeepStrictEqual(restored.expectedDraft,plan.draft)||restored.expectedArchived!==Boolean(plan.archived_at))))conflict()
+    const before=structuredClone(plan.draft)
+    const remember=(expectedDraft:CanvasPlan['draft'],expectedArchived:boolean)=>inverse.push({
+      planId:id,version:plan.draft_version+1,draft:before,archivedAt:plan.archived_at,expectedDraft,expectedArchived,
+    })
+    if(restored){
+      remember(restored.draft,Boolean(restored.archivedAt))
+      await db.query('UPDATE production_plans SET draft=$3,archived_at=$4,draft_version=draft_version+1,updated_at=now() WHERE project_id=$1 AND id=$2',[project,id,restored.draft,restored.archivedAt])
+      continue
+    }
+    if(plan.archived_at)conflict()
+    const edit=obj(target)
+    if(edit.remove===true){
+      remember(plan.draft,true)
+      await db.query('UPDATE production_plans SET archived_at=now(),draft_version=draft_version+1,updated_at=now() WHERE project_id=$1 AND id=$2',[project,id])
+      continue
+    }
+    const groups=new Set(list(edit.groups??[],100).map(value=>str(value,160)))
+    const tasks=new Set(list(edit.tasks??[],500).map(value=>str(value,160)))
+    const board=plan.draft.board
+    if([...groups].some(group=>!board.groups.some(item=>item.id===group))||
+       [...tasks].some(task=>!plan.draft.tasks.some(item=>item.id===task)))conflict()
+    for(const task of plan.draft.tasks)if(groups.has(task.groupId??""))tasks.add(task.id)
+    board.retiredTaskIds=[...new Set([...(board.retiredTaskIds??[]),...tasks])]
+    plan.draft.tasks=parseProductionTasks(plan.draft.tasks.filter(task=>!tasks.has(task.id))
+      .map(task=>({...task,dependsOn:task.dependsOn.filter(dependency=>!tasks.has(dependency))})),false)
+    board.groups=board.groups.filter(group=>!groups.has(group.id)).map(group=>
+      group.parentGroupId&&groups.has(group.parentGroupId)?{...group,parentGroupId:null}:group)
+    for(const rawMove of list(edit.moves??[],100)){
+      const move=obj(rawMove)
+      const node=move.groupId===undefined?board:board.groups.find(group=>group.id===move.groupId)
+      if(!node)throw new ProductionPlanError(409,'PLAN_CONFLICT','阶段已变更，请重新读取。')
+      node.x=xy(move.x)
+      node.y=xy(move.y)
+    }
+    remember(plan.draft,false)
+    await db.query('UPDATE production_plans SET draft=$3,draft_version=draft_version+1,updated_at=now() WHERE project_id=$1 AND id=$2',[project,id,plan.draft])
+  }
+  await repos.journal.recordReceipt(project,{id:randomUUID(),service,operationName:'inverse',idempotencyKey:receipt,
+    payloadHash:digest(body),actorId:actor,resultSnapshot:{canvas,changes:inverse},committedAt:new Date().toISOString()})
+  return receipt
 }

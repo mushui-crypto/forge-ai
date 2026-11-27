@@ -56,7 +56,7 @@ export async function saveTaskReview(db:PoolClient,repos:PostgresRepositorySet,s
   const prior=await repos.journal.findReceipt(scope.projectId,service,operation,idempotencyKey)
   if(prior){if(prior.payload_hash!==payloadHash)return fail(409,'IDEMPOTENCY_CONFLICT','请求键已用于其他成果审查。');return prior.result_snapshot}
   await savedProductionTask(db,scope)
-  const {rows:[plan]}=await db.query<{head_revision:number}>('SELECT head_revision FROM production_plans WHERE project_id=$1 AND id=$2 FOR NO KEY UPDATE',keyOf(scope).slice(0,2))
+  const {rows:[plan]}=await db.query<{head_revision:number}>('SELECT head_revision FROM production_plans WHERE project_id=$1 AND id=$2 AND archived_at IS NULL FOR NO KEY UPDATE',keyOf(scope).slice(0,2))
   if(plan?.head_revision!==scope.planRevision)return fail(409,'PLAN_VERSION_CONFLICT','请先在当前正式版本审查成果。')
   const {rows:[head]}=await db.query<{revision:number}>(`SELECT coalesce(max(revision),0) revision FROM production_task_review_revisions
     WHERE project_id=$1 AND plan_id=$2 AND plan_revision=$3 AND task_id=$4`,keyOf(scope))
