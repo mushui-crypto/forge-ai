@@ -34,11 +34,12 @@ export async function runAssetWorker(input: {
   if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname)))
     throw new AssetWorkerDefiniteFailure('ASSET_WORKER_TRANSPORT')
   const sha256 = createHash('sha256').update(input.bytes).digest('hex')
-  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(20 * 60 * 1000)])
+  let signal = input.signal
+  let started = false
   const headers = {authorization: `Bearer ${token}`}
   const path = `/jobs/${encodeURIComponent(input.key)}`
   const request = (suffix: string, options: RequestInit = {}) => fetch(new URL(path + suffix, endpoint), {
-    signal, ...options, headers: {...headers, ...options.headers}, redirect: 'error',
+    signal: AbortSignal.any([signal,AbortSignal.timeout(20 * 60 * 1000)]), ...options, headers: {...headers, ...options.headers}, redirect: 'error',
   })
   // GETs address the original invocation even when the PUT receipt or an artifact stream is lost.
   const read = async <T>(suffix: string, limit: number, decode: (bytes: Buffer) => T) => {
@@ -72,6 +73,10 @@ export async function runAssetWorker(input: {
     if (receipt && [400,401,403,413,422].includes(receipt.status)) throw new AssetWorkerDefiniteFailure('ASSET_WORKER_HTTP')
     while (true) {
       const state = await read('',8192,json) as {status: string; code?: string;events?:SkillModelEvent[]}
+      if(!started && state.status!=='queued'){
+        started=true
+        signal=AbortSignal.any([input.signal,AbortSignal.timeout(20 * 60 * 1000)])
+      }
       if(input.onModelEvent){
         if(!Array.isArray(state.events)&&!['blocked','failed','cancelled'].includes(state.status))throw new AssetWorkerError('ASSET_WORKER_PROTOCOL')
         for(const event of (state.events??[]).sort((a,b)=>Number(a.status==='pending')-Number(b.status==='pending'))){

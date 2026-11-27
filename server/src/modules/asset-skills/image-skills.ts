@@ -9,6 +9,8 @@ import {rasterPsd} from './raster-psd.ts'
 import {compareLandmarks,createAlignmentCheck,createCharacterReferenceSpecification,deriveSharedTargetLandmarks,inspectSpriteAlpha,parseViewLandmarks,
   defaultCharacterConsistencyTolerances,targetCameraFor,type CharacterConsistencyTolerances,type NormalizedBounds} from './multiview.ts'
 
+import type {Candidate, MultiviewCheckpoints} from './multiview-checkpoint.ts'
+
 type Skill = 'character-multiview' | 'game-ui-layer-reconstruction'
 type ImageResult = {bytes: Buffer; requestId: string | null; usage: unknown}
 type Context = {
@@ -16,6 +18,8 @@ type Context = {
   visionModel: string; imageModel: string; stage: (status: string) => void;
   vision: (prompt: string, image: Buffer) => Promise<string>;
   edit: (prompt: string, reference: Buffer) => Promise<ImageResult>;
+  maxConcurrency?:number
+  checkpoints?:MultiviewCheckpoints
   tolerances?:CharacterConsistencyTolerances
 }
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
@@ -58,23 +62,35 @@ export async function runImageSkill(ctx: Context) {
   let observations:Record<string,unknown>
   let overallStatus:'passed'|'needs_review'='needs_review'
   const assumptions:string[] = []
+  let checkpointKey:string|undefined
+  let reuse:{reused_directions?:string[];reused_reference_spec?:boolean}={}
   if(ctx.skill==='character-multiview'){
     const tolerances=ctx.tolerances??defaultCharacterConsistencyTolerances
     const edge=Math.min(768,Math.max(128,Math.min(width,height)))
-    const analysisPrompt=`Analyze the supplied game character reference and return JSON only. Treat it as one fixed character that will be viewed by rotating around the vertical axis. Do not assume a human skeleton: describe the actual body structure. Use normalized 0..1000 coordinates from the full source image, top-left origin. Do not invent hidden landmarks; use null/visibility=occluded or unknown. Output exactly this shape: {"character":{"type":"robot / creature / human / other","structure":"free description","identity_lock":["visible identity feature" ]},"proportions":{"head_to_total":0.2,"head_to_torso":0.5,"torso_to_total":0.3,"shoulder_width_to_height":0.4,"hip_width_to_height":0.3,"arm_to_height":0.4,"leg_to_height":0.4},"camera":{"projection":"orthographic|perspective|unknown","elevation_deg":0,"azimuth_deg":0,"notes":"visible evidence only"},"pose":{"description":"fixed pose and balance","root_anchor":[500,950],"ground_y":950},"asymmetry":{"character_left":["features on the character's own left"],"character_right":["features on its own right"],"orientation_notes":["how features project in front and rear views"]},"body_bounds":[left,top,right,bottom],"landmarks":{"head_top":[x,y],"eye_center":[x,y],"shoulder_left":[x,y],"shoulder_right":[x,y],"chest_center":[x,y],"elbow_left":[x,y],"elbow_right":[x,y],"wrist_left":[x,y],"wrist_right":[x,y],"hip_center":[x,y],"knee_left":[x,y],"knee_right":[x,y],"ankle_left":[x,y],"ankle_right":[x,y],"foot_bottom":[x,y]},"unknowns":["unseen details"]}. Every landmark value may also be {"x":number,"y":number,"visibility":"visible|occluded|unknown","confidence":0..1} or null. Include only visible evidence in identity_lock; mark uncertain reverse-side information unknown.`
-    const analysis=await see(analysisPrompt,reference,'character_reference_analysis')
-    const cameraAdvice=parse(await see('Separately assess the INPUT camera cues in this character image and recommend one fixed TARGET camera for a game-ready eight-direction sprite set. Do not return unknown for the target: choose horizontal orthographic, tilted orthographic, or perspective based on visible geometry and runtime use. Return only JSON {"input_camera":{"projection":"orthographic|perspective|unknown","kind":"orthographic_horizontal|orthographic_tilted|perspective|unknown","elevation_deg":number|null,"azimuth_deg":number|null,"confidence":"low|medium|high","evidence":"visible cues"},"target_camera":{"projection":"orthographic|perspective","kind":"orthographic_horizontal|orthographic_tilted|perspective","elevation_deg":number,"azimuth_deg":number,"confidence":"low|medium|high","selection_basis":"vision_recommended","notes":"asset-specific reason"}}',reference,'target_camera_assessment'))
-    const baseAnalysis=parse(analysis)
-    const spec=createCharacterReferenceSpecification({text:JSON.stringify({...baseAnalysis,input_camera:cameraAdvice.input_camera??baseAnalysis.camera,target_camera:cameraAdvice.target_camera}),
-      width,height,edge,identityFallback:analysis.slice(0,1800)})
-    observations={width,height,character_reference_spec:spec}
+    checkpointKey=sha(Buffer.from(JSON.stringify({skill:ctx.skill,sourceSha256:sha(ctx.bytes),intent:ctx.intent,visionModel:ctx.visionModel,imageModel:ctx.imageModel,edge,tolerances})))
+    const restored=ctx.checkpoints?.get(checkpointKey)
+    const candidates=new Map<number,Candidate>(restored?.candidates)
+    const analyze=async()=>{
+      const analysisPrompt=`Analyze the supplied game character reference and return JSON only. Treat it as one fixed character that will be viewed by rotating around the vertical axis. Do not assume a human skeleton: describe the actual body structure. Use normalized 0..1000 coordinates from the full source image, top-left origin. Do not invent hidden landmarks; use null/visibility=occluded or unknown. Output exactly this shape: {"character":{"type":"robot / creature / human / other","structure":"free description","identity_lock":["visible identity feature" ]},"proportions":{"head_to_total":0.2,"head_to_torso":0.5,"torso_to_total":0.3,"shoulder_width_to_height":0.4,"hip_width_to_height":0.3,"arm_to_height":0.4,"leg_to_height":0.4},"camera":{"projection":"orthographic|perspective|unknown","elevation_deg":0,"azimuth_deg":0,"notes":"visible evidence only"},"pose":{"description":"fixed pose and balance","root_anchor":[500,950],"ground_y":950},"asymmetry":{"character_left":["features on the character's own left"],"character_right":["features on its own right"],"orientation_notes":["how features project in front and rear views"]},"body_bounds":[left,top,right,bottom],"landmarks":{"head_top":[x,y],"eye_center":[x,y],"shoulder_left":[x,y],"shoulder_right":[x,y],"chest_center":[x,y],"elbow_left":[x,y],"elbow_right":[x,y],"wrist_left":[x,y],"wrist_right":[x,y],"hip_center":[x,y],"knee_left":[x,y],"knee_right":[x,y],"ankle_left":[x,y],"ankle_right":[x,y],"foot_bottom":[x,y]},"unknowns":["unseen details"]}. Every landmark value may also be {"x":number,"y":number,"visibility":"visible|occluded|unknown","confidence":0..1} or null. Include only visible evidence in identity_lock; mark uncertain reverse-side information unknown.`
+      const analysis=await see(analysisPrompt,reference,'character_reference_analysis')
+      const cameraAdvice=parse(await see('Separately assess the INPUT camera cues in this character image and recommend one fixed TARGET camera for a game-ready eight-direction sprite set. Do not return unknown for the target: choose horizontal orthographic, tilted orthographic, or perspective based on visible geometry and runtime use. Return only JSON {"input_camera":{"projection":"orthographic|perspective|unknown","kind":"orthographic_horizontal|orthographic_tilted|perspective|unknown","elevation_deg":number|null,"azimuth_deg":number|null,"confidence":"low|medium|high","evidence":"visible cues"},"target_camera":{"projection":"orthographic|perspective","kind":"orthographic_horizontal|orthographic_tilted|perspective","elevation_deg":number,"azimuth_deg":number,"confidence":"low|medium|high","selection_basis":"vision_recommended","notes":"asset-specific reason"}}',reference,'target_camera_assessment'))
+      const baseAnalysis=parse(analysis)
+      const spec=createCharacterReferenceSpecification({text:JSON.stringify({...baseAnalysis,input_camera:cameraAdvice.input_camera??baseAnalysis.camera,target_camera:cameraAdvice.target_camera}),
+        width,height,edge,identityFallback:analysis.slice(0,1800)})
+      const assumptions=spec.unknowns.length?spec.unknowns.map(item=>`未观察细节：${item}`):['未观察到的背面与遮挡细节由生成模型推断。']
+      return {spec,observations:{width,height},assumptions}
+    }
+    const referenceState=restored?.reference??await analyze()
+    const spec=structuredClone(referenceState.spec)
+    const key=checkpointKey
+    const save=()=>ctx.checkpoints?.save(key,referenceState,candidates)
+    save()
+    reuse={reused_directions:directions.filter((_,index)=>candidates.has(index)),reused_reference_spec:!!restored}
+    observations={...referenceState.observations,character_reference_spec:spec,...reuse}
+    assumptions.push(...referenceState.assumptions)
     if(!spec.analysis_complete)warn('REFERENCE_SPEC_INCOMPLETE','角色基准未获得完整结构化识别；缺失值保留为 unknown，方向检查将标记待审。')
-    if(spec.unknowns.length)assumptions.push(...spec.unknowns.map(item=>`未观察细节：${item}`))
-    else assumptions.push('未观察到的背面与遮挡细节由生成模型推断。')
     ctx.stage('processing')
     const margin=Math.round(edge*.06)
-    type Candidate={image:Buffer;attempt:number;prompt:string;reference_direction:string|null;source_height_fraction:number;normalization_scale:number;bounds:NormalizedBounds}
-    const candidates = new Map<number,Candidate>()
     const labels=['front facing toward camera','front three-quarter facing screen right','strict rightward profile, face points screen right','rear three-quarter, back visible, facing screen right','strict back view, facing away, no face visible','rear three-quarter, back visible, facing screen left','strict leftward profile, face points screen left','front three-quarter facing screen left']
     const findGuide=(index:number,preferCurrent=false,eligible?:Set<number>):{bytes:Buffer;direction:string|null}=>{
       const current=candidates.get(index)
@@ -95,11 +111,13 @@ export async function runImageSkill(ctx: Context) {
       const output=await edit(prompt,guide.bytes,`${directions[index]}:${attempt}`)
       const normalized=await normalizeSprite(output,edge)
       candidates.set(index,{...normalized,attempt,prompt,reference_direction:guide.direction})
+      save()
     }
-    const first=[0,2,4,6], diagonal=[1,3,5,7]
+    const concurrency=Math.max(1,Math.min(2,ctx.maxConcurrency??1))
     const batch=async(indices:number[])=>{
-      for(let i=0;i<indices.length;i+=2){
-        const pair=indices.slice(i,i+2)
+      indices=indices.filter(index=>!candidates.has(index))
+      for(let i=0;i<indices.length;i+=concurrency){
+        const pair=indices.slice(i,i+concurrency)
         const results=await Promise.allSettled(pair.map(index=>generate(index,1)))
         for(const [offset,result] of results.entries()){
           if(result.status==='fulfilled')continue
@@ -108,8 +126,7 @@ export async function runImageSkill(ctx: Context) {
         }
       }
     }
-    await batch(first)
-    await batch(diagonal)
+    for(const group of [[0],[2,6],[4],[1,3],[5,7]])await batch(group)
     ctx.stage('validating')
     preview=await sheet(directions.map((_,i)=>candidates.get(i)!.image),edge,4)
     const review=async(image:Buffer)=> {
@@ -343,12 +360,18 @@ export async function runImageSkill(ctx: Context) {
   ctx.signal.throwIfAborted()
   const manifest={schema_version:'0.3',run_id:ctx.runId,skill:ctx.skill,source_asset_id:ctx.assetId,source_sha256:sha(ctx.bytes),
     status:overallStatus,profile:{asset_type:ctx.skill==='character-multiview'?'character':'game_ui',observations,unknowns:[],assumptions},
-    artifacts,checks,issues,provenance:{provider:'tokenbox',model:ctx.imageModel,vision_model:ctx.visionModel,tool_version:'0.3',
+    artifacts,checks,issues,provenance:{...reuse,provider:'tokenbox',model:ctx.imageModel,vision_model:ctx.visionModel,tool_version:'0.3',
       image_invocations:invocations,image_call_count:invocations.length,image_token_total:sumImageTokens(invocations),vision_invocations:visionInvocations,
       vision_call_count:visionInvocations.length,vision_token_total:null,provider_cost:{amount:null,currency:null,status:'unknown'},elapsed_ms:Date.now()-started}}
   files.push({path:'manifest.json',bytes:new Blob([Uint8Array.from(json(manifest))])})
   if(files.reduce((sum,entry)=>sum+entry.bytes.size,0)>maxResultBytes-1024*1024)throw Error('ASSET_RESULT_SIZE')
-  return {preview,bundle:Buffer.from(await (await zip(files)).arrayBuffer()),manifest}
+  const bundle=Buffer.from(await (await zip(files)).arrayBuffer())
+  if(checkpointKey){
+    await validateViews(bundle)
+    ctx.signal.throwIfAborted()
+    ctx.checkpoints?.delete(checkpointKey)
+  }
+  return {preview,bundle,manifest}
 }
 
 export async function runCharacterDirectionRepair(input:Context&{baseBundle:Buffer;baseVersionId:string;direction:typeof directions[number];repairNotes?:string}){
