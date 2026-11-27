@@ -46,7 +46,7 @@ test('production single-item batch records one authorized attempt, honors zero b
   assert.equal(brief.status,200)
   assert.equal((await f.call(owner,root+'/revisions','POST',{expectedDraftVersion:brief.data.draftVersion})).status,201)
   const batchPath=root+'/revisions/1/batches'
-  let calls=0,mode='artifact',pinned
+  let calls=0,mode='artifact',pinned,holdProvider
   const bytes=await sharp({create:{width:32,height:32,channels:4,background:'red'}}).png().toBuffer()
   Object.assign(process.env,{FORGE_S3_ENDPOINT:'http://127.0.0.1:9000',FORGE_S3_REGION:'us-east-1',FORGE_S3_BUCKET:'forge-pp-v11-test',
     FORGE_S3_ACCESS_KEY_ID:'forge-local-s3',FORGE_S3_SECRET_ACCESS_KEY:'forge-local-only-secret',FORGE_S3_FORCE_PATH_STYLE:'true'})
@@ -59,6 +59,7 @@ test('production single-item batch records one authorized attempt, honors zero b
   },async structuredStreaming(input){
     await input.beforeDispatch()
     calls++
+    if(holdProvider)await holdProvider()
     if(input.source==='director.reply')return {requestId:'receipt',usage:{modelId:'fixture'},result:{image:mode==='image'?1:0,text:mode==='text'?1:0,candidates:0,next:'none'}}
     if(mode!=='artifact'){
       const [tool,args]=mode==='text'?['canvas_object.create_text',{documentId:canvas.id,text:'下游说明',x:10,y:10,width:200,height:90}]:
@@ -205,8 +206,26 @@ test('production single-item batch records one authorized attempt, honors zero b
   const restored=(await call(path)).plans.find(entry=>entry.id===plan.id)
   assert.deepEqual(restored.draft,planBeforeArchive.draft)
   await assertHistory()
-  await patchCanvas({inverse:redo})
+  const afterRedo=await patchCanvas({inverse:redo})
   await assertHistory()
+  await patchCanvas({inverse:afterRedo})
+  mode='artifact'
+  let releaseProvider, entered=false
+  const hold=new Promise(resolve=>{releaseProvider=resolve})
+  holdProvider=async()=>{entered=true;await hold}
+  const running=run(1)
+  try{
+    await until(()=>entered,'fixture attempt entered provider')
+    const current=(await call(path)).plans.find(entry=>entry.id===plan.id)
+    await patchCanvas({plans:[{id:plan.id,version:current.draft_version,remove:true}]})
+  }finally{holdProvider=undefined;releaseProvider()}
+  await running
+  assert.ok(!(await call(path)).plans.some(entry=>entry.id===plan.id))
+  const afterRun=await call(scope)
+  for(const output of historicalResults.items)assert.deepEqual(afterRun.items.find(item=>item.outputId===output.outputId),output)
+  const archived=(await f.pool.query('SELECT archived_at FROM production_plans WHERE project_id=$1 AND id=$2',[f.projectId,plan.id])).rows[0]
+  assert.ok(archived.archived_at)
+
 
   mode='artifact'
   const {createD2TextRuntime}=await import('../server/src/modules/workflow-runtime/d2-text.ts')
