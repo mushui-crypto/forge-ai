@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
 import sharp from 'sharp'
 import {readMultiviewLayers,readSceneLayers,validateViews} from './bundle.ts'
-import {maxPixels, maxResultBytes, maxSourceBytes, type AssetSkill} from './contract.ts'
+import {maxPixels, maxResultBytes, maxSourceBytes, type AssetSkill, type AssetSkillSourceIdentity} from './contract.ts'
 
 export class AssetWorkerError extends Error {
   constructor(code: string) {
@@ -23,6 +23,7 @@ const terminalStates = ['passed','needs_review','failed','blocked','cancelled']
 
 export async function runAssetWorker(input: {
   key: string; skill: AssetSkill; assetId: string; intent: string; bytes: Uint8Array; signal: AbortSignal;
+  sourceIdentity?:AssetSkillSourceIdentity
   onModelEvent?:(event:SkillModelEvent)=>Promise<boolean>
   repair?:{direction:string;baseAssetId:string;baseVersionId:string;characterGroupId:string;baseBundle:Uint8Array;repairNotes?:string}
 }) {
@@ -61,6 +62,7 @@ export async function runAssetWorker(input: {
   try {
     const receipt = await request(input.onModelEvent?'/metered':'', {method: 'PUT', headers: {'content-type': 'application/json'}, body: JSON.stringify({
       skill: input.skill, source_asset_id: input.assetId, intent: input.intent, sha256,
+      ...(input.sourceIdentity?{source_identity:input.sourceIdentity}:{}),
       ...(input.repair?{direction:input.repair.direction,base_asset_id:input.repair.baseAssetId,base_version_id:input.repair.baseVersionId,
         character_group_id:input.repair.characterGroupId,repair_notes:input.repair.repairNotes,base_bundle:Buffer.from(input.repair.baseBundle).toString('base64')}:{}),
       image: Buffer.from(input.bytes).toString('base64'),

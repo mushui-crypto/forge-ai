@@ -3,7 +3,7 @@ import {createHash, timingSafeEqual} from 'node:crypto'
 import {createServer} from 'node:http'
 import {getTokenBoxConfig} from '../../../tokenbox-gateway.mjs'
 import {ModelProviderError, TokenBoxAdapter} from '../agent-runtime/tokenbox-adapter.ts'
-import {maxResultBytes,maxSourceBytes, normalizeSkill, validateSkillInput} from './contract.ts'
+import {maxResultBytes,maxSourceBytes, normalizeSkill, validSourceIdentity, validateSkillInput} from './contract.ts'
 import {separateCharacter} from './character.ts'
 import {runCharacterDirectionRepair,runImageSkill} from './image-skills.ts'
 import {readCharacterConsistencyTolerances} from './multiview.ts'
@@ -24,7 +24,7 @@ const maxModelConcurrency = Number.isSafeInteger(parsedLimit) && parsedLimit > 0
 const slots = new ModelSlots(maxModelConcurrency)
 const checkpoints = new MultiviewCheckpoints()
 const parsedQueue = Number(process.env.FORGE_ASSET_WORKER_MAX_QUEUE ?? 8)
-const maxQueue = Number.isSafeInteger(parsedQueue) ? Math.max(0,parsedQueue) : 8
+const maxQueue = Number.isSafeInteger(parsedQueue) ? Math.min(31,Math.max(0,parsedQueue)) : 8
 const pendingQueue: {job:Job; execute:()=>Promise<void>}[] = []
 let executing = false
 function startNext() {
@@ -71,8 +71,8 @@ createServer(async (req, res) => {
         if (length > (maxSourceBytes+maxResultBytes)*4/3+32768) return json(413,{code:'ASSET_SOURCE_SIZE'})
         chunks.push(chunk)
       }
-      const {image,sha256,base_bundle,...input} = JSON.parse(Buffer.concat(chunks).toString())
-      if (!validateSkillInput(input) || typeof image!=='string' || typeof sha256!=='string')
+      const {image,sha256,base_bundle,source_identity,...input} = JSON.parse(Buffer.concat(chunks).toString())
+      if (!validateSkillInput(input) || (source_identity!==undefined && !validSourceIdentity(source_identity)) || typeof image!=='string' || typeof sha256!=='string')
         return json(422,{code:'ASSET_INPUT'})
       const bytes = Buffer.from(image,'base64')
       if (!bytes.length || bytes.length>maxSourceBytes || createHash('sha256').update(bytes).digest('hex')!==sha256)
@@ -80,15 +80,14 @@ createServer(async (req, res) => {
       const skill = normalizeSkill(input.skill)
       const repairBundle=typeof base_bundle==='string'&&base_bundle.length<=maxResultBytes*4/3?Buffer.from(base_bundle,'base64'):undefined
       if(input.direction&&(!repairBundle||repairBundle.length<4||repairBundle.readUInt32LE(0)!==0x04034b50))return json(422,{code:'ASSET_BASE_BUNDLE'})
-      const identity = JSON.stringify([artifact,skill,input.source_asset_id,input.intent,sha256,input.direction,input.base_version_id])
+      const checkpointScope=[input.source_asset_id,input.source_asset_version_id,input.source_canvas_object_id,input.canvas_id,
+        source_identity?.projectId,source_identity?.sourceKind,source_identity?.sourceId,source_identity?.versionId,
+        source_identity?.canvasId,source_identity?.materialId].map(id=>id??'')
+      const identity = JSON.stringify([artifact,skill,checkpointScope,input.intent,sha256,input.direction,input.base_asset_id,
+        input.base_version_id,input.character_group_id,input.repair_notes,repairBundle&&createHash('sha256').update(repairBundle).digest('hex')])
       const old = jobs.get(key)
       if (old) return json(old.identity===identity?200:409,{status:old.status})
       if (executing && pendingQueue.length>=maxQueue) return json(503,{code:'ASSET_WORKER_BUSY'})
-      if (jobs.size>=32) {
-        const oldest=[...jobs].filter(([,entry])=>!active(entry)).sort((a,b)=>a[1].touched-b[1].touched)[0]
-        if (!oldest) return json(503,{code:'ASSET_WORKER_BUSY'})
-        jobs.delete(oldest[0])
-      }
       const job: Job = {identity,status:'queued',controller:new AbortController(),touched:Date.now()}
       jobs.set(key,job)
       if (!skill || !model.configured || process.env.FORGE_AI_ENABLED!=='true' || (skill!=='character-layer-separation' && !imageModel.configured)) {
@@ -116,7 +115,7 @@ createServer(async (req, res) => {
             runCharacterDirectionRepair({...shared,skill:'character-multiview',vision,visionModel:model.modelId,imageModel:imageModel.modelId,
               tolerances:readCharacterConsistencyTolerances(),direction:input.direction,baseBundle:repairBundle,baseVersionId:String(input.base_version_id),repairNotes:typeof input.repair_notes==='string'?input.repair_notes:undefined,
               edit:(prompt,reference)=>edit(prompt,{bytes:reference,mediaType:'image/png'})}):
-            runImageSkill({...shared,checkpointScope:[input.source_asset_id,input.source_asset_version_id,input.source_canvas_object_id,input.canvas_id].map(id=>id??''),
+            runImageSkill({...shared,checkpointScope,
               maxConcurrency:maxModelConcurrency,checkpoints,skill,vision,visionModel:model.modelId,imageModel:imageModel.modelId,
               tolerances:skill==='character-multiview'?readCharacterConsistencyTolerances():undefined,
               edit:(prompt,reference)=>edit(prompt,{bytes:reference,mediaType:'image/png'})}))

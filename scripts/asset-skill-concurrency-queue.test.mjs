@@ -8,6 +8,8 @@ import test from 'node:test'
 import sharp from 'sharp'
 import {directions} from '../server/src/modules/asset-skills/contract.ts'
 import {readBundle,validateViews} from '../server/src/modules/asset-skills/bundle.ts'
+import {ServerToolRegistry} from '../server/src/modules/agent-runtime/tool-registry.ts'
+import {runAssetWorker} from '../server/src/modules/asset-skills/worker-client.ts'
 import {ModelSlots} from '../server/src/modules/asset-skills/concurrency.ts'
 
 async function listen(server){
@@ -91,7 +93,7 @@ async function fixture(t,limit){
     const state=await (await request('/jobs/'+key)).json()
     return ['passed','failed','blocked','needs_review','cancelled'].includes(state.status)&&state
   })
-  return {calls,request,put,finish}
+  return {calls,request,put,finish,source,token,workerUrl:`http://127.0.0.1:${workerPort}`}
 }
 
 test('worker completes eight directions under a single TokenBox slot',async t=>{
@@ -239,8 +241,70 @@ test('31 completed jobs leave room to queue behind an active job',async t=>{
   const queued=await put('queued')
   assert.equal(queued.status,202)
   assert.deepEqual(await queued.json(),{status:'queued'})
-  assert.equal((await request('/jobs/history0')).status,404)
-  assert.equal((await request('/jobs/history30/bundle')).status,200)
   release()
   for(const key of ['active','queued'])assert.equal((await finish(key)).status,'passed')
+  for(const suffix of ['/manifest','/bundle','/preview']){
+    const response=await request('/jobs/history0'+suffix)
+    assert.equal(response.status,200)
+    assert.ok((await response.arrayBuffer()).byteLength>0)
+  }
+  const counts=[calls.vision.length,calls.edits.length]
+  const replay=await put('history0')
+  assert.equal(replay.status,200)
+  assert.deepEqual(await replay.json(),{status:'passed'})
+  assert.deepEqual([calls.vision.length,calls.edits.length],counts)
+})
+
+
+test('authorized source resolution and worker client preserve project, current version and canvas identity',async t=>{
+  const {calls,source,token,workerUrl,put}=await fixture(t,1)
+  const original={...process.env}
+  process.env.FORGE_ASSET_WORKER_URL=workerUrl
+  process.env.FORGE_ASSET_WORKER_TOKEN=token
+  t.after(()=>{
+    for(const key of ['FORGE_ASSET_WORKER_URL','FORGE_ASSET_WORKER_TOKEN']){
+      if(original[key]===undefined)delete process.env[key]
+      else process.env[key]=original[key]
+    }
+  })
+  const registry=new ServerToolRegistry({authorizeProject:async()=>{}},{readImage:async()=>({bytes:source})})
+  const material={id:'mat',mediaType:'image/png',mock:false}
+  let currentVersionId='v1'
+  const service={
+    asset:async()=>({asset:{currentVersionId},versions:['v1','v2'].map(id=>({id,material}))}),
+    canvas:async()=>({objects:['src','other'].map(id=>({id,kind:'reference',content:{material}}))}),
+  }
+  const cases=[
+    ['p','asset','src','v1',null],['p','asset','src','v2',null],['other-project','asset','src','v2',null],
+    ['p','canvas','src',null,'c1'],['p','canvas','src',null,'c2'],['p','canvas','other',null,'c2'],
+  ]
+  calls.fail=2
+  for(const [i,[projectId,sourceKind,sourceId,versionId,canvasId]] of cases.entries()){
+    currentVersionId=versionId
+    const key='resolved-'+i
+    const parameters={skill:'character-multiview',intent:'eight views',...(sourceKind==='asset'?{source_asset_id:sourceId}:
+      {source_canvas_object_id:sourceId,canvas_id:canvasId})}
+    const resolved=await registry.readAssetSkillSource({},service,{actorId:'owner',projectId},parameters)
+    const expected={projectId,sourceKind,sourceId,versionId,canvasId,materialId:material.id}
+    assert.deepEqual(resolved.sourceIdentity,expected)
+    calls.edits.length=calls.vision.length=0
+    await assert.rejects(runAssetWorker({...resolved,key,signal:AbortSignal.timeout(15000)}),/ASSET_PROVIDER_UNAVAILABLE/)
+    assert.deepEqual(calls.vision,['analysis','camera'])
+    assert.deepEqual(calls.edits,[0,2])
+    const replay=identity=>put(key,'eight views','',{source_asset_id:sourceId,source_identity:identity})
+    assert.equal((await replay(Object.fromEntries(Object.entries(expected).reverse()))).status,200)
+    assert.equal((await replay({...expected,projectId:'different'})).status,409)
+    assert.equal((await replay({...expected,versionId:'../invalid'})).status,422)
+  }
+})
+
+test('repair idempotency includes base bundle bytes and legacy source parameters',async t=>{
+  const {put}=await fixture(t,1)
+  const fields={source_asset_id:'src',source_asset_version_id:'v1',canvas_id:'canvas',direction:'front',
+    base_asset_id:'base',base_version_id:'base-v1',character_group_id:'group',base_bundle:Buffer.from([80,75,3,4,1]).toString('base64')}
+  const submit=overrides=>put('repair-id','repair','',{...fields,...overrides})
+  assert.equal((await submit({})).status,202)
+  assert.equal((await submit({})).status,200)
+  for(const change of [{base_bundle:Buffer.from([80,75,3,4,2]).toString('base64')},{source_asset_version_id:'v2'},{canvas_id:'other'}])
+    assert.equal((await submit(change)).status,409)
 })
