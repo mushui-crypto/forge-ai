@@ -60,7 +60,7 @@ export async function openChrome({headed=false}={}){
       child.kill()
       await closed
     }
-    await rm(profile,{recursive:true,force:true})
+    await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100})
   }
   try{
     let port

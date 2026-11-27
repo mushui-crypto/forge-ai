@@ -300,5 +300,5 @@ try {
   if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve))}
   await pool.end()
   await delay(300)
-  await rm(profile,{recursive:true,force:true})
+  await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100})
 }

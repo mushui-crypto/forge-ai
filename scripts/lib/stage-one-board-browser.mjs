@@ -19,6 +19,7 @@ export async function checkStageOneBoard(browser,url,width,height,stableBoard,un
     }
   }
   await browser.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<=640})
+  await browser.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]})
   await browser.navigate(url+'&stage1='+width)
   await stableBoard(browser)
   await unobstructed(browser,width+' initial')
