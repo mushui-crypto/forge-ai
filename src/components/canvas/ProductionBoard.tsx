@@ -99,13 +99,14 @@ export function ProductionBoard({onReturnToPlan,statusHost,projectId,canvasId,zo
   }
   return <div className="pp-board"  onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()} onKeyDown={e=>{
     const deleting=e.key==='Delete'||e.key==='Backspace'
-    if(!deleting||(e.target instanceof Element&&e.target.closest('input,textarea,select,[contenteditable],[role=dialog],[role=menu],.pp-batch-status')))e.stopPropagation()
+    if(!deleting||!(e.target instanceof HTMLElement&&e.target.hasAttribute('data-plan-node-handle')))e.stopPropagation()
   }}>
     {error&&<p className="pp-error" role="alert">{error} <Button onClick={()=>{setError('');setEpoch(n=>n+1)}}>重新读取</Button></p>}
     {plans.map(p=><div key={p.id} data-production-plan={p.id}>
       <div data-plan-node={p.id} className={`pp-overview ${selectedNodes.includes(p.id)?'pp-selected':''}`} style={{left:p.draft.board.x+50,top:p.draft.board.y+68}}>
-      <Button variant="ghost" className="pp-overview-open" onClick={e=>{if(e.detail===0){onSelectNode(p.id,e.shiftKey);if(!e.shiftKey)setSelected({planId:p.id})}}} onPointerDown={event=>{
+      <Button variant="ghost" className="pp-overview-open" data-plan-node-handle={p.id} onClick={e=>{if(e.detail===0){onSelectNode(p.id,e.shiftKey);if(!e.shiftKey)setSelected({planId:p.id})}}} onPointerDown={event=>{
         if(event.button!==0)return
+        event.preventDefault()
         onSelectNode(p.id,event.shiftKey,true)
         if(event.shiftKey)return
         overviewDrag.current={pointer:event.pointerId,x:event.clientX,y:event.clientY}
@@ -252,16 +253,16 @@ function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,updateLayout,bat
       {guides.x!==undefined&&<i className="canvas-snap-guide vertical" style={{left:guides.x}}/>}
       {guides.y!==undefined&&<i className="canvas-snap-guide horizontal" style={{top:guides.y}}/>}
     </div>,document.body)}
-    <header><Button variant="ghost" size="icon-xs" className="pp-handle" aria-label={`移动${g.title}`} disabled={!canEdit}
+    <header><Button variant="ghost" size="icon-xs" className="pp-handle" data-plan-node-handle={plan.id+':'+g.id} aria-label={`移动${g.title}`} disabled={!canEdit}
       onKeyDown={e=>{const steps:Record<string,number[]>={ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]}
         const d=steps[e.key];if(d){e.preventDefault();void commitPosition({x:(position?.x??g.x)+d[0],y:(position?.y??g.y)+d[1]})}}}
       onPointerDown={e=>{
         if(e.button!==0||drag.current)return
+        e.preventDefault()
         selectNode(e.shiftKey,true)
         if(e.shiftKey)return
         const stage=e.currentTarget.closest('section')!
         const peers=Array.from(stage.closest('.pp-board')!.querySelectorAll('.pp-stage,.pp-overview')).filter(el=>el!==stage).map(el=>el.getBoundingClientRect())
-        e.preventDefault()
         drag.current={pointer:e.pointerId,start:{x:e.clientX,y:e.clientY},origin:position??{x:g.x,y:g.y},rect:stage.getBoundingClientRect(),
           xs:peers.flatMap(r=>[r.left,r.left+r.width/2,r.right]),ys:peers.flatMap(r=>[r.top,r.top+r.height/2,r.bottom])}
         e.currentTarget.setPointerCapture(e.pointerId)

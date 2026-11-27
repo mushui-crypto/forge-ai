@@ -98,8 +98,8 @@ try {
     await wait(()=>!window.historyFixtureBeforeReload&&document.readyState==='complete','page reload')
   }
   const layerSelector=id=>`[data-canvas-object-id="${id}"]`
-  const key=async(key,code,modifiers=0)=>{
-    for(const type of ['keyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key,code,modifiers})
+  const key=async(key,code,modifiers=0,windowsVirtualKeyCode)=>{
+    for(const type of ['keyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key,code,modifiers,windowsVirtualKeyCode})
   }
   await call('Page.enable');await call('Runtime.enable')
   await call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
@@ -165,7 +165,13 @@ try {
   await openServer()
   await find('.pp-stage')
   const modifiers=process.platform==='darwin'?4:2
-  const mouse=(type,point)=>call('Input.dispatchMouseEvent',{type,...point,button:'left',buttons:type==='mouseReleased'?0:1,clickCount:1})
+  const mouse=(type,point,modifiers=0)=>call('Input.dispatchMouseEvent',{type,...point,modifiers,button:'left',buttons:type==='mouseReleased'?0:1,clickCount:1})
+  const focus=selector=>run(s=>document.querySelector(s).focus({preventScroll:true}),selector)
+  const expectImpact=async(objects,plans,stages,tasks)=>{
+    await find('[role=alertdialog]')
+    const description=await run(()=>document.getElementById(document.querySelector('[role=alertdialog]').getAttribute('aria-describedby')).textContent)
+    assert.equal(description,`将移除 ${objects} 个普通对象、${plans} 份规划、${stages} 个阶段和 ${tasks} 项任务。`)
+  }
   const taskButton=await run(()=>{
     const rect=document.querySelector('.pp-task-overflow button').getBoundingClientRect()
     return {x:rect.x+rect.width/2,y:rect.y+rect.height/2}
@@ -197,7 +203,10 @@ try {
   await mouse('mouseMoved',stagePoints[1])
   await wait(()=>document.querySelectorAll('.pp-stage.pp-selected').length===2,'two stages selected')
   await mouse('mouseReleased',stagePoints[1])
+  await focus('.pp-stage.pp-selected .pp-handle')
   await key('Delete','Delete')
+  const selectedStages=await run(()=>[...document.querySelectorAll('.pp-stage.pp-selected')].map(el=>el.dataset.stage))
+  await expectImpact(0,0,2,plan.draft.tasks.filter(task=>selectedStages.includes(task.groupId)).length)
   await button('取消','[role=alertdialog]')
   assert.equal((await api(planPath)).data.plans[0].draft.board.groups.length,plan.draft.board.groups.length)
   await key('Delete','Delete')
@@ -222,7 +231,9 @@ try {
     const {data}=await call('Page.captureScreenshot',{format:'png'})
     await writeFile(process.env.FORGE_PP12_BROWSER_SCREENSHOT,Buffer.from(data,'base64'))
   }
+  await focus('.pp-stage.pp-selected .pp-handle')
   await key('Delete','Delete')
+  await expectImpact(1,1,plan.draft.board.groups.length,plan.draft.tasks.length)
   await button('删除','[role=alertdialog]')
   await wait(()=>!document.querySelector('.pp-stage')&&!document.querySelector('.canvas-object'),'mixed deletion')
   const retained=(await api(`/api/v1/projects/${project.id}/production-plans/${plan.id}`))
@@ -267,7 +278,8 @@ try {
     await call('Page.navigate',{url:`${origin}/?view=canvas&project=${project.id}&canvas=${canvas.id}#plan-${created.data.planId}`})
     await find('.pp-overview-open')
     await wait(()=>!location.hash,'plan link consumed')
-    for(const [selector,useToolbar] of [['.pp-stage .pp-handle',false],['.pp-overview-open',true]]){
+    const toolbar=label=>`.canvas-topbar button[aria-label="${label}"]`
+    const clickNode=async(selector,modifiers=0)=>{
       const point=await wait(async selector=>{
         const target=document.querySelector(selector)
         if(!target)return false
@@ -277,21 +289,81 @@ try {
         const r=target.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2
         return before.x===r.x&&before.y===r.y&&before.width===r.width&&target.contains(document.elementFromPoint(x,y))&&{x,y}
       },'unobstructed '+selector,selector)
-      await mouse('mousePressed',point)
-      await mouse('mouseReleased',point)
-      await wait(()=>!document.querySelector('.canvas-topbar [aria-label="删除"]').disabled,'toolbar delete enabled after '+selector+' at '+width)
-      if(useToolbar)await run(()=>document.querySelector('.canvas-topbar [aria-label="删除"]').click())
-      else{
-        await run(selector=>document.querySelector(selector).focus({preventScroll:true}),selector)
-        await key('Backspace','Backspace')
-      }
-      await button('删除','[role=alertdialog]')
-      await wait(remaining=>document.querySelectorAll('.pp-stage').length===remaining,'confirmed deletion',useToolbar?0:fixture.groups.length-1)
-      const stored=(await api(planPath)).data.plans
-      if(useToolbar)assert.deepEqual(stored,[])
-      else assert.equal(stored[0].draft.board.groups.length,fixture.groups.length-1)
+      await mouse('mousePressed',point,modifiers)
+      await mouse('mouseReleased',point,modifiers)
     }
-    console.log('PASS persisted stage Backspace and toolbar plan deletion at '+width+'x'+height)
+    const clickToolbar=async label=>{
+      await wait(s=>document.querySelector(s)?.disabled===false,label,toolbar(label))
+      await run(s=>{const button=document.querySelector(s);button.focus();button.click()},toolbar(label))
+    }
+    const storedPlan=async()=>{
+      const {data}=await api(planPath)
+      assert.deepEqual(data.plans.map(plan=>plan.id),[created.data.planId])
+      return data.plans[0]
+    }
+    const original=await storedPlan()
+    const [stage,...siblings]=original.draft.board.groups
+    const stageHandle=`[data-stage="${stage.id}"] .pp-handle`
+    const remainingTasks=original.draft.tasks.filter(task=>task.groupId!==stage.id)
+    const removedCount=original.draft.tasks.length-remainingTasks.length
+    await clickNode(stageHandle)
+    await find('.pp-stage.pp-selected')
+    await clickNode('.pp-overview-open',8)
+    await find('.pp-overview.pp-selected')
+    await clickNode('.pp-overview-open',8)
+    assert.equal(await run(()=>!!document.querySelector('.pp-overview.pp-selected')),false)
+    await find('.pp-stage.pp-selected')
+    await clickNode('.pp-overview-open')
+    await find('.pp-overview.pp-selected')
+    await focus(stageHandle)
+    await key('Delete','Delete')
+    await expectImpact(0,0,1,removedCount)
+    await button('取消','[role=alertdialog]')
+    const cancelled=await storedPlan()
+    assert.equal(cancelled.draft_version,original.draft_version)
+    assert.deepEqual(cancelled.draft,original.draft)
+    for(const control of ['.pp-stage [aria-label="重命名阶段"]',toolbar('删除')]){
+      await focus(control)
+      await key('Backspace','Backspace')
+      assert.equal(await run(()=>!!document.querySelector('[role=alertdialog]')),false,control)
+    }
+    await run(()=>document.querySelector('.pp-stage [aria-label="重命名阶段"]').click())
+    await wait(()=>document.activeElement.matches('input[aria-label="阶段名称"]'),'stage name editing')
+    await run(()=>document.activeElement.select())
+    await key('Backspace','Backspace',0,8)
+    assert.equal(await run(()=>document.activeElement.value),'')
+    assert.equal(await run(()=>!!document.querySelector('[role=alertdialog]')),false)
+    await key('Escape','Escape')
+    await clickNode('.pp-overview-open')
+    await find('.pp-overview.pp-selected')
+    await focus(stageHandle)
+    if(width===950)await clickToolbar('删除')
+    else if(width===390)await key('Delete','Delete')
+    else await key('Backspace','Backspace')
+    await expectImpact(0,0,1,removedCount)
+    await button('删除','[role=alertdialog]')
+    const expectStageDeleted=async()=>{
+      await wait(n=>document.querySelectorAll('.pp-stage').length===n,'remaining stages',siblings.length)
+      const stored=await storedPlan()
+      assert.deepEqual(stored.draft.board.groups,siblings)
+      assert.deepEqual(stored.draft.tasks.map(task=>task.id),remainingTasks.map(task=>task.id))
+    }
+    await expectStageDeleted()
+    await clickToolbar('撤销')
+    await find(stageHandle)
+    assert.deepEqual((await storedPlan()).draft,original.draft)
+    await clickToolbar('重做')
+    await expectStageDeleted()
+    await reload()
+    await expectStageDeleted()
+    await clickNode('.pp-overview-open')
+    await find('.pp-overview.pp-selected')
+    await clickToolbar('删除')
+    await expectImpact(0,1,siblings.length,remainingTasks.length)
+    await button('删除','[role=alertdialog]')
+    await wait(()=>!document.querySelector('.pp-overview'),'plan removed')
+    assert.deepEqual((await api(planPath)).data.plans,[])
+    console.log('PASS focused stage and toolbar deletion, cancel, sibling IDs, undo, redo and reload at '+width+'x'+height)
   }
 } finally {
   socket?.close()
