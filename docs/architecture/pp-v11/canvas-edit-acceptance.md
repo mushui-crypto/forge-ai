@@ -59,4 +59,13 @@ Production Plan V1.2 功能门禁通过。沿用全仓 806 项的结果（797 �
 1. **迁移与兼容垫片。** 获取既有发布锁和备份，开启写入维护、排空在途任务，应用并核验 049。切至已演练的兼容镜像 `forge-ai:1fe0b2a1fa51-archive-compat`，镜像 ID `sha256:dc22349a0833d9e6a1272218c6f9a07d31b5fe4b1ade812774261d35c562bb98`。验证健康、登录、旧画布、历史读取及 Worker。
 2. **V1.2 切换。** 用经批准的合并提交构建候选，验证镜像和 Git 修订后切换。依次检查 API 与 Worker、画布读取、混合删除事务、撤销重做和历史成果。任何发布门禁失败时，在维护窗口恢复指向兼容镜像的 Compose 配置并核验服务。数据库保留 049、归档状态及历史记录。
 
-PR #79 可进入 Ready for Review。实际合并和部署等待授权。
+## 生产发布 · 2026-11-27
+
+**Production Verified / Known Issues。** [PR #79](https://github.com/mushui-crypto/forge-ai/pull/79) 的候选 `5ed026b` 的 Push CI 和 PR CI 均通过。合并前 main 为 `566d9e5`，合并提交 `bf03c0eaba41761eab0f01ba1a7808d8eba2eddd` 与候选的 Git 树一致。
+
+- 第一阶段通过发布锁、写入维护和任务排空检查。完成 PostgreSQL 备份、SHA-256 和归档目录校验。应用 `049_production_plan_archive.sql`，旧迁移记录保持一致，049 校验和为 `096adafb3b03e31d82e8f9f1df92e64ae866470dd8906cd5f07c532318fd9dfa`。兼容镜像通过服务健康、登录、画布和 Worker 服务检查。
+- 第二阶段发布 `forge-ai:bf03c0eaba41-media`，镜像 ID 为 `sha256:51c15ff4f1c86944a556767a2dcfebf8e74c73146a482562460e5cb075c30e53`。公共入口返回的前端入口和画布脚本与构建文件逐字节一致。
+- 独立生产验收项目通过单阶段删除和撤销，以及一次确认批量删除两个阶段及四项任务。混合框选一次确认删除一个普通文本对象、一份规划、三个阶段及六项任务。一次撤销恢复整批对象，重做后刷新确认归档规划和文本对象均已移除。
+- 两阶段切换及最终下闸前的非验收项目历史成果行数与摘要一致，生产浏览器读取资产内容通过。《魂契》仅执行只读检查。验收未启动制作任务或付费模型调用。
+- 写入路由恢复并与发布前配置一致。生产回滚目标仍为 `forge-ai:1fe0b2a1fa51-archive-compat`。回滚保留 Migration 049、归档和历史成果。
+- 私有草稿托管 Workflow 保存 404 继续由 [Issue #80](https://github.com/mushui-crypto/forge-ai/issues/80) 独立跟踪。V1.2 开发周期结束，研发主线回到《魂契》R1 从零到可玩 Demo。

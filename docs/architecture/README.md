@@ -1,5 +1,9 @@
 # FORGE AI 架构审查与演进方案
 
+## Production Plan V1.2（2026-11-27）
+
+Production Verified / Known Issues。规划与普通画布对象共享选择及历史操作。删除与撤销重做通过服务端事务提交。Migration 049 保留规划 ID 和历史成果，并限制归档后的编辑与新模型派发。[生产验收及回滚记录](pp-v11/canvas-edit-acceptance.md)
+
 ## 工作区入口（2026-11-21）
 
 应用入口统一加载 Server Mode，`/admin` 继续加载站点管理；旧 `mode=local`、`phase03` 和 `forge-reset` 查询参数不再打开浏览器 Demo 工作空间。产品侧的 Local Workspace 已删除，云端使用的画布、领域契约、API 客户端和共享组件继续保留；服务端身份、授权、存储与执行逻辑不变。IndexedDB/Mock runtime 仅作为回归测试和旧数据读取适配器保留，不能被产品入口挂载，也不与 Server Mode 双写。
