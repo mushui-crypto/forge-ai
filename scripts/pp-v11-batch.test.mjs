@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises'
 import {executionFixture,until} from './lib/p09-c02-03-fixture.mjs'
 import {createForgeServer} from '../server/src/index.ts'
 import {openChrome} from './lib/workflow-fixture-chrome.mjs'
-import {fork} from 'node:child_process'
+import {fork,execFileSync} from 'node:child_process'
 import {createServer} from 'node:net'
 import sharp from 'sharp'
 import {once} from 'node:events'
@@ -208,6 +208,46 @@ test('production single-item batch records one authorized attempt, honors zero b
   await assertHistory()
   const afterRedo=await patchCanvas({inverse:redo})
   await assertHistory()
+  if(process.env.FORGE_PP12F_COMPAT_IMAGE){
+    const image='forge-ai:1fe0b2a1fa51-archive-compat'
+    const name='forge-pp12f-compat-'+crypto.randomUUID()
+    const db=new URL(process.env.DATABASE_URL_TEST)
+    assert.equal(db.hostname,'127.0.0.1')
+    db.hostname='host.docker.internal'
+    db.pathname='/'+f.database
+    const environment={NODE_ENV:'test',HOST:'0.0.0.0',PORT:'4173',
+      FORGE_AGENT_RUNTIME_ENABLED:'false',FORGE_AI_ENABLED:'false',DATABASE_URL:db.toString(),
+      FORGE_S3_ENDPOINT:'http://host.docker.internal:9000',FORGE_S3_REGION:'us-east-1',
+      FORGE_S3_BUCKET:'forge-pp-v11-test',FORGE_S3_ACCESS_KEY_ID:'forge-local-s3',
+      FORGE_S3_SECRET_ACCESS_KEY:'forge-local-only-secret',FORGE_S3_FORCE_PATH_STYLE:'true'}
+    execFileSync('docker',['run','--detach','--platform','linux/amd64','--name',name,
+      '--publish','127.0.0.1::4173',...Object.keys(environment).flatMap(key=>['--env',key]),
+      '--entrypoint','node',image,'--experimental-strip-types','server/src/index.ts'],
+      {env:{...process.env,...environment},stdio:['ignore','pipe','pipe']})
+    const browser=await openChrome()
+    try{
+      const address=execFileSync('docker',['port',name,'4173/tcp'],{encoding:'utf8'}).trim()
+      assert.match(address,/^127\.0\.0\.1:\d+$/)
+      const compatOrigin='http://'+address
+      await until(async()=>fetch(compatOrigin+'/api/v1/health').then(r=>r.ok).catch(()=>false),'compatible image startup',60000)
+      for(const cookie of owner.cookie.split('; ')){
+        const sep=cookie.indexOf('=')
+        await browser.call('Network.setCookie',{name:cookie.slice(0,sep),value:cookie.slice(sep+1),url:compatOrigin})
+      }
+      await browser.navigate(compatOrigin+'/?view=canvas&project='+f.projectId+'&canvas='+canvas.id)
+      await browser.wait("!!document.querySelector('.canvas-stage-scroll')&&!document.querySelector('.pp-stage')",'archived plan hidden in compatible image')
+      const api=async(route,body)=>browser.evaluate(`(async()=>{const response=await fetch(${JSON.stringify(route)},${JSON.stringify(body?{
+        method:'POST',headers:{'content-type':'application/json','x-csrf-token':owner.csrfToken,'idempotency-key':crypto.randomUUID()},body:JSON.stringify(body),
+      }:undefined)});return {status:response.status,data:(await response.json()).data}})()`)
+      assert.deepEqual((await api(path)).data.plans,[])
+      assert.deepEqual((await api(scope)).data,historicalResults)
+      assert.deepEqual((await api(versionRoute)).data,historicalVersion)
+      assert.deepEqual((await api(versionRoute+'/materials')).data,historicalMaterials)
+      assert.equal((await api(path,{action:'patch',planId:plan.id,expectedDraftVersion:planBeforeArchive.draft_version,ops:[]})).status,404)
+      console.log('PASS exact compatible image: archived Canvas, historical results, AssetVersion and Material')
+    }finally{await browser.close();execFileSync('docker',['rm','-f',name],{stdio:'ignore'})}
+    await assertHistory()
+  }
   await patchCanvas({inverse:afterRedo})
   mode='artifact'
   let releaseProvider, entered=false

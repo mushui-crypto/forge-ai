@@ -1,3 +1,4 @@
+import {AgentJobQueue} from '../agent-runtime/job-queue.ts'
 import {stageGeometry} from '../../../../src/production/domain.ts'
 import {saveTaskReview} from './task-reviews.ts'
 import {taskAttempts} from './agent-task.ts'
@@ -225,6 +226,19 @@ export async function boardCommand(db:PoolClient,repos:PostgresRepositorySet,pro
   return result
 }
 
+async function cancelUndispatchedPlanWork(db:PoolClient,project:string,id:string,actor:string){
+  // Claimed jobs use the first-dispatch guard. PostgreSQL rechecks the
+  // queue state if a claim races with this statement.
+  const queued=await db.query<{id:string}>(`SELECT j.id FROM server_agent_jobs j JOIN production_task_executions e
+    ON e.project_id=j.project_id AND e.task_run_id=j.task_run_id
+    WHERE e.project_id=$1 AND e.plan_id=$2 AND j.state IN ('queued','paused')
+    FOR NO KEY UPDATE OF j`,[project,id])
+  for(const job of queued.rows)await AgentJobQueue.setControlInTransaction(db,project,job.id,actor,'cancel')
+  await db.query(`UPDATE production_batch_items i SET rejection_code='PLAN_ARCHIVED'
+    FROM production_batches b WHERE i.project_id=b.project_id AND i.batch_id=b.id AND b.project_id=$1 AND b.plan_id=$2
+    AND i.task_run_id IS NULL AND i.execution_id IS NULL AND i.rejection_code IS NULL`,[project,id])
+}
+
 // This runs inside the same transaction as the regular canvas patch. Receipts
 // hold the authoritative inverse so clients cannot submit arbitrary draft JSON.
 export async function editCanvasPlans(db:PoolClient,repos:PostgresRepositorySet,project:string,canvas:string,actor:string,key:string,raw:unknown){
@@ -260,6 +274,7 @@ export async function editCanvasPlans(db:PoolClient,repos:PostgresRepositorySet,
     if(restored){
       remember(restored.draft,Boolean(restored.archivedAt))
       await db.query('UPDATE production_plans SET draft=$3,archived_at=$4,draft_version=draft_version+1,updated_at=now() WHERE project_id=$1 AND id=$2',[project,id,restored.draft,restored.archivedAt])
+      if(restored.archivedAt)await cancelUndispatchedPlanWork(db,project,id,actor)
       continue
     }
     if(plan.archived_at)conflict()
@@ -267,6 +282,7 @@ export async function editCanvasPlans(db:PoolClient,repos:PostgresRepositorySet,
     if(edit.remove===true){
       remember(plan.draft,true)
       await db.query('UPDATE production_plans SET archived_at=now(),draft_version=draft_version+1,updated_at=now() WHERE project_id=$1 AND id=$2',[project,id])
+      await cancelUndispatchedPlanWork(db,project,id,actor)
       continue
     }
     const groups=new Set(list(edit.groups??[],100).map(value=>str(value,160)))

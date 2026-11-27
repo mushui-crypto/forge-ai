@@ -1,4 +1,4 @@
-import {reserveBatchDispatch} from '../production-plans/batch-budget.ts'
+import {productionDispatchAllowed,reserveBatchDispatch} from '../production-plans/batch-budget.ts'
 import { CanvasOutputRepository } from './canvas-output-repository.ts'
 import type { CanvasOutputExecutionV1 } from './canvas-output-inputs.ts'
 import { publishBoundImage } from './bound-images.ts'
@@ -151,6 +151,7 @@ export class WorkflowStateRepository {
       const allowed=await client.query("SELECT 1 FROM project_memberships m JOIN identity_users u ON u.id=m.user_id WHERE m.project_id=$1 AND m.user_id=$2 AND m.status='active' AND m.role IN ('owner','editor') AND u.status='active' FOR SHARE OF m,u",[job.project_id,job.actor_id])
       if(!allowed.rowCount)throw new NodeExecutionError('authorization')
       const {payload:execution}=await load(client,job)
+      if(!await productionDispatchAllowed(client,job.project_id,execution.taskRunId))throw new NodeExecutionError('cancelled')
       const taskRun=(await client.query<{task_id:string}>('SELECT task_id FROM task_runs WHERE project_id=$1 AND id=$2',[job.project_id,execution.taskRunId])).rows[0]
       const operation=(await client.query<{attempt:number}>("SELECT attempt FROM workflow_output_operations WHERE project_id=$1 AND execution_id=$2 AND node_run_id=$3 AND operation_id=$4 AND original_attempt_token=$5 AND manifest_state='open'",[job.project_id,job.execution_id,nodeRunId,operationId,job.fencing_token])).rows[0]
       if(!taskRun||!operation)throw new NodeExecutionError('graph_contract')
