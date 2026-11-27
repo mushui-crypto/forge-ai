@@ -8,6 +8,7 @@ import {createServer} from 'node:net'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
+import {instantCanvasHistory} from './lib/instant-canvas-history-browser.mjs'
 import {createForgeServer} from '../server/src/index.ts'
 import {createPostgresPool,migratePostgres} from '../server/src/persistence/postgres.ts'
 
@@ -66,10 +67,12 @@ try {
     socket.addEventListener('error',reject,{once:true})
   })
   let sequence=0
-  const pending=new Map()
+  const pending=new Map(),errors=[]
   socket.addEventListener('message',event=>{
     const response=JSON.parse(event.data), request=pending.get(response.id)
-    if(response.method==='Runtime.exceptionThrown')console.error(response.params.exceptionDetails.exception?.description)
+    if(response.method==='Runtime.exceptionThrown')errors.push(response.params.exceptionDetails.exception?.description??response.params.exceptionDetails.text)
+    if(response.method==='Runtime.consoleAPICalled'&&response.params.type==='error')errors.push(response.params.args.map(arg=>arg.value??arg.description).join(' '))
+    if(response.method==='Log.entryAdded'&&response.params.entry.level==='error')errors.push(response.params.entry.text+' '+response.params.entry.url)
     if(!request)return
     pending.delete(response.id)
     if(response.error)request.reject(Error(response.error.message))
@@ -101,7 +104,7 @@ try {
   const key=async(key,code,modifiers=0,windowsVirtualKeyCode)=>{
     for(const type of ['keyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key,code,modifiers,windowsVirtualKeyCode})
   }
-  await call('Page.enable');await call('Runtime.enable')
+  await call('Page.enable');await call('Runtime.enable');await call('Log.enable')
   await call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
   await wait(()=>document.querySelectorAll('button').length>0,'local startup')
   const api=(url,method='GET',body)=>run(async(url,method,body)=>{
@@ -166,6 +169,19 @@ try {
   await find('.pp-stage')
   const modifiers=process.platform==='darwin'?4:2
   const mouse=(type,point,modifiers=0)=>call('Input.dispatchMouseEvent',{type,...point,modifiers,button:'left',buttons:type==='mouseReleased'?0:1,clickCount:1})
+  const gestureProject=(await api('/api/v1/projects','POST',{name:'Canvas gestures'})).data.project
+  const gestureRoot=`/api/v1/projects/${gestureProject.id}/canvases`
+  const gestureCanvas=(await api(gestureRoot,'POST',{})).data
+  const gesturePath=gestureRoot+'/'+gestureCanvas.id
+  const image={...layer('image','Gesture fixture',300,150),documentId:gestureCanvas.id,projectId:gestureProject.id,content:{name:'Gesture fixture'}}
+  assert.equal((await api(gesturePath,'PATCH',{expectedRevision:gestureCanvas.revision,upsert:[image],deleteIds:[]})).status,200)
+  const openGestureCanvas=async()=>{
+    await call('Page.navigate',{url:`${origin}/?view=canvas&project=${gestureProject.id}&canvas=${gestureCanvas.id}`})
+    await find(layerSelector(image.id))
+  }
+  await instantCanvasHistory({call,run,wait,key,mouse,path:gesturePath,id:image.id,api,open:openGestureCanvas,reload,errors})
+  await openServer()
+  await find('.pp-stage')
   const focus=selector=>run(s=>document.querySelector(s).focus({preventScroll:true}),selector)
   const expectImpact=async(objects,plans,stages,tasks)=>{
     await find('[role=alertdialog]')

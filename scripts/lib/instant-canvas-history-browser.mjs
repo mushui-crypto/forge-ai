@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict'
+
+// Installed before the API client captures fetch. Every PATCH still reaches the fixture API and PostgreSQL.
+function instrument(path){
+  const fetch=window.fetch.bind(window)
+  const probe=window.historyProbe={patches:[],delay:0,keys:[]}
+  window.fetch=async(url,options)=>{
+    if(options?.method!=='PATCH'||new URL(url,location.href).pathname!==path)return fetch(url,options)
+    const patch={revision:JSON.parse(options.body).expectedRevision,finished:false}
+    probe.patches.push(patch)
+    const response=await fetch(url,options)
+    patch.status=response.status
+    await new Promise(resolve=>setTimeout(resolve,probe.delay))
+    patch.finished=true
+    return response
+  }
+  addEventListener('pointerup',()=>{probe.release=performance.now()},true)
+  addEventListener('keydown',event=>{
+    if(!(event.metaKey||event.ctrlKey)||!['z','y'].includes(event.key.toLowerCase()))return
+    const entry={at:performance.now(),state:document.querySelector('.canvas-workspace').dataset.saveState,
+      undo:!document.querySelector('.canvas-topbar [aria-label="撤销"]').disabled,
+      redo:!document.querySelector('.canvas-topbar [aria-label="重做"]').disabled,
+      replace:!document.querySelector('.canvas-topbar [aria-label="替换图片"]').disabled,
+      pending:probe.patches.some(p=>!p.finished)}
+    probe.keys.push(entry)
+  },true)
+}
+
+export async function instantCanvasHistory({call,run,wait,key,mouse,path,id,api,open,reload,errors}){
+  const {identifier}=await call('Page.addScriptToEvaluateOnNewDocument',{source:`(${instrument})(${JSON.stringify(path)})`})
+  const layer=`[data-canvas-object-id="${id}"]`
+  const mod=process.platform==='darwin'?4:2
+  const saved=()=>wait(()=>document.querySelector('.canvas-workspace')?.dataset.saveState==='Saved','canvas saved')
+  const start=ms=>run(ms=>{historyProbe.delay=ms;historyProbe.patches=[];historyProbe.keys=[]},ms)
+  const select=()=>run(s=>{document.querySelector(s).click();document.querySelector('.canvas-stage-scroll').focus()},layer)
+  const left=()=>run(s=>document.querySelector(s).style.left,layer)
+  const checkPosition=async expected=>{
+    const {left,latency}=await run(s=>({left:document.querySelector(s).style.left,latency:performance.now()-historyProbe.keys.at(-1).at}),layer)
+    assert.equal(left,expected)
+    assert.ok(latency>=0&&latency<100,'key to observed position '+latency+'ms')
+    return latency
+  }
+  const checks=async count=>{
+    await saved()
+    const patches=await run(()=>historyProbe.patches)
+    assert.equal(patches.length,count,JSON.stringify(patches))
+    assert.ok(patches.every((p,i)=>p.finished&&p.status===200&&(!i||patches[i-1].revision+1===p.revision)),JSON.stringify(patches))
+    return patches.map(p=>p.revision)
+  }
+  await open()
+  await saved()
+  const errorsBefore=errors.length
+  await select()
+  assert.equal(await run(()=>document.querySelector('.canvas-topbar [aria-label="替换图片"]').disabled),false)
+  await key('2','Digit2',8)
+  const initial=await left()
+  await start(700)
+  const point=await run(s=>{
+    const layer=document.querySelector(s)
+    const r=layer.getBoundingClientRect()
+    const x=r.x+r.width*.4,y=r.y+r.height*.55
+    if(!layer.contains(document.elementFromPoint(x,y)))throw Error('Drag point outside the visible layer: '+JSON.stringify({x,y,hit:document.elementFromPoint(x,y)?.className}))
+    return {x,y}
+  },layer)
+  await mouse('mousePressed',point)
+  const end={x:point.x+30,y:point.y+12}
+  await mouse('mouseMoved',end)
+  const moved=await left()
+  assert.notEqual(moved,initial)
+  await Promise.all([mouse('mouseReleased',end),key('z','KeyZ',mod)])
+  const undoMs=await checkPosition(initial)
+  await key('Z','KeyZ',mod|8)
+  const redoMs=await checkPosition(moved)
+  const {release,keys}=await run(()=>historyProbe)
+  assert.equal(keys.length,2)
+  assert.deepEqual(keys.map(k=>[k.state,k.pending,k.undo,k.redo]),[['Saving',true,true,false],['Saving',true,false,true]])
+  assert.equal(keys[0].replace,false)
+  const dispatchMs=keys[0].at-release
+  assert.ok(dispatchMs>=0&&dispatchMs<50,'pointerup to Undo '+dispatchMs+'ms')
+  const noOp=await checks(1)
+  const final=(await api(path)).data.objects.find(o=>o.id===id).position
+  await reload()
+  await saved()
+  assert.equal(await left(),moved)
+  assert.equal(parseFloat(moved),final.x+50)
+  assert.equal(await run(s=>parseFloat(document.querySelector(s).style.top),layer),final.y+68)
+  console.log('PASS 700ms drag/undo/redo',JSON.stringify({dispatchMs,undoMs,redoMs,expectedRevisions:noOp,position:final}))
+
+  await start(600)
+  await select()
+  await key('ArrowRight','ArrowRight')
+  await key('z','KeyZ',mod)
+  assert.equal(await left(),moved)
+  assert.equal(await run(()=>historyProbe.keys[0].pending),true)
+  const two=await checks(2)
+  assert.deepEqual((await api(path)).data.objects.find(o=>o.id===id).position,final)
+  console.log('PASS 600ms edit/undo',JSON.stringify({expectedRevisions:two,position:final}))
+
+  await start(600)
+  await select()
+  for(let i=0;i<3;i++)await key('ArrowRight','ArrowRight')
+  for(let i=0;i<2;i++)await key('z','KeyZ',mod)
+  assert.equal(parseFloat(await left()),parseFloat(moved)+1)
+  assert.equal(await run(()=>historyProbe.keys.every(k=>k.pending)),true)
+  const burst=await checks(1)
+  assert.equal((await api(path)).data.objects.find(o=>o.id===id).position.x,final.x+1)
+  console.log('PASS three edits/two undos',JSON.stringify({expectedRevisions:burst}))
+
+  await select()
+  await key('c','KeyC',mod)
+  await key('v','KeyV',mod)
+  await saved()
+  await key('a','KeyA',mod)
+  await start(600)
+  await key('g','KeyG',mod)
+  await key('z','KeyZ',mod)
+  assert.equal(await run(()=>document.querySelectorAll('[data-canvas-object-id]').length),2)
+  await key('y','KeyY',2)
+  const ids=await run(()=>[...document.querySelectorAll('[data-layer-id]')].map(e=>e.dataset.layerId))
+  assert.equal(ids.length,3)
+  assert.ok(ids.every(value=>!value.startsWith('draft:')))
+  assert.equal(await run(()=>historyProbe.keys.every(k=>k.pending)),true)
+  await checks(1)
+  const grouped=(await api(path)).data
+  const parentId=grouped.objects.find(o=>o.content.container==='group').id
+  assert.ok(ids.includes(parentId))
+  assert.ok(grouped.objects.filter(o=>o.id!==parentId).every(o=>o.content.parentId===parentId))
+  assert.deepEqual(new Set(grouped.document.objectIds),new Set(ids))
+  await key('z','KeyZ',mod)
+  await saved()
+  assert.equal((await api(path)).data.document.objectIds.length,2)
+  await key('z','KeyZ',mod)
+  await saved()
+  assert.deepEqual((await api(path)).data.document.objectIds,[id])
+  assert.deepEqual(errors.slice(errorsBefore),[])
+  await call('Page.removeScriptToEvaluateOnNewDocument',{identifier})
+  console.log('PASS draft group undo/redo in flight; unique persisted parent and child; 0 browser errors')
+}

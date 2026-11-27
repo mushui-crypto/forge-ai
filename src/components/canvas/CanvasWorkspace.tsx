@@ -30,6 +30,7 @@ import { useWorkflowImagePreviews } from './useWorkflowImagePreviews'
 import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
 import { AlertDialog, ContextMenu, DropdownMenu, Popover } from 'radix-ui'
 import { CanvasPanelResizeHandle } from './CanvasPanelResizeHandle'
+import {historyObjects,historyStepAllowed,type CanvasHistory} from './canvas-history'
 import { layerFamily, layerRows, rootLayers } from './layer-hierarchy'
 import { arrangeSelection, normalizeRotation, selectionBounds, snapAxis, snapSpacing, transformLayer, visualBounds, type Arrangement, type SpacingGuide } from './selection-geometry'
 import { computeFramedViewport, computeSafeViewportRect, productionPlanFrameBounds, type FramingMode } from './viewport-framing'
@@ -46,7 +47,7 @@ import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { Select } from '@/components/ui/select'
 import { DotMatrix, type DotMatrixHandle } from './DotMatrix'
 import type {useCanvasController} from '@/app/providers/useCanvasController'
-import {canvasObjectInput,canvasTextDefaultSize,canvasTextPurposes,canvasTextFonts,canvasTextWeights,normalizeCanvasTextSize,normalizeCanvasTextMetric,type CanvasObjectView,type ImageFillMode,type ImageCrop} from '@/presentation/canvas-mapper'
+import {resolveSnapshotIds,canvasObjectInput,canvasTextDefaultSize,canvasTextPurposes,canvasTextFonts,canvasTextWeights,normalizeCanvasTextSize,normalizeCanvasTextMetric,type CanvasObjectView,type ImageFillMode,type ImageCrop} from '@/presentation/canvas-mapper'
 import {cropFromPlacement,cropImageEdge,imagePlacement,resizeImageFrame} from './image-geometry'
 import layersSelectedIcon from './icons/layers-selected.svg'
 import pointerSelectedIcon from './icons/pointer-selected.svg'
@@ -92,8 +93,6 @@ function readCanvasWorkspaceState(key:string):CanvasWorkspaceState|null{
 function writeCanvasWorkspaceState(key:string,state:CanvasWorkspaceState){
  try{localStorage.setItem(key,JSON.stringify(state))}catch{/* a full canvas remains usable when storage is unavailable */}
 }
-type CanvasDeletion={deleted:CanvasObject[];before:CanvasObject[];after:CanvasObject[];planInverse?:string;movement?:boolean}
-type CanvasHistory=CanvasObject[]|CanvasDeletion|{connection:true}
 type ProjectWorkflowNodes=Pick<ReturnType<typeof useProjectWorkflowNodes>,
  'addConnectedOutput'|'outputs'|'saving'|'inputTypes'|'outputTypes'|'changeInput'|'changeOutput'|'register'|'inputErrors'|'textDrafts'|'inputTaskStates'|'setTextDraft'|'trackInputTask'|'catalog'> & {
  actorId:string
@@ -101,36 +100,6 @@ type ProjectWorkflowNodes=Pick<ReturnType<typeof useProjectWorkflowNodes>,
  onBranch:(id:string)=>void;onOpenAsset:(asset:PromotedAsset)=>void
 }
 
-function applyDeletionHistory(current:CanvasObject[],entry:CanvasDeletion,undoing:boolean){
- const ids=new Set(entry.deleted.map(object=>object.id))
- const before=new Map(entry.before.map(object=>[object.id,object]))
- const after=new Map(entry.after.map(object=>[object.id,object]))
- const next=current.filter(object=>undoing||!ids.has(object.id)).map(object=>{
-  const old=before.get(object.id),remaining=after.get(object.id)
-  if(!old||!remaining||old.references===remaining.references||
-    !old.references?.some(ref=>ref.objectId&&ids.has(ref.objectId)))return object
-  const from=undoing?remaining:old,to=undoing?old:remaining
-  const key=(ref:NonNullable<CanvasObject['references']>[number])=>JSON.stringify(ref)
-  const fromKeys=new Set(from.references?.map(key)),toKeys=new Set(to.references?.map(key))
-  const refs=(object.references??[]).filter(ref=>!fromKeys.has(key(ref))||toKeys.has(key(ref)))
-  const existing=new Set(refs.map(key))
-  for(const ref of to.references??[]){
-   if(!fromKeys.has(key(ref))&&!existing.has(key(ref)))refs.push(ref)
-  }
-  return {...object,references:refs}
- })
- if(undoing){
-  const present=new Set(next.map(object=>object.id))
-  for(const object of entry.deleted){
-   if(present.has(object.id))continue
-   const following=entry.before.slice(entry.before.findIndex(item=>item.id===object.id)+1).find(item=>present.has(item.id))
-   const index=following?next.findIndex(item=>item.id===following.id):next.length
-   next.splice(index,0,object)
-   present.add(object.id)
-  }
- }
- return next
-}
 type Props = { project:{id:string;name:string;genre:string;style:string;description?:string;specs?:Record<string,string>;cover?:string|null}; onNavigate:(page:'dashboard'|'projects'|'context'|'creative'|'assets'|'workflow'|'export'|'review')=>void }
 const shortcutModifier=/Mac|iPhone|iPad/.test(navigator.platform)?'⌘':'Ctrl+'
 const toolShortcuts={v:'select',h:'hand',r:'rectangle',o:'ellipse',f:'frame',p:'pen',t:'text'} as const
@@ -522,8 +491,23 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const [selected,setSelected]=useState<string[]>([])
  const lastProjectId=useRef(project.id),lastDocumentId=useRef<string|null>(null)
  const isSavePending=canvas.isSavePending
- const waitingForServerSave=Boolean(server)&&canvas.saveState==='Saving'
- useEffect(()=>{setStorageError(canvas.error);if(waitingForServerSave||isSavePending?.())return;if(canvas.status==='loading'){setPast([]);setFuture([])}if(canvas.status==='ready'){const projectChanged=lastProjectId.current!==project.id,documentChanged=!!lastDocumentId.current&&lastDocumentId.current!==canvas.document?.id;if(projectChanged||documentChanged){setPast([]);setFuture([]);setAgentTaskResult(null)}lastProjectId.current=project.id;lastDocumentId.current=canvas.document?.id??null;setObjects(canvas.objects);objectsRef.current=canvas.objects;setSelected(current=>projectChanged?[]:current.map(id=>{const mapped=canvas.objectIdMap[id];return mapped&&canvas.objects.some(object=>object.id===mapped)?mapped:id}).filter(id=>canvas.objects.some(object=>object.id===id)));setFocusedGameId(current=>projectChanged?null:current?canvas.objectIdMap[current]??current:null) }},[project.id,canvas.document?.id,canvas.error,canvas.objects,canvas.objectIdMap,canvas.status,waitingForServerSave,isSavePending])
+ const waitingForSave=['Pending','Saving','Creating','Error','Conflict'].includes(canvas.saveState)
+ useEffect(()=>{
+  setStorageError(canvas.error)
+  if(waitingForSave||isSavePending?.())return
+  if(canvas.status==='loading'){setPast([]);setFuture([])}
+  if(canvas.status!=='ready')return
+  const projectChanged=lastProjectId.current!==project.id
+  const documentChanged=!!lastDocumentId.current&&lastDocumentId.current!==canvas.document?.id
+  if(projectChanged||documentChanged){setPast([]);setFuture([]);setAgentTaskResult(null)}
+  lastProjectId.current=project.id
+  lastDocumentId.current=canvas.document?.id??null
+  const saved=resolveSnapshotIds(canvas.objects,canvas.objectIdMap)
+  setObjects(saved);objectsRef.current=saved
+  const ids=new Set(saved.map(object=>object.id))
+  setSelected(current=>projectChanged?[]:current.map(id=>canvas.objectIdMap[id]??id).filter(id=>ids.has(id)))
+  setFocusedGameId(current=>projectChanged?null:current?canvas.objectIdMap[current]??current:null)
+ },[project.id,canvas.document?.id,canvas.error,canvas.objects,canvas.objectIdMap,canvas.status,waitingForSave,isSavePending])
  const [tool,setTool]=useState<'select'|'hand'|'pen'|'rectangle'|'ellipse'|'frame'|'text'>('select')
  const [spaceHandActive,setSpaceHandActive]=useState(false)
  const handMode=tool==='hand'||spaceHandActive
@@ -1123,28 +1107,30 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   })
  }
  const commit=(next:CanvasObject[],before=objectsRef.current)=>{if(!canEdit||planEditBusy.current)return;next=fitTextHeights(next,before);setPast(p=>[...p.slice(-39),clone(before)]);setFuture([]);objectsRef.current=next;setObjects(next);canvas.persist(next)}
+ const canStepHistory=(entry:CanvasHistory|undefined):entry is CanvasHistory=>
+  historyStepAllowed(entry,canEdit,planEditBusy.current,canvas.saveState,isSavePending)
  const undo=()=>{
   const entry=past.at(-1)
-  if(!entry||!canEdit||planEditBusy.current||canvas.saveState!=='Saved')return
+  if(!canStepHistory(entry))return
   if('connection' in entry){boardRef.current?.dispatchEvent(new CustomEvent('forge-connection-history',{detail:'undo'}));return}
   const current=objectsRef.current
   const snapshot=Array.isArray(entry)?clone(current):entry
-  const previous=Array.isArray(entry)?entry:entry.movement?entry.before:applyDeletionHistory(current,entry,true)
+  const previous=historyObjects(current,entry,true,canvas.objectIdMap)
   if(!Array.isArray(entry)&&entry.planInverse){
    void persistPlanEdit(previous,{inverse:entry.planInverse}).then(planInverse=>{
     setPast(stack=>stack.slice(0,-1));setFuture(stack=>[...stack,{...entry,planInverse}])
    }).catch(error=>setMessage(error.message));return
   }
   setFuture(f=>[...f,snapshot]);setPast(p=>p.slice(0,-1))
-  objectsRef.current=previous;setObjects(previous);canvas.persist(previous,'history');setSelected([]);setPanel('info')
+  objectsRef.current=previous;setObjects(previous);canvas.persist(previous,'history');setSelected([]);if(panel!=='agent')setPanel('info')
  }
  const redo=()=>{
   const entry=future.at(-1)
-  if(!entry||!canEdit||planEditBusy.current||canvas.saveState!=='Saved')return
+  if(!canStepHistory(entry))return
   if('connection' in entry){boardRef.current?.dispatchEvent(new CustomEvent('forge-connection-history',{detail:'redo'}));return}
   const current=objectsRef.current
   const snapshot=Array.isArray(entry)?clone(current):entry
-  const next=Array.isArray(entry)?entry:entry.movement?entry.after:applyDeletionHistory(current,entry,false)
+  const next=historyObjects(current,entry,false,canvas.objectIdMap)
   if(!Array.isArray(entry)&&entry.planInverse){
    void persistPlanEdit(next,{inverse:entry.planInverse}).then(planInverse=>{
     setFuture(stack=>stack.slice(0,-1));setPast(stack=>[...stack,{...entry,planInverse}])
@@ -1543,8 +1529,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  }
  const selectableLayers=objects.filter(object=>!hiddenIds.has(object.id)&&!lockedIds.has(object.id))
  const selectAll=()=>setSelected(rootLayers(objects,selectableLayers.map(object=>object.id)).map(object=>object.id))
- const canChangeHistory=canEdit&&canvas.saveState==='Saved'
- const canReplace=canChangeHistory&&!multiSelection&&!!selectedObject&&isImageLayer(selectedObject)&&!lockedIds.has(selectedObject.id)
+ const canReplace=canEdit&&canvas.saveState==='Saved'&&!isSavePending?.()&&!multiSelection&&!!selectedObject&&isImageLayer(selectedObject)&&!lockedIds.has(selectedObject.id)
  const replaceOptions=resourceItems.filter(item=>server||item.ref?.mediaType?.startsWith('image/'))
  const openReplace=(opener?:HTMLElement)=>{
   if(!canReplace||!selectedObject)return
@@ -2313,7 +2298,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   }else if(!(e.target instanceof HTMLButtonElement)&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)&&selected.length){e.preventDefault();const dx=e.key==='ArrowLeft'?-1:e.key==='ArrowRight'?1:0,dy=e.key==='ArrowUp'?-1:e.key==='ArrowDown'?1:0;const moved=new Set(familyIds(selected.filter(id=>!lockedIds.has(id))));commit(objectsRef.current.map(o=>moved.has(o.id)?{...o,x:o.x+dx*(e.shiftKey?10:1),y:o.y+dy*(e.shiftKey?10:1)}:o))}}
  if(canvas.status==='loading'||canvas.status==='ready'&&canvas.readyProjectId!==project.id)return <main className="canvas-workspace" role="status">正在读取画布…</main>
  if(canvas.status==='error')return <main className="canvas-workspace" role="alert"><p>{canvas.error}</p><Button className="ui-button" onClick={()=>void canvas.load()}>重试</Button></main>
-  return <div ref={workspaceRef} data-direct-draft={server?.directDraft||undefined} className={`canvas-workspace${rulersVisible?' has-rulers':''}`} style={{'--canvas-left-panel-width':`${leftPanelWidth}px`,'--canvas-right-panel-width':`${rightPanelWidth}px`,'--canvas-selected-icon-stroke':'url("#'+selectedIconGradientId+'")'} as CSSProperties} onKeyDown={handleKey} onFocus={event=>{
+  return <div ref={workspaceRef} data-save-state={canvas.saveState} data-direct-draft={server?.directDraft||undefined} className={`canvas-workspace${rulersVisible?' has-rulers':''}`} style={{'--canvas-left-panel-width':`${leftPanelWidth}px`,'--canvas-right-panel-width':`${rightPanelWidth}px`,'--canvas-selected-icon-stroke':'url("#'+selectedIconGradientId+'")'} as CSSProperties} onKeyDown={handleKey} onFocus={event=>{
    const id=focusedSelectionId(event.target)
    if(id)setSelected(current=>current.includes(id)?current:[id])
   }} onPointerMoveCapture={e=>{if(e.pointerType==='mouse')pointerRef.current={x:e.clientX,y:e.clientY}}}>
@@ -2840,8 +2825,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      <ContextMenu.Item disabled={!canEdit} onSelect={addNote}>新建便笺</ContextMenu.Item>
      <ContextMenu.Item disabled={!canEdit} onSelect={()=>setTool('frame')}>画框工具</ContextMenu.Item>
      <ContextMenu.Separator/>
-     <ContextMenu.Item disabled={!past.length||canvas.saveState!=='Saved'} onSelect={undo}>撤销</ContextMenu.Item>
-     <ContextMenu.Item disabled={!future.length||canvas.saveState!=='Saved'} onSelect={redo}>重做</ContextMenu.Item>
+     <ContextMenu.Item disabled={!canStepHistory(past.at(-1))} onSelect={undo}>撤销</ContextMenu.Item>
+     <ContextMenu.Item disabled={!canStepHistory(future.at(-1))} onSelect={redo}>重做</ContextMenu.Item>
      <ContextMenu.Item onSelect={resetCanvasView}>重置视图</ContextMenu.Item>
     </>}
    </ContextMenu.Content>
@@ -2862,8 +2847,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    }}/>
    <div className="canvas-topbar-group canvas-edit-tools" role="group" aria-label="编辑">
     {[
-     {label:'撤销',icon:Undo2,keys:shortcutModifier+'Z',ariaKeys:'Meta+Z Control+Z',disabled:!canChangeHistory||!past.length,run:undo},
-     {label:'重做',icon:Redo2,keys:shortcutModifier+'Shift+Z',ariaKeys:'Meta+Shift+Z Control+Shift+Z Control+Y',disabled:!canChangeHistory||!future.length,run:redo},
+     {label:'撤销',icon:Undo2,keys:shortcutModifier+'Z',ariaKeys:'Meta+Z Control+Z',disabled:!canStepHistory(past.at(-1)),run:undo},
+     {label:'重做',icon:Redo2,keys:shortcutModifier+'Shift+Z',ariaKeys:'Meta+Shift+Z Control+Shift+Z Control+Y',disabled:!canStepHistory(future.at(-1)),run:redo},
      {label:'复制',icon:Copy,keys:shortcutModifier+'C',ariaKeys:'Meta+C Control+C',disabled:!selectedObjects.length,run:copySelection},
      {label:'粘贴',icon:ClipboardPaste,keys:shortcutModifier+'V',ariaKeys:'Meta+V Control+V',disabled:!canEdit||!canPaste,run:()=>pasteLayers(clipboard.current)},
      {label:'删除',icon:Trash2,keys:'Delete / Backspace',ariaKeys:'Delete Backspace',disabled:!canDeleteSelection,run:()=>deleteSelected()},
