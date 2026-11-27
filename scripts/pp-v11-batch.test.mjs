@@ -178,6 +178,36 @@ test('production single-item batch records one authorized attempt, honors zero b
     }catch(error){console.error(error.message,await browser.evaluate("document.activeElement?.outerHTML?.slice(0,600)"));throw error}finally{await browser.close()}
   }
 
+  const canvasRoute=f.root+'/canvases/'+canvas.id
+  const planBeforeArchive=(await call(path)).plans.find(entry=>entry.id===plan.id)
+  const versionRoute=f.root+'/assets/'+pinned.asset.id+'/versions/'+pinned.version.id
+  const [historicalResults,historicalVersion,historicalMaterials]=await Promise.all([
+    call(scope),call(versionRoute),call(versionRoute+'/materials'),
+  ])
+  const patchCanvas=async planEdit=>{
+    const before=await call(canvasRoute)
+    const response=await fetch(origin+canvasRoute,{method:'PATCH',
+      headers:{origin,cookie:owner.cookie,'x-csrf-token':owner.csrfToken,'idempotency-key':crypto.randomUUID(),'content-type':'application/json'},
+      body:JSON.stringify({expectedRevision:before.document.revision,upsert:[],deleteIds:[],planEdit})})
+    const envelope=await response.json()
+    assert.equal(response.status,200,JSON.stringify(envelope.error))
+    return envelope.data.planInverse
+  }
+  const assertHistory=async()=>{
+    assert.deepEqual(await call(scope),historicalResults)
+    assert.deepEqual(await call(versionRoute),historicalVersion)
+    assert.deepEqual(await call(versionRoute+'/materials'),historicalMaterials)
+  }
+  const inverse=await patchCanvas({plans:[{id:plan.id,version:planBeforeArchive.draft_version,remove:true}]})
+  assert.ok(!(await call(path)).plans.some(entry=>entry.id===plan.id))
+  await assertHistory()
+  const redo=await patchCanvas({inverse})
+  const restored=(await call(path)).plans.find(entry=>entry.id===plan.id)
+  assert.deepEqual(restored.draft,planBeforeArchive.draft)
+  await assertHistory()
+  await patchCanvas({inverse:redo})
+  await assertHistory()
+
   mode='artifact'
   const {createD2TextRuntime}=await import('../server/src/modules/workflow-runtime/d2-text.ts')
   const {textTemplateDefinition}=await import('../server/src/modules/workflow-runtime/text-template.ts')

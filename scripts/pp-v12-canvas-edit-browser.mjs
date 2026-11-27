@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {existsSync} from 'node:fs'
-import {mkdtemp, rm, readFile} from 'node:fs/promises'
+import {mkdtemp, rm, readFile, writeFile} from 'node:fs/promises'
 import {createServer} from 'node:net'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -34,13 +34,26 @@ const profile=await mkdtemp(join(tmpdir(),'forge-canvas-history-'))
 let server,vite,browser,socket
 try {
   assert.equal((await pool.query("SELECT to_regclass('public.projects') as projects")).rows[0].projects,null,'Requires an empty disposable database')
-  await migratePostgres(pool)
+  const legacyRoot=process.env.FORGE_V11_LEGACY_ROOT
+  const legacy=legacyRoot?(await import(legacyRoot+'/server/src/index.ts')).createForgeServer:null
+  if(legacyRoot){
+    const oldPersistence=await import(legacyRoot+'/server/src/persistence/postgres.ts')
+    await oldPersistence.migratePostgres(pool)
+  }else await migratePostgres(pool)
   process.env.CORS_ORIGINS=origin
-  server=createForgeServer({environment:'test',corsOrigins:new Set([origin]),maxBodyBytes:65536,apiOnly:true,
-    sessionTtlSeconds:3600,sessionIdleSeconds:1800,loginFailureLimit:5,loginFailureWindowSeconds:60,registrationEnabled:true},pool)
-  await new Promise(resolve=>server.listen(0,local,resolve))
+  const compat=process.env.FORGE_V11_COMPAT_SERVER
+    ? (await import(process.env.FORGE_V11_COMPAT_SERVER)).createForgeServer : null
+  const config={environment:'test',corsOrigins:new Set([origin]),maxBodyBytes:65536,apiOnly:true,
+    sessionTtlSeconds:3600,sessionIdleSeconds:1800,loginFailureLimit:5,loginFailureWindowSeconds:60,registrationEnabled:true}
+  const apiPort=await freePort()
+  async function switchServer(factory){
+    if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await server.waitForWorkerShutdown()}
+    server=factory(config,pool)
+    await new Promise(resolve=>server.listen(apiPort,local,resolve))
+  }
+  await switchServer(legacy??compat??createForgeServer)
   vite=spawn(process.execPath,['node_modules/vite/bin/vite.js','--host',local,'--port',String(webPort),'--strictPort'],
-    {env:{PATH:process.env.PATH,FORGE_SERVER_PORT:String(server.address().port)},stdio:'ignore'})
+    {env:{PATH:process.env.PATH,FORGE_SERVER_PORT:String(apiPort)},stdio:'ignore'})
   await until(async()=>(await fetch(origin)).ok,'Vite')
   const chromeArgs=['--headless=new','--disable-gpu',`--remote-debugging-port=${debugPort}`,`--user-data-dir=${profile}`,origin]
   if(process.platform==='darwin')chromeArgs.unshift('--use-mock-keychain')
@@ -129,6 +142,16 @@ try {
   for(const [i,group] of plan.draft.board.groups.entries()){group.x=120+i*350;group.y=210;group.collapsed=i%2===0}
   plan.draft.board.x=120;plan.draft.board.y=0
   await pool.query('UPDATE production_plans SET draft=$2 WHERE id=$1',[plan.id,plan.draft])
+  if(legacy){
+    await migratePostgres(pool)
+    const archiveField=await pool.query('SELECT archived_at FROM production_plans WHERE id=$1',[plan.id])
+    assert.equal(archiveField.rows[0].archived_at,null)
+    await switchServer(compat)
+  }
+  if(compat){
+    assert.equal((await api(planPath)).data.plans.length,1)
+    await switchServer(createForgeServer)
+  }
   const edit={plans:[{id:plan.id,version:plan.draft_version,remove:true,groups:[plan.draft.board.groups[0].id]}]}
   const broken=await api(path,'PATCH',{expectedRevision:canvasState.document.revision,upsert:[],deleteIds:[old.id],objectIds:[old.id],planEdit:edit})
   assert.equal(broken.status,422)
@@ -158,6 +181,14 @@ try {
   assert.equal((await api(planPath)).data.plans[0].draft.tasks.length,plan.draft.tasks.length-1)
   await key('z','KeyZ',modifiers)
   await wait(count=>document.querySelectorAll('[data-task]').length===count,'single task restored',visibleTasks)
+  await run(selector=>{
+    const layer=document.querySelector(selector)
+    layer.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))
+  },layerSelector(old.id))
+  await wait(()=>document.activeElement?.isContentEditable,'text editor focused')
+  await key('Delete','Delete')
+  assert.deepEqual((await api(path)).data.document.objectIds,[old.id])
+  await run(()=>document.activeElement.blur())
   const stagePoints=await run(()=>{
     const [a,b]=[...document.querySelectorAll('.pp-stage')].map(el=>el.getBoundingClientRect())
     return [{x:a.left-10,y:a.top-10},{x:b.left+20,y:b.top+18}]
@@ -166,6 +197,9 @@ try {
   await mouse('mouseMoved',stagePoints[1])
   await wait(()=>document.querySelectorAll('.pp-stage.pp-selected').length===2,'two stages selected')
   await mouse('mouseReleased',stagePoints[1])
+  await key('Delete','Delete')
+  await button('取消','[role=alertdialog]')
+  assert.equal((await api(planPath)).data.plans[0].draft.board.groups.length,plan.draft.board.groups.length)
   await key('Delete','Delete')
   await button('删除','[role=alertdialog]')
   await wait(count=>document.querySelectorAll('.pp-stage').length===count-2,'two stages deleted',plan.draft.board.groups.length)
@@ -184,6 +218,10 @@ try {
   await mouse('mouseMoved',points[1])
   await wait(()=>document.querySelectorAll('.pp-selected').length>=3&&!!document.querySelector('.canvas-object.selected'),'mixed marquee')
   await mouse('mouseReleased',points[1])
+  if(process.env.FORGE_PP12_BROWSER_SCREENSHOT){
+    const {data}=await call('Page.captureScreenshot',{format:'png'})
+    await writeFile(process.env.FORGE_PP12_BROWSER_SCREENSHOT,Buffer.from(data,'base64'))
+  }
   await key('Delete','Delete')
   await button('删除','[role=alertdialog]')
   await wait(()=>!document.querySelector('.pp-stage')&&!document.querySelector('.canvas-object'),'mixed deletion')
@@ -191,6 +229,18 @@ try {
   assert.equal(retained.status,200)
   assert.deepEqual((await api(historyPath+'/revisions/1')).data,revision)
   assert.equal((await api(planPath,'POST',{action:'patch',planId:plan.id,expectedDraftVersion:plan.draft_version,ops:[]})).status,404)
+  if(compat){
+    const beforeRollback=(await api(path)).data
+    await switchServer(compat)
+    assert.deepEqual((await api(planPath)).data.plans,[])
+    assert.deepEqual((await api(historyPath+'/revisions/1')).data,revision)
+    assert.equal((await api(planPath,'POST',{action:'patch',planId:plan.id,expectedDraftVersion:plan.draft_version,ops:[]})).status,404)
+    assert.deepEqual((await api(path)).data,beforeRollback)
+    await switchServer(createForgeServer)
+    assert.deepEqual((await api(path)).data,beforeRollback)
+    assert.deepEqual((await api(planPath)).data.plans,[])
+    console.log('PASS migrated V1.1 compatible server, V1.2 archive, rollback and re-upgrade')
+  }
   const inverse=(await pool.query("SELECT idempotency_key FROM command_receipts WHERE service='CanvasPlanEdit' ORDER BY committed_at DESC LIMIT 1")).rows[0].idempotency_key
   const archivedCanvas=(await api(path)).data
   const failedUndo=await api(path,'PATCH',{expectedRevision:archivedCanvas.document.revision,upsert:[old],deleteIds:[],objectIds:[],planEdit:{inverse}})
