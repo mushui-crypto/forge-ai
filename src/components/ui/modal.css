@@ -136,3 +136,5 @@ body:has(.forge-modal[data-modal-depth="1"][data-state="open"]) .forge-modal[dat
   transform: translate(-50%, -50%) scale(.985);
 }
 :is(.character-preview-overlay, .canvas-game-focus)[aria-modal="false"] { animation: forge-fade-in 160ms var(--ease-apple-enter); }
+/* Canvas undo must receive the next keystroke immediately after confirming deletion. */
+.forge-modal.canvas-resource-delete-dialog[role="alertdialog"][data-state="closed"] { animation: none; }
