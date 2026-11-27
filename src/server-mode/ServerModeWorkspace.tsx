@@ -1,3 +1,4 @@
+import {ModalDialog, ModalHeader, ModalBody, ModalFooter} from '@/components/ui/modal'
 import { ArtifactReader } from '@/components/artifact/ArtifactReader'
 import type { DirectorCanvasActions } from '@/components/canvas/CanvasWorkspace'
 import type { ReviewPlanDetail, ReviewValidation } from '@/agent/plan-review-contract'
@@ -1628,11 +1629,6 @@ export default function ServerModeWorkspace() {
           </form>}
           {renderAgentTasks()}
         </section>:tab==='overview'?<div className="server-project-management">
-          <Dialog.Root open={editingProject} onOpenChange={open=>{
-            if(busy||danger)return
-            setEditingProject(open)
-            if(!open){setNewName('');setContextDraft(null)}
-          }}>
             <ProjectGameOverview key={`${project.id}:${authEpoch}`} projectId={project.id}
               context={context} updatedAt={overview?.project?.updatedAt??project.updatedAt}
               actions={<div className="server-actions">
@@ -1642,30 +1638,30 @@ export default function ServerModeWorkspace() {
                 showTab(destination,false,destination==='canvas'?{canvasId:id}:undefined)
                 if(destination==='assets'&&id)setAssetTarget({projectId:project.id,id})
               }}
-              editAction={canManageProject&&<Dialog.Trigger asChild>
-                <Button variant="outline" className="ui-button" disabled={busy||!context}>编辑</Button>
-              </Dialog.Trigger>}/>
-            <Dialog.Portal>
-              <Dialog.Overlay className="server-project-overlay"/>
-              <Dialog.Content className="server-card server-project-dialog server-project-editor" aria-describedby={undefined}
+              editAction={canManageProject&&<ModalDialog open={editingProject} onOpenChange={open=>{
+                if(busy||danger)return
+                setEditingProject(open)
+                if(!open){setNewName('');setContextDraft(null)}
+              }} trigger={<Button variant="outline" className="ui-button" disabled={busy||!context}>编辑</Button>} size="md" busy={busy} contentClassName="server-card server-project-dialog server-project-editor"
                 onEscapeKeyDown={event=>{if(danger)event.preventDefault()}}>
-                <Dialog.Title>编辑项目信息</Dialog.Title>
+                <ModalHeader title="编辑项目信息"/>
                 <form className="server-context-form" onSubmit={event=>{event.preventDefault();updateProject()}}>
-                  <label>项目名称<input value={newName||project.name} maxLength={120} onChange={event=>setNewName(event.target.value)} disabled={busy}/></label>
-                  <label>项目描述<textarea value={fields.description} onChange={event=>setContextDraft({...fields,description:event.target.value})} disabled={busy}/></label>
-                  <label>视觉风格<input value={fields.visualStyle} onChange={event=>setContextDraft({...fields,visualStyle:event.target.value})} disabled={busy}/></label>
-                  <label>创作约束<textarea value={fields.constraints} onChange={event=>setContextDraft({...fields,constraints:event.target.value})} disabled={busy}/></label>
-                  {error&&<p className="server-error" role="alert">{error}</p>}
-                  <div className="server-project-editor-actions">
+                  <ModalBody className="server-context-form">
+                    <label>项目名称<input value={newName||project.name} maxLength={120} onChange={event=>setNewName(event.target.value)} disabled={busy}/></label>
+                    <label>项目描述<textarea value={fields.description} onChange={event=>setContextDraft({...fields,description:event.target.value})} disabled={busy}/></label>
+                    <label>视觉风格<input value={fields.visualStyle} onChange={event=>setContextDraft({...fields,visualStyle:event.target.value})} disabled={busy}/></label>
+                    <label>创作约束<textarea value={fields.constraints} onChange={event=>setContextDraft({...fields,constraints:event.target.value})} disabled={busy}/></label>
+                    {error&&<p className="server-error" role="alert">{error}</p>}
+                  </ModalBody>
+                  <ModalFooter className="server-project-editor-actions">
                     {project.role==='owner'&&<Button type="button" variant="destructive" className="server-project-editor-delete"
                       disabled={busy||!context} onClick={event=>deleteProject(event.currentTarget)}>删除项目</Button>}
                     <Dialog.Close asChild><Button type="button" variant="outline" className="ui-button" disabled={busy}>取消</Button></Dialog.Close>
                     <Button className="ui-button primary" disabled={busy||!context}>保存</Button>
-                  </div>
+                  </ModalFooter>
                 </form>
-              </Dialog.Content>
-            </Dialog.Portal>
-          </Dialog.Root>
+                {danger&&<DangerConfirmation action={danger} onClose={()=>setDanger(null)}/>}
+              </ModalDialog>}/>
         </div>:<>{tab==='canvas'&&<div className="server-section-head"><h2>{tabs.find(item=>item.id===tab)?.label}</h2>{tab==='canvas'&&<div><ProjectPicker projects={projects} projectId={projectId} onSelect={id=>{if(id!==projectId){clearDirectorTarget(user.id);selectProject(id);setDirectorOpen(directorOpen)}}}/></div>}</div>}
         <div className="server-project-content" data-module={tab}>
           {tab==='assets'&&<div className="server-asset-filters" role="group" aria-label="资产分类">
@@ -1719,19 +1715,17 @@ export default function ServerModeWorkspace() {
                   </li>)}</ul>:<p className="server-note">{busy?'正在读取关联素材':linksChanged?'新版本至少需要一个素材文件。':'此版本暂无关联素材'}</p>}
                 </>:<p className="server-note">选择资产后查看关联素材</p>}
               </div>
-              <Dialog.Root open={materialPicker} onOpenChange={setMaterialPicker}>
-                <Dialog.Portal><Dialog.Overlay className="server-project-overlay"/>
-                  <Dialog.Content className="server-card server-project-dialog" aria-describedby={undefined}
-                    onCloseAutoFocus={event=>restoreDialogFocus(event,materialPickerTrigger.current,materialVersionBar.current?.querySelector('button'))}>
-                    <div className="server-card-head"><Dialog.Title>新增关联</Dialog.Title><Dialog.Close asChild><Button variant="outline" className="ui-button" aria-label="关闭"><X size={16}/></Button></Dialog.Close></div>
-                    <div className="server-linked-picker">
-                      {materials.filter(file=>['verified','referenced'].includes(file.storageState)&&!linkedFiles.some(existing=>existing.materialId===file.materialId)).map(file=>
-                        <Button key={file.materialId} variant="outline" className="ui-button" onClick={()=>updateLinkedFiles([...linkedFiles,file])}><Plus size={16}/>{file.originalFileName}</Button>)}
-                    </div>
-                    <Dialog.Close asChild><Button variant="outline" className="ui-button">完成</Button></Dialog.Close>
-                  </Dialog.Content>
-                </Dialog.Portal>
-              </Dialog.Root>
+              <ModalDialog open={materialPicker} onOpenChange={setMaterialPicker} size="md" contentClassName="server-card server-project-dialog"
+                onCloseAutoFocus={event=>restoreDialogFocus(event,materialPickerTrigger.current,materialVersionBar.current?.querySelector('button'))}>
+                <ModalHeader title="新增关联" className="server-card-head" closeLabel="关闭"/>
+                <ModalBody className="server-linked-picker">
+                  {materials.filter(file=>['verified','referenced'].includes(file.storageState)&&!linkedFiles.some(existing=>existing.materialId===file.materialId)).map(file=>
+                    <Button key={file.materialId} variant="outline" className="ui-button" onClick={()=>updateLinkedFiles([...linkedFiles,file])}><Plus size={16}/>{file.originalFileName}</Button>)}
+                </ModalBody>
+                <ModalFooter>
+                  <Dialog.Close asChild><Button variant="outline" className="ui-button">完成</Button></Dialog.Close>
+                </ModalFooter>
+              </ModalDialog>
               {linkedPreview&&['text/plain','text/markdown'].includes(linkedPreview.material.mediaType)?
                 <ArtifactReader title={linkedPreview.material.originalFileName} opener={linkedPreview.opener} onClose={()=>setLinkedPreview(null)}
                   content={linkedPreview.text===undefined?undefined:{
@@ -1740,18 +1734,16 @@ export default function ServerModeWorkspace() {
                     version:materialVersions.get(linkedPreview.material.materialId)?.length===1?materialVersions.get(linkedPreview.material.materialId)?.[0]:undefined,
                   }}>
                   {linkedPreview.error?<p role="alert">{linkedPreview.error}</p>:<p role="status">正在读取正文…</p>}
-                </ArtifactReader>:<Dialog.Root open={!!linkedPreview} onOpenChange={open=>{if(!open)setLinkedPreview(null)}}>
-                <Dialog.Portal><Dialog.Overlay className="server-project-overlay"/>
-                  <Dialog.Content className="server-card server-project-dialog server-material-preview" aria-describedby={undefined}>
-                    <div className="server-card-head"><Dialog.Title>{linkedPreview?.material.originalFileName}</Dialog.Title><Dialog.Close asChild><Button variant="outline" className="ui-button" aria-label="关闭"><X size={16}/></Button></Dialog.Close></div>
+                </ArtifactReader>:<ModalDialog open={!!linkedPreview} onOpenChange={open=>{if(!open)setLinkedPreview(null)}} size="lg" contentClassName="server-card server-project-dialog server-material-preview">
+                  <ModalHeader title={linkedPreview?.material.originalFileName} className="server-card-head" closeLabel="关闭"/>
+                  <ModalBody>
                     {linkedPreview?.error?<p role="alert">{linkedPreview.error}</p>:linkedPreview?.text!==undefined?<pre>{linkedPreview.text}</pre>:linkedPreview?.url?
                       linkedPreview.material.mediaType.startsWith('image/')&&linkedPreview.material.mediaType!=='image/svg+xml'?<img src={linkedPreview.url} alt={linkedPreview.material.originalFileName}/>:
-                      linkedPreview.material.mediaType.startsWith('audio/')?<audio controls src={linkedPreview.url}/>:
-                      linkedPreview.material.mediaType.startsWith('video/')?<video controls src={linkedPreview.url}/>:
-                      <Button variant="outline" className="ui-button" onClick={()=>downloadMaterial(linkedPreview.material)}>下载文件</Button>:<p role="status">正在加载预览…</p>}
-                  </Dialog.Content>
-                </Dialog.Portal>
-              </Dialog.Root>}
+                        linkedPreview.material.mediaType.startsWith('audio/')?<audio controls src={linkedPreview.url}/>:
+                          linkedPreview.material.mediaType.startsWith('video/')?<video controls src={linkedPreview.url}/>:
+                            <Button variant="outline" className="ui-button" onClick={()=>downloadMaterial(linkedPreview.material)}>下载文件</Button>:<p role="status">正在加载预览…</p>}
+                  </ModalBody>
+                </ModalDialog>}
             </section>
             <section className="server-asset-detail" aria-label="资产信息">
               <header className="server-asset-column-heading">
@@ -1833,14 +1825,9 @@ export default function ServerModeWorkspace() {
                   </DropdownMenu.Item>}
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>
-            </DropdownMenu.Root></article>})}</div>}{materialNextCursor&&<div className="workspace-page-actions"><Button variant="outline" className="ui-button" disabled={loadingMaterialPage} onClick={()=>void loadMoreMaterials()}>{loadingMaterialPage?'正在加载…':'加载更多素材'}</Button></div>}{visiblePreview&&<div className="server-material-preview"><div className="server-card-head"><strong>{visiblePreview.material.originalFileName}</strong><Button variant="outline" className="ui-button" onClick={()=>setPreview(null)}>关闭</Button></div>{visiblePreview.material.mediaType.startsWith('image/')&&visiblePreview.material.mediaType!=='image/svg+xml'?<img src={visiblePreview.url} alt={visiblePreview.material.originalFileName}/>:visiblePreview.material.mediaType.startsWith('audio/')?<audio controls src={visiblePreview.url}/>:visiblePreview.material.mediaType.startsWith('video/')?<video controls src={visiblePreview.url}/>:<p>此文件类型通过短时链接下载。</p>}</div>}</section>}{tab==='assets'&&<Dialog.Root open={!!materialLinkInfo} onOpenChange={open=>{if(!open)setMaterialLinkInfo(null)}}>
-            <Dialog.Portal>
-              <Dialog.Overlay className="server-project-overlay"/>
-              <Dialog.Content className="server-card server-project-dialog server-link-info" aria-describedby={undefined}>
-                <div className="server-card-head">
-                  <Dialog.Title>关联信息</Dialog.Title>
-                  <Dialog.Close asChild><Button variant="outline" className="ui-button" aria-label="关闭"><X size={16}/></Button></Dialog.Close>
-                </div>
+            </DropdownMenu.Root></article>})}</div>}{materialNextCursor&&<div className="workspace-page-actions"><Button variant="outline" className="ui-button" disabled={loadingMaterialPage} onClick={()=>void loadMoreMaterials()}>{loadingMaterialPage?'正在加载…':'加载更多素材'}</Button></div>}{visiblePreview&&<div className="server-material-preview"><div className="server-card-head"><strong>{visiblePreview.material.originalFileName}</strong><Button variant="outline" className="ui-button" onClick={()=>setPreview(null)}>关闭</Button></div>{visiblePreview.material.mediaType.startsWith('image/')&&visiblePreview.material.mediaType!=='image/svg+xml'?<img src={visiblePreview.url} alt={visiblePreview.material.originalFileName}/>:visiblePreview.material.mediaType.startsWith('audio/')?<audio controls src={visiblePreview.url}/>:visiblePreview.material.mediaType.startsWith('video/')?<video controls src={visiblePreview.url}/>:<p>此文件类型通过短时链接下载。</p>}</div>}</section>}{tab==='assets'&&<ModalDialog open={!!materialLinkInfo} onOpenChange={open=>{if(!open)setMaterialLinkInfo(null)}} size="sm" contentClassName="server-card server-project-dialog server-link-info">
+              <ModalHeader title="关联信息" className="server-card-head" closeLabel="关闭"/>
+              <ModalBody>
                 {materialLinkInfo&&selectedAsset&&<>
                   <div className="server-link-info-file"><File size={20} aria-hidden="true"/><strong>{materialLinkInfo.originalFileName}</strong></div>
                   <dl className="server-link-info-details">
@@ -1854,11 +1841,10 @@ export default function ServerModeWorkspace() {
                     <span>v{activeVersion.versionNumber} · {infoIsLinked?'新增关联':'移除关联'}</span>
                   </p>}
                 </>}
-              </Dialog.Content>
-            </Dialog.Portal>
-          </Dialog.Root>}{tab==='exports'&&canDirect&&<CloudExportWorkspace key={projectId} projectId={projectId}/>}{tab==='exports'&&!canDirect&&<TextExportPanel key={`${user.id}:${projectId}:${authEpoch}`} path={path} canExport={['owner','editor'].includes(project?.role??'')} records={(data as {exports?:TextExportRecord[]}|null)?.exports??[]} onSaved={loadTab}/>}</div>
+              </ModalBody>
+            </ModalDialog>}{tab==='exports'&&canDirect&&<CloudExportWorkspace key={projectId} projectId={projectId}/>}{tab==='exports'&&!canDirect&&<TextExportPanel key={`${user.id}:${projectId}:${authEpoch}`} path={path} canExport={['owner','editor'].includes(project?.role??'')} records={(data as {exports?:TextExportRecord[]}|null)?.exports??[]} onSaved={loadTab}/>}</div>
         </>)}</Suspense></div></>}</section>}</div></main>
-    {danger&&<DangerConfirmation action={danger} onClose={()=>setDanger(null)} fallbackFocus={()=>document.querySelector<HTMLElement>('[aria-label="返回项目列表"]')??document.querySelector<HTMLElement>('.server-tabbar [aria-selected="true"]')??document.querySelector<HTMLElement>('.server-global-nav button')}/>}
+    {!editingProject&&danger&&<DangerConfirmation action={danger} onClose={()=>setDanger(null)} fallbackFocus={()=>document.querySelector<HTMLElement>('[aria-label="返回项目列表"]')??document.querySelector<HTMLElement>('.server-tabbar [aria-selected="true"]')??document.querySelector<HTMLElement>('.server-global-nav button')}/>}
   </div></>
 }
 

@@ -1,3 +1,4 @@
+import {useModalDepth, modalMenuStyle} from '@/components/ui/modal'
 import {isWorkflowImageSize,workflowImageSizes,type WorkflowImageSize} from '@/infrastructure/repository/workflow-image-sizes'
 import {useEffect,useLayoutEffect,useRef,useState,type PointerEvent,type ReactNode} from 'react'
 import {Copy,Maximize,Minus,Plus,Redo2,Trash2,Undo2} from 'lucide-react'
@@ -343,14 +344,14 @@ function DraftGraph({nodes,edges,workflowOutputs,selected,highlighted,onHighligh
   </div>
 }
 
-export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTarget,inDialog=false,onSaved,onCancel,discardFallbackFocus,renderCreation}:{
+export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTarget,onSaved,onCancel,discardFallbackFocus,renderCreation}:{
   root:`/api/v1/${string}`;definition?:WorkflowDefinitionV2
   canvasTarget?:{id:string;revision:number}
-  inDialog?:boolean
   boundCanvasId?:string;onSaved:(value:WorkflowDefinitionV2 & {canvasId?:string})=>void;onCancel:()=>void
   discardFallbackFocus?:()=>HTMLElement|null
   renderCreation?:(slots:{cancel:ReactNode;graph:ReactNode;inspector:ReactNode})=>ReactNode
 }){
+  const depth = useModalDepth()
   const manifests=useWorkflowRead<{manifests:NodeManifest[];models?:{text:string[];image:string[];vision:string[]}}>(`${root}/node-manifests`)
   const canvasPath=canvasTarget
     ?`${root.slice(0,-'/workflows'.length)}/canvases/${encodeURIComponent(canvasTarget.id)}` as `/api/v1/${string}`
@@ -690,7 +691,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
     return groups.length?<DropdownMenu.Root><DropdownMenu.Trigger asChild>
       <Button type="button" className={withLabel?undefined:'workflow-graph-plus'} variant="outline"
         size={withLabel?'sm':'icon-lg'} title={label} aria-label={label} disabled={busy}><Plus size={16}/>{withLabel&&label}</Button>
-    </DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className={`select-content${inDialog ? ' select-content-modal' : ''}`} sideOffset={6} collisionPadding={12}>
+    </DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content style={modalMenuStyle(depth)} className={`select-content${depth ? ' select-content-modal' : ''}`} sideOffset={6} collisionPadding={12}>
       {groups.map(group=><DropdownMenu.Group key={group.label} aria-label={group.label}>
         <DropdownMenu.Label className="workflow-node-menu-label">{group.label}</DropdownMenu.Label>
         {group.items.map(item=><DropdownMenu.Item className="select-item" key={keyFor(item)} onSelect={()=>addNode(item,fromResult&&isInputManifest(item)?level-1:level,after)}>

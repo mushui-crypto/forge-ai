@@ -893,13 +893,6 @@
   color: var(--color-danger);
 }
 
-.server-project-dialog.server-link-info {
-  background: var(--workspace-glass-panel);
-  border-color: var(--workspace-glass-border);
-  padding: var(--space-6);
-  gap: var(--space-4);
-}
-
 .server-link-info :is(h2,p,dl,dd,ul) {
   margin: 0;
 }
@@ -1042,15 +1035,6 @@
   outline-offset: -2px;
 }
 
-.server-project-dialog.server-game-lightbox {
-  display: grid;
-  gap: var(--space-4);
-  width: min(960px, calc(100vw - 32px));
-  padding: var(--space-4);
-  background: var(--workspace-glass-panel);
-  border-color: var(--workspace-glass-border);
-}
-
 .server-game-lightbox img {
   width: 100%;
   max-height: 75vh;
@@ -1066,17 +1050,6 @@
   width: 100%;
   gap: var(--space-2);
   margin-bottom: var(--space-2);
-}
-
-.server-project-dialog.server-project-editor {
-  display: grid;
-  gap: var(--space-4);
-  width: min(560px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
-  overflow: auto;
-  padding: var(--space-6);
-  border-color: var(--workspace-glass-border);
-  background: var(--workspace-glass-panel);
 }
 
 .server-project-editor h2,

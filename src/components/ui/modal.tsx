@@ -1,0 +1,114 @@
+import {createContext, useContext, useState, useRef, type ComponentProps, type CSSProperties, type ReactNode} from 'react'
+import {AlertDialog, Dialog} from 'radix-ui'
+import {X} from 'lucide-react'
+import {Button} from './button'
+import {restoreDialogFocus} from './dialog-focus'
+import './modal.css'
+
+// The value counts enclosing panels. Portal children retain the React context.
+export const ModalDepthContext = createContext(0)
+export const useModalDepth = () => useContext(ModalDepthContext)
+const PanelContext = createContext({alert: false, busy: false})
+
+/** Portaled menus sit above their owning panel and below the next overlay. */
+export function modalMenuStyle(enclosingPanels: number) {
+  return enclosingPanels ? {'--modal-depth': enclosingPanels - 1} as CSSProperties : undefined
+}
+
+type PanelProps = ComponentProps<typeof Dialog.Content> & {
+  size?: 'sm' | 'md' | 'lg' | 'xl' | 'full'
+  busy?: boolean
+  opener?: HTMLElement | null
+  contentClassName?: string
+  overlayClassName?: string
+}
+
+type ModalProps = PanelProps & Pick<ComponentProps<typeof Dialog.Root>, 'open' | 'defaultOpen' | 'onOpenChange'> & {trigger?: ReactNode}
+
+function ModalRoot({alert, open, defaultOpen, onOpenChange, trigger, busy = false, size = 'md', opener, children, contentClassName, className,
+  overlayClassName, style, onOpenAutoFocus, onCloseAutoFocus, onEscapeKeyDown, onInteractOutside, onKeyDown, ...content}: ModalProps & {alert: boolean}) {
+  const activeBeforeOpen = useRef<HTMLElement|null>(null)
+  const depth = useModalDepth()
+  const [triggerOpen, setTriggerOpen] = useState(defaultOpen ?? false)
+  const {Root, Trigger, Portal, Overlay, Content} = alert ? AlertDialog : Dialog
+  const layer = {'--modal-depth': depth} as CSSProperties
+  function changeOpen(next: boolean) {
+    if (!next && busy) return
+    if (open === undefined) setTriggerOpen(next)
+    onOpenChange?.(next)
+  }
+
+  function handleEscape(event: KeyboardEvent) {
+    event.stopPropagation()
+    if (busy) event.preventDefault()
+    else onEscapeKeyDown?.(event)
+  }
+
+  return <Root open={open ?? triggerOpen} onOpenChange={changeOpen}>
+    {trigger && <Trigger asChild>{trigger}</Trigger>}
+    <Portal>
+      <Overlay className={`forge-modal-overlay ${overlayClassName ?? ''}`} style={layer} data-modal-depth={depth}/>
+      <Content {...content} className={`forge-modal ${contentClassName ?? className ?? ''}`} style={{...style, ...layer}}
+        data-modal-depth={depth} data-size={size} aria-busy={busy} aria-describedby={content['aria-describedby']}
+        onKeyDown={event => {
+          onKeyDown?.(event)
+          event.stopPropagation()
+          // Focus can enter the new panel before Radix installs its document listener.
+          if (event.key === 'Escape' && !event.defaultPrevented && event.target instanceof Element &&
+              event.target.closest('.forge-modal') === event.currentTarget) {
+            handleEscape(event.nativeEvent)
+            if (!event.nativeEvent.defaultPrevented) changeOpen(false)
+          }
+        }}
+        onEscapeKeyDown={handleEscape}
+        onInteractOutside={event => {
+          if (busy) event.preventDefault()
+          else onInteractOutside?.(event)
+        }}
+        onOpenAutoFocus={event => {
+          activeBeforeOpen.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+          onOpenAutoFocus?.(event)
+        }}
+        onCloseAutoFocus={event => {
+          onCloseAutoFocus?.(event)
+          const target = opener ?? activeBeforeOpen.current
+          if (!event.defaultPrevented && target?.isConnected && target !== document.body) restoreDialogFocus(event, target)
+        }}>
+        <ModalDepthContext.Provider value={depth + 1}>
+          <PanelContext.Provider value={{alert, busy}}>{children}</PanelContext.Provider>
+        </ModalDepthContext.Provider>
+      </Content>
+    </Portal>
+  </Root>
+}
+
+/** Supply open/onOpenChange for controlled flows, or a single trigger element. */
+export const ModalDialog = (props: ModalProps) => <ModalRoot {...props} alert={false}/>
+export const AlertModalDialog = (props: ModalProps) => <ModalRoot {...props} alert/>
+
+export function ModalHeader({title, description, icon, actions, className = '', closeLabel = '关闭弹窗', onClose}: {
+  title: ReactNode; description?: ReactNode; icon?: ReactNode; actions?: ReactNode; className?: string; closeLabel?: string; onClose?: () => void
+}) {
+  const {alert, busy} = useContext(PanelContext)
+  const {Title, Description} = alert ? AlertDialog : Dialog
+  // AlertDialog.Cancel owns the initial focus target in the footer.
+  const Close = alert ? AlertDialog.Action : Dialog.Close
+  const close = <Button type="button" variant="ghost" size="icon" className="forge-modal-close" disabled={busy}
+    aria-label={closeLabel} onClick={onClose}><X aria-hidden="true"/><span className="sr-only">关闭</span></Button>
+  return <header className={`forge-modal-header ${className}`}>
+    {icon && <span className="forge-modal-icon" aria-hidden="true">{icon}</span>}
+    <div className="forge-modal-heading"><Title>{title}</Title>{description && <Description>{description}</Description>}</div>
+    {actions && <div className="forge-modal-header-actions">{actions}</div>}
+    {onClose ? close : <Close asChild>{close}</Close>}
+  </header>
+}
+
+export function ModalBody({className = '', ...props}: ComponentProps<'div'>) {
+  return <div className={`forge-modal-body ${className}`} {...props}/>
+}
+
+export function ModalFooter({className = '', children, error, status, ...props}: ComponentProps<'footer'> & {error?: ReactNode; status?: ReactNode}) {
+  return <footer className={`forge-modal-footer ${className}`} {...props}>
+    {error ? <p role="alert">{error}</p> : status && <p role="status">{status}</p>}{children}
+  </footer>
+}

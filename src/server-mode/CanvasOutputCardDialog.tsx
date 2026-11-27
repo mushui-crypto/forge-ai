@@ -1,3 +1,4 @@
+import {ModalDialog, ModalHeader, ModalBody, ModalFooter} from '@/components/ui/modal'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import {useEffect,useState} from 'react'
 import {Dialog} from 'radix-ui'
@@ -55,43 +56,39 @@ export function CanvasOutputCardDialog({projectId,source,onClose,onAdded,opener,
     void load()
     return ()=>controller.abort()
   },[root,retry])
-  return <Dialog.Root open onOpenChange={open=>{if(!open&&!busy)onClose()}}>
-    <Dialog.Portal>
-      <Dialog.Overlay className="server-project-overlay"/>
-      <Dialog.Content className="server-card server-project-dialog output-card-dialog"
-        onCloseAutoFocus={event=>restoreDialogFocus(event,opener,fallbackFocus?.())}>
-        <Dialog.Title>添加到 Output Card</Dialog.Title>
-        <Dialog.Description>已选 {count} 项</Dialog.Description>
-        <form className="output-card-asset-form" onSubmit={async event=>{
-          event.preventDefault()
-          if(submitDisabled)return
-          setBusy(true)
-          setError('')
-          try{
-            const section=canvas?'canvas-items':'workflow-items'
-            const saved=await apiClient.post<Card>(creating?`${root}/${section}`:`${root}/${encodeURIComponent(target)}/${section}`,{
-              ...(canvas?{canvasId:source.canvasId,expectedCanvasRevision:source.revision,objectIds:source.ids}:{items:source.items}),
-              ...(creating?{name:name.trim()}:{})
-            })
-            onAdded(saved.id)
-          }catch(cause){
-            const code=cause instanceof ApiClientError?cause.code:''
-            setError(code==='CANVAS_REVISION_CONFLICT'?'画布已更新。关闭窗口后重新选择。':
-              code==='CANVAS_OUTPUT_UNAVAILABLE'?'请选择已保存的图片或文本。':requestError(cause,'添加失败，请重试。'))
-          }finally{setBusy(false)}
-        }}>
-          <label>目标卡片<Select label="目标卡片" value={target} disabled={busy||loading||!!loadError} onValueChange={setTarget}
-            options={[{value:newCard,label:'新建卡片'},...cards.map(card=>({value:card.id,label:card.name}))]}/></label>
-          {creating&&<label>卡片名称<input value={name} maxLength={160} disabled={busy} onChange={event=>setName(event.target.value)}/></label>}
-          {loading&&<p role="status">正在读取卡片…</p>}
-          {(loadError||error)&&<p role="alert">{loadError||error}</p>}
-          <div className="output-card-toolbar">
-            {loadError&&<Button type="button" className="ui-button" onClick={()=>{setLoadError('');setLoading(true);setRetry(value=>value+1)}}>重新读取</Button>}
-            <Dialog.Close asChild><Button type="button" className="ui-button" disabled={busy}>取消</Button></Dialog.Close>
-            <Button className="ui-button primary" type="submit" disabled={submitDisabled}>{busy?'正在添加…':'添加到草稿'}</Button>
-          </div>
-        </form>
-      </Dialog.Content>
-    </Dialog.Portal>
-  </Dialog.Root>
+  return <ModalDialog open onOpenChange={open=>{if(!open&&!busy)onClose()}} size="md" busy={busy} contentClassName="server-card server-project-dialog output-card-dialog"
+    onCloseAutoFocus={event=>restoreDialogFocus(event,opener,fallbackFocus?.())}>
+    <ModalHeader title="添加到 Output Card" description={<>已选 {count} 项</>}/>
+    <form className="output-card-asset-form" onSubmit={async event=>{
+      event.preventDefault()
+      if(submitDisabled)return
+      setBusy(true)
+      setError('')
+      try{
+        const section=canvas?'canvas-items':'workflow-items'
+        const saved=await apiClient.post<Card>(creating?`${root}/${section}`:`${root}/${encodeURIComponent(target)}/${section}`,{
+          ...(canvas?{canvasId:source.canvasId,expectedCanvasRevision:source.revision,objectIds:source.ids}:{items:source.items}),
+          ...(creating?{name:name.trim()}:{})
+              })
+        onAdded(saved.id)
+      }catch(cause){
+        const code=cause instanceof ApiClientError?cause.code:''
+        setError(code==='CANVAS_REVISION_CONFLICT'?'画布已更新。关闭窗口后重新选择。':
+          code==='CANVAS_OUTPUT_UNAVAILABLE'?'请选择已保存的图片或文本。':requestError(cause,'添加失败，请重试。'))
+      }finally{setBusy(false)}
+    }}>
+      <ModalBody className="output-card-asset-form">
+        <label>目标卡片<Select label="目标卡片" value={target} disabled={busy||loading||!!loadError} onValueChange={setTarget}
+          options={[{value:newCard,label:'新建卡片'},...cards.map(card=>({value:card.id,label:card.name}))]}/></label>
+        {creating&&<label>卡片名称<input value={name} maxLength={160} disabled={busy} onChange={event=>setName(event.target.value)}/></label>}
+        {loading&&<p role="status">正在读取卡片…</p>}
+        {(loadError||error)&&<p role="alert">{loadError||error}</p>}
+      </ModalBody>
+      <ModalFooter>
+        {loadError&&<Button type="button" className="ui-button" onClick={()=>{setLoadError('');setLoading(true);setRetry(value=>value+1)}}>重新读取</Button>}
+        <Dialog.Close asChild><Button type="button" className="ui-button" disabled={busy}>取消</Button></Dialog.Close>
+        <Button className="ui-button primary" type="submit" disabled={submitDisabled}>{busy?'正在添加…':'添加到草稿'}</Button>
+      </ModalFooter>
+    </form>
+  </ModalDialog>
 }

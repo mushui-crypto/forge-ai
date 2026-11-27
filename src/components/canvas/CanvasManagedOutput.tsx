@@ -1,6 +1,6 @@
+import {ModalDialog, ModalHeader, ModalBody} from '@/components/ui/modal'
 import { useEffect, useRef, useState } from 'react'
 import { Square, Check, GitCompare, History, LocateFixed, PackageCheck, Play, RotateCcw, WandSparkles } from 'lucide-react'
-import { Dialog } from 'radix-ui'
 import { parseCanvasRatio } from '@/infrastructure/repository/canvas-generation'
 import {
   isWorkflowImageSize, workflowImageQualityOptions, workflowImageRatioOptions, workflowImageRatios,
@@ -130,6 +130,7 @@ export function CanvasManagedOutput({
     try{return recoverCommand(iterationStorageKey)?.input}catch{return null}
   })
   const restoredIteration=lastIteration?.action==='iterate'?lastIteration:null
+  const iterationOpener=useRef<HTMLButtonElement>(null)
   const iterateButton=useRef<HTMLButtonElement>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [continueOpen, setContinueOpen] = useState(false)
@@ -420,53 +421,123 @@ export function CanvasManagedOutput({
       {headerStops ? <Square size={12} fill="currentColor" aria-hidden="true"/> :
         useStartIcon ? <Play size={12} fill="currentColor" aria-hidden="true"/> : headerLabel}
     </Button>
+  const iterationDialog = <ModalDialog open={continueOpen} onOpenChange={open=>{if(!busy)setContinueOpen(open)}} size="md" busy={busy} contentClassName="server-card server-project-dialog output-card-dialog output-card-scroll-dialog canvas-output-continue-dialog"
+    onCloseAutoFocus={event=>{const target=historyOpen?iterationOpener.current:iterateButton.current;if(target){event.preventDefault();target.focus()}}}>
+    <ModalHeader title={<><History size={20} aria-hidden="true"/>迭代版本</>} className="output-card-dialog-header" closeLabel="关闭"/>
+    <ModalBody className="canvas-iteration-layout">
+      <section className="canvas-iteration-comparison" aria-label="版本对比">
+        <div className="canvas-iteration-side" role="group" aria-label="选择缩略图应用的位置">
+          {(['left','right'] as const).map(side=><Button key={side} type="button" size="xs" variant="ghost"
+            aria-pressed={comparisonSide===side} onClick={()=>setComparisonSide(side)}>{side==='left'?'左侧版本':'右侧版本'}</Button>)}
+        </div>
+        <ul className="output-card-items canvas-iteration-thumbnails" aria-label="版本历史">
+          {Array.from(new Map([...(historyView?.items??[]),...candidates].map(item=>[promotionIdentity(item),item])).values())
+            .sort((a,b)=>a.version-b.version).map((item,index)=><OutputPreview key={promotionIdentity(item)}
+              path={`${canvasOutputResultPath(projectId,item)}/content`} item={{...item,mediaType:item.mediaType??undefined}}
+              index={index} label={`v${item.version}`} triggerLabel={`v${item.version}`}
+              selected={!!comparedSelection&&promotionIdentity(comparedSelection)===promotionIdentity(item)}
+              onSelect={()=>comparisonSide==='left'?setCompareLeft({...item,generationType:output.generationType}):setCandidate(item)}/>)}
+        </ul>
+        {historyView?.next&&<Button type="button" size="xs" variant="ghost" disabled={paging} onClick={()=>void loadOlder()}>加载更早版本</Button>}
+        {historyView?.error&&<p role="alert">{historyView.error}</p>}
+        <div className="canvas-iteration-pair">
+          {([compareLeft??baseResult,candidate] as const).map((item,index)=><section key={index}
+            className="canvas-iteration-pane" data-selected={comparisonSide===(index===0?'left':'right')||undefined}>
+            <div className="canvas-iteration-pane-heading">
+              <button type="button" className="canvas-iteration-pane-label"
+                aria-pressed={comparisonSide===(index===0?'left':'right')}
+                onClick={()=>setComparisonSide(index===0?'left':'right')}>
+                <span>{index===0?'对比版本':'选择版本'}</span>
+                <strong>{versionFor(item)!=null?`v${versionFor(item)}`:'—'}</strong>
+              </button>
+              {item&&<span className="canvas-iteration-version-status"
+                data-adopted={!!current&&promotionIdentity(current)===promotionIdentity(item)||undefined}>
+                {current&&promotionIdentity(current)===promotionIdentity(item)?'当前采用':'历史版本'}
+              </span>}
+            </div>
+            {index===1&&ongoingIteration
+              ? <div className="canvas-iteration-placeholder" role="status">
+                <span className="generation-status-inline"><GenerationSpinner/>正在生成新版本…</span>
+              </div>
+              : item?<ul className="output-card-items"><OutputPreview inlineContent key={promotionIdentity(item)}
+                path={`${canvasOutputResultPath(projectId,item)}/content`} item={{...item,
+                  dataType:output.generationType==='image'?'material.image@1':'text@1',mediaType:undefined}} index={index}
+                label={versionFor(item)!=null?`v${versionFor(item)}`:'基准版本'}/></ul>
+                :<div className="canvas-iteration-placeholder" role="status">生成后在这里对比</div>}
+          </section>)}
+        </div>
+        <div className="canvas-iteration-adopt">
+          {candidate&&!candidateIsCurrent&&<Button type="button" variant="brand" disabled={disabled||busy||active||baseChanged}
+            onClick={()=>choose(candidate,true)}><Check size={16} aria-hidden="true"/>采用此版本 · v{candidate.version}</Button>}
+        </div>
+      </section>
+      <form className="canvas-iteration-composer" onSubmit={event=>{event.preventDefault();if(!ongoingIteration)void run(pending?.input.action??'iterate')}}>
+        <div className="canvas-iteration-editor">
+          <label className="canvas-output-prompt">修改提示词{versionFor(baseResult)!=null?` · 基于 v${versionFor(baseResult)}`:''}
+            <textarea className="workspace-field" value={instruction} disabled={busy||!!pending}
+              onChange={event=>setInstruction(event.target.value)} placeholder="描述需要修改的内容…"
+              onKeyDown={event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.nativeEvent.isComposing){event.preventDefault();if(!ongoingIteration)void run(pending?.input.action??'iterate')}}}/>
+          </label>
+          {baseChanged&&<p role="alert">采用版本已更新，请重新选择基准版本。</p>}
+          {unresolved&&<p role="status">上次请求结果待确认，历史版本仍可浏览和对比。</p>}
+          {(feedback||failure)&&<p role="alert">{feedback||failure}</p>}
+        </div>
+        <div className="canvas-iteration-send" aria-live="polite">
+          {ongoingIteration || cancellationPending || submittingGeneration
+            ? <Button type="button" size="icon-xs" variant="brand"
+              aria-label={cancellationPending ? stopLabel : stopping ? '正在停止' : '停止生成'}
+              title={cancellationPending ? stopLabel : stopping ? '正在停止' : '停止生成'}
+              disabled={stopDisabled} onClick={cancelExecution}>
+              <Square size={12} fill="currentColor" aria-hidden="true"/>
+            </Button>
+            : <Button type="submit" size="icon-xs" variant="brand"
+              aria-label={pending ? '重试原提交' : '生成迭代版本'}
+              title={pending ? '重试原提交' : '生成迭代版本'} disabled={pending ? busy || disabled : !canContinue}>
+              <Play size={12} fill="currentColor" aria-hidden="true"/>
+            </Button>}
+        </div>
+      </form>
+    </ModalBody>
+  </ModalDialog>
   return <WorkflowOutputNode heading={name} hideHeading selected={selected} showPort={false} className="canvas-managed-output"
     status={<div className="canvas-managed-output-type">
       {(output.lastExecutionId||current)&&<span>{typeLabels[output.generationType]}</span>}
       <div className="canvas-managed-output-header-actions">
         {current && <span className="canvas-managed-output-version" aria-label={`当前采用版本 ${current.version}`}>v{current.version}</span>}
-      {current && <Dialog.Root open={historyOpen} onOpenChange={open => { setHistoryOpen(open); if (open) { setError(''); setHistoryRetry(value => value + 1) } }}>
-        <Dialog.Trigger asChild><Button type="button" size="icon-sm" variant="ghost" aria-label="查看结果历史" title="结果历史" disabled={!current}><History size={14} aria-hidden="true"/></Button></Dialog.Trigger>
-        <Dialog.Portal>
-          <Dialog.Overlay className="server-project-overlay"/>
-          <Dialog.Content className="server-card server-project-dialog output-card-dialog output-card-scroll-dialog canvas-output-history-dialog" aria-describedby={undefined}>
-            <header className="output-card-dialog-header">
-              <Dialog.Title>{name} · 结果历史</Dialog.Title>
-              <Dialog.Close asChild><Button type="button" size="sm" variant="ghost">关闭</Button></Dialog.Close>
-            </header>
-            <div className="output-card-dialog-body">
-              {!historyView && <p role="status">正在读取历史…</p>}
-              {historyView && !historyView.error && !historyView.items.length && <p>暂无已生成的结果。</p>}
-              {historyView?.error && <div className="canvas-managed-output-feedback"><p role="alert">{historyView.error}</p>
-                <Button type="button" size="sm" variant="outline" onClick={() => setHistoryRetry(value => value + 1)}>重试读取</Button></div>}
-              {feedback && <p role="alert">{feedback}</p>}
-              <ul className="output-card-items canvas-output-history-list">
-                {historyView?.items.map((item, index) => {
-                  const adopted = item.outputId === current?.outputId && item.executionId === current.executionId
-                  const expanded = expandedHistoryVersion === item.version
-                  return <OutputPreview key={promotionIdentity(item)} path={`${canvasOutputResultPath(projectId, item)}/content`}
-                    item={{ ...item, mediaType: item.mediaType ?? undefined }} index={index} label={`版本 ${item.version}`} actions={<>
-                      <div className="canvas-output-history-entry" data-adopted={adopted || undefined}>
-                        <span>v{item.version}</span>
-                        <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString('zh-CN')}</time>
-                        <Button type="button" size="sm" variant="ghost" disabled={!canStart} onClick={()=>{
-                          setHistoryOpen(false)
-                          openIteration({...item,generationType:output.generationType})
-                        }}><WandSparkles size={14} aria-hidden="true"/>迭代版本</Button>
-                        {item.source&&<Button type="button" size="sm" variant="ghost" aria-expanded={expanded}
-                          onClick={() => setExpandedHistoryVersion(expanded ? null : item.version)}><GitCompare size={14} aria-hidden="true"/>{expanded ? '收起差异' : '查看来源'}</Button>}
-                        <Button type="button" size="sm" variant={adopted ? 'secondary' : 'outline'} aria-pressed={adopted}
-                          disabled={disabled || busy} onClick={() => choose(item)}>{adopted && <Check size={14} aria-hidden="true"/>}{adopted ? '当前采用' : '采用此版本'}</Button>
-                      </div>
-                      {expanded&&item.source&&<VersionSourcePreview source={item.source} history={historyView?.items??[]} />}
-                    </>}/>
-                })}
-              </ul>
-              {historyView?.next && <Button type="button" size="sm" variant="ghost" onClick={() => void loadOlder()} disabled={paging}>{paging ? '正在读取…' : '加载更早的结果'}</Button>}
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>}
+      {current && <ModalDialog open={historyOpen} onOpenChange={open => { setHistoryOpen(open); if (open) { setError(''); setHistoryRetry(value => value + 1) } }} size="lg" contentClassName="server-card server-project-dialog output-card-dialog output-card-scroll-dialog canvas-output-history-dialog" trigger={<Button type="button" size="icon-sm" variant="ghost" aria-label="查看结果历史" title="结果历史" disabled={!current}><History size={14} aria-hidden="true"/></Button>}>
+        <ModalHeader title={<>{name} · 结果历史</>} className="output-card-dialog-header" closeLabel="关闭"/>
+        <ModalBody className="output-card-dialog-body">
+          {!historyView && <p role="status">正在读取历史…</p>}
+          {historyView && !historyView.error && !historyView.items.length && <p>暂无已生成的结果。</p>}
+          {historyView?.error && <div className="canvas-managed-output-feedback"><p role="alert">{historyView.error}</p>
+            <Button type="button" size="sm" variant="outline" onClick={() => setHistoryRetry(value => value + 1)}>重试读取</Button></div>}
+          {feedback && <p role="alert">{feedback}</p>}
+          <ul className="output-card-items canvas-output-history-list">
+            {historyView?.items.map((item, index) => {
+              const adopted = item.outputId === current?.outputId && item.executionId === current.executionId
+              const expanded = expandedHistoryVersion === item.version
+              return <OutputPreview key={promotionIdentity(item)} path={`${canvasOutputResultPath(projectId, item)}/content`}
+                item={{ ...item, mediaType: item.mediaType ?? undefined }} index={index} label={`版本 ${item.version}`} actions={<>
+                    <div className="canvas-output-history-entry" data-adopted={adopted || undefined}>
+                      <span>v{item.version}</span>
+                      <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString('zh-CN')}</time>
+                      <Button type="button" size="sm" variant="ghost" disabled={!canStart} onClick={event=>{
+                        iterationOpener.current=event.currentTarget
+                        openIteration({...item,generationType:output.generationType})
+                      }}><WandSparkles size={14} aria-hidden="true"/>迭代版本</Button>
+                      {item.source&&<Button type="button" size="sm" variant="ghost" aria-expanded={expanded}
+                        onClick={() => setExpandedHistoryVersion(expanded ? null : item.version)}><GitCompare size={14} aria-hidden="true"/>{expanded ? '收起差异' : '查看来源'}</Button>}
+                      <Button type="button" size="sm" variant={adopted ? 'secondary' : 'outline'} aria-pressed={adopted}
+                        disabled={disabled || busy} onClick={() => choose(item)}>{adopted && <Check size={14} aria-hidden="true"/>}{adopted ? '当前采用' : '采用此版本'}</Button>
+                    </div>
+                    {expanded&&item.source&&<VersionSourcePreview source={item.source} history={historyView?.items??[]} />}
+                  </>}/>
+            })}
+          </ul>
+          {historyView?.next && <Button type="button" size="sm" variant="ghost" onClick={() => void loadOlder()} disabled={paging}>{paging ? '正在读取…' : '加载更早的结果'}</Button>}
+        </ModalBody>
+        {iterationDialog}
+      </ModalDialog>}
         {headerAction}
       </div>
     </div>}
@@ -505,92 +576,7 @@ export function CanvasManagedOutput({
         disabled={disabled || busy || active || !!pending} value={aspectRatio}
         onChange={event => setAspectRatio(event.target.value.trim().replace('：', ':'))}/>}
     </div>}
-    <Dialog.Root open={continueOpen} onOpenChange={open=>{if(!busy)setContinueOpen(open)}}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="server-project-overlay"/>
-        <Dialog.Content className="server-card server-project-dialog output-card-dialog output-card-scroll-dialog canvas-output-continue-dialog" aria-describedby={undefined}
-          onCloseAutoFocus={event=>{if(iterateButton.current){event.preventDefault();iterateButton.current.focus()}}}>
-          <header className="output-card-dialog-header">
-            <Dialog.Title><History size={20} aria-hidden="true"/>迭代版本</Dialog.Title>
-            <Dialog.Close asChild><Button type="button" size="sm" variant="ghost" disabled={busy}>关闭</Button></Dialog.Close>
-          </header>
-          <div className="canvas-iteration-layout">
-            <section className="canvas-iteration-comparison" aria-label="版本对比">
-              <div className="canvas-iteration-side" role="group" aria-label="选择缩略图应用的位置">
-                {(['left','right'] as const).map(side=><Button key={side} type="button" size="xs" variant="ghost"
-                  aria-pressed={comparisonSide===side} onClick={()=>setComparisonSide(side)}>{side==='left'?'左侧版本':'右侧版本'}</Button>)}
-              </div>
-              <ul className="output-card-items canvas-iteration-thumbnails" aria-label="版本历史">
-                {Array.from(new Map([...(historyView?.items??[]),...candidates].map(item=>[promotionIdentity(item),item])).values())
-                  .sort((a,b)=>a.version-b.version).map((item,index)=><OutputPreview key={promotionIdentity(item)}
-                    path={`${canvasOutputResultPath(projectId,item)}/content`} item={{...item,mediaType:item.mediaType??undefined}}
-                    index={index} label={`v${item.version}`} triggerLabel={`v${item.version}`}
-                    selected={!!comparedSelection&&promotionIdentity(comparedSelection)===promotionIdentity(item)}
-                    onSelect={()=>comparisonSide==='left'?setCompareLeft({...item,generationType:output.generationType}):setCandidate(item)}/>)}
-              </ul>
-              {historyView?.next&&<Button type="button" size="xs" variant="ghost" disabled={paging} onClick={()=>void loadOlder()}>加载更早版本</Button>}
-              {historyView?.error&&<p role="alert">{historyView.error}</p>}
-              <div className="canvas-iteration-pair">
-                {([compareLeft??baseResult,candidate] as const).map((item,index)=><section key={index}
-                  className="canvas-iteration-pane" data-selected={comparisonSide===(index===0?'left':'right')||undefined}>
-                  <div className="canvas-iteration-pane-heading">
-                    <button type="button" className="canvas-iteration-pane-label"
-                      aria-pressed={comparisonSide===(index===0?'left':'right')}
-                      onClick={()=>setComparisonSide(index===0?'left':'right')}>
-                      <span>{index===0?'对比版本':'选择版本'}</span>
-                      <strong>{versionFor(item)!=null?`v${versionFor(item)}`:'—'}</strong>
-                    </button>
-                    {item&&<span className="canvas-iteration-version-status"
-                      data-adopted={!!current&&promotionIdentity(current)===promotionIdentity(item)||undefined}>
-                      {current&&promotionIdentity(current)===promotionIdentity(item)?'当前采用':'历史版本'}
-                    </span>}
-                  </div>
-                  {index===1&&ongoingIteration
-                    ? <div className="canvas-iteration-placeholder" role="status">
-                        <span className="generation-status-inline"><GenerationSpinner/>正在生成新版本…</span>
-                      </div>
-                    : item?<ul className="output-card-items"><OutputPreview inlineContent key={promotionIdentity(item)}
-                    path={`${canvasOutputResultPath(projectId,item)}/content`} item={{...item,
-                      dataType:output.generationType==='image'?'material.image@1':'text@1',mediaType:undefined}} index={index}
-                    label={versionFor(item)!=null?`v${versionFor(item)}`:'基准版本'}/></ul>
-                    :<div className="canvas-iteration-placeholder" role="status">生成后在这里对比</div>}
-                </section>)}
-              </div>
-              <div className="canvas-iteration-adopt">
-                {candidate&&!candidateIsCurrent&&<Button type="button" variant="brand" disabled={disabled||busy||active||baseChanged}
-                  onClick={()=>choose(candidate,true)}><Check size={16} aria-hidden="true"/>采用此版本 · v{candidate.version}</Button>}
-              </div>
-            </section>
-            <form className="canvas-iteration-composer" onSubmit={event=>{event.preventDefault();if(!ongoingIteration)void run(pending?.input.action??'iterate')}}>
-              <div className="canvas-iteration-editor">
-              <label className="canvas-output-prompt">修改提示词{versionFor(baseResult)!=null?` · 基于 v${versionFor(baseResult)}`:''}
-                <textarea className="workspace-field" value={instruction} disabled={busy||!!pending}
-                  onChange={event=>setInstruction(event.target.value)} placeholder="描述需要修改的内容…"
-                  onKeyDown={event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.nativeEvent.isComposing){event.preventDefault();if(!ongoingIteration)void run(pending?.input.action??'iterate')}}}/>
-              </label>
-              {baseChanged&&<p role="alert">采用版本已更新，请重新选择基准版本。</p>}
-              {unresolved&&<p role="status">上次请求结果待确认，历史版本仍可浏览和对比。</p>}
-              {(feedback||failure)&&<p role="alert">{feedback||failure}</p>}
-              </div>
-              <div className="canvas-iteration-send" aria-live="polite">
-                {ongoingIteration || cancellationPending || submittingGeneration
-                  ? <Button type="button" size="icon-xs" variant="brand"
-                      aria-label={cancellationPending ? stopLabel : stopping ? '正在停止' : '停止生成'}
-                      title={cancellationPending ? stopLabel : stopping ? '正在停止' : '停止生成'}
-                      disabled={stopDisabled} onClick={cancelExecution}>
-                      <Square size={12} fill="currentColor" aria-hidden="true"/>
-                    </Button>
-                  : <Button type="submit" size="icon-xs" variant="brand"
-                      aria-label={pending ? '重试原提交' : '生成迭代版本'}
-                      title={pending ? '重试原提交' : '生成迭代版本'} disabled={pending ? busy || disabled : !canContinue}>
-                      <Play size={12} fill="currentColor" aria-hidden="true"/>
-                    </Button>}
-              </div>
-            </form>
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    {!historyOpen && iterationDialog}
     {(current||output.lastExecutionId||submittingGeneration||pending) && <div className="canvas-managed-output-reveal" data-output-type={output.generationType}>
     <div className="canvas-managed-output-result" aria-busy={working}>
       {current && <ul className="output-card-items canvas-managed-output-preview" data-output-type={current.generationType}>

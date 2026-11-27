@@ -89,21 +89,13 @@
 .workflow-management .workflow-detail-card>.d02-section{margin-top:12px;padding-top:8px}
 .workflow-management .workflow-view-tabs{padding-top:12px}
 .workflow-related-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
-.workflow-manager-overlay{position:fixed;inset:0;z-index:var(--layer-modal);background:#080c12b3;backdrop-filter:blur(6px)}
-.workflow-manager-dialog{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--layer-modal);width:min(600px,calc(100vw - 32px));max-height:calc(100dvh - 48px);display:flex;flex-direction:column;overflow:hidden;background:var(--color-surface,#141b22);color:var(--color-text-primary);border:1px solid var(--workspace-glass-border,#ffffff24);border-radius:14px;font-family:inherit}
-.workflow-version-dialog{width:min(760px,calc(100vw - 32px))}
-.workflow-manager-dialog>header{display:flex;align-items:start;justify-content:space-between;gap:16px;padding:22px 24px 18px;border-bottom:1px solid var(--workspace-glass-border,#ffffff18)}
-.workflow-manager-dialog h2{font-size:18px;font-weight:650;margin:0}
-.workflow-manager-dialog header p{margin:6px 0 0;font-size:12px;color:var(--color-text-secondary)}
-.workflow-manager-dialog-body{padding:8px 24px 20px;overflow:auto;min-height:120px;overscroll-behavior:contain}
 .workflow-manager-dialog .d02-rows{list-style:none;padding:0;margin:0}
 .workflow-manager-dialog .d02-rows li{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 0;border-bottom:1px solid var(--workspace-glass-border,#ffffff18);font-size:13px}
 .workflow-manager-dialog .d02-meta{display:block;font-size:12px;margin-top:5px;color:var(--color-text-secondary)}
 .workflow-manager-dialog .d02-section{margin-top:18px;border:0;padding:0}
 .workflow-manager-dialog .d02-section h4{font-size:14px;margin:0 0 10px}
-.workflow-manager-dialog>footer{display:flex;justify-content:flex-end;padding:14px 24px;border-top:1px solid var(--workspace-glass-border,#ffffff18)}
 .workflow-manager-dialog button:focus-visible{outline:2px solid var(--color-accent-cyan,#39c6d6);outline-offset:-2px}
-@media(max-width:600px){.workflow-manager-dialog>header{padding:18px}.workflow-manager-dialog-body{padding:8px 18px 18px}.workflow-manager-dialog .d02-rows li{flex-wrap:wrap}}
+@media(max-width:600px){.workflow-manager-dialog .d02-rows li{flex-wrap:wrap}}
 
 .workflow-canvas-editor{width:min(1200px,calc(100vw - 32px));height:800px}
 .workflow-canvas-editor>header{flex:none}
@@ -138,7 +130,6 @@
 .workflow-executions-card>header{margin-bottom:var(--space-3)}
 .workflow-executions-card h3{margin:0;font-size:16px;font-weight:650}
 .workflow-run-table td{height:var(--record-row-height)}
-.workflow-run-dialog{width:min(960px,calc(100vw - 40px))}
 .workflow-run-dialog .workflow-manager-dialog-body{padding:var(--space-4) var(--space-6) var(--space-5)}
 @media(max-width:600px){
   .workflow-run-dialog>header,.workflow-run-dialog .workflow-manager-dialog-body{padding-inline:var(--space-4)}

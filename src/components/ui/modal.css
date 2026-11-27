@@ -1,0 +1,113 @@
+:root {
+  --modal-edge: var(--workspace-glass-border, #ffffff29);
+  --modal-surface: color-mix(in srgb, var(--forge-carbon, #1a1e24) 94%, transparent);
+}
+.forge-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--layer-modal, 60) + var(--modal-depth, 0) * 10);
+  background: rgb(6 9 13 / 58%);
+  backdrop-filter: blur(3px);
+}
+.forge-modal-overlay:not([data-modal-depth="0"]) {background: rgb(6 9 13 / 64%); backdrop-filter: blur(5px)}
+.forge-modal[data-size] {
+  --modal-width: 36rem;
+  position: fixed;
+  inset: 50% auto auto 50%;
+  translate: none;
+  transform: translate(-50%, -50%);
+  z-index: calc(var(--layer-modal, 60) + var(--modal-depth, 0) * 10 + 1);
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  width: min(var(--modal-width), calc(100vw - 24px));
+  max-width: none;
+  max-height: min(88dvh, calc(100dvh - 24px));
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--color-text-primary);
+  background: var(--modal-surface);
+  backdrop-filter: blur(20px);
+  border: 1px solid var(--modal-edge);
+  border-radius: var(--radius-xl, 12px);
+  box-shadow: var(--shadow-overlay);
+  color-scheme: dark;
+}
+.forge-modal[data-size="sm"] {--modal-width: 28rem}
+.forge-modal[data-size="lg"] {--modal-width: 52rem}
+.forge-modal[data-size="xl"] {--modal-width: 74rem}
+.forge-modal[data-size="full"] {--modal-width: 100vw; height: min(88dvh, calc(100dvh - 24px))}
+.forge-modal[data-modal-depth]:not([data-modal-depth="0"]) {
+  border-color: color-mix(in srgb, var(--color-accent-cyan) 28%, var(--modal-edge));
+  box-shadow: 0 18px 60px #000a;
+}
+.forge-modal-header, .forge-modal-footer {flex: none; display: flex; align-items: center; gap: 12px; padding: 14px 20px}
+.forge-modal-header {border-bottom: 1px solid var(--modal-edge)}
+.forge-modal-heading {flex: 1; min-width: 0; overflow-wrap: anywhere}
+.forge-modal-heading h2 {margin: 0; font-size: 1.05rem; font-weight: 650}
+.forge-modal-heading p {margin: 6px 0 0; color: var(--color-text-secondary); white-space: pre-line}
+.forge-modal-icon {display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; background: #ff762f18; color: var(--color-accent-orange)}
+.forge-modal-header-actions, .forge-modal-footer {display: flex; flex-wrap: wrap; gap: 8px}
+.forge-modal-close {align-self: flex-start}
+.forge-modal-body {min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px 20px; scrollbar-width: thin; scrollbar-color: #68707a transparent}
+.forge-modal-footer {justify-content: flex-end; border-top: 1px solid var(--modal-edge)}
+.forge-modal-footer :is([role="alert"],[role="status"]) {flex: 1 1 12rem; margin: 0; overflow-wrap: anywhere}
+.forge-modal [role="alert"] {color: #ffb8a8}
+.forge-modal :where(label, input, textarea, fieldset, select) {min-width: 0; max-width: 100%}
+.forge-modal :where(input:not([type=checkbox],[type=radio]), textarea, select) {color: inherit; border: 1px solid var(--modal-edge); border-radius: 6px; background: #161a20; padding: 8px}
+.forge-modal :focus-visible {outline: 2px solid var(--color-accent-cyan); outline-offset: -2px}
+.select-content.select-content-modal {z-index: calc(var(--layer-modal, 60) + var(--modal-depth, 0) * 10 + 5)}
+@media (max-width: 560px) {
+  .forge-modal-header, .forge-modal-body, .forge-modal-footer {padding: 12px}
+  .forge-modal-header {flex-wrap: wrap}
+  .forge-modal-header-actions {order: 1; width: 100%}
+}
+@media (prefers-reduced-motion: reduce) {
+  .forge-modal, .forge-modal-overlay {transition: none; animation: none}
+}
+@media (forced-colors: active) {
+  .forge-modal[data-size] {background: Canvas; color: CanvasText; border-color: CanvasText}
+  .forge-modal :focus-visible {outline-color: Highlight}
+}
+
+.forge-modal[data-size] > form:has(> .forge-modal-footer) {display: contents}
+.forge-modal .forge-modal-footer {margin: 0}
+.forge-modal-body > form.output-card-dialog-body {margin: 0; padding: 0}
+.forge-modal :where(.forge-modal-body, .forge-modal-footer):empty {display: none}
+:is(.character-preview-overlay,.canvas-game-focus)[aria-modal="false"] {
+  background: var(--modal-surface);
+  border: 1px solid var(--modal-edge);
+}
+:is(.character-preview-overlay,.canvas-game-focus)[aria-modal="false"] > header {
+  background: var(--modal-surface);
+  border-color: var(--modal-edge);
+}
+:is(.character-preview-overlay,.canvas-game-focus)[aria-modal="false"] > header button:focus-visible {
+  outline: 2px solid var(--color-accent-cyan);
+  outline-offset: -2px;
+}
+
+.danger-confirmation [data-variant="destructive"] {
+  border: 1px solid var(--color-accent-orange);
+  background: var(--color-accent-orange);
+  color: var(--forge-on-gradient);
+}
+
+.forge-modal :where(.field-grid) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
+  gap: var(--space-3);
+}
+.forge-modal :where(label) {color: var(--color-text-secondary)}
+.forge-modal-body > [role="alert"] {
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: rgb(255 117 82 / 10%);
+}
+:is(.character-preview-overlay,.canvas-game-focus)[aria-modal="false"] > header button[aria-label^="关闭"] {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+}

@@ -875,15 +875,7 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 .canvas-context-menu [role=menuitem].canvas-resource-danger{display:flex;align-items:center;gap:8px;color:#ff9299}
 .canvas-context-menu .canvas-resource-danger[data-highlighted]{background:#4d242d}
 .canvas-context-menu .canvas-resource-danger[data-disabled]{opacity:.5}
-.canvas-resource-delete-overlay{position:fixed;inset:0;z-index:var(--layer-modal);background:#0009}
-.canvas-resource-delete-dialog{
- position:fixed;top:50%;left:50%;translate:-50% -50%;z-index:var(--layer-modal);
- width:min(400px,calc(100% - 32px));padding:20px;
-}
-.canvas-resource-delete-dialog h2{font-size:16px;font-weight:600}
-.canvas-resource-delete-dialog p{margin-top:10px;color:#bfc6ce;overflow-wrap:anywhere}
 .canvas-resource-delete-dialog p[role=alert]{color:#ff9299}
-.canvas-resource-delete-dialog .modal-actions{margin-top:20px}
 .canvas-resource-delete-confirm{background:#ad293a;color:#fff}
 .canvas-resource-delete-confirm:hover:not(:disabled){background:#bf3446}
 
@@ -1033,16 +1025,6 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 @media (max-width:600px), (pointer:coarse) {
   .canvas-side[data-panel="workflow"] { --workflow-control-height:34px; }
 }
-
-.canvas-radix-dialog {
-  position: fixed;
-  z-index: var(--layer-modal);
-  inset: 50% auto auto 50%;
-  transform: translate(-50%, -50%);
-  width: min(480px, calc(100vw - 40px));
-  max-height: min(90dvh, calc(100dvh - 40px));
-}
-.canvas-radix-dialog.canvas-save-modal { width: min(680px, calc(100vw - 40px)); }
 
 .canvas-side .canvas-paint-section {
   min-width:0;

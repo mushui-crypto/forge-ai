@@ -1,3 +1,4 @@
+import {ModalDialog, ModalHeader, ModalBody, ModalFooter} from '@/components/ui/modal'
 import {useId,useRef,useState} from 'react'
 import {PackageCheck,PackagePlus} from 'lucide-react'
 import {Dialog} from 'radix-ui'
@@ -90,32 +91,29 @@ export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowNa
   </div>
 
   const triggerLabel=intent?'恢复保存':'保存为资产'
-  return <Dialog.Root open={open} onOpenChange={next=>{if(!submitting.current){setOpen(next);onDialogOpenChange?.(next)}}}>
-    {iconOnly?<Dialog.Trigger asChild><Button type="button" size="icon-sm" variant="outline"
-      aria-label={triggerLabel} title={triggerLabel} data-canvas-asset-action><PackagePlus aria-hidden="true"/></Button></Dialog.Trigger>:
-      <div className="execution-actions"><Dialog.Trigger asChild><Button variant="outline">{triggerLabel}</Button></Dialog.Trigger></div>}
-    <Dialog.Portal>
-      <Dialog.Overlay className="server-project-overlay"/>
-      <Dialog.Content className="server-card server-project-dialog output-card-dialog output-card-scroll-dialog output-card-promotion-dialog canvas-text-promotion-dialog"
-        aria-describedby={undefined} onEscapeKeyDown={event=>{if(submitting.current)event.preventDefault()}}
-        onInteractOutside={event=>{if(submitting.current)event.preventDefault()}}>
-        <header className="output-card-dialog-header"><Dialog.Title>保存为资产</Dialog.Title></header>
-        <form id={formId} className="output-card-dialog-body output-card-asset-form" onSubmit={event=>{event.preventDefault();void submit()}}>
-          <label>资产名称<input required maxLength={160} readOnly={busy||Boolean(intent)}
-            value={intent?.name??name} onChange={event=>setName(event.target.value)}/></label>
-          <dl className="canvas-promotion-source">
-            <div><dt>{sourceLabel}</dt><dd>{workflowName}</dd></div>
-            {finishedAt&&<div><dt>生成时间</dt><dd><time dateTime={finishedAt}>{new Date(finishedAt).toLocaleString('zh-CN')}</time></dd></div>}
-          </dl>
-        </form>
-        <footer className="output-card-dialog-footer">
-          {error&&<p role="alert">{error}</p>}
-          <Dialog.Close asChild><Button type="button" variant="outline" disabled={busy}>取消</Button></Dialog.Close>
-          <Button type="submit" form={formId} disabled={busy||!(intent?.name??name).trim()}>
-            {busy?'正在保存…':intent?'重试原命令':'确认保存'}
-          </Button>
-        </footer>
-      </Dialog.Content>
-    </Dialog.Portal>
-  </Dialog.Root>
+  const dialog = <ModalDialog open={open} onOpenChange={next=>{if(!submitting.current){setOpen(next);onDialogOpenChange?.(next)}}} trigger={iconOnly?<Button type="button" size="icon-sm" variant="outline"
+    aria-label={triggerLabel} title={triggerLabel} data-canvas-asset-action><PackagePlus aria-hidden="true"/></Button>:
+    <Button variant="outline">{triggerLabel}</Button>} size="md" busy={busy} contentClassName="server-card server-project-dialog output-card-dialog output-card-scroll-dialog output-card-promotion-dialog canvas-text-promotion-dialog"
+    onEscapeKeyDown={event=>{if(submitting.current)event.preventDefault()}}
+    onInteractOutside={event=>{if(submitting.current)event.preventDefault()}}>
+    <ModalHeader title="保存为资产" className="output-card-dialog-header"/>
+    <ModalBody>
+      <form id={formId} className="output-card-dialog-body output-card-asset-form" onSubmit={event=>{event.preventDefault();void submit()}}>
+        <label>资产名称<input required maxLength={160} readOnly={busy||Boolean(intent)}
+          value={intent?.name??name} onChange={event=>setName(event.target.value)}/></label>
+        <dl className="canvas-promotion-source">
+          <div><dt>{sourceLabel}</dt><dd>{workflowName}</dd></div>
+          {finishedAt&&<div><dt>生成时间</dt><dd><time dateTime={finishedAt}>{new Date(finishedAt).toLocaleString('zh-CN')}</time></dd></div>}
+        </dl>
+      </form>
+    </ModalBody>
+    <ModalFooter className="output-card-dialog-footer">
+      {error&&<p role="alert">{error}</p>}
+      <Dialog.Close asChild><Button type="button" variant="outline" disabled={busy}>取消</Button></Dialog.Close>
+      <Button type="submit" form={formId} disabled={busy||!(intent?.name??name).trim()}>
+        {busy?'正在保存…':intent?'重试原命令':'确认保存'}
+      </Button>
+    </ModalFooter>
+  </ModalDialog>
+  return iconOnly ? dialog : <div className="execution-actions">{dialog}</div>
 }
