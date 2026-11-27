@@ -117,6 +117,13 @@ try {
   const planPath=`/api/v1/projects/${project.id}/production-plans/canvas/${canvas.id}`
   const fixture=JSON.parse(await readFile(new URL('../docs/architecture/pp-01/cases.json',import.meta.url),'utf8')).A
   assert.equal((await api(planPath,'POST',{action:'create',plan:fixture,source:'Browser fixture'})).status,200)
+  const [draft]=(await api(planPath)).data.plans
+  const historyPath=`/api/v1/projects/${project.id}/production-plans/${draft.id}`
+  const brief=await api(historyPath+'/brief','POST',{expectedDraftVersion:draft.draft_version})
+  assert.equal(brief.status,200)
+  assert.equal((await api(historyPath+'/revisions','POST',{expectedDraftVersion:brief.data.draftVersion})).status,201)
+  const revision=(await api(historyPath+'/revisions/1')).data
+  assert.ok(revision)
   const [plan]=(await api(planPath)).data.plans
   assert.ok(plan.draft.board.groups.length>=2)
   for(const [i,group] of plan.draft.board.groups.entries()){group.x=120+i*350;group.y=210;group.collapsed=i%2===0}
@@ -182,6 +189,7 @@ try {
   await wait(()=>!document.querySelector('.pp-stage')&&!document.querySelector('.canvas-object'),'mixed deletion')
   const retained=(await api(`/api/v1/projects/${project.id}/production-plans/${plan.id}`))
   assert.equal(retained.status,200)
+  assert.deepEqual((await api(historyPath+'/revisions/1')).data,revision)
   assert.equal((await api(planPath,'POST',{action:'patch',planId:plan.id,expectedDraftVersion:plan.draft_version,ops:[]})).status,404)
   const inverse=(await pool.query("SELECT idempotency_key FROM command_receipts WHERE service='CanvasPlanEdit' ORDER BY committed_at DESC LIMIT 1")).rows[0].idempotency_key
   const archivedCanvas=(await api(path)).data
