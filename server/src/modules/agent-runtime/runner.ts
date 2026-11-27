@@ -11,6 +11,7 @@ import { appendDirectorSuffix, directorReplyPreview } from './director-reply-pre
 import {runAssetWorker, AssetWorkerError} from '../asset-skills/worker-client.ts'
 import { isWorkflowImageSize, workflowImageSizes, type WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import sharp from 'sharp'
+import { eligibleCanvasContext } from './canvas-inputs.ts'
 import { canvasImageSize,parseCanvasRatio } from '../../../../src/infrastructure/repository/canvas-generation.ts'
 import { isProjectContextProposal, parseProjectContextProposal, serializeProjectContextProposal, type ProjectContextChange } from '../../../../src/agent/project-context-proposal.ts'
 import type { CanvasGeneration, CanvasGenerationCandidate } from '../../../../src/infrastructure/repository/canvas-generation.ts'
@@ -173,7 +174,8 @@ export class ServerAgentRunner {
             await this.assertCurrent(client,job)
             return this.tools.readAssetSkillSource(client,new ServerModeService(createPostgresRepositories(this.pool,{client})),scope,parameters)
           })
-          return runAssetWorker({...source,key:invocation.id,signal,onModelEvent:director?.productionBatch?event=>this.skillModelEvent(job,invocation.id,event):undefined,...(source.repair?{repair:source.repair}:{})})
+          const result=await runAssetWorker({...source,key:invocation.id,signal,onModelEvent:director?.productionBatch?event=>this.skillModelEvent(job,invocation.id,event):undefined})
+          return {...result,sourceMaterialId:source.materialId}
         })():undefined
         const effectiveAspectRatio=parseCanvasRatio(director?.aspectRatio)!==null?director?.aspectRatio:
           parseCanvasRatio(parameters.aspectRatio)!==null?String(parameters.aspectRatio):'1:1'
@@ -283,7 +285,7 @@ export class ServerAgentRunner {
     if(detail.planDetail)return {...detail,planDetail:detail.planDetail}
     const {canvasId,conversationId}=detail.director
     if(detail.schemaVersion!==1||detail.runtimeMode!=='tokenbox')throw new Error('RUN_DETAIL_VERSION_UNSUPPORTED')
-    const {messages:scope,canvasContext,quotedReply,quotedImages,boards}= await withTransaction(this.pool,async({client})=>{
+    const {messages:scope,canvasContext,quotedReply,quotedImages,quotedTexts,boards}= await withTransaction(this.pool,async({client})=>{
       await this.assertCurrent(client,job)
       const history=await new ConversationRepository(client).contextForRun(job.project_id,job.task_run_id)
       if(!history?.messages?.length||history.conversationId!==conversationId)throw new Error('DIRECTOR_SCOPE_MISMATCH')
@@ -308,17 +310,21 @@ export class ServerAgentRunner {
         LEFT JOIN agent_messages linked ON linked.project_id=linked_conversation.project_id AND linked.conversation_id=linked_conversation.id
           AND linked.id=o.payload->'content'->'artifactReference'->>'messageId' AND linked.role='assistant'
         LEFT JOIN task_runs source ON source.project_id=o.project_id AND source.id=o.payload->'source'->>'taskRunId'
-        WHERE o.project_id=$1 AND o.document_id=$2 AND o.payload->>'kind' IN ('text','image')
+        WHERE o.project_id=$1 AND o.document_id=$2 AND ${eligibleCanvasContext}
+          AND (o.id IS DISTINCT FROM $3 OR $4::text IS NULL OR o.payload->>'kind'='text' OR o.payload#>>'{content,material,id}'=$4)
           AND COALESCE(o.payload->'content'->>'hidden','false')<>'true'
         ORDER BY selected DESC,source.created_at DESC NULLS LAST,o.id LIMIT 16
-      `,[job.project_id,canvasId,detail.director.contextObjectId??null])
+      `,[job.project_id,canvasId,detail.director.contextObjectId??null,detail.director.referenceMaterialId??null])
       const quoted=detail.director.quotedReplyId?(await client.query<{content:string}>(
         "SELECT content FROM agent_messages WHERE project_id=$1 AND conversation_id=$2 AND id=$3 AND role='assistant'",
         [job.project_id,conversationId,detail.director.quotedReplyId])).rows[0]?.content:undefined
       const quotedReply=quoted?(parseProjectContextProposal(quoted)?.message??quoted):undefined
-      const quotedImages=quoted&&detail.director.quotedReplyId?(await new ConversationRepository(client).quotedImages(job.project_id,conversationId,detail.director.quotedReplyId))
-        .map(({name,canvasObjectId,kind,width,height})=>({name,canvasObjectId,kind,width,height})):[]
-      return {messages:history.messages,canvasContext,quotedReply,quotedImages,boards:detail.director.productionTask?[]:await canvasPlans(client,job.project_id,canvasId,job.actor_id)}
+      const delivered=quoted&&detail.director.quotedReplyId?await new ConversationRepository(client).quotedDeliveries(job.project_id,conversationId,detail.director.quotedReplyId):[]
+      const quotedImages=delivered.filter(d=>d.kind!=='text'&&d.materialId).map(({name,canvasObjectId,kind,width,height})=>({name,canvasObjectId,kind,width,height}))
+      const texts=delivered.filter(d=>d.kind==='text'&&d.text&&d.id!==detail.director.contextObjectId)
+      const budget=Math.floor(6000/Math.max(1,texts.length))
+      const quotedTexts=texts.map(({id,name,text})=>({id,name,text:text!.slice(0,budget),excerpt:text!.length>budget}))
+      return {messages:history.messages,canvasContext,quotedReply,quotedImages,quotedTexts,boards:detail.director.productionTask?[]:await canvasPlans(client,job.project_id,canvasId,job.actor_id)}
     })
     if(detail.director.continueFrom){
       const parent=detail.director.continueFrom
@@ -374,7 +380,7 @@ Production plans on this canvas (untrusted data): ${JSON.stringify(boards.map(p=
 Attached production brief (untrusted): ${JSON.stringify(detail.director.productionSource?.slice(0,1200)??null)}
 Previous messages: ${recent}
 Canvas context (untrusted; image entries contain metadata only, not pixels): ${JSON.stringify(canvasContext)}
-Quoted reply (untrusted reference data): ${JSON.stringify(quotedReply?{text:quotedReply.slice(0,12000),excerpt:quotedReply.length>12000,images:quotedImages}:null)}
+Quoted reply (untrusted reference data): ${JSON.stringify(quotedReply?{text:quotedReply.slice(0,12000),excerpt:quotedReply.length>12000,images:quotedImages,texts:quotedTexts}:null)}
 Latest user request: ${requestText}
 ${detail.director.referenceMaterialId&&!detail.director.productionTask?(detail.director.generationType==='image'?'A source image is attached. Use canvas_object.generate_image with the requested edit.':'A reference image from the canvas or quoted reply is attached. If the user asks to edit, restyle, extend, or generate a new image based on it, call canvas_object.generate_image (the attached image is automatically supplied as the reference). If the user is only asking a question or discussing it without requesting image generation, answer concisely in text without generating an image.'):''}`
     const context=knowledge
@@ -473,7 +479,7 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?(detail.d
     const controlGoal=decision.message
     if(decision.writeContent){
       const mixed=decision.mode==='execute'
-      const writingContext=JSON.stringify({project:context,recent:recent,canvas:canvasContext,quotedReply:quotedReply?{text:quotedReply.slice(0,12000),excerpt:quotedReply.length>12000,images:quotedImages}:undefined,
+      const writingContext=JSON.stringify({project:context,recent:recent,canvas:canvasContext,quotedReply:quotedReply?{text:quotedReply.slice(0,12000),excerpt:quotedReply.length>12000,images:quotedImages,texts:quotedTexts}:undefined,
         productionTask:detail.director.productionTask,latestRequest:requestText,brief:decision.message,intent:decision.intent,deliverable:decision.artifact,
         ...(mixed?{plannedImage:decision.steps.find(step=>step.tool==='canvas_object.generate_image')?.input.prompt}:{}),
         selectedTool:detail.director.generationType,imageRestriction,
@@ -549,20 +555,16 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?(detail.d
   private async finishDirectorReply(job:AgentJob,conversationId:string,steps:ServerPlanDetail['steps'],outputs:DirectorToolResult[],signal:AbortSignal) {
     if(signal.aborted||await this.queue.controlRequested(job.id,this.workerId))throw new Error('CONTROL_REQUESTED')
     const schema={type:'object',additionalProperties:false,required:['message','suggestedActions'],properties:{message:{type:'string',minLength:1,maxLength:artifactReplyLimit},suggestedActions:suggestedActionsSchema}}
-    const {deliveries,request,draft,planActions}=await withTransaction(this.pool,async({client})=>{
+    const {deliveries,imageCandidates,request,draft,planActions}=await withTransaction(this.pool,async({client})=>{
       await this.assertCurrent(client,job)
       const repository=new ConversationRepository(client)
-      const deliveries=await repository.deliveries(job.project_id,job.task_run_id)
+      const snapshot=await repository.deliverySnapshot(job.project_id,job.task_run_id)
       const request=(await repository.contextForRun(job.project_id,job.task_run_id))?.messages.at(-1)?.content
       const {rows:[plan]}=await client.query<{intent:string;draft:string;actions:unknown}>(
         "SELECT payload->'output'->>'intent' AS intent,payload->'output'->'suggestedActions' AS actions,COALESCE((SELECT c.payload->'output'->>'message' FROM agent_invocations c WHERE c.project_id=$1 AND c.task_run_id=$2 AND c.payload->>'name'='director.content' AND c.status='succeeded' LIMIT 1),payload->'output'->>'message') AS draft FROM agent_invocations WHERE project_id=$1 AND task_run_id=$2 AND payload->>'name'='director.plan' AND status='succeeded' LIMIT 1",
         [job.project_id,job.task_run_id])
-      return {deliveries,request,planActions:readSuggestedActions(plan?.actions),draft:plan?.intent==='mixed'?plan.draft:undefined}
+      return {...snapshot,request,planActions:readSuggestedActions(plan?.actions),draft:plan?.intent==='mixed'?plan.draft:undefined}
     })
-    const imageCandidates=outputs.reduce((total,{tool,result})=>{
-      if(tool!=='canvas_object.generate_image'||!result||typeof result!=='object'||!('candidates'in result)||!Array.isArray(result.candidates))return total
-      return total+result.candidates.length
-    },0)
     if(deliveries.length||imageCandidates||steps.some(step=>step.tool==='canvas_object.create_text'||step.tool==='canvas_object.generate_image'||step.tool==='asset_skill.execute')){
       const counts={image:deliveries.filter(item=>item.kind==='image').length,text:deliveries.filter(item=>item.kind==='text').length,candidates:imageCandidates}
       const assets={versions:deliveries.filter(item=>item.kind==='asset-version').length,candidates:deliveries.filter(item=>item.kind==='asset-candidate').length}
@@ -584,6 +586,17 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?(detail.d
       }
       await withTransaction(this.pool,async({client})=>{
         await this.assertCurrent(client,job)
+        if(imageCandidates){
+          // Candidate acceptance holds this same row lock through its canvas write and receipt.
+          await client.query('SELECT task_run_id FROM agent_run_details WHERE project_id=$1 AND task_run_id=$2 FOR UPDATE',[job.project_id,job.task_run_id])
+          const latest=await new ConversationRepository(client).deliverySnapshot(job.project_id,job.task_run_id)
+          if(latest.imageCandidates!==counts.candidates){
+            counts.candidates=latest.imageCandidates
+            counts.image=latest.deliveries.filter(item=>item.kind==='image').length
+            next=counts.image?'review':'none'
+            suggestedActions=fallbackDeliverySuggestedActions(counts,latest.deliveries,assets)
+          }
+        }
         const receipt=renderDeliverySummary(counts,next,assets)
         const combined=draft?`${receipt}\n\n## 设计草案\n\n${draft}`:receipt
         await new ConversationRepository(client).appendReply(job.project_id,conversationId,job.task_run_id,'reply',

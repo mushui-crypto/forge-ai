@@ -361,7 +361,7 @@ export default function ServerModeWorkspace() {
   const [agentModels,setAgentModels]=useState<{projectId:string;text:string|null;image:string|null}|null>(null)
   const [modelChoice,setModelChoice]=useState<string>('auto')
   const [referencedObject,setReferencedObject]=useState<(ReferencedObject&{canvasId:string})|null>(null)
-  const onAgentObjectSelect=useCallback((object:CanvasAgentSelection|null)=>setReferencedObject(object?{...object,source:'canvas'}:null),[])
+  const onAgentObjectSelect=useCallback((object:CanvasAgentSelection|null)=>setReferencedObject(previous=>object?{...object,source:'canvas'}:previous?.source==='canvas'?null:previous),[])
   const [homePrompt,setHomePrompt]=useState('')
   const [directorTarget,setDirectorTarget]=useState<DirectorTarget|null>(null)
   const directorCanvasActions=useRef<DirectorCanvasActions>(null)

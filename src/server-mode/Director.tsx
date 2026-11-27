@@ -31,7 +31,7 @@ type Run={conversionSourceId?:string;productionPlanResult?:ProductionPlanResult|
 type Usage={inputTokens?:number|null;outputTokens?:number|null;totalTokens?:number|null}
 type Invocation={intent?:string|null;id:string;runId:string;model:string|null;usage:Usage|null;status:string;name:string}
 type Detail={convertedPlans?:Record<string,string>;conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[];progress?:{version:1;runs:{runId:string;preview:string|null;partial?:string|null;previewUpdatedAt?:string|null;events:DirectorEvent[]}[]}}
-type Submission=AgentTaskOptions&{productionTask?:import('@/production/domain').PlanTaskReference;projectId:string;conversationId?:string;canvasId?:string;prompt:string;contextObjectId?:string;quotedReplyId?:string;output?:CanvasOutputRequest;key:string}
+type Submission=AgentTaskOptions&{preserveDraft?:boolean;productionTask?:import('@/production/domain').PlanTaskReference;projectId:string;conversationId?:string;canvasId?:string;prompt:string;contextObjectId?:string;quotedReplyId?:string;output?:CanvasOutputRequest;key:string}
 const path=(projectId:string)=>`/api/v1/projects/${encodeURIComponent(projectId)}` as const
 const target=(row:Conversation):DirectorTarget=>({projectId:row.projectId,conversationId:row.id,canvasId:row.canvasId})
 
@@ -68,7 +68,7 @@ export function readDirectorSubmission(userId:string,scope?:string):Submission|n
   try{
     const raw=sessionStorage.getItem(directorStorageKey('submit',userId,scope))
     const value=raw?JSON.parse(raw):null
-    if(!value||!validId(value.projectId)||!validId(value.key)||typeof value.prompt!=='string'||!value.prompt.trim()||value.prompt.length>12000
+    if(!value||value.preserveDraft!==undefined&&typeof value.preserveDraft!=='boolean'||!validId(value.projectId)||!validId(value.key)||typeof value.prompt!=='string'||!value.prompt.trim()||value.prompt.length>12000
       ||value.canvasId!==undefined&&!validId(value.canvasId)||value.conversationId!==undefined&&!validId(value.conversationId))return null
     return value
   }catch{return null}
@@ -317,7 +317,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     if(!proposal)return pending
     return proposalStates[proposal.proposalRunId]||conversationResolutions.get(proposal.proposalRunId)?pending:proposal.proposalRunId
   },'')
-  async function send(options:AgentTaskOptions={},conversion?:string,overridePrompt?:string,followup?:{quotedReplyId:string;autoReferenceDelivery?:ReferencedObject}){
+  async function send(options:AgentTaskOptions={},conversion?:string,overridePrompt?:string,followup?:{quotedReplyId:string;autoReferenceDelivery?:ReferencedObject;contextObjectId?:string}){
     const prompt=conversion?'将引用的完整策划转换为制作画布。':overridePrompt??draft.trim()
     if(writing.current||busy||!(retrying?pending.prompt:prompt)||working&&!retrying)return false
 
@@ -333,11 +333,11 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     setBusy(true);setError('')
     try{
       const image=followup?.autoReferenceDelivery
-      const settings=retrying?pending:{...options,...(image?.id?{referenceObjectId:image.id}:image?.materialId?{referenceMaterialId:image.materialId}:{}),
+      const settings=retrying?pending:{...options,...(image?{referenceObjectId:image.id,referenceMaterialId:image.materialId}:{}),preserveDraft:Boolean(followup),
         productionTask:followup?undefined:canvasActions?.current?.selectedProductionTask(prompt),
-        contextObjectId:followup?image?.id:quotedCanvasText??options.contextObjectId,quotedReplyId:followup?.quotedReplyId??conversion??quotedReply??undefined}
+        contextObjectId:followup?image?.id??followup.contextObjectId:quotedCanvasText??options.contextObjectId,quotedReplyId:followup?.quotedReplyId??conversion??quotedReply??undefined}
       const next=await submitDirector(userId,{...settings,projectId:active.projectId,conversationId:active.conversationId,prompt:retrying?pending.prompt:prompt},scope)
-      if(!conversion){if(!overridePrompt)setDraft('');setQuotedReply(null);setQuotedCanvasText(null)}
+      if(!conversion){if(!settings.preserveDraft)setDraft('');setQuotedReply(null);setQuotedCanvasText(null)}
       onSubmitted(next);return true
     }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。');return false}
     finally{writing.current=false;setBusy(false)}
@@ -471,7 +471,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 setConversion({id:reply.id,previous:conversionRun?.id})
                 if(!await send({},reply.id))setConversion({id:reply.id,error:true})
               }}>{linkedPlan?'查看制作画布':waiting?'正在拆解任务…':local?.error||conversionRun?'重新拆解任务':'自动拆解任务清单'}<ArrowRight aria-hidden="true" size={16}/></Button>}
-              {run?.deliveries?.map((delivery,index)=>delivery.materialId&&delivery.kind!=='text'?<DirectorDeliveryImage key={delivery.id} projectId={detail.conversation.projectId} materialId={delivery.materialId} name={delivery.name??'画布图片'}
+              {run?.deliveries?.map((delivery,index)=>delivery.materialId&&delivery.kind!=='text'?<DirectorDeliveryImage key={delivery.id} projectId={detail.conversation.projectId} materialId={delivery.materialId} name={delivery.name??'画布图片'} version={delivery.version} candidate={delivery.kind==='asset-candidate'}
                 onQuote={canWrite&&!busy&&!retrying?url=>{setQuotedCanvasText(null);setQuotedReply(null);attach(deliveryReference(delivery,url)!)}:undefined}
                 onLocate={canvasActions&&delivery.canvasObjectId?()=>{if(!canvasActions.current?.locate(delivery.canvasObjectId!))setActionStatus('当前画布未显示这个对象。')}:undefined}/>:<div className="director-reply-actions" key={delivery.id} aria-label={delivery.kind==='text'?'文本产物':delivery.kind==='image'?'图片产物':'资产产物'}>
                 <span>{delivery.name??(delivery.kind==='text'?'画布文本':delivery.kind==='image'?'画布图片':'资产')}{run.deliveries!.length>1?` ${index+1}`:''}{delivery.version!=null?` · v${delivery.version}`:''}{delivery.kind==='asset-candidate'?' · 候选':''}</span>
@@ -486,7 +486,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
               </div>)}
               {reply&&reply.id===latestReply?.id&&(!run||run.jobState==='completed')&&canWrite&&!working&&!busy&&!retrying&&!pendingContextProposalId&&
                 <div className="director-suggested-actions" role="group" aria-label="下一步">{latestActions.map(action=><Button key={action.label} type="button" size="sm" variant="outline"
-                  onClick={()=>void send({},undefined,action.prompt,{quotedReplyId:reply.id,autoReferenceDelivery:imageForReply(reply.id)})}>{action.label}</Button>)}</div>}
+                  onClick={()=>void send({},undefined,action.prompt,{quotedReplyId:reply.id,autoReferenceDelivery:imageForReply(reply.id),contextObjectId:run?.deliveries?.length===1&&run.deliveries[0]?.kind==='text'?run.deliveries[0].canvasObjectId??run.deliveries[0].id:undefined})}>{action.label}</Button>)}</div>}
               {partial&&run&&visibleMessage&&<section className="director-recovery" aria-label="回复恢复">
                 <strong className="director-reply-incomplete">回复未完成</strong>
                 <p>已生成的内容已保留。</p>

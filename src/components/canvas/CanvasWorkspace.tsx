@@ -965,6 +965,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  },[server?.onAssetSkillSelection,selectedCanvasId,savedId,selectedMaterial,canvas.saveState,project.id,selectionName,assetId,versionId,skillHint])
  useEffect(()=>{
   if(panel!=='agent'||!inspectorOpen||!selectedCanvasId||!savedId||(!selectedMaterial&&!selectedText)){
+   server?.onAgentObjectSelect?.(null)
    lastAgentSelection.current=''
    return
   }
@@ -1782,7 +1783,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  }
  setPast(p=>[...p.slice(-39),{deleted:before.filter(object=>removed.has(object.id)),before,after}])
  setFuture([]);objectsRef.current=after;setObjects(after);canvas.persist(after)
- setSelected([]);setReference(r=>r.filter(id=>!selected.includes(id)));setPanel('info');if(runningNodeRemoved){setNodeRuns(current=>current.filter(run=>!removed.has(run.targetId)));setMessage('已删除 Output，正在运行的结果不会写回画布。')}}
+ setSelected([]);setReference(r=>r.filter(id=>!selected.includes(id)));if(panel!=='agent')setPanel('info');if(runningNodeRemoved){setNodeRuns(current=>current.filter(run=>!removed.has(run.targetId)));setMessage('已删除 Output，正在运行的结果不会写回画布。')}}
  const pasteLayers=(items:CanvasObject[],suffix='')=>{
   const ids=new Map(items.map(item=>[item.id,`draft:${crypto.randomUUID()}`]))
   const copies=items.map(item=>({...item,id:ids.get(item.id)!,parentId:item.parentId?(ids.get(item.parentId)??(objectsRef.current.some(o=>o.id===item.parentId)?item.parentId:null)):null,

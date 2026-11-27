@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {checkReviewedInteractions} from './lib/agent-canvas-review-browser.mjs'
 import {createServer} from 'vite'
 import {installDirectorFixture} from './lib/director-browser-fixture.mjs'
 import {openChrome} from './lib/workflow-fixture-chrome.mjs'
@@ -71,6 +72,7 @@ try{
     assert.equal(message.referenceObjectId,id==='generated-image'?id:undefined)
     assert.equal(message.generationType,undefined)
   }
+  await checkReviewedInteractions(browser)
   console.log('Canvas selection, image skills, inline preview, image quotes and contextual follow-up passed.')
 }finally{
   await browser?.close()

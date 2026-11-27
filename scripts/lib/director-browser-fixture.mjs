@@ -11,7 +11,7 @@ export async function installDirectorFixture(browser,realReply,initialMode="plan
       content:{name:'废土设计',text:'## 已保存的正文'},source:{kind:'task',taskId:'task',taskRunId:'run'},references:[]}
     const material={id:'generated-material',uri:'forge://generated-material',mediaType:'image/png',mock:false}
     const savedImage={...savedText,id:'generated-image',kind:'image',content:{name:'横版场景',material},position:{x:300,y:220},size:{width:256,height:144}}
-    const assetLayer=(id,versionId,y)=>({...savedImage,id,position:{x:80,y},references:[{assetId:'scene-asset',versionId}]})
+    const assetLayer=(id,versionId,y)=>({...savedImage,id,kind:'reference',position:{x:80,y},references:[{assetId:'scene-asset',versionId}]})
     const objects=JSON.parse(storage.getItem('fixture-canvas-objects')||'null')??(fixture.mode==='image-delivery'?[savedImage,savedText,assetLayer('current-layer','current-version',400),assetLayer('stale-layer','old-version',600)]:[savedText])
     doc.objectIds=objects.map(object=>object.id)
     const prompt='为当前游戏设计战士角色。\\n'+('覆盖定位、轮廓、技能和战斗反馈。'.repeat(45))
@@ -30,8 +30,12 @@ export async function installDirectorFixture(browser,realReply,initialMode="plan
       let data={plans:[],items:[],assets:[],drafts:[],bindings:[],definitions:[],executions:[],runs:[]}
       if(path.endsWith('/auth/me'))data={user}
       else if(path.endsWith('/projects'))data={projects:[project]}
-      else if(path.endsWith('/assets/scene-asset'))data={asset:{id:'scene-asset',currentVersionId:'current-version'},versions:[{id:'current-version',material}],versionMaterials:{'current-version':[{materialId:material.id,storageState:'verified'}]}}
-      else if(path.endsWith('/storage/materials/generated-material/preview')){
+      else if(path.endsWith('/assets')&&fixture.mode==='image-delivery')data={items:[{id:'scene-asset',projectId:project.id,name:'图库场景',currentVersionId:'current-version',currentMaterial:material}]}
+      else if(path.endsWith('/storage/uploads')&&options?.method==='POST')data={uploadId:'upload',uploadUrl:'/api/v1/fixture-media/put',headers:{}}
+      else if(path.endsWith('/fixture-media/put')&&options?.method==='PUT')fixture.uploadedBytes=options.body.size
+      else if(path.endsWith('/storage/uploads/upload/complete')&&fixture.uploadedBytes>0)data={material:{...material,materialId:material.id}}
+      else if(path.endsWith('/assets/scene-asset'))data={asset:{id:'scene-asset',currentVersionId:fixture.currentVersion??'current-version'},versions:[{id:'current-version',material}],versionMaterials:{'current-version':[{materialId:material.id,storageState:'verified'}]}}
+      else if(path.includes('/storage/materials/')&&(path.endsWith('/preview')||path.endsWith('/original'))){
         const c=document.createElement('canvas');c.width=640;c.height=360
         data={state:'ready',url:c.toDataURL(),expiresIn:300}
       }
@@ -65,6 +69,8 @@ export async function installDirectorFixture(browser,realReply,initialMode="plan
       else if(path.endsWith('/agent-models'))data={text:'fixture-text',image:'gpt-image-2.6'}
       else if(path.endsWith('/conversations/thread/messages')&&options?.method==='POST'){
         fixture.submissions.push(JSON.parse(options.body))
+        fixture.keys??=[];fixture.keys.push(new Headers(options.headers).get('Idempotency-Key'))
+        if(fixture.dropResponse){fixture.dropResponse=false;throw new TypeError('lost fixture response')}
         data={projectId:'project',canvasId:'canvas',conversationId:'thread',runId:'new-run'}
       }
       else if(path.endsWith('/continue/run')&&options?.method==='POST'){fixture.writes++;fixture.change('resuming');data={runId:'next'}}
@@ -92,6 +98,10 @@ export async function installDirectorFixture(browser,realReply,initialMode="plan
           :paused?{actions:['resume'],reason:'可从已保存的执行进度继续。'}
           :failed?{actions:[],reason:'当前执行路径不支持安全重试。已完成成果仍可使用。'}:{actions:[],reason:''}
         data={conversation,messages,runs:[{id:'run',messageId:'prompt',jobState,failureReason:cancelled?'stream_timeout':null,workflowFailure:fixture.mode==='workflow-failed'?'partial':null,recovery,deliveries:fixture.mode==='image-delivery'?[{id:savedImage.id,kind:'image',name:savedImage.content.name,canvasObjectId:savedImage.id,materialId:material.id,...savedImage.size}]:complete||fixture.mode==='partial-delivery'?[{id:savedText.id,kind:'text',name:'废土设计'}]:[],steps:[],startedAt:past,completedAt:complete||cancelled||paused||failed?now:null}],invocations:[],progress:{version:1,runs:[{runId:'run',preview,partial:savedPartial,events}]}}
+        if(fixture.deliveries){
+          data.runs[0].deliveries=fixture.deliveries
+          if(fixture.deliveries[0]?.kind==='text')messages[1].suggestedActions=[{label:'提取任务清单',prompt:'提取交付文本中的任务清单。'},{label:'检查遗漏',prompt:'检查交付文本遗漏的条件。'}]
+        }
         if(fixture.mode==='game-plan'&&fixture.decomposeState){
           data.runs.push({id:'new-run',messageId:'convert',conversionSourceId:'final',jobState:fixture.decomposeState,steps:[],startedAt:now})
           if(fixture.decomposeState==='completed')data.convertedPlans={final:'converted-plan'}

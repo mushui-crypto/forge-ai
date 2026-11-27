@@ -48,6 +48,7 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
  const composing=useRef(false),textarea=useRef<HTMLTextAreaElement>(null),submitLock=useRef(false)
  const fileInput=useRef<HTMLInputElement>(null)
  const [sourceFile,setSourceFile]=useState<{name:string;text:string}|null>(null)
+ if(sourceFile&&referencedObject)setSourceFile(null)
  const [importError,setImportError]=useState('')
  const listId=useId()
  const enabled=commandModels!==undefined
@@ -74,7 +75,7 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
  function pick(command:AgentCommand){
   if(!query)return
   if(command.kind==='settings')setModelSettings(command)
-  else if(tool?.id!==command.id){clearTool();setTool(command)}
+  else if(tool?.id!==command.id){clearTool();setSourceFile(null);setTool(command)}
   onChange(value.slice(0,query.start)+value.slice(query.end))
   const caret=query.start
   setQuery(null)
@@ -87,7 +88,7 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
    if(await onSend(pendingOptions??{
     ...(sourceFile?{productionSource:sourceFile.text}:{}),generationType,modelId:showModel?selectedModel:undefined,
     contextObjectId:referencedObject?.id,
-    ...(referencedObject?.kind==='image'&&generationType!=='text'?(referencedObject.id?{referenceObjectId:referencedObject.id}:{referenceMaterialId:referencedObject.materialId}):{}),
+    ...(referencedObject?.kind==='image'&&generationType!=='text'?{referenceObjectId:referencedObject.id,referenceMaterialId:referencedObject.materialId}:{}),
     ...(image?{imageCount,imageSize:showSize?imageSize:undefined,aspectRatio}:{}),
    })){
     clearTool();setModelSettings(null);setQuery(null);setSourceFile(null)
@@ -141,7 +142,7 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
       try{if(file.size>192000)throw Error('策划文本最多 48,000 字。')
         const text=(await file.text()).trim()
         if(!text||text.length>48000||text.includes('\u0000'))throw Error('请选择 1 至 48,000 字的纯文本或 Markdown 文件。')
-        clearTool();setSourceFile({name:file.name,text});setImportError('')
+        clearTool();onClearReference?.();setSourceFile({name:file.name,text});setImportError('')
         if(!value.trim())onChange('请将导入的策划拆解为任务清单并添加到制作画布。')
       }catch(cause){setImportError(cause instanceof Error?cause.message:'文件读取失败。')}
     }}/><Button type="button" variant="ghost" size="icon-sm" disabled={locked} title="导入策划文本" aria-label="导入策划文本" onClick={()=>fileInput.current?.click()}><FileInput size={16}/></Button></>}

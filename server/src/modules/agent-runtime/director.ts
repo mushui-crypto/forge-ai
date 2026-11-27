@@ -2,7 +2,7 @@ import {activeProjectRuns} from '../production-plans/executions.ts'
 import {freezeTask,recordAgentAttempt} from '../production-plans/agent-task.ts'
 import { recoveryForRun } from './recovery-policy.ts'
 import { isWorkflowImageSize, supportsImageSizeSelection, type WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
-import { canvasInputSeparator, collectCanvasInputs } from './canvas-inputs.ts'
+import { canvasInputSeparator, collectCanvasInputs, canvasImageMaterialId, eligibleCanvasContext } from './canvas-inputs.ts'
 import { canvasNodeLifetime, readCanvasReferenceSelection, isCanvasGenerationNode, parseCanvasRatio, readCanvasOutputDraft, reserveCanvasGeneration } from '../../../../src/infrastructure/repository/canvas-generation.ts'
 import { getTokenBoxConfig } from '../../../tokenbox-gateway.mjs'
 import { createHash, randomUUID } from 'node:crypto'
@@ -143,17 +143,15 @@ export class DirectorService {
       if(referenceObjectId){
         const canvas=await service.canvas(projectId,conversation.canvasId)
         const object=canvas.objects.find(item=>item.id===referenceObjectId)
-        const content=object?.content
-        const material=content&&typeof content==='object'&&!Array.isArray(content)?content.material:null
-        if(object?.kind!=='image'||!material||typeof material!=='object'||Array.isArray(material)||typeof material.id!=='string'||
-          typeof material.mediaType!=='string'||!['image/png','image/jpeg','image/webp'].includes(material.mediaType))
+        const materialId=canvasImageMaterialId(object)
+        if(!materialId)
           throw new AgentRuntimeError(422,'VALIDATION','请选择 PNG、JPEG 或 WebP 图片。')
-        if(material.mock||(requestedMaterial&&requestedMaterial!==material.id))throw new AgentRuntimeError(422,'VALIDATION','参考图片不匹配。')
-        referenceMaterialId=material.id
+        if(requestedMaterial&&requestedMaterial!==materialId)throw new AgentRuntimeError(422,'VALIDATION','参考图片不匹配。')
+        referenceMaterialId=materialId
         contextObjectId??=referenceObjectId
       }
       if(!productionTask&&(referenceMaterialId||quotedReplyId&&generationType!=='text')){
-        const images=!referenceMaterialId&&quotedReplyId?await conversations.quotedImages(projectId,conversation.id,quotedReplyId):[]
+        const images=!referenceMaterialId&&quotedReplyId?(await conversations.quotedDeliveries(projectId,conversation.id,quotedReplyId)).filter(item=>item.kind!=='text'&&item.materialId):[]
         const ids=referenceMaterialId?[referenceMaterialId]:images.map(image=>image.materialId)
         if(ids.length){
           await permissions.authorizeProject(client,actorId,projectId,'asset.read',true)
@@ -166,7 +164,7 @@ export class DirectorService {
           if(image){
             referenceMaterialId=image.materialId!
             if(!contextObjectId&&image.kind==='image'&&image.canvasObjectId){
-              const current=await client.query('SELECT 1 FROM canvas_objects WHERE project_id=$1 AND document_id=$2 AND id=$3',[projectId,conversation.canvasId,image.canvasObjectId])
+              const current=await client.query("SELECT 1 FROM canvas_objects WHERE project_id=$1 AND document_id=$2 AND id=$3 AND payload#>>'{content,material,id}'=$4",[projectId,conversation.canvasId,image.canvasObjectId,image.materialId])
               if(current.rowCount)contextObjectId=image.canvasObjectId
             }
           }
@@ -280,7 +278,7 @@ export class DirectorService {
         messageId=original.message_id
       }else messageId=await conversations.append(projectId,conversation.id,'user','prompt',request)
       if(contextObjectId){
-        const selected=await client.query(`SELECT 1 FROM canvas_objects WHERE project_id=$1 AND document_id=$2 AND id=$3 AND payload->>'kind' IN ('text','image')`,[projectId,conversation.canvasId,contextObjectId])
+        const selected=await client.query(`SELECT 1 FROM canvas_objects o WHERE o.project_id=$1 AND o.document_id=$2 AND o.id=$3 AND ${eligibleCanvasContext}`,[projectId,conversation.canvasId,contextObjectId])
         if(!selected.rowCount)throw new AgentRuntimeError(422,'VALIDATION','当前画布对象已不可用，请重新选择。')
       }
       if(quotedReplyId){

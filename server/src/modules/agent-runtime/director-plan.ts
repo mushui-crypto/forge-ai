@@ -10,7 +10,7 @@ const intents=['answer','discussion','design','planning','image_generation','ima
 type DirectorIntent=typeof intents[number]
 const directorWireKeys = ['answerMode','answerText','contextUpdate','steps'] as const
 
-export const suggestedActionsSchema={type:'array',minItems:2,maxItems:3,items:{type:'object',additionalProperties:false,required:['label','prompt'],
+export const suggestedActionsSchema={type:'array',maxItems:3,items:{type:'object',additionalProperties:false,required:['label','prompt'],
   properties:{label:{type:'string',minLength:2,maxLength:40},prompt:{type:'string',minLength:2,maxLength:500}}}}
 export const actionGuidance="Always return 2–3 distinct, concrete suggestedActions in the user's language based on this reply. Each has a short button label and a self-contained next prompt. Avoid vague filler such as 继续."
 export const replyGuidance="Lead with the conclusion or recommendation in 1–2 sentences. Default to 150–350 Chinese characters or about 180 English words, at most 3–5 tight bullets. Skip filler intros and outros and repeated context. Clarifications take 1–2 short sentences under 120 Chinese characters. Use long form only for explicitly requested detail (详细, 完整, 展开, full spec, table or checklist), a standalone Artifact, a formal productionTask, or detail essential to prevent execution mistakes."

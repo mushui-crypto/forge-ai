@@ -3,8 +3,8 @@ import { Dialog } from 'radix-ui'
 import { Button } from '@/components/ui/button'
 import { useMaterialResource } from '@/app/service-access/material-preview'
 
-export function DirectorDeliveryImage({projectId,materialId,name,onQuote,onLocate}:{
-  projectId:string;materialId:string;name:string;onQuote?:(previewUrl?:string)=>void;onLocate?:()=>void
+export function DirectorDeliveryImage({projectId,materialId,name,version,candidate,onQuote,onLocate}:{
+  projectId:string;materialId:string;name:string;version?:number|null;candidate?:boolean;onQuote?:(previewUrl?:string)=>void;onLocate?:()=>void
 }){
   const [open,setOpen]=useState(false)
   const preview=useMaterialResource(projectId,materialId,'preview',true)
@@ -21,7 +21,7 @@ export function DirectorDeliveryImage({projectId,materialId,name,onQuote,onLocat
         <img src={original.url??preview.url} alt={name}/>
       </Dialog.Content></Dialog.Portal>
     </Dialog.Root>
-    <figcaption className="director-reply-actions"><span>{name}</span>
+    <figcaption className="director-reply-actions"><span>{name}{version!=null?` · v${version}`:''}{candidate?' · 候选':''}</span>
       {onQuote&&<Button type="button" size="sm" variant="ghost" onClick={()=>onQuote(preview.url)}>引用此图</Button>}
       {onLocate&&<Button type="button" size="sm" variant="ghost" onClick={onLocate}>定位画布</Button>}
     </figcaption>

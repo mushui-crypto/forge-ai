@@ -3,7 +3,7 @@ import {useCallback,useEffect,useMemo,useRef,useState} from 'react'
 import {apiClient} from '@/api/client'
 import {canvasObjectView} from '@/presentation/canvas-mapper'
 import type {ConnectionCanvas} from '@/services/workflow/canvas-connections'
-import {CanvasWorkspaceView,type DirectorCanvasActions} from '@/components/canvas/CanvasWorkspace'
+import {CanvasWorkspaceView,type DirectorCanvasActions,type CanvasAgentSelection} from '@/components/canvas/CanvasWorkspace'
 import {AgentComposer,type AgentTaskOptions,type ReferencedObject} from '@/components/canvas/AgentComposer'
 import {DirectorHistory,DirectorThread,clearDirectorTarget,readDirectorSubmission,rememberDirectorTarget,resumeDirectorTarget,submitDirector,type DirectorTarget} from './Director'
 import {CanvasExecutionPanel} from '@/components/canvas/CanvasExecutionPanel'
@@ -36,6 +36,7 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
   const [prompt,setPrompt]=useState('')
   const [sending,setSending]=useState(false)
   const [referencedObject,setReferencedObject]=useState<ReferencedObject|null>(null)
+  const onAgentObjectSelect=useCallback((object:CanvasAgentSelection|null)=>setReferencedObject(previous=>object?{...object,source:'canvas'}:previous?.source==='canvas'?null:previous),[])
   const composerOptions={projectId:id,referencedObject,onReference:setReferencedObject,onClearReference:()=>setReferencedObject(null)}
   const [chatError,setChatError]=useState('')
   const sendingRef=useRef(false)
@@ -129,7 +130,7 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
   const saveLabels={Unsaved:'尚未保存',Creating:'正在创建草稿',Pending:'等待保存',Saving:'正在保存',Saved:'已保存',Error:'保存未确认',Conflict:'版本冲突'}
   return <CanvasWorkspaceView project={{id,name,genre:'',style:''}} onNavigate={leave}
     canvas={{...canvas,importImage,connectionPort:saved?canvas.connectionPort:null}}
-    server={{onAgentObjectSelect:setReferencedObject,directorCanvasActions,directDraft:true,canEdit:true,onGeneratedCanvasSaved:onSaved,
+    server={{onAgentObjectSelect,directorCanvasActions,directDraft:true,canEdit:true,onGeneratedCanvasSaved:onSaved,
       onTextToImage:(objectId,revision)=>requestCanvasTextImage(id,id,objectId,revision),onGenerateImage:unavailable,onRemoveBackground:unavailable,onImageAction:unavailable,
       imageModelControl:null,director,directorHistory:history,openDirector:directorOpen,onDirectorToggle:setDirectorOpen,projection,
       draftStatus:<div className="canvas-direct-status"><span role="status">{saveLabels[canvas.saveState]}</span></div>,

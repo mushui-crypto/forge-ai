@@ -250,11 +250,16 @@ try{
   await replaceInput('/image')
   await browser.wait(`Boolean(${menu})`,'image command reopens')
   await key('Enter',13)
+  await browser.wait(`!${menu} && document.activeElement===${inputNode}`,'image command consumed and composer focused')
+  await browser.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
   for(const [label,option] of [['生成图片数量','2 张'],['图片分辨率','2K'],['图片比例','4:3']]){
-    await browser.clickSelector(`.canvas-agent-options [aria-label^="${label}："]`)
+    const trigger=`.canvas-agent-options [aria-label^="${label}："]`
+    await browser.activate(label,trigger)
+    await browser.wait(`document.querySelector(${JSON.stringify(trigger)})?.getAttribute('aria-expanded')==='true'`,`${label} expanded`)
     const options=`.canvas-agent-option-popover[aria-label="${label}"] button`
     await browser.wait(`Array.from(document.querySelectorAll(${JSON.stringify(options)})).some(b=>b.textContent===${JSON.stringify(option)})`,`${label} options open`)
-    await browser.evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(options)})).find(b=>b.textContent===${JSON.stringify(option)}).click();true`)
+    await browser.click(option,options)
+    await browser.wait(`!document.querySelector(${JSON.stringify(options)}) && document.activeElement===document.querySelector(${JSON.stringify(trigger)})`,`${label} closed and restored focus`)
     await browser.wait(`document.querySelector('.canvas-agent-options [aria-label="${label}：${option}"]') !== null`,`${label} selection persisted`)
   }
   await browser.wait("!document.querySelector('.canvas-agent-option-popover')",'image options closed')

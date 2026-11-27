@@ -70,16 +70,32 @@ const progressProjection=`WITH scope AS (
   FROM scope s LEFT JOIN agent_director_reply_previews p ON p.task_run_id=s.task_run_id
     AND NOT EXISTS (SELECT 1 FROM agent_conversation_replies a WHERE a.task_run_id=s.task_run_id)`
 
-// Match committed tool receipts to live objects still belonging to that run.
-export const deliveryProjection=`SELECT o.id,o.payload->>'kind' AS kind,o.payload->'content'->>'name' AS name,
-    CASE WHEN o.payload->>'kind'='text' THEN o.payload->'content'->>'text' END AS text, NULL::integer AS version, o.id AS "canvasObjectId", o.payload->'content'->'material'->>'id' AS "materialId",
-    (o.payload->'size'->>'width')::double precision AS width,(o.payload->'size'->>'height')::double precision AS height
+type Delivery={id:string;kind:'text'|'image'|'asset-version'|'asset-candidate';name:string|null;text:string|null;version:number|null;canvasObjectId:string|null;materialId:string|null;width:number|null;height:number|null}
+
+export const deliveryProjection=`SELECT o.id,'text' AS kind,o.payload#>>'{content,name}' AS name,
+    o.payload#>>'{content,text}' AS text, NULL::integer AS version,o.id AS "canvasObjectId",NULL::text AS "materialId",
+    (o.payload#>>'{size,width}')::double precision AS width,(o.payload#>>'{size,height}')::double precision AS height
   FROM canvas_objects o
-  WHERE o.project_id=$1 AND o.payload->'source'->>'taskRunId'=r.id::text AND o.payload->>'kind' IN ('text','image')
+  WHERE o.project_id=$1 AND o.payload#>>'{source,taskRunId}'=r.id AND o.payload->>'kind'='text'
     AND EXISTS (SELECT 1 FROM agent_invocations i WHERE i.project_id=o.project_id AND i.task_run_id=r.id
-      AND i.kind='tool' AND i.status='succeeded' AND i.payload->'output'->>'documentId'=o.document_id::text
-      AND (i.payload->'output'->>'id'=o.id::text OR (i.payload->'output'->'objectIds') ? o.id::text
-        OR i.payload->'output'->'candidates' @> jsonb_build_array(jsonb_build_object('id',o.id::text))))
+      AND i.kind='tool' AND i.status='succeeded' AND i.payload#>>'{output,documentId}'=o.document_id
+      AND (i.payload#>>'{output,id}'=o.id OR (i.payload#>'{output,objectIds}') ? o.id))
+  UNION ALL
+  SELECT receipt.id,'image',COALESCE(candidate->>'name',i.payload#>>'{output,name}',i.payload#>>'{input,parameters,name}',o.payload#>>'{content,name}'),
+    NULL,NULL,CASE WHEN o.payload#>>'{content,material,id}'=receipt.material_id THEN o.id END,receipt.material_id,
+    COALESCE(i.payload#>>'{output,width}',o.payload#>>'{size,width}')::double precision,
+    COALESCE(i.payload#>>'{output,height}',o.payload#>>'{size,height}')::double precision
+  FROM agent_invocations i
+  LEFT JOIN LATERAL jsonb_array_elements(i.payload#>'{output,candidates}') candidate ON true
+  CROSS JOIN LATERAL (SELECT COALESCE(candidate->>'id',i.payload#>>'{output,id}') AS id,
+    CASE WHEN candidate IS NULL THEN i.payload#>>'{output,materialId}' ELSE candidate->>'materialId' END AS material_id) receipt
+  LEFT JOIN agent_run_details rd ON rd.task_run_id=i.task_run_id AND rd.project_id=i.project_id
+  LEFT JOIN canvas_objects o ON o.id=receipt.id AND o.project_id=i.project_id AND o.payload->>'kind' IN ('image','reference')
+    AND o.document_id=COALESCE(i.payload#>>'{output,documentId}',i.payload#>>'{input,parameters,documentId}',rd.payload#>>'{director,canvasId}')
+  WHERE i.project_id=$1 AND i.task_run_id=r.id AND i.kind='tool' AND i.status='succeeded'
+    AND i.payload->>'name'='canvas_object.generate_image' AND receipt.material_id IS NOT NULL
+    AND (i.payload#>>'{output,kind}'='canvas_object' OR
+      (candidate IS NOT NULL AND o.payload#>>'{source,taskRunId}'=r.id AND o.payload->>'kind'='image'))
   UNION
   SELECT v.id,CASE WHEN i.payload->'output'->>'kind'='asset_version_candidate' THEN 'asset-candidate' ELSE 'asset-version' END,
     a.payload->>'name',NULL::text,v.version_number,i.payload->'output'->>'canvasGroupId',
@@ -201,18 +217,31 @@ export class ConversationRepository {
   }
 
   async deliveries(projectId:string,runId:string){
-    const {rows}=await this.db.query<{id:string;kind:'text'|'image'|'asset-version'|'asset-candidate';name:string|null;text:string|null;version:number|null;canvasObjectId:string|null;materialId:string|null;width:number|null;height:number|null}>(
+    const {rows}=await this.db.query<Delivery>(
       `SELECT delivery.* FROM task_runs r CROSS JOIN LATERAL (${deliveryProjection}) delivery
         WHERE r.project_id=$1 AND r.id=$2`,[projectId,runId])
     return rows
   }
 
-  async quotedImages(projectId:string,conversationId:string,messageId:string){
+  async deliverySnapshot(projectId:string,runId:string){
+    const {rows:[snapshot]}=await this.db.query<{deliveries:Delivery[];imageCandidates:number}>(`
+      SELECT ARRAY(SELECT row_to_json(d) FROM (${deliveryProjection}) d) AS deliveries,
+        COALESCE((SELECT sum(jsonb_array_length(i.payload#>'{output,candidates}')) FROM agent_invocations i
+          WHERE i.project_id=r.project_id AND i.task_run_id=r.id AND i.kind='tool' AND i.status='succeeded'
+            AND i.payload#>>'{output,kind}'='canvas_image_candidates'
+            AND NOT EXISTS (SELECT 1 FROM command_receipts c WHERE c.project_id=r.project_id AND c.service='CanvasGeneration'
+              AND c.operation_name='accept' AND c.idempotency_key=r.id)),0)::integer AS "imageCandidates"
+      FROM task_runs r WHERE r.project_id=$1 AND r.id=$2`,[projectId,runId])
+    if(!snapshot)throw new Error('RUN_NOT_FOUND')
+    return snapshot
+  }
+
+  async quotedDeliveries(projectId:string,conversationId:string,messageId:string){
     const {rows}=await this.db.query<{task_run_id:string}>(`SELECT a.task_run_id FROM agent_conversation_replies a
       JOIN agent_conversation_runs l USING(task_run_id)
       WHERE l.project_id=$1 AND l.conversation_id=$2 AND a.message_id=$3`,[projectId,conversationId,messageId])
     if(!rows[0])return []
-    return (await this.deliveries(projectId,rows[0].task_run_id)).filter(d=>d.kind!=='text'&&d.materialId)
+    return this.deliveries(projectId,rows[0].task_run_id)
   }
 
   async messages(projectId:string,conversationId:string) {

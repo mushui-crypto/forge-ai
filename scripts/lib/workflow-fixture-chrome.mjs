@@ -117,7 +117,7 @@ export async function openChrome({headed=false}={}){
         const {loaderId,errorText}=await call('Page.navigate',{url:target})
         assert.ok(!errorText,errorText)
         if(loaderId)await until(()=>loaded.has(loaderId),'fixture document loaded: '+target)
-        await wait('location.href==='+JSON.stringify(target)+'&&document.readyState!=="loading"','fixture document ready: '+target)
+        else await wait('location.href==='+JSON.stringify(target),'same-document navigation: '+target)
       }finally{unsubscribe()}
     }
     const point=async expression=>await wait(`(() => {
