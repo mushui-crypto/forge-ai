@@ -1128,6 +1128,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         }
       }
       else if(tail[0]==='conversations'&&tail.length===4&&['rerun','continue'].includes(tail[2]!)&&method==='POST'){
+        if(body.directSkill!==undefined)throw new BusinessApiError(422,'VALIDATION','恢复任务沿用原始资产工具参数。')
         await authorization.authorizeProject(pool,actor.userId,projectId,'agent.execute')
         const {rows:[original]}=await pool.query<{content:string}>(`
           SELECT m.content FROM agent_conversation_runs r JOIN agent_messages m ON m.id=r.message_id
@@ -1195,8 +1196,10 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       }
       else if(tail[0]==='conversations'&&method==='POST'&&(tail.length===1||tail.length===3&&tail[2]==='messages')){
         if(process.env.FORGE_AGENT_RUNTIME_ENABLED==='false'&&config.environment!=='test')throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true)
+        if(body.directSkill!==undefined && Object.keys(body).some(key=>!['directSkill','canvasId','prompt','imageCount'].includes(key)))
+          throw new BusinessApiError(422,'VALIDATION','资产工具需单独提交。')
         result=await new DirectorService(pool,identity).submit({projectId,conversationId:tail[1],canvasId:body.canvasId,
-          prompt:body.prompt,productionTask:body.productionTask,productionSource:body.productionSource,imageCount:body.imageCount,generationType:body.generationType,modelId:body.modelId,referenceObjectId:body.referenceObjectId,referenceMaterialId:body.referenceMaterialId,contextObjectId:body.contextObjectId,quotedReplyId:body.quotedReplyId,aspectRatio:body.aspectRatio,imageSize:body.imageSize,output:body.output,actorId:actor.userId,session,key:key!,requestId})
+          directSkill:body.directSkill,prompt:body.prompt,productionTask:body.productionTask,productionSource:body.productionSource,imageCount:body.imageCount,generationType:body.generationType,modelId:body.modelId,referenceObjectId:body.referenceObjectId,referenceMaterialId:body.referenceMaterialId,contextObjectId:body.contextObjectId,quotedReplyId:body.quotedReplyId,aspectRatio:body.aspectRatio,imageSize:body.imageSize,output:body.output,actorId:actor.userId,session,key:key!,requestId})
         status=202
       }
       else if(tail[0]==='tasks'&&tail.length===1&&method==='GET'){await read('agent.read');result={tasks:relatedProjection(await svc.listTasks(projectId),readRole)}}

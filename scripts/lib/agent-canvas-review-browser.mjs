@@ -95,8 +95,10 @@ export async function checkReviewedInteractions(browser){
     await browser.clickSelector('.canvas-topbar-ai-tools')
     await browser.click('角色八方向','[aria-label="AI Tools"] [role=menuitem]:not([data-disabled])')
     await wait('directorFixture.submissions.length==='+String(before+1),'run library skill')
-    const prompt=await read('directorFixture.submissions.at(-1).prompt')
-    const args=JSON.parse(prompt.match(/参数 (\{[^}]+\})/u)[1])
+    const request=await read('directorFixture.submissions.at(-1)')
+    const args=request.directSkill
+    assert.equal(args.skill,'character-multiview')
+    for(const key of ['prompt','modelId','imageCount','generationType'])assert.ok(!(key in request))
     assert.equal(args.source_canvas_object_id,current?undefined:library)
     assert.equal(args.source_asset_version_id,current?'current-version':undefined)
   }

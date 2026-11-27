@@ -63,8 +63,10 @@ try{
     await browser.clickSelector('.canvas-topbar-ai-tools')
     await browser.click('角色八方向','[aria-label="AI Tools"] [role=menuitem]:not([data-disabled])')
     await browser.wait(`directorFixture.submissions.length===${count+1}`,`asset skill submitted for ${layer}`)
-    const prompt=await browser.evaluate('directorFixture.submissions.at(-1).prompt')
-    const args=JSON.parse(prompt.match(/参数 (\{[^}]+\})/u)[1])
+    const request=await browser.evaluate('directorFixture.submissions.at(-1)')
+    const args=request.directSkill
+    assert.equal(args.skill,'character-multiview')
+    for(const key of ['prompt','modelId','imageCount','generationType'])assert.ok(!(key in request))
     assert.equal(args.canvas_id,'canvas')
     assert.equal(args.source_canvas_object_id,pinned?undefined:layer)
     assert.equal(args.source_asset_id,pinned?'scene-asset':undefined)

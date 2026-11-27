@@ -1,3 +1,4 @@
+import {normalizeDirectSkill, type DirectSkill} from '../asset-skills/contract.ts'
 import {activeProjectRuns} from '../production-plans/executions.ts'
 import {freezeTask,recordAgentAttempt} from '../production-plans/agent-task.ts'
 import { recoveryForRun } from './recovery-policy.ts'
@@ -21,10 +22,16 @@ export class DirectorService {
   private readonly identity:IdentityService
   constructor(pool:Pool,identity:IdentityService) { this.pool=pool;this.identity=identity }
 
-  async submit(input:{projectId:string;conversationId?:string;rerunId?:string;continueFrom?:string;canvasId?:unknown;prompt:unknown;productionTask?:unknown;productionBatch?:{batchId:string;taskId:string};productionSource?:unknown;imageCount?:unknown;generationType?:unknown;modelId?:unknown;referenceObjectId?:unknown;referenceMaterialId?:unknown;contextObjectId?:unknown;quotedReplyId?:unknown;aspectRatio?:unknown;imageSize?:unknown;output?:unknown;actorId:string;session:AuthenticatedSession;key:string;requestId:string}) {
+  async submit(input:{projectId:string;conversationId?:string;rerunId?:string;continueFrom?:string;canvasId?:unknown;prompt?:unknown;directSkill?:unknown;productionTask?:unknown;productionBatch?:{batchId:string;taskId:string};productionSource?:unknown;imageCount?:unknown;generationType?:unknown;modelId?:unknown;referenceObjectId?:unknown;referenceMaterialId?:unknown;contextObjectId?:unknown;quotedReplyId?:unknown;aspectRatio?:unknown;imageSize?:unknown;output?:unknown;actorId:string;session:AuthenticatedSession;key:string;requestId:string}) {
     const {projectId,actorId}=input
     const prompt=typeof input.prompt==='string'?input.prompt.trim():''
-    if(!prompt||prompt.length>12000||input.canvasId!==undefined&&(typeof input.canvasId!=='string'||!input.canvasId||input.canvasId.length>160))
+    const direct=input.directSkill!==undefined
+    if(direct && (input.prompt!==undefined && (typeof input.prompt!=='string'||prompt) ||
+      [input.productionTask,input.productionSource,input.output,input.generationType,input.continueFrom,input.rerunId,
+        input.quotedReplyId,input.referenceObjectId,input.referenceMaterialId,input.contextObjectId,input.modelId,input.aspectRatio,input.imageSize,input.productionBatch].some(value=>value!==undefined) ||
+      input.imageCount!==undefined && input.imageCount!==1))
+      throw new AgentRuntimeError(422,'VALIDATION','资产工具需单独提交。')
+    if(!direct&&!prompt||prompt.length>12000||input.canvasId!==undefined&&(typeof input.canvasId!=='string'||!input.canvasId||input.canvasId.length>160))
       throw new AgentRuntimeError(422,'VALIDATION','A valid prompt and Canvas are required.')
     let productionSource=input.productionSource
     if(productionSource!==undefined&&(typeof productionSource!=='string'||!productionSource.trim()||productionSource.length>48000||input.output||input.generationType||input.referenceObjectId||input.referenceMaterialId))
@@ -67,7 +74,6 @@ export class DirectorService {
       output.sourceId.length>160||output.targetId!==undefined&&(typeof output.targetId!=='string'||!output.targetId||output.targetId.length>160)||typeof output.x!=='number'||!Number.isFinite(output.x)||
       output.retryRunId!==undefined&&(!output.targetId||typeof output.retryRunId!=='string'||!output.retryRunId||output.retryRunId.length>160)||output.replaceRunId!==undefined&&(!output.targetId||typeof output.replaceRunId!=='string'||!output.replaceRunId||output.replaceRunId.length>160||!Number.isSafeInteger(output.expectedCanvasRevision))||output.expectedCanvasRevision!==undefined&&(!output.targetId||!Number.isSafeInteger(output.expectedCanvasRevision))||typeof output.y!=='number'||!Number.isFinite(output.y)||!generationType||imageCount!==1))
       throw new AgentRuntimeError(422,'VALIDATION','生成输出需要来源图层、有效位置和生成类型。')
-    const digest=createHash('sha256').update(JSON.stringify([input.conversationId??null,input.canvasId??null,prompt,...(input.productionTask?[{productionTask:input.productionTask}]:[]),...(input.productionBatch?[{productionBatch:input.productionBatch}]:[]),...(productionSource?[{productionSource}]:[]),...(imageCount===1?[]:[imageCount]),...(generationType?[generationType]:[]),...(modelId?[modelId]:[]),...(referenceObjectId?[referenceObjectId]:[]),...(requestedMaterial?[{referenceMaterialId:requestedMaterial}]:[]),...(aspectRatio?[aspectRatio]:[]),...(imageSize?[{imageSize}]:[]),...(contextObjectId?[{contextObjectId}]:[]),...(quotedReplyId?[{quotedReplyId}]:[]),...(input.continueFrom?[{continueFrom:input.continueFrom}]:[]),...(input.rerunId?[{rerunId:input.rerunId}]:[]),...(output?[[output.sourceId,output.x,output.y,...(output.targetId?[output.targetId]:[]),...(output.retryRunId?[output.retryRunId]:[]),...(output.replaceRunId?[output.replaceRunId]:[]),...(output.expectedCanvasRevision!==undefined?[output.expectedCanvasRevision]:[])]]:[])])).digest('hex')
     const serviceKey=`GameDirector:${actorId}`,operation='conversation.submit'
     return withTransaction(this.pool,async({client})=>{
       await this.identity.lockActiveSession(client,input.session)
@@ -79,21 +85,36 @@ export class DirectorService {
       await permissions.authorizeProject(client,actorId,projectId,'agent.execute',true)
       const repos=createPostgresRepositories(this.pool,{client}),service=new ServerModeService(repos)
       const previous=await repos.journal.findReceipt(projectId,serviceKey,operation,input.key)
+      const conversations=new ConversationRepository(client)
+      let conversation=!previous&&input.conversationId?await conversations.get(projectId,input.conversationId,true):undefined
+      if(!previous&&input.conversationId&&!conversation)throw new AgentRuntimeError(404,'NOT_FOUND','Conversation not found in this project.')
+      const canvasId:string=previous?.result_snapshot.canvasId??conversation?.canvasId??(typeof input.canvasId==='string'
+        ?(await service.canvas(projectId,input.canvasId)).document.id
+        :(await service.listCanvases(projectId))[0]?.id??(await service.createCanvas(projectId)).id)
+      const original=input.rerunId?(await client.query<{message_id:string;content:string;versions:string[];direct_skill:DirectSkill|null;material_id:string|null;production_source:string|null;context_id:string|null;quote_id:string|null}>(`
+          SELECT r.message_id,m.content,d.payload->'director'->'directSkill' AS direct_skill,d.payload->'director'->>'referenceMaterialId' AS material_id,d.payload->'director'->>'productionSource' AS production_source, d.payload->'director'->>'contextObjectId' AS context_id, d.payload->'director'->>'quotedReplyId' AS quote_id,
+            ARRAY(SELECT entry->'version'->>'id' FROM jsonb_array_elements(COALESCE(t.payload->'contextSnapshot'->'assets','[]')) entry) AS versions
+          FROM agent_conversation_runs r JOIN agent_messages m ON m.id=r.message_id
+          JOIN task_runs t ON t.project_id=r.project_id AND t.id=r.task_run_id
+          JOIN agent_run_details d ON d.project_id=r.project_id AND d.task_run_id=r.task_run_id
+          WHERE r.project_id=$1 AND r.conversation_id=$2 AND r.task_run_id=$3`,
+          [projectId,input.conversationId,input.rerunId])).rows[0]:undefined
+      let directSkill:DirectSkill|undefined=original?.direct_skill??undefined
+      if(direct){
+        directSkill=normalizeDirectSkill(input.directSkill,canvasId)
+        if(!directSkill)throw new AgentRuntimeError(422,'VALIDATION','资产工具参数或来源无效。')
+      }
+      const digest=createHash('sha256').update(JSON.stringify([input.conversationId??null,input.canvasId??null,prompt,...(directSkill?[{directSkill}]:[]),...(input.productionTask?[{productionTask:input.productionTask}]:[]),...(input.productionBatch?[{productionBatch:input.productionBatch}]:[]),...(productionSource?[{productionSource}]:[]),...(imageCount===1?[]:[imageCount]),...(generationType?[generationType]:[]),...(modelId?[modelId]:[]),...(referenceObjectId?[referenceObjectId]:[]),...(requestedMaterial?[{referenceMaterialId:requestedMaterial}]:[]),...(aspectRatio?[aspectRatio]:[]),...(imageSize?[{imageSize}]:[]),...(contextObjectId?[{contextObjectId}]:[]),...(quotedReplyId?[{quotedReplyId}]:[]),...(input.continueFrom?[{continueFrom:input.continueFrom}]:[]),...(input.rerunId?[{rerunId:input.rerunId}]:[]),...(output?[[output.sourceId,output.x,output.y,...(output.targetId?[output.targetId]:[]),...(output.retryRunId?[output.retryRunId]:[]),...(output.replaceRunId?[output.replaceRunId]:[]),...(output.expectedCanvasRevision!==undefined?[output.expectedCanvasRevision]:[])]]:[])])).digest('hex')
       if(previous){
         if(previous.payload_hash!==digest)throw new AgentRuntimeError(409,'IDEMPOTENCY_CONFLICT','The submission key belongs to a different message.')
         return previous.result_snapshot
       }
-      const conversations=new ConversationRepository(client)
-      let conversation=input.conversationId?await conversations.get(projectId,input.conversationId,true):undefined
-      if(input.conversationId&&!conversation)throw new AgentRuntimeError(404,'NOT_FOUND','Conversation not found in this project.')
       if(conversation){
         if(input.canvasId!==undefined&&input.canvasId!==conversation.canvasId)throw new AgentRuntimeError(409,'CANVAS_MISMATCH','This conversation belongs to another Canvas.')
         if(await conversations.hasActiveRun(projectId,conversation.id))throw new AgentRuntimeError(409,'TURN_ACTIVE','Wait for the current turn or cancel it before sending another message.')
       }else{
-        const canvasId=typeof input.canvasId==='string'
-          ?(await service.canvas(projectId,input.canvasId)).document.id
-          :(await service.listCanvases(projectId))[0]?.id??(await service.createCanvas(projectId)).id
-        conversation=await conversations.create(projectId,actorId,canvasId,Array.from(prompt.replace(/\s+/g,' ')).slice(0,24).join(''))
+        const title=directSkill?.label??Array.from(prompt.replace(/\s+/g,' ')).slice(0,24).join('')
+        conversation=await conversations.create(projectId,actorId,canvasId,title)
       }
       if(input.rerunId||input.continueFrom){
         const source=await client.query("SELECT 1 FROM agent_run_details WHERE project_id=$1 AND task_run_id=$2 AND payload->'director' ? 'productionTask'",[projectId,input.rerunId??input.continueFrom])
@@ -138,7 +159,7 @@ export class DirectorService {
       }
       let selectedModelId=modelId
       let selectedImageSize=imageSize
-      let request=prompt
+      let request=directSkill?`执行「${directSkill.label}」`:prompt
       let fixedInputs:{canvasRevision:number;sources:{id:string;revision:number}[]}|undefined
       if(referenceObjectId){
         const canvas=await service.canvas(projectId,conversation.canvasId)
@@ -256,14 +277,6 @@ export class DirectorService {
         messageId=source.message_id
         checkpoint=source.content
       }else if(input.rerunId){
-        const {rows:[original]}=await client.query<{message_id:string;content:string;versions:string[];material_id:string|null;production_source:string|null;context_id:string|null;quote_id:string|null}>(`
-          SELECT r.message_id,m.content,d.payload->'director'->>'referenceMaterialId' AS material_id,d.payload->'director'->>'productionSource' AS production_source, d.payload->'director'->>'contextObjectId' AS context_id, d.payload->'director'->>'quotedReplyId' AS quote_id,
-            ARRAY(SELECT entry->'version'->>'id' FROM jsonb_array_elements(COALESCE(t.payload->'contextSnapshot'->'assets','[]')) entry) AS versions
-          FROM agent_conversation_runs r JOIN agent_messages m ON m.id=r.message_id
-          JOIN task_runs t ON t.project_id=r.project_id AND t.id=r.task_run_id
-          JOIN agent_run_details d ON d.project_id=r.project_id AND d.task_run_id=r.task_run_id
-          WHERE r.project_id=$1 AND r.conversation_id=$2 AND r.task_run_id=$3`,
-          [projectId,conversation.id,input.rerunId])
         if(!original||original.content!==request||generation||!(await recoveryForRun(client,projectId,input.rerunId)).actions.includes('rerun'))
           throw new AgentRuntimeError(409,'RECOVERY_NOT_ALLOWED','当前任务无法直接重新执行。')
         if(original.material_id||original.versions.length)await permissions.authorizeProject(client,actorId,projectId,'asset.read',true)
@@ -301,7 +314,7 @@ export class DirectorService {
       await repos.tasks.saveRun(projectId,run)
       await repos.agentRunDetails.save(projectId,task.id,runId,{
         schemaVersion:1,projectId,taskId:task.id,taskRunId:runId,createdAt:at,runtimeMode:'tokenbox',
-        director:{...(input.productionBatch?{productionBatch:input.productionBatch}:{}),...(productionTask?{productionTask}:{}),...(input.continueFrom?{continueFrom:input.continueFrom}:{}),...(productionSource?{productionSource}:{}),conversationId:conversation.id,canvasId:conversation.canvasId,imageCount,generationType,modelId:selectedModelId,...(contextObjectId?{contextObjectId}:{}),...(quotedReplyId?{quotedReplyId}:{}),...(selectedImageSize?{imageSize:selectedImageSize}:{}),...(aspectRatio?{aspectRatio}:{}),...(referenceMaterialId?{referenceMaterialId}:{}),...(generation?{generation}:{}),...(fixedInputs?{fixedInputs}:{})},
+        director:{...(directSkill?{directSkill}:{}),...(input.productionBatch?{productionBatch:input.productionBatch}:{}),...(productionTask?{productionTask}:{}),...(input.continueFrom?{continueFrom:input.continueFrom}:{}),...(productionSource?{productionSource}:{}),conversationId:conversation.id,canvasId:conversation.canvasId,imageCount,generationType,modelId:selectedModelId,...(contextObjectId?{contextObjectId}:{}),...(quotedReplyId?{quotedReplyId}:{}),...(selectedImageSize?{imageSize:selectedImageSize}:{}),...(aspectRatio?{aspectRatio}:{}),...(referenceMaterialId?{referenceMaterialId}:{}),...(generation?{generation}:{}),...(fixedInputs?{fixedInputs}:{})},
       })
       if(productionTask)await recordAgentAttempt(client,{projectId,planId:productionTask.planId,planRevision:productionTask.revision,
         taskId:productionTask.taskId,taskRunId:runId,actorId,createdAt:at})
