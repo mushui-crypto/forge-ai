@@ -19,15 +19,7 @@ try{
   await installDirectorFixture(browser,realReply)
   await browser.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
   const address=new URL('?view=canvas&project=project&canvas=canvas',vite.resolvedUrls.local[0]).href
-  async function reload(){
-    const previous=await browser.evaluate('performance.timeOrigin')
-    await browser.call('Page.reload')
-    await browser.wait(`performance.timeOrigin!==${previous} && document.readyState!=='loading'`,'new fixture document')
-  }
-  async function navigate(url){
-    await browser.call('Page.navigate',{url})
-    await browser.wait(`location.href===${JSON.stringify(url)} && document.readyState!=='loading'`,'fixture navigation')
-  }
+  const {reload,navigate}=browser
   await navigate(address)
   const run='.server-director-thread.is-compact [data-run-id="run"]'
   const query=selector=>`document.querySelector(${JSON.stringify(selector)})`
@@ -215,12 +207,18 @@ try{
   await browser.wait(`!${menu}`,'escape closes commands')
   await replaceInput('/i')
   await browser.wait(`Boolean(${menu})`,'commands reopen')
+  // Let the popover finish mounting its outside-pointer listener before the next input.
+  await browser.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
   await browser.clickSelector('.director-session-bar > span')
   await browser.wait(`!${menu}`,'outside click closes commands')
   await replaceInput('/模型')
   await browser.wait(`${menu}?.querySelectorAll('[role=option]').length===1`,'Chinese command filter')
-  await browser.evaluate(`${inputNode}.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true})); true`)
-  await key('Enter',13)
+  await browser.evaluate(`(()=>{
+    const input=${inputNode}
+    input.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}))
+    input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',isComposing:true,bubbles:true,cancelable:true}))
+    return true
+  })()`)
   assert.equal(await browser.evaluate('directorFixture.submissions.length'),0)
   assert.equal(await browser.evaluate(`Boolean(${params})`),false)
   await browser.evaluate(`${inputNode}.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true})); true`)
@@ -236,15 +234,24 @@ try{
   await key('Enter',13)
   await browser.wait(`Boolean(${params})`,'image options via keyboard')
   assert.match(await browser.evaluate(`${inputNode}.value`),/画盾牌/)
+  assert.match(await browser.evaluate(`${params}.querySelector('[aria-label^="图片比例"]').textContent`),/自动/)
   await browser.clickSelector('[aria-label="移除创作工具"]')
   assert.equal(await browser.evaluate(`Boolean(${params})`),false)
   assert.match(await browser.evaluate(`${inputNode}.value`),/画盾牌/)
   await replaceInput('/image')
   await browser.wait(`Boolean(${menu})`,'image command reopens')
   await key('Enter',13)
+  await browser.wait(`!${menu} && document.activeElement===${inputNode}`,'image command consumed and composer focused')
+  await browser.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
   for(const [label,option] of [['生成图片数量','2 张'],['图片分辨率','2K'],['图片比例','4:3']]){
-    await browser.clickSelector(`.canvas-agent-options [aria-label^="${label}："]`)
-    await browser.click(option,'.canvas-agent-option-popover button')
+    const trigger=`.canvas-agent-options [aria-label^="${label}："]`
+    await browser.activate(label,trigger)
+    await browser.wait(`document.querySelector(${JSON.stringify(trigger)})?.getAttribute('aria-expanded')==='true'`,`${label} expanded`)
+    const options=`.canvas-agent-option-popover[aria-label="${label}"] button`
+    await browser.wait(`Array.from(document.querySelectorAll(${JSON.stringify(options)})).some(b=>b.textContent===${JSON.stringify(option)})`,`${label} options open`)
+    await browser.click(option,options)
+    await browser.wait(`!document.querySelector(${JSON.stringify(options)}) && document.activeElement===document.querySelector(${JSON.stringify(trigger)})`,`${label} closed and restored focus`)
+    await browser.wait(`document.querySelector('.canvas-agent-options [aria-label="${label}：${option}"]') !== null`,`${label} selection persisted`)
   }
   await browser.wait("!document.querySelector('.canvas-agent-option-popover')",'image options closed')
   await replaceInput('请生成盾牌图片')

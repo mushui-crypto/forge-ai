@@ -1,3 +1,5 @@
+import { workflowImageRatios } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
+import { parseCanvasRatio } from '../../../../src/infrastructure/repository/canvas-generation.ts'
 import {assetSkills, validateSkillInput} from '../asset-skills/contract.ts'
 import type { PlanReview } from '../../../../src/agent/plan-review-contract.ts'
 import { validateToolInput } from '../../../../src/services/agent/tool-registry.ts'
@@ -34,7 +36,7 @@ const isRevision=(value:unknown)=>typeof value==='number'&&Number.isInteger(valu
 const isId=(value:unknown)=>text(value,160,1)&&String(value).trim()===value
 
 export const serverToolSchemas:Record<ServerToolName,Record<string,unknown>>={
-  'asset_skill.execute':{type:'object',additionalProperties:false,properties:{skill:{enum:[...assetSkills,'game-ui-layer-extraction']},source_asset_id:idSchema,source_asset_version_id:idSchema,canvas_id:idSchema,intent:{type:'string',minLength:1,maxLength:2000},direction:{enum:['front','front_right','right','back_right','back','back_left','left','front_left']},base_asset_id:idSchema,base_version_id:idSchema,character_group_id:idSchema,repair_notes:{type:'string',maxLength:1000}},required:['skill','source_asset_id','intent']},
+  'asset_skill.execute':{type:'object',additionalProperties:false,properties:{skill:{enum:[...assetSkills,'game-ui-layer-extraction']},source_asset_id:idSchema,source_canvas_object_id:idSchema,source_asset_version_id:idSchema,canvas_id:idSchema,intent:{type:'string',minLength:1,maxLength:2000},direction:{enum:['front','front_right','right','back_right','back','back_left','left','front_left']},base_asset_id:idSchema,base_version_id:idSchema,character_group_id:idSchema,repair_notes:{type:'string',maxLength:1000}},required:['skill','intent']},
   'production_brief.get':planRevisionSchema,
   'production_plan.get':planRevisionSchema,
   'production_workflow.list':{oneOf:[
@@ -45,7 +47,7 @@ export const serverToolSchemas:Record<ServerToolName,Record<string,unknown>>={
   'canvas.list':{type:'object',additionalProperties:false,properties:{},required:[]},
   'asset.list':{type:'object',additionalProperties:false,properties:{},required:[]},
   'canvas_object.create_text':{type:'object',additionalProperties:false,properties:{documentId:{type:'string'},text:{type:'string',maxLength:3000},x:{type:'number'},y:{type:'number'},width:{type:'number',exclusiveMinimum:0},height:{type:'number',exclusiveMinimum:0}},required:['documentId','text','x','y','width','height']},
-  'canvas_object.generate_image':{type:'object',additionalProperties:false,properties:{documentId:{type:'string'},name:{type:'string',maxLength:100},prompt:{type:'string',maxLength:6000}},required:['documentId','name','prompt']},
+  'canvas_object.generate_image':{type:'object',additionalProperties:false,properties:{documentId:{type:'string'},name:{type:'string',maxLength:100},prompt:{type:'string',maxLength:6000},aspectRatio:{type:['string','null'],enum:[...workflowImageRatios,null]}},required:['documentId','name','prompt']},
   'asset_specification.create':{type:'object',additionalProperties:false,properties:{name:{type:'string',maxLength:100},usage:{type:'string',maxLength:200},visualStyle:{type:'string',maxLength:200},engine:{type:['string','null']},constraints:{type:'array',maxItems:40,items:{type:'string',maxLength:200}}},required:['name','usage','visualStyle','engine','constraints']},
   'workflow.query':{type:'object',additionalProperties:false,properties:{resource:{type:'string',enum:['definitions','executions']},id:{type:['string','null']}},required:['resource','id']},
   'material.query':{type:'object',additionalProperties:false,properties:{materialId:{type:['string','null']}},required:['materialId']},
@@ -67,7 +69,7 @@ export function validateServerToolInput(tool:unknown,value:unknown):value is Rec
     case'production_workflow.list':return value.mode==='catalog'
       ? keys(value,['mode','archived','after'])&&typeof value.archived==='boolean'&&(value.after===null||isId(value.after))
       : value.mode==='revision'&&keys(value,['mode','definitionId','revision'])&&isId(value.definitionId)&&isRevision(value.revision)
-    case'canvas_object.generate_image':return keys(value,['documentId','name','prompt'])&&text(value.documentId,120,1)&&text(value.name,100,1)&&Boolean(String(value.name).trim())&&text(value.prompt,6000,1)&&Boolean(String(value.prompt).trim())
+    case'canvas_object.generate_image':return keys(value,['documentId','name','prompt',...(Object.hasOwn(value,'aspectRatio')?['aspectRatio']:[])])&&(value.aspectRatio==null||workflowImageRatios.includes(String(value.aspectRatio))&&parseCanvasRatio(value.aspectRatio)!==null)&&text(value.documentId,120,1)&&text(value.name,100,1)&&Boolean(String(value.name).trim())&&text(value.prompt,6000,1)&&Boolean(String(value.prompt).trim())
     case'workflow.query':return keys(value,['resource','id'])&&(value.resource==='definitions'||value.resource==='executions')&&nullableText(value.id,120)
     case'material.query':return keys(value,['materialId'])&&nullableText(value.materialId,120)
     case'canvas_object.update':return keys(value,['documentId','objectId','text','x','y','width','height'])&&text(value.documentId,120,1)&&text(value.objectId,120,1)&&nullableText(value.text,3000)&&nullableNumber(value.x)&&nullableNumber(value.y)&&nullableNumber(value.width)&&nullableNumber(value.height)&&(value.width===null||Number(value.width)>0)&&(value.height===null||Number(value.height)>0)&&[value.text,value.x,value.y,value.width,value.height].some(item=>item!==null)

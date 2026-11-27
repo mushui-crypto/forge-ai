@@ -481,6 +481,8 @@ function CanvasRulers({camera,zoom}:{camera:{x:number;y:number};zoom:number}){
  return <div ref={ref} className="canvas-rulers" aria-label="画布标尺"><div className="canvas-ruler-corner"/><div className="canvas-ruler-top">{xs.map(value=><span key={value} style={{left:camera.x+(value+50)*scale-18}}>{value}</span>)}</div><div className="canvas-ruler-left">{ys.map(value=><span key={value} style={{top:camera.y+(value+68)*scale-16}}>{value}</span>)}</div></div>
 }
 
+export type CanvasAgentSelection={id:string;name:string;kind:'image'|'text';canvasId:string;materialId?:string;previewUrl?:string}
+export type CanvasAssetSkillSource={projectId:string;canvasId:string;objectId:string;objectName:string;materialId:string;assetId?:string;versionId?:string}
 export type DirectorCanvasActions={
  addText:(text:string)=>boolean
  addArtifact:(reference:ArtifactMessageReference,title:string)=>boolean
@@ -488,12 +490,11 @@ export type DirectorCanvasActions={
  readText:(id:string)=>string|undefined
  selectedProductionTask:(prompt:string)=>import('@/production/domain').PlanTaskReference|undefined
  locatePlan:(id:string)=>boolean
- selectedContextId:()=>string|undefined
 }
 
 export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  canvas:ReturnType<typeof useCanvasController>&{isSavePending?:()=>boolean}
- server?:{directorCanvasActions?:Ref<DirectorCanvasActions>;workflowNodes?:ProjectWorkflowNodes;workflowLocationRef?:Ref<(ids:string[])=>void>;onSelectCanvasNode?:(objectId:string)=>void;onAssetSkillSelection?:(source:{assetId:string;versionId:string;projectId:string;canvasId:string}|null)=>void;onRegenerateCharacterDirection?:(input:{canvasId:string;groupId:string;sourceAssetId:string;sourceAssetVersionId:string;outputAssetId:string;baseVersionId:string;direction:string;notes:string})=>Promise<void>;onAdoptCharacterDirection?:(input:{canvasId:string;groupId:string;outputAssetId:string;direction:string;versionId:string})=>Promise<void>;onDropWorkflow?:(id:string,position:{x:number;y:number})=>void;directDraft?:boolean;draftStatus?:ReactNode;draftFeedback?:ReactNode;onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onTextToImage?:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;directorHistory?:ReactNode;aiToolItems?:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
+ server?:{directorCanvasActions?:Ref<DirectorCanvasActions>;workflowNodes?:ProjectWorkflowNodes;workflowLocationRef?:Ref<(ids:string[])=>void>;onSelectCanvasNode?:(objectId:string)=>void;onAgentObjectSelect?:(object:CanvasAgentSelection|null)=>void;onAssetSkillSelection?:(source:CanvasAssetSkillSource|null,hint?:string)=>void;onRegenerateCharacterDirection?:(input:{canvasId:string;groupId:string;sourceAssetId?:string;sourceAssetVersionId?:string;sourceCanvasObjectId?:string;outputAssetId:string;baseVersionId:string;direction:string;notes:string})=>Promise<void>;onAdoptCharacterDirection?:(input:{canvasId:string;groupId:string;outputAssetId:string;direction:string;versionId:string})=>Promise<void>;onDropWorkflow?:(id:string,position:{x:number;y:number})=>void;directDraft?:boolean;draftStatus?:ReactNode;draftFeedback?:ReactNode;onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onTextToImage?:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;directorHistory?:ReactNode;aiToolItems?:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
 }){
  const [textImageId,setTextImageId]=useState<string|null>(null)
  const [importingImages,setImportingImages]=useState(false)
@@ -604,8 +605,10 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  useEffect(()=>{if(server?.openDirector){setPanel('agent');setInspectorOpen(true);if(window.innerWidth<=800)setLayersOpen(false)}},[server?.openDirector,server?.directorKey])
  const openPanel=(next:'properties'|'generate'|'compare'|'agent'|'workflow')=>{setPanel(next);setInspectorOpen(true);server?.onDirectorToggle?.(next==='agent');if(window.innerWidth<=800)setLayersOpen(false)}
  const toggleLayers=()=>{if(resourcesOpen){setResourcesOpen(false);setLayersOpen(true);return}if(!layersOpen&&window.innerWidth<=800)setInspectorOpen(false);setLayersOpen(!layersOpen)}
- const openSelectionPanel=()=>{if(panel!=='workflow'||!inspectorOpen)openPanel('properties')}
+ const openSelectionPanel=()=>{if((panel!=='workflow'&&panel!=='agent')||!inspectorOpen)openPanel('properties')}
+ const lastAgentSelection=useRef('')
  const selectSingleObject=(id:string)=>{
+  lastAgentSelection.current=''
   setSelected([id])
   server?.onSelectCanvasNode?.(id)
  }
@@ -948,11 +951,30 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  },[characterPreviewGroups,selectedObject])
  const activeCharacterPreview=characterPreviewGroups.find(group=>group.id===characterPreviewGroupId)
  const selectedCanvasId=canvas.document?.id
- const selectedAssetReference=Boolean(selectedCanvasId)&&selectedObjects.length===1&&canvas.saveState==='Saved'&&selectedObject?.material?.mediaType?.startsWith('image/')
-  ?selectedObject.references?.find(reference=>reference.assetId&&reference.versionId):undefined
+ const single=selectedObjects.length===1?selectedObject:undefined
+ const savedId=single&&!single.id.startsWith('draft:')?single.id:undefined
+ const selectionName=single?layerTitle(single):''
+ const selectedMaterial=single&&isImageLayer(single)&&!single.material?.mock&&['image/png','image/jpeg','image/webp'].includes(single.material?.mediaType??'')?single.material?.id:undefined
+ const selectedText=Boolean(single&&isTextLayer(single))
+ const previewUrl=single?.image
+ const selectedAsset=single?.references?.find(ref=>ref.assetId&&ref.versionId)
+ const {assetId,versionId}=selectedAsset??{}
+ const skillHint=single&&(!savedId||canvas.saveState!=='Saved')?'画布保存完成后可用':single?'请选择 PNG、JPEG 或 WebP 图片':'先选中画布中的图片'
  useEffect(()=>{
-  server?.onAssetSkillSelection?.(selectedCanvasId&&selectedAssetReference?{assetId:selectedAssetReference.assetId!,versionId:selectedAssetReference.versionId!,projectId:project.id,canvasId:selectedCanvasId}:null)
- },[server?.onAssetSkillSelection,selectedAssetReference?.assetId,selectedAssetReference?.versionId,project.id,selectedCanvasId])
+  server?.onAssetSkillSelection?.(selectedCanvasId&&savedId&&selectedMaterial&&canvas.saveState==='Saved'?
+   {projectId:project.id,canvasId:selectedCanvasId,objectId:savedId,objectName:selectionName,materialId:selectedMaterial,assetId,versionId}:null,skillHint)
+ },[server?.onAssetSkillSelection,selectedCanvasId,savedId,selectedMaterial,canvas.saveState,project.id,selectionName,assetId,versionId,skillHint])
+ useEffect(()=>{
+  if(panel!=='agent'||!inspectorOpen||!selectedCanvasId||!savedId||(!selectedMaterial&&!selectedText)){
+   server?.onAgentObjectSelect?.(null)
+   lastAgentSelection.current=''
+   return
+  }
+  const identity=JSON.stringify([selectedCanvasId,savedId,selectedMaterial])
+  if(identity===lastAgentSelection.current)return
+  lastAgentSelection.current=identity
+  server?.onAgentObjectSelect?.({id:savedId,name:selectionName,canvasId:selectedCanvasId,...(selectedMaterial?{kind:'image',materialId:selectedMaterial,previewUrl}:{kind:'text'})})
+ },[selected,panel,inspectorOpen,selectedCanvasId,savedId,selectedMaterial,selectedText,selectionName,previewUrl,server?.onAgentObjectSelect])
  const selectedWorkflowCard=selectedObject?workflowCardFor(selectedObject):undefined
  const selectedWorkflowType=selectedWorkflowCard&&(selectedWorkflowCard.role==='input'?selectedWorkflowCard.mode:
   selectedWorkflowCard.role==='managed-output'?selectedWorkflowCard.output.generationType:
@@ -1762,7 +1784,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  }
  setPast(p=>[...p.slice(-39),{deleted:before.filter(object=>removed.has(object.id)),before,after}])
  setFuture([]);objectsRef.current=after;setObjects(after);canvas.persist(after)
- setSelected([]);setReference(r=>r.filter(id=>!selected.includes(id)));setPanel('info');if(runningNodeRemoved){setNodeRuns(current=>current.filter(run=>!removed.has(run.targetId)));setMessage('已删除 Output，正在运行的结果不会写回画布。')}}
+ setSelected([]);setReference(r=>r.filter(id=>!selected.includes(id)));if(panel!=='agent')setPanel('info');if(runningNodeRemoved){setNodeRuns(current=>current.filter(run=>!removed.has(run.targetId)));setMessage('已删除 Output，正在运行的结果不会写回画布。')}}
  const pasteLayers=(items:CanvasObject[],suffix='')=>{
   const ids=new Map(items.map(item=>[item.id,`draft:${crypto.randomUUID()}`]))
   const copies=items.map(item=>({...item,id:ids.get(item.id)!,parentId:item.parentId?(ids.get(item.parentId)??(objectsRef.current.some(o=>o.id===item.parentId)?item.parentId:null)):null,
@@ -2001,8 +2023,6 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     framePlan(plan)
     return true
   },
-  selectedContextId:()=>selectedObjects.length===1&&!selectedObjects[0]!.id.startsWith('draft:')
-   &&['text','image'].includes(selectedObjects[0]!.domainKind??'')?selectedObjects[0]!.id:undefined,
  }))
  useImperativeHandle(server?.workflowLocationRef,()=>selectFlow)
  const reorderLayer=(targetId:string,inside:boolean)=>{
@@ -3318,8 +3338,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   {activeCharacterPreview&&<Suspense fallback={<div className="character-preview-loading" role="status">正在加载八方向预览…</div>}><CharacterMultiviewPreview key={activeCharacterPreview.id} frames={activeCharacterPreview.frames} payload={activeCharacterPreview.payload} projectId={project.id}
    onRegenerateDirection={server?.onRegenerateCharacterDirection?async(direction,notes)=>{
     const payload=activeCharacterPreview.payload
-    if(!selectedCanvasId||!payload.source_asset_id||!payload.source_asset_version_id||!payload.output_asset_id||!payload.output_version_id)throw Error('当前方向图集缺少源版本或输出版本引用，无法创建修复候选。')
-    await server.onRegenerateCharacterDirection!({canvasId:selectedCanvasId,groupId:activeCharacterPreview.id,sourceAssetId:payload.source_asset_id,sourceAssetVersionId:payload.source_asset_version_id,
+    if(!selectedCanvasId||(!payload.source_canvas_object_id&&(!payload.source_asset_id||!payload.source_asset_version_id))||!payload.output_asset_id||!payload.output_version_id)throw Error('当前方向图集缺少源版本或输出版本引用，无法创建修复候选。')
+    await server.onRegenerateCharacterDirection!({canvasId:selectedCanvasId,groupId:activeCharacterPreview.id,sourceAssetId:payload.source_asset_id??undefined,sourceAssetVersionId:payload.source_asset_version_id??undefined,sourceCanvasObjectId:payload.source_canvas_object_id,
      outputAssetId:payload.output_asset_id,baseVersionId:payload.output_version_id,direction,notes})
    }:undefined}
    onAdoptDirection={server?.onAdoptCharacterDirection?async(direction,versionId)=>{

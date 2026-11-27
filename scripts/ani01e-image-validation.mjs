@@ -39,7 +39,7 @@ try{
   const target=new URL(url)
   const isReplySchema=()=>{
    const {required}=JSON.parse(options.body).response_format.json_schema.schema
-   return required.length===1||required.includes('candidates')
+   return required.includes('message')||required.includes('candidates')
   }
   const purpose=target.pathname.endsWith('/images/edits')?'image.edit':target.pathname.endsWith('/images/generations')?'image.generate':
    isReplySchema()?'director.reply':'director.plan'

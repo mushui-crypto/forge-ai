@@ -6,13 +6,14 @@ export function normalizeSkill(value: unknown): AssetSkill | undefined {
 }
 
 export function validateSkillInput(value: Record<string, unknown>) {
-  const optional=['canvas_id','source_asset_version_id','direction','base_asset_id','base_version_id','character_group_id','repair_notes']
+  const id=(v:unknown)=>typeof v==='string'&&/^[\w-]{1,160}$/.test(v)
+  const optional=['source_canvas_object_id','canvas_id','source_asset_version_id','direction','base_asset_id','base_version_id','character_group_id','repair_notes']
   const repairFields=['direction','base_asset_id','base_version_id','character_group_id']
   const hasRepair=repairFields.some(key=>key in value)
   const direction=typeof value.direction==='string'&&directions.includes(value.direction as typeof directions[number])
   return Object.keys(value).every(key => ['skill','source_asset_id','intent',...optional].includes(key)) &&
     (value.canvas_id === undefined || (typeof value.canvas_id === 'string' && /^[\w-]{1,160}$/.test(value.canvas_id))) && Boolean(normalizeSkill(value.skill)) &&
-    typeof value.source_asset_id === 'string' && /^[\w-]{1,160}$/.test(value.source_asset_id) &&
+    (value.source_asset_id===undefined ? id(value.source_canvas_object_id)&&id(value.canvas_id)&&value.source_asset_version_id===undefined : id(value.source_asset_id)&&value.source_canvas_object_id===undefined) &&
     (value.source_asset_version_id===undefined||typeof value.source_asset_version_id==='string'&&/^[\w-]{1,160}$/.test(value.source_asset_version_id)) &&
     typeof value.intent === 'string' && value.intent.length <= 2000 && Boolean(value.intent.trim()) &&
     (!hasRepair||value.skill==='character-multiview'&&direction&&['base_asset_id','base_version_id','character_group_id'].every(key=>typeof value[key]==='string'&&/^[\w-]{1,160}$/.test(String(value[key])))&&

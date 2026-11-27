@@ -215,9 +215,7 @@ test(previewRatios?'Image Output preserves generated image proportions on the ca
     await wait('Boolean(document.querySelector(".canvas-world"))','formal project Canvas opened')
   }
   async function reloadCanvas(){
-    await evaluate('window.phaseCBeforeReload=true')
-    await call('Page.reload',{ignoreCache:true})
-    await wait('!window.phaseCBeforeReload && document.readyState!=="loading"','reloaded canvas document')
+    await chrome.reload()
     await openCanvas()
   }
   async function openWorkflowPanel(){

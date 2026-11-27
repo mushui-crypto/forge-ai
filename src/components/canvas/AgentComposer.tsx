@@ -1,14 +1,15 @@
+import { MaterialThumbnail } from '@/server-mode/MaterialThumbnail'
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import { isWorkflowImageSize, supportsImageSizeSelection, workflowImageSizes, workflowImageQualityOptions, workflowImageRatios, workflowImageRatioOptions, type WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import { useId, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, FileInput, Sparkles, X } from 'lucide-react'
+import { ArrowUp, FileInput, Sparkles, Type, X } from 'lucide-react'
 import { DropdownMenu, Popover } from 'radix-ui'
 import { Button } from '@/components/ui/button'
 import { AgentOptionButton } from './AgentOptionButton'
 import { parseCanvasRatio } from '@/infrastructure/repository/canvas-generation'
 import { agentCommands, findAgentCommandQuery, type AgentCommand, type AgentModels, type GenerationType } from './agent-commands'
 
-const defaultAgentImageRatio='16:9'
+export type ReferencedObject={id?:string;name:string;kind:'image'|'text';materialId?:string;previewUrl?:string;source?:'canvas'|'reply'}
 export type { GenerationType } from './agent-commands'
 export type AgentTaskOptions={
  productionSource?:string
@@ -17,6 +18,8 @@ export type AgentTaskOptions={
  imageCount?:number
  imageSize?:WorkflowImageSize
  aspectRatio?:string
+ contextObjectId?:string
+ referenceMaterialId?:string
  referenceObjectId?:string
 }
 
@@ -24,7 +27,9 @@ export type ComposerOptions={
  commandModels?:AgentModels|null
  pendingOptions?:AgentTaskOptions|null
  toolItems?:ReactNode
- referenceImage?:{id:string;name:string}|null
+ projectId?:string
+ referencedObject?:ReferencedObject|null
+ onReference?:(object:ReferencedObject)=>void
  onClearReference?:()=>void
 }
 const autoOption={value:'auto',label:'自动'}
@@ -32,22 +37,26 @@ const imageCounts=[autoOption,...[1,2,3,4].map(count=>({value:String(count),labe
 const imageRatios=[autoOption,...workflowImageRatioOptions]
 
 export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,commandModels,pendingOptions,
- toolItems,referenceImage,onClearReference,generating=false,sendLabel='发送'}:ComposerOptions&{
+ toolItems,referencedObject:draftReference,projectId,onClearReference,generating=false,sendLabel='发送'}:ComposerOptions&{
  label:string;value:string;onChange:(value:string)=>void;onSend:(options:AgentTaskOptions)=>void|Promise<boolean>;disabled:boolean;readOnly?:boolean;sendLabel?:string;generating?:boolean
 }){
  const [tool,setTool]=useState<AgentCommand|null>(null),[modelSettings,setModelSettings]=useState<AgentCommand|null>(null)
  const [modelChoice,setModelChoice]=useState('auto'),[imageCount,setImageCount]=useState<number|undefined>(1)
- const [imageSize,setImageSize]=useState<WorkflowImageSize>(),[aspectRatio,setAspectRatio]=useState<string|undefined>(defaultAgentImageRatio)
+ const [imageSize,setImageSize]=useState<WorkflowImageSize>(),[aspectRatio,setAspectRatio]=useState<string|undefined>(undefined)
  const [query,setQuery]=useState<ReturnType<typeof findAgentCommandQuery>>(null),[active,setActive]=useState(0)
  const [submitting,setSubmitting]=useState(false)
  const composing=useRef(false),textarea=useRef<HTMLTextAreaElement>(null),submitLock=useRef(false)
  const fileInput=useRef<HTMLInputElement>(null)
  const [sourceFile,setSourceFile]=useState<{name:string;text:string}|null>(null)
+ if(sourceFile&&draftReference)setSourceFile(null)
  const [importError,setImportError]=useState('')
  const listId=useId()
  const enabled=commandModels!==undefined
  const locked=Boolean(readOnly||submitting)
  const generationType=pendingOptions?pendingOptions.generationType:tool?.generationType
+ // A retry sends the stored request, independent of subsequent canvas selection.
+ const referencedObject=pendingOptions?.generationType==='text'&&draftReference?.kind==='image'?null:draftReference
+ const incompatibleImage=!pendingOptions&&generationType==='text'&&referencedObject?.kind==='image'
  const image=generationType==='image',ratio=pendingOptions?pendingOptions.aspectRatio:aspectRatio
  const custom=image&&ratio!==undefined&&!workflowImageRatios.includes(ratio)
  const invalidRatio=!pendingOptions&&custom&&parseCanvasRatio(ratio)===null
@@ -64,24 +73,26 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
   setActive(0)
  }
  function clearTool(){
-  setTool(null);setImageCount(1);setImageSize(undefined);setAspectRatio(defaultAgentImageRatio);setModelChoice('auto')
+  setTool(null);setImageCount(1);setImageSize(undefined);setAspectRatio(undefined);setModelChoice('auto')
  }
  function pick(command:AgentCommand){
   if(!query)return
   if(command.kind==='settings')setModelSettings(command)
-  else if(tool?.id!==command.id){clearTool();setTool(command)}
+  else if(tool?.id!==command.id){clearTool();setSourceFile(null);setTool(command)}
   onChange(value.slice(0,query.start)+value.slice(query.end))
   const caret=query.start
   setQuery(null)
   requestAnimationFrame(()=>{textarea.current?.focus();textarea.current?.setSelectionRange(caret,caret)})
  }
  async function submit(){
-  if(disabled||invalidRatio||composing.current||menuOpen||submitLock.current)return
+  if(disabled||invalidRatio||incompatibleImage||composing.current||menuOpen||submitLock.current)return
   submitLock.current=true;setSubmitting(true)
   try{
    if(await onSend(pendingOptions??{
     ...(sourceFile?{productionSource:sourceFile.text}:{}),generationType,modelId:showModel?selectedModel:undefined,
-    ...(image?{imageCount,imageSize:showSize?imageSize:undefined,aspectRatio,referenceObjectId:referenceImage?.id}:{}),
+    contextObjectId:referencedObject?.id,
+    ...(referencedObject?.kind==='image'?{referenceObjectId:referencedObject.id,referenceMaterialId:referencedObject.materialId}:{}),
+    ...(image?{imageCount,imageSize:showSize?imageSize:undefined,aspectRatio}:{}),
    })){
     clearTool();setModelSettings(null);setQuery(null);setSourceFile(null)
    }
@@ -106,7 +117,7 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
     {(tool||pendingOptions?.generationType)&&<span>{tool?.label??(generationType==='image'?'创建图片':'文本创作')}{!locked&&<Button type="button" size="icon-xs" variant="ghost" aria-label="移除创作工具" onClick={()=>{clearTool();textarea.current?.focus()}}><X size={14}/></Button>}</span>}
     {modelSettings&&<span>{modelSettings.label}{!locked&&<Button type="button" size="icon-xs" variant="ghost" aria-label="关闭模型设置" onClick={()=>{setModelSettings(null);if(!image)setModelChoice('auto');textarea.current?.focus()}}><X size={14}/></Button>}</span>}
    </div>}
-   {image&&referenceImage&&<div className="canvas-agent-reference"><span>{referenceImage.name}</span><Button type="button" size="icon-xs" variant="ghost" disabled={locked} aria-label="移除参考图" onClick={onClearReference}><X size={14}/></Button></div>}
+   {referencedObject&&<div className="canvas-agent-reference">{referencedObject.kind==='text'?<Type size={18}/>:referencedObject.previewUrl?<img src={referencedObject.previewUrl} alt=""/>:projectId&&referencedObject.materialId?<MaterialThumbnail projectId={projectId} materialId={referencedObject.materialId}/>:null}<span>{referencedObject.name}</span><Button type="button" size="icon-xs" variant="ghost" disabled={locked} aria-label={referencedObject.kind==='image'?'移除参考图':'移除参考文本'} onClick={onClearReference}><X size={14}/></Button></div>}
    <textarea ref={textarea} aria-label={label} placeholder={enabled?'描述你想完成的任务，输入 / 调用工具…':'描述你想做的修改…'} rows={2} maxLength={12000}
     aria-autocomplete={enabled?'list':undefined} aria-controls={menuOpen?listId:undefined} aria-activedescendant={menuOpen?`${listId}-${active}`:undefined}
     value={value} readOnly={locked} onChange={event=>{onChange(event.target.value);updateQuery(event.target)}}
@@ -128,13 +139,14 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
    }}/>
    {sourceFile&&<div className="canvas-agent-reference"><span>{sourceFile.name}</span><Button type="button" size="icon-xs" variant="ghost" aria-label="移除策划文本" onClick={()=>setSourceFile(null)}><X/></Button></div>}
    {importError&&<small role="alert">{importError}</small>}
+   {incompatibleImage&&<small role="alert">文本创作（/text）不支持引用图片素材，请先移除图片引用或取消 /text 改用普通对话。</small>}
    <div className="canvas-agent-composer-footer">
     {enabled&&!image&&<><input hidden type="file" accept=".txt,.md,text/plain,text/markdown" ref={fileInput} onChange={async e=>{
       const file=e.target.files?.[0];e.target.value='';if(!file)return
       try{if(file.size>192000)throw Error('策划文本最多 48,000 字。')
         const text=(await file.text()).trim()
         if(!text||text.length>48000||text.includes('\u0000'))throw Error('请选择 1 至 48,000 字的纯文本或 Markdown 文件。')
-        clearTool();setSourceFile({name:file.name,text});setImportError('')
+        clearTool();onClearReference?.();setSourceFile({name:file.name,text});setImportError('')
         if(!value.trim())onChange('请将导入的策划拆解为任务清单并添加到制作画布。')
       }catch(cause){setImportError(cause instanceof Error?cause.message:'文件读取失败。')}
     }}/><Button type="button" variant="ghost" size="icon-sm" disabled={locked} title="导入策划文本" aria-label="导入策划文本" onClick={()=>fileInput.current?.click()}><FileInput size={16}/></Button></>}
@@ -151,7 +163,7 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
       </DropdownMenu.Content>
      </DropdownMenu.Portal>
     </DropdownMenu.Root>}
-    <Button type="submit" size="icon" aria-label={sendLabel} title={sendLabel} disabled={disabled||submitting||Boolean(invalidRatio)}>{generating?<GenerationSpinner size={18}/>:<ArrowUp size={18}/>}</Button>
+    <Button type="submit" size="icon" aria-label={sendLabel} title={sendLabel} disabled={disabled||submitting||incompatibleImage||Boolean(invalidRatio)}>{generating?<GenerationSpinner size={18}/>:<ArrowUp size={18}/>}</Button>
    </div>
   </form>
    </Popover.Anchor>
