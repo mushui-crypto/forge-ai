@@ -83,7 +83,12 @@ createServer(async (req, res) => {
       const identity = JSON.stringify([artifact,skill,input.source_asset_id,input.intent,sha256,input.direction,input.base_version_id])
       const old = jobs.get(key)
       if (old) return json(old.identity===identity?200:409,{status:old.status})
-      if (jobs.size>=32 || (executing && pendingQueue.length>=maxQueue)) return json(503,{code:'ASSET_WORKER_BUSY'})
+      if (executing && pendingQueue.length>=maxQueue) return json(503,{code:'ASSET_WORKER_BUSY'})
+      if (jobs.size>=32) {
+        const oldest=[...jobs].filter(([,entry])=>!active(entry)).sort((a,b)=>a[1].touched-b[1].touched)[0]
+        if (!oldest) return json(503,{code:'ASSET_WORKER_BUSY'})
+        jobs.delete(oldest[0])
+      }
       const job: Job = {identity,status:'queued',controller:new AbortController(),touched:Date.now()}
       jobs.set(key,job)
       if (!skill || !model.configured || process.env.FORGE_AI_ENABLED!=='true' || (skill!=='character-layer-separation' && !imageModel.configured)) {
@@ -111,7 +116,8 @@ createServer(async (req, res) => {
             runCharacterDirectionRepair({...shared,skill:'character-multiview',vision,visionModel:model.modelId,imageModel:imageModel.modelId,
               tolerances:readCharacterConsistencyTolerances(),direction:input.direction,baseBundle:repairBundle,baseVersionId:String(input.base_version_id),repairNotes:typeof input.repair_notes==='string'?input.repair_notes:undefined,
               edit:(prompt,reference)=>edit(prompt,{bytes:reference,mediaType:'image/png'})}):
-            runImageSkill({...shared,maxConcurrency:maxModelConcurrency,checkpoints,skill,vision,visionModel:model.modelId,imageModel:imageModel.modelId,
+            runImageSkill({...shared,checkpointScope:[input.source_asset_id,input.source_asset_version_id,input.source_canvas_object_id,input.canvas_id].map(id=>id??''),
+              maxConcurrency:maxModelConcurrency,checkpoints,skill,vision,visionModel:model.modelId,imageModel:imageModel.modelId,
               tolerances:skill==='character-multiview'?readCharacterConsistencyTolerances():undefined,
               edit:(prompt,reference)=>edit(prompt,{bytes:reference,mediaType:'image/png'})}))
           signal.throwIfAborted()

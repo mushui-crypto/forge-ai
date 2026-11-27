@@ -29,7 +29,7 @@ async function until(check){
 async function fixture(t,limit){
   const sprite=index=>sharp(Buffer.from(`<svg width="128" height="128"><circle cx="64" cy="64" r="35" fill="rgb(${20+index*24},90,70)"/></svg>`)).png().toBuffer()
   const source=await sprite(0)
-  const calls={edits:[],vision:[],peak:0,active:0,fail:null,hold:null}
+  const calls={edits:[],vision:[],peak:0,active:0,fail:null,hold:null,duplicate:null,repair:null}
   const upstream=createServer(async(req,res)=>{
     calls.peak=Math.max(++calls.active,calls.peak)
     res.on('finish',()=>calls.active--)
@@ -42,7 +42,7 @@ async function fixture(t,limit){
       const index=Number(/view at (\d+) degrees/.exec(body)?.[1])/45
       calls.edits.push(index)
       if(index===calls.fail){res.writeHead(503);res.end('{}');return}
-      res.end(JSON.stringify({data:[{b64_json:(await sprite(index)).toString('base64')}]}))
+      res.end(JSON.stringify({data:[{b64_json:(await sprite(index===calls.duplicate?0:index)).toString('base64')}]}))
     }else{
       const prompt=JSON.parse(body).messages.at(-1).content[0].text
       const kind=prompt.startsWith('Analyze')?'analysis':prompt.startsWith('Separately')?'camera':'review'
@@ -50,8 +50,9 @@ async function fixture(t,limit){
       if(calls.hold)await calls.hold
       const result=kind==='analysis'?{character:{type:'robot',structure:'round shell',identity_lock:['shell']},body_bounds:[100,100,900,900]}:
         kind==='camera'?{target_camera:{projection:'perspective',confidence:'high'}}:
-        {views:directions.map(direction=>({direction,angle_ok:true,identity_ok:true,pose_ok:true,camera_scale_ok:true,asymmetry_ok:true,
+        {views:directions.map(direction=>({direction,angle_ok:direction!==calls.repair,identity_ok:true,pose_ok:true,camera_scale_ok:true,asymmetry_ok:true,
           projected_alignment_ok:true,projection_review:{normalized_error:0,confidence:'high',method:'fixture'}})),findings:[]}
+      if(kind==='review')calls.repair=null
       res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(result)},finish_reason:'stop'}]}))
     }
   })
@@ -84,8 +85,8 @@ async function fixture(t,limit){
     if(child.exitCode!==null)assert.fail(logs)
     return request('/health').then(r=>r.ok,()=>false)
   })
-  const put=(key,intent='eight views',suffix='')=>request('/jobs/'+key+suffix,{method:'PUT',body:JSON.stringify({
-    skill:'character-multiview',source_asset_id:'fixture',intent,image:source.toString('base64'),sha256:createHash('sha256').update(source).digest('hex')})})
+  const put=(key,intent='eight views',suffix='',sourceFields={source_asset_id:'fixture'})=>request('/jobs/'+key+suffix,{method:'PUT',body:JSON.stringify({
+    skill:'character-multiview',...sourceFields,intent,image:source.toString('base64'),sha256:createHash('sha256').update(source).digest('hex')})})
   const finish=key=>until(async()=>{
     const state=await (await request('/jobs/'+key)).json()
     return ['passed','failed','blocked','needs_review','cancelled'].includes(state.status)&&state
@@ -169,4 +170,77 @@ test('model slots remove aborted waiters and hand off in FIFO order after reject
   await assert.rejects(second,/fixture/)
   await last
   assert.deepEqual(order,[1,3])
+})
+
+
+test('identical bytes and intent cannot share a checkpoint across assets, versions or canvas sources',async t=>{
+  const {calls,put,finish}=await fixture(t,1)
+  const sources=[
+    {source_asset_id:'a',source_asset_version_id:'v1'},
+    {source_asset_id:'b',source_asset_version_id:'v1'},
+    {source_asset_id:'b',source_asset_version_id:'v2'},
+    {canvas_id:'x',source_canvas_object_id:'first'},
+    {canvas_id:'y',source_canvas_object_id:'first'},
+    {canvas_id:'y',source_canvas_object_id:'second'},
+  ]
+  calls.fail=2
+  for(const [index,source] of sources.entries()){
+    calls.edits.length=calls.vision.length=0
+    await put('scope'+index,'eight views','',source)
+    assert.equal((await finish('scope'+index)).status,'failed')
+    assert.deepEqual(calls.vision,['analysis','camera'])
+    assert.deepEqual(calls.edits,[0,2])
+  }
+})
+
+test('duplicate images invalidate the checkpoint so a retry can deliver eight unique views',async t=>{
+  const {calls,request,put,finish}=await fixture(t,1)
+  calls.duplicate=2
+  await put('collision')
+  assert.deepEqual(await finish('collision'),{status:'failed',code:'ASSET_DUPLICATE_DIRECTIONS'})
+  calls.duplicate=null
+  calls.edits.length=0
+  await put('retry')
+  assert.equal((await finish('retry')).status,'passed')
+  assert.deepEqual(calls.edits,[0,2,6,4,1,3,5,7])
+  await validateViews(Buffer.from(await (await request('/jobs/retry/bundle')).arrayBuffer()))
+})
+
+test('a repaired checkpoint direction is excluded from final reuse provenance and observations',async t=>{
+  const {calls,request,put,finish}=await fixture(t,1)
+  calls.fail=4
+  await put('interrupted')
+  assert.equal((await finish('interrupted')).status,'failed')
+  calls.fail=null
+  calls.repair='right'
+  calls.edits.length=0
+  await put('repair')
+  assert.equal((await finish('repair')).status,'passed')
+  assert.deepEqual(calls.edits,[4,1,3,5,7,2])
+  const manifest=await (await request('/jobs/repair/manifest')).json()
+  for(const audit of [manifest.profile.observations,manifest.provenance]){
+    assert.equal(audit.reused_reference_spec,true)
+    assert.deepEqual(audit.reused_directions,['front','left'])
+  }
+})
+
+test('31 completed jobs leave room to queue behind an active job',async t=>{
+  const {calls,request,put,finish}=await fixture(t,2)
+  for(let index=0;index<31;index++){
+    const key='history'+index
+    assert.equal((await put(key)).status,202)
+    assert.equal((await finish(key)).status,'passed')
+  }
+  let release
+  calls.hold=new Promise(resolve=>{release=resolve})
+  calls.vision.length=0
+  await put('active')
+  await until(()=>calls.vision.length)
+  const queued=await put('queued')
+  assert.equal(queued.status,202)
+  assert.deepEqual(await queued.json(),{status:'queued'})
+  assert.equal((await request('/jobs/history0')).status,404)
+  assert.equal((await request('/jobs/history30/bundle')).status,200)
+  release()
+  for(const key of ['active','queued'])assert.equal((await finish(key)).status,'passed')
 })

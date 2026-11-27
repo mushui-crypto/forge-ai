@@ -18,6 +18,7 @@ type Context = {
   visionModel: string; imageModel: string; stage: (status: string) => void;
   vision: (prompt: string, image: Buffer) => Promise<string>;
   edit: (prompt: string, reference: Buffer) => Promise<ImageResult>;
+  checkpointScope?:readonly string[]
   maxConcurrency?:number
   checkpoints?:MultiviewCheckpoints
   tolerances?:CharacterConsistencyTolerances
@@ -67,7 +68,7 @@ export async function runImageSkill(ctx: Context) {
   if(ctx.skill==='character-multiview'){
     const tolerances=ctx.tolerances??defaultCharacterConsistencyTolerances
     const edge=Math.min(768,Math.max(128,Math.min(width,height)))
-    checkpointKey=sha(Buffer.from(JSON.stringify({skill:ctx.skill,sourceSha256:sha(ctx.bytes),intent:ctx.intent,visionModel:ctx.visionModel,imageModel:ctx.imageModel,edge,tolerances})))
+    checkpointKey=sha(Buffer.from(JSON.stringify({assetId:ctx.assetId,scope:ctx.checkpointScope,skill:ctx.skill,sourceSha256:sha(ctx.bytes),intent:ctx.intent,visionModel:ctx.visionModel,imageModel:ctx.imageModel,edge,tolerances})))
     const restored=ctx.checkpoints?.get(checkpointKey)
     const candidates=new Map<number,Candidate>(restored?.candidates)
     const analyze=async()=>{
@@ -85,8 +86,7 @@ export async function runImageSkill(ctx: Context) {
     const key=checkpointKey
     const save=()=>ctx.checkpoints?.save(key,referenceState,candidates)
     save()
-    reuse={reused_directions:directions.filter((_,index)=>candidates.has(index)),reused_reference_spec:!!restored}
-    observations={...referenceState.observations,character_reference_spec:spec,...reuse}
+    const reusedIndices=new Set(candidates.keys())
     assumptions.push(...referenceState.assumptions)
     if(!spec.analysis_complete)warn('REFERENCE_SPEC_INCOMPLETE','角色基准未获得完整结构化识别；缺失值保留为 unknown，方向检查将标记待审。')
     ctx.stage('processing')
@@ -111,6 +111,7 @@ export async function runImageSkill(ctx: Context) {
       const output=await edit(prompt,guide.bytes,`${directions[index]}:${attempt}`)
       const normalized=await normalizeSprite(output,edge)
       candidates.set(index,{...normalized,attempt,prompt,reference_direction:guide.direction})
+      reusedIndices.delete(index)
       save()
     }
     const concurrency=Math.max(1,Math.min(2,ctx.maxConcurrency??1))
@@ -232,7 +233,10 @@ export async function runImageSkill(ctx: Context) {
           scale_factor:result.normalization_scale,reference_direction:result.reference_direction},
         origin:'generated',review_status:remainingBad.has(i)?'needs_review':'passed',attempt:result.attempt,prompt:result.prompt}
     })
-    if(new Set(views.map(v=>artifacts.find(a=>a.path===v.image_path)!.sha256)).size!==8)throw Error('ASSET_DUPLICATE_DIRECTIONS')
+    if(new Set(views.map(v=>artifacts.find(a=>a.path===v.image_path)!.sha256)).size!==8){
+      ctx.checkpoints?.delete(key)
+      throw Error('ASSET_DUPLICATE_DIRECTIONS')
+    }
     const rootNodeDrift=Math.max(...views.map(view=>Math.max(Math.abs(view.root_anchor_px.x/edge-spec.pose.output_root_anchor.x),Math.abs(view.root_anchor_px.y/edge-spec.pose.output_root_anchor.y))))
     const groundAnchorDrift=Math.max(...views.map(view=>Math.abs(view.ground_y_px/edge-spec.pose.output_ground_y)))
     const uniformGeometry=views.every(view=>view.canvas_size.width===edge&&view.canvas_size.height===edge&&view.anchor_px.x===views[0]!.anchor_px.x&&view.anchor_px.y===views[0]!.anchor_px.y)&&
@@ -262,8 +266,9 @@ export async function runImageSkill(ctx: Context) {
       checks,findings:allFindings,first_pass_findings:firstReview?.findings??[],repair_attempts:viewStatuses.map(view=>({direction:view.direction,attempts:view.attempts})),
       repaired_directions:viewStatuses.filter(view=>view.attempts>1).map(view=>view.direction),
       unresolved_directions:[...remainingBad].map(index=>directions[index]).filter(Boolean)}),'consistency_report')
-    observations.character_reference_spec=spec
-    observations.consistency_report={checks,findings:allFindings,view_statuses:viewStatuses,tolerances}
+    reuse={reused_directions:directions.filter((_,index)=>reusedIndices.has(index)),reused_reference_spec:!!restored}
+    observations={...referenceState.observations,character_reference_spec:spec,...reuse,
+      consistency_report:{checks,findings:allFindings,view_statuses:viewStatuses,tolerances}}
     overallStatus=remainingBad.size||!uniformGeometry||!normalizedHeightOk||issues.some(item=>item.severity==='error')?'needs_review':'passed'
   }else{
     const response=await see('Identify editable foreground in this game screenshot. Exclude the scene background. Return only JSON {"character_type":"game UI","parts":[{"id":"ascii-id","name":"label including any legible OCR","parent_id":null,"pivot":[x,y],"contours":[[[x,y],[x,y],[x,y]]],"occluded_by":[]}]}. 0–1000 normalized coordinates, top left origin. Tight silhouettes including shadows. For opaque windows keep text and icons in one composite layer when separation would damage pixels. Bottom to top ordering. Identify HUD, gameplay characters, effects and menus if present.',reference,'game_ui_layer_analysis')
@@ -364,10 +369,16 @@ export async function runImageSkill(ctx: Context) {
       image_invocations:invocations,image_call_count:invocations.length,image_token_total:sumImageTokens(invocations),vision_invocations:visionInvocations,
       vision_call_count:visionInvocations.length,vision_token_total:null,provider_cost:{amount:null,currency:null,status:'unknown'},elapsed_ms:Date.now()-started}}
   files.push({path:'manifest.json',bytes:new Blob([Uint8Array.from(json(manifest))])})
-  if(files.reduce((sum,entry)=>sum+entry.bytes.size,0)>maxResultBytes-1024*1024)throw Error('ASSET_RESULT_SIZE')
+  if(files.reduce((sum,entry)=>sum+entry.bytes.size,0)>maxResultBytes-1024*1024){
+    if(checkpointKey)ctx.checkpoints?.delete(checkpointKey)
+    throw Error('ASSET_RESULT_SIZE')
+  }
   const bundle=Buffer.from(await (await zip(files)).arrayBuffer())
   if(checkpointKey){
-    await validateViews(bundle)
+    try { await validateViews(bundle) } catch (error) {
+      ctx.checkpoints?.delete(checkpointKey)
+      throw error
+    }
     ctx.signal.throwIfAborted()
     ctx.checkpoints?.delete(checkpointKey)
   }
