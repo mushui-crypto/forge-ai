@@ -37,7 +37,7 @@ const imageCounts=[autoOption,...[1,2,3,4].map(count=>({value:String(count),labe
 const imageRatios=[autoOption,...workflowImageRatioOptions]
 
 export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,commandModels,pendingOptions,
- toolItems,referencedObject,projectId,onClearReference,generating=false,sendLabel='发送'}:ComposerOptions&{
+ toolItems,referencedObject:draftReference,projectId,onClearReference,generating=false,sendLabel='发送'}:ComposerOptions&{
  label:string;value:string;onChange:(value:string)=>void;onSend:(options:AgentTaskOptions)=>void|Promise<boolean>;disabled:boolean;readOnly?:boolean;sendLabel?:string;generating?:boolean
 }){
  const [tool,setTool]=useState<AgentCommand|null>(null),[modelSettings,setModelSettings]=useState<AgentCommand|null>(null)
@@ -48,12 +48,15 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
  const composing=useRef(false),textarea=useRef<HTMLTextAreaElement>(null),submitLock=useRef(false)
  const fileInput=useRef<HTMLInputElement>(null)
  const [sourceFile,setSourceFile]=useState<{name:string;text:string}|null>(null)
- if(sourceFile&&referencedObject)setSourceFile(null)
+ if(sourceFile&&draftReference)setSourceFile(null)
  const [importError,setImportError]=useState('')
  const listId=useId()
  const enabled=commandModels!==undefined
  const locked=Boolean(readOnly||submitting)
  const generationType=pendingOptions?pendingOptions.generationType:tool?.generationType
+ // A retry sends the stored request, independent of subsequent canvas selection.
+ const referencedObject=pendingOptions?.generationType==='text'&&draftReference?.kind==='image'?null:draftReference
+ const incompatibleImage=!pendingOptions&&generationType==='text'&&referencedObject?.kind==='image'
  const image=generationType==='image',ratio=pendingOptions?pendingOptions.aspectRatio:aspectRatio
  const custom=image&&ratio!==undefined&&!workflowImageRatios.includes(ratio)
  const invalidRatio=!pendingOptions&&custom&&parseCanvasRatio(ratio)===null
@@ -82,13 +85,13 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
   requestAnimationFrame(()=>{textarea.current?.focus();textarea.current?.setSelectionRange(caret,caret)})
  }
  async function submit(){
-  if(disabled||invalidRatio||composing.current||menuOpen||submitLock.current)return
+  if(disabled||invalidRatio||incompatibleImage||composing.current||menuOpen||submitLock.current)return
   submitLock.current=true;setSubmitting(true)
   try{
    if(await onSend(pendingOptions??{
     ...(sourceFile?{productionSource:sourceFile.text}:{}),generationType,modelId:showModel?selectedModel:undefined,
     contextObjectId:referencedObject?.id,
-    ...(referencedObject?.kind==='image'&&generationType!=='text'?{referenceObjectId:referencedObject.id,referenceMaterialId:referencedObject.materialId}:{}),
+    ...(referencedObject?.kind==='image'?{referenceObjectId:referencedObject.id,referenceMaterialId:referencedObject.materialId}:{}),
     ...(image?{imageCount,imageSize:showSize?imageSize:undefined,aspectRatio}:{}),
    })){
     clearTool();setModelSettings(null);setQuery(null);setSourceFile(null)
@@ -136,6 +139,7 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
    }}/>
    {sourceFile&&<div className="canvas-agent-reference"><span>{sourceFile.name}</span><Button type="button" size="icon-xs" variant="ghost" aria-label="移除策划文本" onClick={()=>setSourceFile(null)}><X/></Button></div>}
    {importError&&<small role="alert">{importError}</small>}
+   {incompatibleImage&&<small role="alert">文本创作（/text）不支持引用图片素材，请先移除图片引用或取消 /text 改用普通对话。</small>}
    <div className="canvas-agent-composer-footer">
     {enabled&&!image&&<><input hidden type="file" accept=".txt,.md,text/plain,text/markdown" ref={fileInput} onChange={async e=>{
       const file=e.target.files?.[0];e.target.value='';if(!file)return
@@ -159,7 +163,7 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
       </DropdownMenu.Content>
      </DropdownMenu.Portal>
     </DropdownMenu.Root>}
-    <Button type="submit" size="icon" aria-label={sendLabel} title={sendLabel} disabled={disabled||submitting||Boolean(invalidRatio)}>{generating?<GenerationSpinner size={18}/>:<ArrowUp size={18}/>}</Button>
+    <Button type="submit" size="icon" aria-label={sendLabel} title={sendLabel} disabled={disabled||submitting||incompatibleImage||Boolean(invalidRatio)}>{generating?<GenerationSpinner size={18}/>:<ArrowUp size={18}/>}</Button>
    </div>
   </form>
    </Popover.Anchor>

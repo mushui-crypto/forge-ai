@@ -129,6 +129,82 @@ export async function checkReviewedInteractions(browser){
     assert.equal(request.referenceMaterialId,version.materialId)
     assert.equal(request.referenceObjectId,undefined)
   }
+  const sendKey=async (keyName,code)=>{
+    await browser.call('Input.dispatchKeyEvent',{type:'keyDown',key:keyName,code:keyName,windowsVirtualKeyCode:code,nativeVirtualKeyCode:code})
+    await browser.call('Input.dispatchKeyEvent',{type:'keyUp',key:keyName,code:keyName,windowsVirtualKeyCode:code,nativeVirtualKeyCode:code})
+  }
+  const selectTextCommand=async()=>{
+    const menu='[role="listbox"][aria-label="快捷指令"]'
+    await type('/text')
+    await wait(q(menu)+'?.querySelectorAll("[role=option]").length===1','/text command menu')
+    await sendKey('Enter',13)
+    await wait('!'+q(menu)+' && '+q('.canvas-agent-command-tags')+'?.textContent.includes("文本创作")','/text tag selected')
+  }
+  const clickQuote=async index=>{
+    const card='.director-delivery-image'
+    await read(`Array.from(document.querySelectorAll('${card}')).at(${index}).querySelector('figcaption button').click();true`)
+    await wait(q(reference)+' !== null','quoted image chip attached')
+  }
+  const textAlert='.canvas-agent-composer small[role="alert"]'
+  const submitButton='.canvas-agent-composer button[type=submit]'
+  // Order 1: 引用此图 -> /text (asset-version card)
+  await clickQuote(0)
+  await selectTextCommand()
+  await wait(q(reference)+'?.textContent.includes("角色图集") && '+q(textAlert)+'?.textContent.includes("文本创作（/text）不支持引用图片素材") && '+q(submitButton)+'?.disabled===true','incompatible image blocks /text submit (quote -> /text)')
+  await type('描述所引用的版本图')
+  const countBeforeQuoteText=await read('directorFixture.submissions.length')
+  await sendKey('Enter',13)
+  await read('new Promise(resolve=>setTimeout(resolve,80))')
+  assert.equal(await read('directorFixture.submissions.length'),countBeforeQuoteText,'Enter does not submit /text with quoted image')
+  await browser.clickSelector('[aria-label="移除创作工具"]')
+  await wait('!'+q(textAlert)+' && '+q(submitButton)+'?.disabled===false','removing /text unlocks submit')
+  await browser.clickSelector(submitButton)
+  await wait(`directorFixture.submissions.length===${countBeforeQuoteText+1} && !${q(reference)}`,'quote submits as ordinary chat after removing /text')
+  assert.deepEqual(await read('directorFixture.submissions.at(-1)'),{prompt:'描述所引用的版本图',referenceMaterialId:'v1-material'})
+
+  // Order 2: /text -> 引用此图 (asset-candidate card)
+  await selectTextCommand()
+  await clickQuote(1)
+  await wait(q('.canvas-agent-command-tags')+'?.textContent.includes("文本创作") && '+q(reference)+'?.textContent.includes("角色图集") && '+q(textAlert)+' !== null && '+q(submitButton)+'?.disabled===true','incompatible image blocks /text submit (/text -> quote)')
+  await type('纯文本创作')
+  const countBeforeTextQuote=await read('directorFixture.submissions.length')
+  await sendKey('Enter',13)
+  await read('new Promise(resolve=>setTimeout(resolve,80))')
+  assert.equal(await read('directorFixture.submissions.length'),countBeforeTextQuote,'Enter does not submit /text after quoting image')
+  await browser.clickSelector('[aria-label="移除参考图"]')
+  await wait('!'+q(reference)+' && !'+q(textAlert)+' && '+q('.canvas-agent-command-tags')+'?.textContent.includes("文本创作") && '+q(submitButton)+'?.disabled===false','removing image chip clears block while preserving /text')
+  await browser.clickSelector(submitButton)
+  await wait(`directorFixture.submissions.length===${countBeforeTextQuote+1}`,'/text submits cleanly once image chip is removed')
+  assert.deepEqual(await read('directorFixture.submissions.at(-1)'),{prompt:'纯文本创作',generationType:'text'})
+
+  // Post-replacement historical image deliveries (unlinked & still-linked layer ID)
+  const replacedDeliveries=[
+    {id:'replaced-unlinked',name:'替换后历史图',kind:'image',materialId:'original-material-unlinked',canvasObjectId:null},
+    {id:'generated-image',name:'原位图层图',kind:'image',materialId:'original-material-linked',canvasObjectId:'generated-image'},
+  ]
+  await read('directorFixture.deliveries='+JSON.stringify(replacedDeliveries)+';true')
+  await wait(`Array.from(document.querySelectorAll('.director-delivery-image figcaption')).some(el=>el.textContent.includes('替换后历史图'))`,'post-replacement deliveries rendered')
+  for(const [index,delivery] of replacedDeliveries.entries()){
+    await clickQuote(index)
+    await selectTextCommand()
+    await wait(q(reference)+'?.textContent.includes('+JSON.stringify(delivery.name)+') && '+q(textAlert)+' !== null && '+q(submitButton)+'?.disabled===true','/text blocks '+delivery.name)
+    await type('核对历史图 '+delivery.name)
+    const before=await read('directorFixture.submissions.length')
+    await sendKey('Enter',13)
+    await read('new Promise(resolve=>setTimeout(resolve,80))')
+    assert.equal(await read('directorFixture.submissions.length'),before,'blocked submit sends nothing for '+delivery.name)
+    await browser.clickSelector('[aria-label="移除创作工具"]')
+    await wait('!'+q(textAlert)+' && '+q(submitButton)+'?.disabled===false','removing /text enables pinned historical quote')
+    await browser.clickSelector(submitButton)
+    await wait(`directorFixture.submissions.length===${before+1} && !${q(reference)}`,'ordinary chat submits pinned historical material')
+    const sent=await read('directorFixture.submissions.at(-1)')
+    assert.deepEqual(sent,{
+      prompt:'核对历史图 '+delivery.name,
+      ...(delivery.canvasObjectId?{contextObjectId:delivery.canvasObjectId,referenceObjectId:delivery.canvasObjectId}:{}),
+      referenceMaterialId:delivery.materialId,
+    })
+  }
+
   await read("directorFixture.deliveries=[{id:'design-note',kind:'text',canvasObjectId:'design-note',name:'验收条件'}];true")
   await wait(q('[aria-label="文本产物"]')+' !== null','text delivery')
   await browser.click('提取任务清单','.director-suggested-actions button')

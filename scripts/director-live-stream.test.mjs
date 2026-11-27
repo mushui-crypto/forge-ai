@@ -337,6 +337,32 @@ test('Director streams through the worker, durable conversation API and existing
   const followed=(await call(owner,root+'/conversations/'+saved.conversation.id)).data
   assert.equal(followed.messages.at(-1).content,'燃料约束能制造取舍。')
   assert.deepEqual(followed.runs.at(-1).deliveries,[])
+  const canvasBeforeHide=(await call(owner,canvasPath)).data
+  const deliveredTextLayer=canvasBeforeHide.objects.find(object=>object.id===delivery.id)
+  assert.ok(deliveredTextLayer)
+  const hiddenPatch=await call(owner,canvasPath,'PATCH',{expectedRevision:canvasBeforeHide.document.revision,
+    upsert:[{...deliveredTextLayer,content:{...deliveredTextLayer.content,hidden:true}}],deleteIds:[]})
+  assert.equal(hiddenPatch.status,200,JSON.stringify(hiddenPatch.error))
+  const hiddenFollow=await call(owner,followPath,'POST',{prompt:'提取交付文本中的任务清单。',quotedReplyId:saved.messages[1].id,contextObjectId:delivery.id})
+  assert.equal(hiddenFollow.status,202,JSON.stringify(hiddenFollow.error))
+  const hiddenFollowProvider=new TokenBoxAdapter(env,async(_url,{body})=>{
+    const input=JSON.parse(body).messages[1].content
+    const contextMatch=input.match(/Canvas context \([^)]*\): (\[[^\n]*\])/)
+    assert.ok(contextMatch,'Canvas context line present')
+    assert.equal(JSON.parse(contextMatch[1]).some(item=>item.id===delivery.id),false,'hidden text layer stays out of ambient canvasContext')
+    const quotedMatch=input.match(/Quoted reply \([^)]*\): (\{[^\n]*\})/)
+    assert.ok(quotedMatch,'Quoted reply line present')
+    const quotedPayload=JSON.parse(quotedMatch[1])
+    assert.equal(quotedPayload.texts.length,1)
+    assert.equal(quotedPayload.texts[0].id,delivery.id)
+    assert.equal(quotedPayload.texts[0].text,persistedText)
+    assert.ok(quotedPayload.texts[0].text.endsWith('尾部验收：完成返航。'))
+    return new Response(frame(JSON.stringify({...decision('reply','已从隐藏文本提取任务清单。'),intent:'discussion'}))+done)
+  })
+  await new ServerAgentRunner(pool,identity,{provider:hiddenFollowProvider,environment:'test'}).runOnce(projectId)
+  const afterHiddenFollow=(await call(owner,root+'/conversations/'+saved.conversation.id)).data
+  assert.equal(afterHiddenFollow.runs.at(-1).jobState,'completed')
+  assert.equal(afterHiddenFollow.messages.at(-1).content,'已从隐藏文本提取任务清单。')
   const originalPath=root+'/conversations/'+original.conversation.id
   assert.equal((await call(f.actors.viewer,originalPath,'PATCH',{title:'不可见的修改'})).status,404)
   assert.equal((await call(owner,originalPath,'PATCH',{title:'核心循环讨论'})).status,200)
@@ -662,12 +688,33 @@ test('split Director persists independent Markdown, checkpoints interruptions an
         const receipt=(await pool.query("SELECT payload->'output' AS output FROM agent_invocations WHERE task_run_id=$1 AND payload#>>'{output,kind}'='canvas_image_candidates'",[runId])).rows[0].output
         assert.equal(receipt.documentId,mode==='legacy-batch'?undefined:canvas.id)
         assert.equal(delivery.materialId,receipt.candidates.at(-1).materialId)
+        const acceptReceipt=(await pool.query("SELECT result_snapshot FROM command_receipts WHERE project_id=$1 AND service='CanvasGeneration' AND operation_name='accept' AND idempotency_key=$2",[projectId,runId])).rows[0]
+        assert.deepEqual(acceptReceipt.result_snapshot.ids,[delivery.id])
         const restored=(await call(owner,route)).data.runs[0].deliveries
         assert.deepEqual(restored,[delivery])
+        if(mode==='accepted-batch'){
+          const beforeReplace=(await call(owner,root+'/canvases/'+canvas.id)).data
+          const acceptedObject=beforeReplace.objects.find(row=>row.id===delivery.id)
+          const replacement=beforeReplace.objects.find(row=>row.kind==='image'&&row.id!==delivery.id&&row.content?.material?.id!==delivery.materialId).content.material
+          const replaced=await call(owner,root+'/canvases/'+canvas.id,'PATCH',{expectedRevision:beforeReplace.document.revision,
+            upsert:[{...acceptedObject,content:{...acceptedObject.content,material:replacement}}],deleteIds:[]})
+          assert.equal(replaced.status,200,JSON.stringify(replaced.error))
+          const afterReplace=(await call(owner,route)).data.runs[0].deliveries
+          assert.deepEqual(afterReplace,[{...delivery,canvasObjectId:null}])
+        }
+        if(mode==='legacy-batch'){
+          await pool.query("UPDATE command_receipts SET result_snapshot=result_snapshot - 'ids' WHERE project_id=$1 AND service='CanvasGeneration' AND operation_name='accept' AND idempotency_key=$2",[projectId,runId])
+        }
+        const beforeDelete=(await call(owner,root+'/canvases/'+canvas.id)).data
+        const deleted=await call(owner,root+'/canvases/'+canvas.id,'PATCH',{expectedRevision:beforeDelete.document.revision,upsert:[],deleteIds:[delivery.id]})
+        assert.equal(deleted.status,200,JSON.stringify(deleted.error))
+        const afterDelete=(await call(owner,route)).data.runs[0].deliveries
+        assert.deepEqual(afterDelete,[{...delivery,canvasObjectId:null}])
         const quoted=await call(owner,route+'/messages','POST',{prompt:'讨论已选图',quotedReplyId:snapshot.messages[1].id})
         assert.equal(quoted.status,202)
         const pinned=(await pool.query('SELECT payload FROM agent_run_details WHERE task_run_id=$1',[quoted.data.runId])).rows[0].payload.director
         assert.equal(pinned.referenceMaterialId,delivery.materialId)
+        assert.equal(pinned.contextObjectId,undefined)
         await call(owner,root+'/runs/'+quoted.data.runId+'/control','POST',{action:'cancel'})
       }
     }else if(mode==='deferral'){
@@ -754,6 +801,31 @@ test('split Director persists independent Markdown, checkpoints interruptions an
         assert.equal((await call(owner,route+'/messages','POST',{prompt:'讨论',generationType:'text',contextObjectId:ref.id})).status,422)
       }
     }
+  }
+  {
+    const submitted=await call(owner,root+'/conversations','POST',{canvasId:canvas.id,generationType:'image',imageCount:3,prompt:'生成三张盾牌候选'},randomUUID())
+    assert.equal(submitted.status,202)
+    const {conversationId,runId}=submitted.data
+    const route=root+'/conversations/'+conversationId
+    let step=0
+    const provider=new TokenBoxAdapter({...env,TOKENBOX_IMAGE_API_KEY:'fixture-image',TOKENBOX_IMAGE_MODEL_ID:'fixture-image'},async url=>{
+      if(url.endsWith('/images/generations'))return Response.json({data:[{b64_json:png.toString('base64')}]})
+      step++
+      if(step===1)return new Response(frame(JSON.stringify({answerMode:'execute',brief:'生成候选',contextUpdate:update,steps:imageSteps,intent:'image_generation',artifact:null}))+done)
+      const pending=(await call(owner,root+'/canvases/'+canvas.id+'/generations')).data.runs.find(r=>r.runId===runId)
+      const accepted=await call(owner,root+'/canvases/'+canvas.id+'/generations/'+runId,'POST',{ids:[pending.candidates[0].id,pending.candidates[2].id]})
+      assert.equal(accepted.status,200,JSON.stringify(accepted.error))
+      return new Response(frame(JSON.stringify({image:0,text:0,candidates:3,next:'compare'}))+done)
+    })
+    await new ServerAgentRunner(pool,identity,{provider,tools:new LegacyCandidateTools(new AuthorizationService(),storage),environment:'test'}).runOnce(projectId)
+    await pool.query("UPDATE command_receipts SET result_snapshot=result_snapshot - 'ids' WHERE project_id=$1 AND service='CanvasGeneration' AND operation_name='accept' AND idempotency_key=$2",[projectId,runId])
+    const beforeDelete=(await call(owner,route)).data.runs[0].deliveries
+    assert.equal(beforeDelete.length,2)
+    const docBefore=(await call(owner,root+'/canvases/'+canvas.id)).data
+    const deleted=await call(owner,root+'/canvases/'+canvas.id,'PATCH',{expectedRevision:docBefore.document.revision,upsert:[],deleteIds:beforeDelete.map(d=>d.id)})
+    assert.equal(deleted.status,200,JSON.stringify(deleted.error))
+    const afterDelete=(await call(owner,route)).data.runs[0].deliveries
+    assert.deepEqual(afterDelete,beforeDelete.map(d=>({...d,canvasObjectId:null})))
   }
 })
 

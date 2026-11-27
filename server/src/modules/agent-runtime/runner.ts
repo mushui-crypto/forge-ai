@@ -321,7 +321,8 @@ export class ServerAgentRunner {
       const quotedReply=quoted?(parseProjectContextProposal(quoted)?.message??quoted):undefined
       const delivered=quoted&&detail.director.quotedReplyId?await new ConversationRepository(client).quotedDeliveries(job.project_id,conversationId,detail.director.quotedReplyId):[]
       const quotedImages=delivered.filter(d=>d.kind!=='text'&&d.materialId).map(({name,canvasObjectId,kind,width,height})=>({name,canvasObjectId,kind,width,height}))
-      const texts=delivered.filter(d=>d.kind==='text'&&d.text&&d.id!==detail.director.contextObjectId)
+      const texts=delivered.filter(d=>d.kind==='text'&&d.text&&!canvasContext.some(item=>
+        item.selected&&item.id===d.canvasObjectId&&typeof item.text==='string'&&item.text.length>0))
       const budget=Math.floor(6000/Math.max(1,texts.length))
       const quotedTexts=texts.map(({id,name,text})=>({id,name,text:text!.slice(0,budget),excerpt:text!.length>budget}))
       return {messages:history.messages,canvasContext,quotedReply,quotedImages,quotedTexts,boards:detail.director.productionTask?[]:await canvasPlans(client,job.project_id,canvasId,job.actor_id)}

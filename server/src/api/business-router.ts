@@ -660,7 +660,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
               references:[],source:{kind:'task',taskRunId:runId,taskId:task.task_id},revision:1}
           })()]:[]))
           const saved=await service.applyCanvas(projectId,canvasId,canvas.document.revision,{upsert,deleteIds:[]})
-          await repositories.journal.recordReceipt(projectId,{id:randomUUID(),service:'CanvasGeneration',operationName:'accept',idempotencyKey:runId,payloadHash:inputHash,resultSnapshot:{canvasId},committedAt:new Date().toISOString()})
+          await repositories.journal.recordReceipt(projectId,{id:randomUUID(),service:'CanvasGeneration',operationName:'accept',idempotencyKey:runId,payloadHash:inputHash,resultSnapshot:{canvasId,ids},committedAt:new Date().toISOString()})
           return saved
         })
       }

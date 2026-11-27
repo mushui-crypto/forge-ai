@@ -83,19 +83,48 @@ export const deliveryProjection=`SELECT o.id,'text' AS kind,o.payload#>>'{conten
   UNION ALL
   SELECT receipt.id,'image',COALESCE(candidate->>'name',i.payload#>>'{output,name}',i.payload#>>'{input,parameters,name}',o.payload#>>'{content,name}'),
     NULL,NULL,CASE WHEN o.payload#>>'{content,material,id}'=receipt.material_id THEN o.id END,receipt.material_id,
-    COALESCE(i.payload#>>'{output,width}',o.payload#>>'{size,width}')::double precision,
-    COALESCE(i.payload#>>'{output,height}',o.payload#>>'{size,height}')::double precision
+    COALESCE(i.payload#>>'{output,width}',o.payload#>>'{size,width}',candidate_slot.slot->>'width')::double precision,
+    COALESCE(i.payload#>>'{output,height}',o.payload#>>'{size,height}',candidate_slot.slot->>'height')::double precision
   FROM agent_invocations i
-  LEFT JOIN LATERAL jsonb_array_elements(i.payload#>'{output,candidates}') candidate ON true
+  LEFT JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(i.payload#>'{output,candidates}')='array' THEN i.payload#>'{output,candidates}' END
+  ) WITH ORDINALITY AS c(candidate, ord) ON true
   CROSS JOIN LATERAL (SELECT COALESCE(candidate->>'id',i.payload#>>'{output,id}') AS id,
     CASE WHEN candidate IS NULL THEN i.payload#>>'{output,materialId}' ELSE candidate->>'materialId' END AS material_id) receipt
   LEFT JOIN agent_run_details rd ON rd.task_run_id=i.task_run_id AND rd.project_id=i.project_id
+  LEFT JOIN LATERAL (
+    SELECT CASE WHEN candidate IS NOT NULL AND jsonb_typeof(rd.payload#>'{director,generation,slots}')='array'
+      THEN rd.payload#>'{director,generation,slots}'->COALESCE(
+        CASE WHEN (candidate->>'slotIndex') ~ '^[0-9]+$' THEN (candidate->>'slotIndex')::int END,
+        (ord::int - 1)) END AS slot
+  ) candidate_slot ON true
+  LEFT JOIN command_receipts acc ON i.payload#>>'{output,kind}'='canvas_image_candidates'
+    AND acc.project_id=i.project_id AND acc.service='CanvasGeneration' AND acc.operation_name='accept' AND acc.idempotency_key=i.task_run_id
+  LEFT JOIN LATERAL (
+    SELECT CASE
+      WHEN jsonb_typeof(acc.result_snapshot->'ids')='array' THEN acc.result_snapshot->'ids'
+      WHEN acc.id IS NOT NULL AND jsonb_typeof(i.payload#>'{output,candidates}')='array'
+        AND jsonb_array_length(i.payload#>'{output,candidates}') BETWEEN 1 AND 4 THEN (
+        SELECT to_jsonb(subset.ids)
+        FROM generate_series(1, (1 << jsonb_array_length(i.payload#>'{output,candidates}')) - 1) AS mask
+        CROSS JOIN LATERAL (
+          SELECT array_agg(elem->>'id' ORDER BY (elem->>'id') COLLATE "C") AS ids,
+            '[' || string_agg(to_json(elem->>'id')::text, ',' ORDER BY (elem->>'id') COLLATE "C") || ']' AS canonical
+          FROM jsonb_array_elements(i.payload#>'{output,candidates}') WITH ORDINALITY AS t(elem, pos)
+          WHERE (mask & (1 << (pos::int - 1))) <> 0 AND elem->>'id' IS NOT NULL
+        ) subset
+        WHERE subset.canonical IS NOT NULL
+          AND encode(sha256(convert_to(subset.canonical, 'UTF8')), 'hex') = acc.payload_hash
+        LIMIT 1
+      )
+    END AS ids
+  ) accepted ON i.payload#>>'{output,kind}'='canvas_image_candidates'
   LEFT JOIN canvas_objects o ON o.id=receipt.id AND o.project_id=i.project_id AND o.payload->>'kind' IN ('image','reference')
     AND o.document_id=COALESCE(i.payload#>>'{output,documentId}',i.payload#>>'{input,parameters,documentId}',rd.payload#>>'{director,canvasId}')
   WHERE i.project_id=$1 AND i.task_run_id=r.id AND i.kind='tool' AND i.status='succeeded'
     AND i.payload->>'name'='canvas_object.generate_image' AND receipt.material_id IS NOT NULL
     AND (i.payload#>>'{output,kind}'='canvas_object' OR
-      (candidate IS NOT NULL AND o.payload#>>'{source,taskRunId}'=r.id AND o.payload->>'kind'='image'))
+      (i.payload#>>'{output,kind}'='canvas_image_candidates' AND candidate IS NOT NULL AND accepted.ids ? receipt.id))
   UNION
   SELECT v.id,CASE WHEN i.payload->'output'->>'kind'='asset_version_candidate' THEN 'asset-candidate' ELSE 'asset-version' END,
     a.payload->>'name',NULL::text,v.version_number,i.payload->'output'->>'canvasGroupId',
