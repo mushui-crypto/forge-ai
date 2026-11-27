@@ -99,7 +99,10 @@ export class ServerModeService {
       }
     }
     if(!validCanvasHierarchy([...objects.values()]))return invalid('Canvas hierarchy contains an invalid parent or cycle.')
-    const order=input.objectIds??[...objects.keys()]
+    const order=input.objectIds??[
+      ...current.document.objectIds.filter(id=>!removed.has(id)),
+      ...upsert.filter(object=>!previousObjects.has(object.id)).map(object=>object.id),
+    ]
     if(!Array.isArray(order)||order.length!==objects.size||new Set(order).size!==objects.size||order.some(id=>typeof id!=='string'||!objects.has(id)))return invalid('Canvas object order is invalid.')
     const at = now(), next: CanvasDocument = { ...current.document, revision: expectedRevision + 1, objectIds: order, updatedAt: at }
     const saved = await this.repos().canvases.apply(projectId, next as unknown as Record<string, unknown>, [...objects.values()] as unknown as Record<string, unknown>[], [...removed], expectedRevision)

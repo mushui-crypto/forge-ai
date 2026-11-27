@@ -41,6 +41,17 @@ function readImageCrop(value:unknown):ImageCrop|undefined{
 }
 
 export type CanvasObjectView={id:string;revision?:number;name:string;caption:string;group:'reference'|'concept'|'note'|'text';x:number;y:number;width:number;height:number;image?:string;legacyImage?:string;imageFillMode?:ImageFillMode;imageCrop?:ImageCrop;imageRatioLocked?:boolean;imageTileX?:number;imageTileY?:number;text?:string;gameHtml?:string;shape?:'rectangle'|'ellipse'|'pen';fillHidden?:boolean;fillRemoved?:boolean;strokeHidden?:boolean;strokeRemoved?:boolean;strokeOpacity?:number;strokePosition?:'inside'|'center'|'outside';shapeFill?:string;shapeFillOpacity?:number;shapeStroke?:string;shapeStrokeWidth?:number;cornerRadius?:number;pathPoints?:{x:number;y:number}[];textMode?:'canvas';textSizing?:'auto-height'|'fixed';textFontSize?:number;textFont?:typeof canvasTextFonts[number]['value'];textLineHeight?:number;textLetterSpacing?:number;textVerticalAlign?:typeof canvasTextVerticalAlignments[number];textFontWeight?:typeof canvasTextWeights[number];textAlign?:typeof canvasTextAlignments[number];textBackground?:string|null;textFillColor?:string;textFillOpacity?:number;textFillHidden?:boolean;textFillRemoved?:boolean;textPurpose?:CanvasTextPurpose;opacity:number;parentId?:string|null;container?:'group'|'frame';rotation?:number;flippedX?:boolean;flippedY?:boolean;hidden?:boolean;locked?:boolean;result?:boolean;source?:string;domainSource?:DomainCanvasObject['source'];domainKind?:DomainCanvasObject['kind'];domainContent?:Json;material?:MaterialRef;materialStatus?:'loading'|'ready'|'missing'|'invalid';references?:DomainCanvasObject['references']}
+export function resolveSnapshotIds(objects:CanvasObjectView[],aliases:Record<string,string>):CanvasObjectView[]{
+ return objects.map(object=>{
+  const id=aliases[object.id]??object.id
+  const parentId=object.parentId?(aliases[object.parentId]??object.parentId):object.parentId
+  const references=object.references?.some(ref=>ref.objectId&&aliases[ref.objectId])
+   ?object.references.map(ref=>ref.objectId&&aliases[ref.objectId]?{...ref,objectId:aliases[ref.objectId]}:ref)
+   :object.references
+  return id===object.id&&parentId===object.parentId&&references===object.references?object:{...object,id,parentId,references}
+ })
+}
+
 const groups={reference:'reference',concept:'result',note:'text',text:'text'} as const
 function record(value:unknown):Record<string,unknown>{if(value&&typeof value==='object'&&!Array.isArray(value))return value as Record<string,unknown>;return {}}
 export function canvasObjectView(object:DomainCanvasObject,image?:string,materialStatus?:CanvasObjectView['materialStatus']):CanvasObjectView{
