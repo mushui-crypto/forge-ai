@@ -10,6 +10,21 @@ export function validBudget(raw:unknown):raw is BatchBudget {
     Number.isSafeInteger(value)&&value>=0&&value<=2147483647)
 }
 
+// The first dispatch is serialized with archival even if a Worker has already
+// claimed the job. Previously dispatched runs can finish their remaining steps.
+export async function productionDispatchAllowed(db:PoolClient,project:string,run:string){
+  const {rows:[plan]}=await db.query<{archived_at:Date|null}>(`SELECT p.archived_at FROM production_task_executions e
+    JOIN production_plans p ON p.project_id=e.project_id AND p.id=e.plan_id
+    WHERE e.project_id=$1 AND e.task_run_id=$2 FOR SHARE OF p`,[project,run])
+  if(!plan?.archived_at)return true
+  const started=await db.query(`SELECT 1 FROM agent_invocations WHERE project_id=$1 AND task_run_id=$2
+    AND kind='model' AND (status IN ('succeeded','outcome_unknown')
+      OR (status='pending' AND payload->>'name' LIKE 'workflow.d2.%'))
+    UNION ALL SELECT 1 FROM command_receipts WHERE project_id=$1 AND service='ProductionBatchDispatch'
+      AND result_snapshot->>'run'=$2 LIMIT 1`,[project,run])
+  return Boolean(started.rowCount)
+}
+
 // Reserve the whole requested output ceiling. A lost response retains its reservation.
 export async function reserveBatchDispatch(pool:Pool,db:PoolClient,project:string,run:string,invocation:string,kind:'text'|'image',tokens:number,slot=0){
   const {rows:[item]}=await db.query<{id:string;budget:BatchBudget;concurrency:number;authorized:boolean}>(`SELECT b.id,

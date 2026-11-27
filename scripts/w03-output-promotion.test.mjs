@@ -178,17 +178,20 @@ test('W03 promotes the selected committed Text Output through the normal Server'
       await clickSelector('.workflow-canvas-editor .workflow-create-save input')
       await evaluate('document.querySelector(".workflow-canvas-editor .workflow-create-save input").select()')
       await call('Input.insertText',{text:'文本生成'})
-      await saveTextWorkflowEditor(browser,'W03 浏览器合成提示')
+      await saveTextWorkflowEditor(browser,'W03 浏览器合成提示','文本生成')
       const [{id:projectId}]=await until(async()=>{
         const {drafts}=(await request('/api/v1/canvas-drafts',{actor})).data
         return drafts.length&&drafts
       },'saved private project scope')
       const run=async()=>{
         const expected=bodyText(calls+1)
-        await activate('检查执行条件')
-        await click('确认启动')
-        await wait(`document.querySelector('.canvas-execution .output-card-excerpt')?.textContent===${JSON.stringify(expected)}`,'committed Text')
-        return evaluate('document.querySelector(".execution-current").dataset.runId')
+        if(await evaluate('!!document.querySelector(".canvas-managed-output button[aria-label=\"重新生成\"]")'))
+          await activate('重新生成','.canvas-managed-output button[aria-label="重新生成"]')
+        await activate('生成','.canvas-managed-output button[aria-label="生成"]')
+        await wait(`[...document.querySelectorAll('.canvas-managed-output .output-card-excerpt')].some(preview=>preview.textContent===${JSON.stringify(expected)})`,'committed Text')
+        const route=requests.filter(request=>/\/workflow-outputs\/[^/]+\/executions$/.test(request.path)).at(-1).path
+        const collection=route.split('/').slice(0,-2).join('/')
+        return evaluate(`fetch(${JSON.stringify(collection)}).then(response=>response.json()).then(value=>value.data.items.find(item=>item.id===${JSON.stringify(route.split('/').at(-2))}).lastExecutionId)`)
       }
       const firstId=await run()
       const secondId=await run()
@@ -197,7 +200,7 @@ test('W03 promotes the selected committed Text Output through the normal Server'
       const first=await readOutput(projectId,firstId,actor)
       await wait('document.querySelectorAll(".execution-history button").length===2','both Runs')
       await clickSelector('.execution-history li:last-child button')
-      await wait(`document.querySelector('.canvas-execution .output-card-excerpt')?.textContent===${JSON.stringify(first.value)}`,'historical result')
+      await wait(`document.querySelector('.canvas-managed-output .output-card-excerpt')?.textContent===${JSON.stringify(first.value)}`,'historical result')
       await click('保存为资产')
       await wait('Boolean(document.querySelector(".canvas-text-promotion-dialog"))','asset save dialog')
       const source=await evaluate(`(() => {
@@ -251,7 +254,7 @@ test('W03 promotes the selected committed Text Output through the normal Server'
       await wait(`!document.querySelector(${JSON.stringify(materialDialog)})`,'Material preview closed')
       await click('返回画布')
       await openWorkflow()
-      await wait(`document.querySelector('.canvas-execution .output-card-excerpt')?.textContent===${JSON.stringify(first.value)}`,'historic Output preserved')
+      await wait(`document.querySelector('.canvas-managed-output .output-card-excerpt')?.textContent===${JSON.stringify(first.value)}`,'historic Output preserved')
       await wait('document.querySelector(".canvas-execution .canvas-workflow-outputs")?.textContent.includes("资产保存成功")','confirmed version restored on Canvas')
       console.log(`W03 Chrome ${width}: historical Output, original-key ACK recovery, fixed asset and Canvas return`)
       assert.deepEqual(errors,[])

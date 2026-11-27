@@ -7,7 +7,7 @@ import { CanvasArtifactPreview } from '@/components/artifact/CanvasArtifactPrevi
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import { displayedWorkflowNodeStatus, runStatusLabels } from '@/services/workflow/canvas-execution'
 import { assetCategoryOptions, classifyProjectAsset } from '@/presentation/project-asset-categories'
-import {ApiClientError} from '@/api/client'
+import {apiClient,ApiClientError} from '@/api/client'
 import {readCanvasReferenceSelection,resolveCanvasGenerationSources,isCanvasGenerationNode,readCanvasOutputDraft,type CanvasGenerationRun,type CanvasNodeRun,type CanvasOutputRequest} from '@/infrastructure/repository/canvas-generation'
 import { CanvasImagePrompt, type CanvasImageAction } from './CanvasImageActions'
 import { CanvasGenerationStatus } from './CanvasGenerationStatus'
@@ -44,7 +44,7 @@ import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { Select } from '@/components/ui/select'
 import { DotMatrix, type DotMatrixHandle } from './DotMatrix'
 import type {useCanvasController} from '@/app/providers/useCanvasController'
-import {canvasTextDefaultSize,canvasTextPurposes,canvasTextFonts,canvasTextWeights,normalizeCanvasTextSize,normalizeCanvasTextMetric,type CanvasObjectView,type ImageFillMode,type ImageCrop} from '@/presentation/canvas-mapper'
+import {canvasObjectInput,canvasTextDefaultSize,canvasTextPurposes,canvasTextFonts,canvasTextWeights,normalizeCanvasTextSize,normalizeCanvasTextMetric,type CanvasObjectView,type ImageFillMode,type ImageCrop} from '@/presentation/canvas-mapper'
 import {cropFromPlacement,cropImageEdge,imagePlacement,resizeImageFrame} from './image-geometry'
 import layersSelectedIcon from './icons/layers-selected.svg'
 import pointerSelectedIcon from './icons/pointer-selected.svg'
@@ -85,7 +85,7 @@ function readCanvasWorkspaceState(key:string):CanvasWorkspaceState|null{
 function writeCanvasWorkspaceState(key:string,state:CanvasWorkspaceState){
  try{localStorage.setItem(key,JSON.stringify(state))}catch{/* a full canvas remains usable when storage is unavailable */}
 }
-type CanvasDeletion={deleted:CanvasObject[];before:CanvasObject[];after:CanvasObject[]}
+type CanvasDeletion={deleted:CanvasObject[];before:CanvasObject[];after:CanvasObject[];planInverse?:string;movement?:boolean}
 type CanvasHistory=CanvasObject[]|CanvasDeletion|{connection:true}
 type ProjectWorkflowNodes=Pick<ReturnType<typeof useProjectWorkflowNodes>,
  'addConnectedOutput'|'outputs'|'saving'|'inputTypes'|'outputTypes'|'changeInput'|'changeOutput'|'register'|'inputErrors'|'textDrafts'|'inputTaskStates'|'setTextDraft'|'trackInputTask'|'catalog'> & {
@@ -1084,24 +1084,34 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    return {...object,height}
   })
  }
- const commit=(next:CanvasObject[],before=objectsRef.current)=>{if(!canEdit)return;next=fitTextHeights(next,before);setPast(p=>[...p.slice(-39),clone(before)]);setFuture([]);objectsRef.current=next;setObjects(next);canvas.persist(next)}
+ const commit=(next:CanvasObject[],before=objectsRef.current)=>{if(!canEdit||planEditBusy.current)return;next=fitTextHeights(next,before);setPast(p=>[...p.slice(-39),clone(before)]);setFuture([]);objectsRef.current=next;setObjects(next);canvas.persist(next)}
  const undo=()=>{
   const entry=past.at(-1)
-  if(!entry||!canEdit||canvas.saveState!=='Saved')return
+  if(!entry||!canEdit||planEditBusy.current||canvas.saveState!=='Saved')return
   if('connection' in entry){boardRef.current?.dispatchEvent(new CustomEvent('forge-connection-history',{detail:'undo'}));return}
   const current=objectsRef.current
   const snapshot=Array.isArray(entry)?clone(current):entry
-  const previous=Array.isArray(entry)?entry:applyDeletionHistory(current,entry,true)
+  const previous=Array.isArray(entry)?entry:entry.movement?entry.before:applyDeletionHistory(current,entry,true)
+  if(!Array.isArray(entry)&&entry.planInverse){
+   void persistPlanEdit(previous,{inverse:entry.planInverse}).then(planInverse=>{
+    setPast(stack=>stack.slice(0,-1));setFuture(stack=>[...stack,{...entry,planInverse}])
+   }).catch(error=>setMessage(error.message));return
+  }
   setFuture(f=>[...f,snapshot]);setPast(p=>p.slice(0,-1))
   objectsRef.current=previous;setObjects(previous);canvas.persist(previous,'history');setSelected([]);setPanel('info')
  }
  const redo=()=>{
   const entry=future.at(-1)
-  if(!entry||!canEdit||canvas.saveState!=='Saved')return
+  if(!entry||!canEdit||planEditBusy.current||canvas.saveState!=='Saved')return
   if('connection' in entry){boardRef.current?.dispatchEvent(new CustomEvent('forge-connection-history',{detail:'redo'}));return}
   const current=objectsRef.current
   const snapshot=Array.isArray(entry)?clone(current):entry
-  const next=Array.isArray(entry)?entry:applyDeletionHistory(current,entry,false)
+  const next=Array.isArray(entry)?entry:entry.movement?entry.after:applyDeletionHistory(current,entry,false)
+  if(!Array.isArray(entry)&&entry.planInverse){
+   void persistPlanEdit(next,{inverse:entry.planInverse}).then(planInverse=>{
+    setFuture(stack=>stack.slice(0,-1));setPast(stack=>[...stack,{...entry,planInverse}])
+   }).catch(error=>setMessage(error.message));return
+  }
   setPast(p=>[...p,snapshot]);setFuture(f=>f.slice(0,-1))
   objectsRef.current=next;setObjects(next);canvas.persist(next,'history');setSelected([])
  }
@@ -1125,6 +1135,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const startObjectDragAt=(id:string,clientX:number,clientY:number)=>{if(!canEdit||objectsRef.current.find(object=>object.id===id)?.locked)return;flushPendingViewport();const ids=(selected.includes(id)?selected:[id]).filter(key=>objectsRef.current.some(object=>object.id===key&&!object.locked&&!object.hidden));setSelected(ids);drag.current={mode:'move',startX:clientX,startY:clientY,before:clone(objectsRef.current),ids,panX:cameraRef.current.x,panY:cameraRef.current.y,changed:false}}
  const moveObjectTo=(clientX:number,clientY:number)=>{const current=drag.current;if(!current||current.mode!=='move')return;const dx=clientX-current.startX,dy=clientY-current.startY;if(Math.abs(dx)+Math.abs(dy)<2)return;current.changed=true;const scale=zoomRef.current/100,next=current.before.map(object=>!current.ids.includes(object.id)?object:{...object,x:Math.round(object.x+dx/scale),y:Math.round(object.y+dy/scale)});objectsRef.current=next;setObjects(next)}
  const startDrag=(e:ReactPointerEvent,mode:'move'|'resize'|'pan',id?:string,resizeDirection=resizeCorners[3])=>{
+  if(planEditBusy.current)return
   if(mode==='pan'?e.button!==0&&e.button!==1:e.button!==0)return
   if(mode==='pan'&&e.button===1)e.preventDefault()
   flushPendingViewport()
@@ -1315,6 +1326,15 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   const finished=drag.current
   if(!finished)return
   drag.current=null
+  if(finished.changed&&finished.mode==='move'&&finished.clickObjectId&&selected.some(id=>boardPlans.some(plan=>plan.id===id||id.startsWith(plan.id+':')))){
+   const anchor=finished.before.find(object=>object.id===finished.clickObjectId)
+   const moved=objectsRef.current.find(object=>object.id===finished.clickObjectId)
+   if(anchor&&moved){
+    objectsRef.current=finished.before
+    void movePlanSelection(anchor.id,moved.x-anchor.x,moved.y-anchor.y).catch(error=>{setObjects(objectsRef.current);setMessage(error.message)})
+    return
+   }
+  }
   if(finished.changed&&finished.mode!=='pan')commit(objectsRef.current,finished.before)
   else if(finished.clickObjectId&&server?.onSelectCanvasNode)selectSingleObject(finished.clickObjectId)
  }
@@ -1594,6 +1614,10 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    const box=visualBounds(displayObject(object)),objectLeft=viewport.x+(box.x+50)*scale,objectTop=viewport.y+(box.y+68)*scale
    return objectLeft<=right&&objectLeft+box.width*scale>=left&&objectTop<=bottom&&objectTop+box.height*scale>=top
   }).map(object=>pickLayer(object.id,false))
+  for(const node of boardRef.current?.querySelectorAll<HTMLElement>('[data-plan-node]')??[]){
+   const box=node.getBoundingClientRect()
+   if(box.left-bounds.left<=right&&box.right-bounds.left>=left&&box.top-bounds.top<=bottom&&box.bottom-bounds.top>=top)hits.push(node.dataset.planNode!)
+  }
   setSelected(start.additive?[...new Set([...start.previous,...hits]) ]:[...new Set(hits)])
  }
  const finishMarquee=(reason:'release'|'interrupted'|'escape',event?:ReactPointerEvent<HTMLDivElement>)=>{
@@ -1647,7 +1671,56 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   penPoints.current=[{x:(e.clientX-rect.left-cameraRef.current.x)/scale-50,y:(e.clientY-rect.top-cameraRef.current.y)/scale-68}]
   e.currentTarget.setPointerCapture(e.pointerId)
  }
- const deleteSelected=()=>{if(!canEdit||!selected.length)return;const removed=new Set(familyIds(selected.filter(id=>!lockedIds.has(id))));if(!removed.size)return
+ const planEditBusy=useRef(false)
+ const [planRefresh,setPlanRefresh]=useState(0)
+ const [confirmPlanDelete,setConfirmPlanDelete]=useState<{description:string;run:()=>void}|null>(null)
+ async function persistPlanEdit(next:CanvasObject[],edit:unknown){
+  const doc=canvas.document
+  if(!doc||planEditBusy.current||canvas.isSavePending?.()||canvas.saveState!=='Saved')throw Error('请等待当前画布编辑保存。')
+  planEditBusy.current=true
+  try{
+   const before=new Map(objectsRef.current.map(object=>[object.id,object]))
+   const ids=next.map(object=>object.id)
+   const path=`/api/v1/projects/${project.id}/canvases/${doc.id}` as const
+   const result=await apiClient.patch<ConnectionCanvas&{planInverse:string}>(path,{planEdit:edit,expectedRevision:doc.revision,objectIds:ids,
+    deleteIds:[...before.keys()].filter(id=>!ids.includes(id)),
+    upsert:next.filter(object=>before.get(object.id)!==object).map(object=>({...canvasObjectInput(object),id:object.id,projectId:project.id,documentId:doc.id,revision:1}))})
+   await server?.onGeneratedCanvasSaved(result)
+   setPlanRefresh(version=>version+1)
+   setSelected([])
+   return result.planInverse
+  }finally{planEditBusy.current=false}
+ }
+ function movePlanSelection(id:string,dx:number,dy:number){
+  const ids=selected.includes(id)?selected:[id]
+  const plans=boardPlans.flatMap(plan=>{
+   const board=plan.draft.board
+   const whole=ids.includes(plan.id)
+   const moves=board.groups.filter(group=>whole||ids.includes(plan.id+':'+group.id))
+    .map(group=>({groupId:group.id,x:group.x+dx,y:group.y+dy}))
+   return whole||moves.length?[{id:plan.id,version:plan.draft_version,moves:[...moves,...(whole?[{x:board.x+dx,y:board.y+dy}]:[])]}]:[]
+  })
+  const before=objectsRef.current
+  const moving=new Set(familyIds(ids.filter(id=>!lockedIds.has(id))))
+  const after=before.map(object=>moving.has(object.id)?{...object,x:object.x+dx,y:object.y+dy}:object)
+  return persistPlanEdit(after,{plans}).then(planInverse=>{
+   setPast(stack=>[...stack.slice(-39),{before,after,deleted:[],movement:true,planInverse}])
+   setFuture([])
+   setSelected(ids)
+  })
+ }
+ const deleteSelected=(explicit?:{planId:string;groupId?:string;taskId?:string})=>{
+ if(!canEdit||planEditBusy.current)return
+ const plans=boardPlans.flatMap(plan=>{
+  if(explicit&&explicit.planId!==plan.id)return []
+  const remove=explicit?!explicit.groupId&&!explicit.taskId:selected.includes(plan.id)
+  const groups=plan.draft.board.groups.filter(group=>explicit?group.id===explicit.groupId&&!explicit.taskId:selected.includes(plan.id+':'+group.id)).map(group=>group.id)
+  const tasks=explicit?.taskId?[explicit.taskId]:[]
+  return remove||groups.length||tasks.length?[{id:plan.id,version:plan.draft_version,remove,groups,tasks,
+   groupCount:remove?plan.draft.board.groups.length:groups.length,
+   taskCount:plan.draft.tasks.filter(task=>remove||groups.includes(task.groupId??"")||tasks.includes(task.id)).length}]:[]
+ })
+ if(!plans.length&&!selected.length)return;const removed=new Set(familyIds(explicit?[]:selected.filter(id=>!lockedIds.has(id))));if(!removed.size&&!plans.length)return
  const runningNodeRemoved=nodeRuns.some(run=>removed.has(run.targetId)&&['queued','running','paused'].includes(run.state))
  const before=objectsRef.current
  const after=before.filter(o=>!removed.has(o.id)).map(object=>{
@@ -1657,6 +1730,15 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    return reference.assetId||reference.versionId?[{assetId:reference.assetId,versionId:reference.versionId}]:[]
   })}
  })
+ const entry={deleted:before.filter(object=>removed.has(object.id)),before,after}
+ if(plans.length){
+  setConfirmPlanDelete({description:`将移除 ${removed.size} 个普通对象、${plans.filter(plan=>plan.remove).length} 份规划、${plans.reduce((sum,p)=>sum+p.groupCount,0)} 个阶段和 ${plans.reduce((sum,p)=>sum+p.taskCount,0)} 项任务。`,
+   run:()=>{setConfirmPlanDelete(null);if(objectsRef.current!==before){setMessage('画布已更新，请重新选择要删除的对象。');return}
+   void persistPlanEdit(after,{plans}).then(planInverse=>{
+    setPast(p=>[...p.slice(-39),{...entry,planInverse}]);setFuture([]);setMessage('已删除所选对象。')
+   }).catch(error=>setMessage(error.message))}})
+  return
+ }
  setPast(p=>[...p.slice(-39),{deleted:before.filter(object=>removed.has(object.id)),before,after}])
  setFuture([]);objectsRef.current=after;setObjects(after);canvas.persist(after)
  setSelected([]);setReference(r=>r.filter(id=>!selected.includes(id)));setPanel('info');if(runningNodeRemoved){setNodeRuns(current=>current.filter(run=>!removed.has(run.targetId)));setMessage('已删除 Output，正在运行的结果不会写回画布。')}}
@@ -2172,11 +2254,12 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   <div className={`canvas-layout ${inspectorOpen?'':'inspector-closed'} ${layersOpen?'':'layers-closed'}`}><div className="canvas-main"><ContextMenu.Root modal={false}><ContextMenu.Trigger asChild disabled={view!=='canvas'}><div className={`canvas-stage-scroll ${view==='compare'?'is-compare':''} ${isPanning?'is-panning':handMode?'is-hand-mode':drawingTool?'is-drawing-mode':''}${fileDragActive&&canImportImages?' is-file-drop-target':''}`} ref={boardRef} tabIndex={-1} onContextMenu={event=>{
    if(view!=='canvas')return
    const target=event.target as HTMLElement
-   const id=target.closest<HTMLElement>('[data-canvas-object-id]')?.dataset.canvasObjectId??target.closest<HTMLElement>('[data-canvas-label-id]')?.dataset.canvasLabelId
+   const planId=target.closest<HTMLElement>('[data-plan-node]')?.dataset.planNode
+   const id=planId??target.closest<HTMLElement>('[data-canvas-object-id]')?.dataset.canvasObjectId??target.closest<HTMLElement>('[data-canvas-label-id]')?.dataset.canvasLabelId
    const onSelection=!!target.closest('.canvas-selection-toolbar,.canvas-multi-selection')
    setMenuOnObject(Boolean(id)||onSelection)
    if(id&&!selected.includes(id)){
-    const picked=pickLayer(id,event.altKey)
+    const picked=planId??pickLayer(id,event.altKey)
     if(!selected.includes(picked))setSelected([picked])
    }
   }} onPointerDownCapture={e=>{
@@ -2240,7 +2323,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    dropResource(event)
   }}>
    {view==='canvas'?<div className="canvas-world-space" onPointerDown={startBlankGesture} style={{width:'100%',height:'100%','--canvas-zoom-scale':zoom/100} as CSSProperties}><div className="canvas-world" style={{transform:`translate(${camera.x}px, ${camera.y}px) scale(${zoom/100})`}} onPointerDown={startBlankGesture}>
-    {server&&canvas.document&&canvas.document.revision>0&&canEdit&&<ProductionBoard onSelectTask={(planId,taskId)=>{selectedBoardTask.current={planId,taskId}}} onLocate={id=>{
+    {server&&canvas.document&&canvas.document.revision>0&&canEdit&&<ProductionBoard onMoveNodes={movePlanSelection} selectedNodes={selected} refreshVersion={planRefresh} onRemoveNode={(planId,groupId,taskId)=>deleteSelected({planId,groupId,taskId})}
+     onSelectNode={(id,shift,keep)=>{boardRef.current?.focus({preventScroll:true});setSelected(current=>shift?current.includes(id)?current.filter(item=>item!==id):[...current,id]:keep&&current.includes(id)?current:[id])}} onSelectTask={(planId,taskId)=>{selectedBoardTask.current={planId,taskId}}} onLocate={id=>{
       const object=objects.find(o=>o.id===id)
       if(object){setSelected([id]);fitSelection(displayedBoundsFor(object),'layer')}
       else setMessage('当前画布未显示这个成果。')
@@ -2635,7 +2719,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
         openWorkflowOutputPicker.current?.({sourceId:selectedObject.id,x:selectedBounds.x+selectedBounds.width+72,
          y:selectedBounds.y,clientX:anchor.right,clientY:anchor.top})
        }}><GitBranch size={15} aria-hidden="true"/></button>}
-     <button disabled={!canEdit||!selectedObjects.some(object=>!lockedIds.has(object.id))} onClick={deleteSelected} aria-label="删除对象"><Trash2 size={15}/></button>
+     <button disabled={!canEdit||!selectedObjects.some(object=>!lockedIds.has(object.id))} onClick={()=>deleteSelected()} aria-label="删除对象"><Trash2 size={15}/></button>
     </div>}
    </div>:<div className="iteration-view"><Button className="iteration-back" variant="outline" size="sm" onClick={()=>{setView('canvas');setPanel('info')}}><ArrowLeft size={14}/>返回画布</Button><div className="iteration-track" tabIndex={0} role="region" aria-label="画布版本">{[objects.find(o=>o.group==='reference'),...resultObjects,objects.find(o=>o.id==='ref-spear')].filter((o):o is CanvasObject=>!!o).map((o,i)=><button className={`iteration-card ${selected.includes(o.id)?'selected':''}`} key={`${o.id}-${i}`} onClick={()=>{setSelected([o.id]);openPanel('compare')}}>{o.image?<img src={o.image} alt=""/>:<div className="iteration-empty"/>}<strong>{o.name}</strong><small>{o.caption||'画布参考'}</small></button>)}</div><div className="iteration-line"><span>版本关系</span>{resultObjects.map((o,i)=><button key={o.id} className={selected.includes(o.id)?'selected':''} onClick={()=>setSelected([o.id])}>V{String(i+1).padStart(2,'0')} {o.name}</button>)}<button onClick={()=>{setReference(selected);setView('canvas');openPanel('generate');setMessage('填写指令后生成演示结果')}}><Plus size={14}/> 新版本</button></div></div>}
   </div></ContextMenu.Trigger>
@@ -2644,7 +2728,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     event.preventDefault()
     boardRef.current?.focus({preventScroll:true})
    }}>
-    {menuOnObject&&selectedObject?<>
+    {selected.some(id=>boardPlans.some(plan=>plan.id===id||id.startsWith(plan.id+':')))?<ContextMenu.Item onSelect={()=>deleteSelected()}>删除</ContextMenu.Item>:menuOnObject&&selectedObject?<>
      <ContextMenu.Item onSelect={()=>openPanel('properties')}>属性</ContextMenu.Item>
      <ContextMenu.Item onSelect={zoomSelection}>缩放到选区</ContextMenu.Item>
      <ContextMenu.Separator/>
@@ -2661,7 +2745,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      </>}
      {selectedObjects.some(object=>object.container)&&<ContextMenu.Item disabled={!canEdit} onSelect={releaseContainer}>解组或移除画框</ContextMenu.Item>}
      <ContextMenu.Separator/>
-     <ContextMenu.Item disabled={!canEdit||selectedObjects.every(object=>lockedIds.has(object.id))} onSelect={deleteSelected}>删除</ContextMenu.Item>
+     <ContextMenu.Item disabled={!canEdit||selectedObjects.every(object=>lockedIds.has(object.id))} onSelect={()=>deleteSelected()}>删除</ContextMenu.Item>
     </>:<>
      <ContextMenu.Item disabled={!canEdit||!canPaste} onSelect={()=>pasteLayers(clipboard.current)}>粘贴</ContextMenu.Item>
      <ContextMenu.Item disabled={!canEdit} onSelect={addNote}>新建便笺</ContextMenu.Item>
@@ -2693,7 +2777,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      {label:'重做',icon:Redo2,keys:shortcutModifier+'Shift+Z',ariaKeys:'Meta+Shift+Z Control+Shift+Z Control+Y',disabled:!canChangeHistory||!future.length,run:redo},
      {label:'复制',icon:Copy,keys:shortcutModifier+'C',ariaKeys:'Meta+C Control+C',disabled:!selectedObjects.length,run:copySelection},
      {label:'粘贴',icon:ClipboardPaste,keys:shortcutModifier+'V',ariaKeys:'Meta+V Control+V',disabled:!canEdit||!canPaste,run:()=>pasteLayers(clipboard.current)},
-     {label:'删除',icon:Trash2,keys:'Delete / Backspace',ariaKeys:'Delete Backspace',disabled:!canEdit||!selectedObjects.some(object=>!lockedIds.has(object.id)),run:deleteSelected},
+     {label:'删除',icon:Trash2,keys:'Delete / Backspace',ariaKeys:'Delete Backspace',disabled:!canEdit||!selectedObjects.some(object=>!lockedIds.has(object.id)),run:()=>deleteSelected()},
      {label:'替换图片',icon:ImageUp,keys:shortcutModifier+'Alt+R',ariaKeys:'Meta+Alt+R Control+Alt+R',disabled:!canReplace,run:(event:MouseEvent<HTMLButtonElement>)=>openReplace(event.currentTarget)},
      {label:'全选',icon:Scan,keys:shortcutModifier+'A',ariaKeys:'Meta+A Control+A',disabled:!selectableLayers.length,run:selectAll},
     ].map(({label,icon:Icon,keys,ariaKeys,disabled,run})=><button key={label} type="button" onClick={run}
@@ -2843,7 +2927,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       <ContextMenu.Item disabled={!canEdit} onSelect={()=>patch(sidebarLayer.id,{hidden:!sidebarLayer.hidden})}>{sidebarLayer.hidden?'显示图层':'隐藏图层'}</ContextMenu.Item>
       <ContextMenu.Item disabled={!canEdit} onSelect={()=>patch(sidebarLayer.id,{locked:!sidebarLayer.locked})}>{sidebarLayer.locked?'解锁图层':'锁定图层'}</ContextMenu.Item>
       <ContextMenu.Item disabled={!canEdit||!selected.some(id=>!lockedIds.has(id))} onSelect={duplicate}>创建副本</ContextMenu.Item>
-      <ContextMenu.Item disabled={!canEdit||!selected.some(id=>!lockedIds.has(id))} onSelect={deleteSelected}>删除</ContextMenu.Item>
+      <ContextMenu.Item disabled={!canEdit||!selected.some(id=>!lockedIds.has(id))} onSelect={()=>deleteSelected()}>删除</ContextMenu.Item>
       <ContextMenu.Separator/>
      </>}
      <ContextMenu.Item onSelect={showResources}>切换到资源</ContextMenu.Item>
@@ -3073,7 +3157,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       </>}
      </fieldset>
     </>
-   })()}<div className="canvas-side-section"><h3>排列</h3><div className="canvas-arrange"><button onClick={duplicate} title="复制" aria-label="复制对象"><Copy size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([...objectsRef.current.filter(o=>o.id!==item.id),item])}} title="置于顶层" aria-label="置于顶层"><ArrowUp size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([item,...objectsRef.current.filter(o=>o.id!==item.id)])}} title="置于底层" aria-label="置于底层"><ArrowDown size={16}/></button><button onClick={deleteSelected} title="删除" aria-label="删除对象"><Trash2 size={16}/></button></div>{isImageLayer(selectedObject)&&<Button className="ui-button canvas-wide" disabled={!canReplace} onClick={event=>openReplace(event.currentTarget)}><ImagePlus size={14}/>替换图片</Button>}</div><div className="canvas-side-section"><h3>图层</h3><p>{selectedWorkflowImage?'Workflow 结果':groups[selectedObject.group]} / {layerTitle(selectedObject)}</p>{!selectedWorkflowImage&&isTextLayer(selectedObject)&&<>
+   })()}<div className="canvas-side-section"><h3>排列</h3><div className="canvas-arrange"><button onClick={duplicate} title="复制" aria-label="复制对象"><Copy size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([...objectsRef.current.filter(o=>o.id!==item.id),item])}} title="置于顶层" aria-label="置于顶层"><ArrowUp size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([item,...objectsRef.current.filter(o=>o.id!==item.id)])}} title="置于底层" aria-label="置于底层"><ArrowDown size={16}/></button><button onClick={()=>deleteSelected()} title="删除" aria-label="删除对象"><Trash2 size={16}/></button></div>{isImageLayer(selectedObject)&&<Button className="ui-button canvas-wide" disabled={!canReplace} onClick={event=>openReplace(event.currentTarget)}><ImagePlus size={14}/>替换图片</Button>}</div><div className="canvas-side-section"><h3>图层</h3><p>{selectedWorkflowImage?'Workflow 结果':groups[selectedObject.group]} / {layerTitle(selectedObject)}</p>{!selectedWorkflowImage&&isTextLayer(selectedObject)&&<>
  <div className="canvas-note-properties">
   <label className="canvas-field">用途<Select label="便签用途" options={canvasTextPurposes.map(purpose=>({...purpose}))} value={selectedObject.textPurpose??'none'} disabled={!canEdit||lockedIds.has(selectedObject.id)} onValueChange={value=>{
    const purpose=canvasTextPurposes.find(option=>option.value===value)
@@ -3111,6 +3195,16 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    <ContextMenu.Item onSelect={()=>{setInspectorOpen(false);server?.onDirectorToggle?.(false)}}>关闭右侧栏</ContextMenu.Item>
   </ContextMenu.Content></ContextMenu.Portal>
   </ContextMenu.Root></div>
+  <AlertDialog.Root open={!!confirmPlanDelete} onOpenChange={open=>{if(!open)setConfirmPlanDelete(null)}}>
+   <AlertDialog.Portal><AlertDialog.Overlay className="canvas-resource-delete-overlay"/>
+    <AlertDialog.Content className="modal canvas-resource-delete-dialog" onCloseAutoFocus={event=>{event.preventDefault();boardRef.current?.focus()}}>
+     <AlertDialog.Title>删除所选对象？</AlertDialog.Title>
+     <AlertDialog.Description>{confirmPlanDelete?.description}</AlertDialog.Description>
+     <AlertDialog.Cancel asChild><Button variant="outline">取消</Button></AlertDialog.Cancel>
+     <AlertDialog.Action asChild><Button variant="destructive" onClick={()=>confirmPlanDelete?.run()}>删除</Button></AlertDialog.Action>
+    </AlertDialog.Content>
+   </AlertDialog.Portal>
+  </AlertDialog.Root>
   <AlertDialog.Root open={resourceDelete?.projectId===project.id} onOpenChange={open=>{if(!open&&!deleteRequest.current)setResourceDelete(null)}}>
    <AlertDialog.Portal>
     <AlertDialog.Overlay className="canvas-resource-delete-overlay"/>

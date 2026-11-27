@@ -7,8 +7,8 @@ import {MaterialThumbnail} from '@/server-mode/MaterialThumbnail'
 import {ProductionTaskRuns} from '@/server-mode/ProductionTaskRuns'
 import {PlanAssetPicker,PlanWorkflowPicker} from './PlanAssetPicker'
 import {useEffect,useRef,useState} from 'react'
-import {Dialog} from 'radix-ui'
-import {ChevronDown,ChevronRight,GripVertical,Pencil,Plus} from 'lucide-react'
+import {Dialog,DropdownMenu} from 'radix-ui'
+import {ChevronDown,ChevronRight,GripVertical,MoreHorizontal,Pencil,Plus} from 'lucide-react'
 import {apiClient} from '@/api/client'
 import {Button} from '@/components/ui/button'
 import {InlineName} from '@/components/ui/inline-name'
@@ -23,7 +23,8 @@ type Op=Record<string,unknown>
 type Selected={planId:string;taskId?:string;addTo?:string;version?:number}
 const message=(e:unknown)=>e instanceof Error?e.message:'保存失败，请重试。'
 
-export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans,onLocate,onSelectTask}:{onSelectTask:(planId:string,taskId:string)=>void;onLocate:(id:string)=>void;onPlans:(plans:CanvasPlan[])=>void;projectId:string;canvasId:string;zoom:number;canEdit:boolean}){
+export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans,onLocate,onSelectTask,selectedNodes,onSelectNode,onRemoveNode,refreshVersion,onMoveNodes}:{onSelectTask:(planId:string,taskId:string)=>void;selectedNodes:string[];onSelectNode:(id:string,shift:boolean,keep?:boolean)=>void;onMoveNodes:(id:string,dx:number,dy:number)=>Promise<void>;
+  onRemoveNode:(planId:string,groupId?:string,taskId?:string)=>void;refreshVersion:number;onLocate:(id:string)=>void;onPlans:(plans:CanvasPlan[])=>void;projectId:string;canvasId:string;zoom:number;canEdit:boolean}){
   const base=`/api/v1/projects/${encodeURIComponent(projectId)}/production-plans` as const
   const path=`${base}/canvas/${encodeURIComponent(canvasId)}` as const
   const [plans,setPlans]=useState<CanvasPlan[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false)
@@ -39,6 +40,7 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans,onLocat
     }catch{setActiveBatch(null)}
   },[statusKey])
   const panelPlan=plans.find(p=>p.id===batchPanel?.planId&&p.head_revision===batchPanel.revision)
+  const overviewDrag=useRef<{pointer:number;x:number;y:number}|null>(null)
   const latest=useRef<CanvasPlan[]>([])
   const layoutWrites=useRef(Promise.resolve())
   function updateLayout(planId:string,groupId:string,layout:Partial<Pick<PlanGroup,'x'|'y'|'collapsed'>>){
@@ -74,7 +76,7 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans,onLocat
     }
     void read()
     return ()=>{abort.abort();clearTimeout(timer)}
-  },[path,epoch,onPlans])
+  },[path,epoch,onPlans,refreshVersion])
   async function save(plan:CanvasPlan,ops:Op[],version=plan.draft_version){
     if(busy)return false
     setBusy(true);setError('')
@@ -93,11 +95,23 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans,onLocat
   return <div className="pp-board"  onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
     {error&&<p className="pp-error" role="alert">{error} <Button onClick={()=>{setError('');setEpoch(n=>n+1)}}>重新读取</Button></p>}
     {plans.map(p=><div key={p.id} data-production-plan={p.id}>
-      <Button variant="ghost" className="pp-overview" style={{left:p.draft.board.x+50,top:p.draft.board.y+68}} onClick={()=>setSelected({planId:p.id})}>
-        <strong>{p.title}</strong><span>{p.draft.board.goal}</span><small>阅读完整规划 ↗</small>
+      <Button variant="ghost" data-plan-node={p.id} className={`pp-overview ${selectedNodes.includes(p.id)?'pp-selected':''}`} style={{left:p.draft.board.x+50,top:p.draft.board.y+68}} onClick={e=>{if(e.detail===0){onSelectNode(p.id,e.shiftKey);if(!e.shiftKey)setSelected({planId:p.id})}}} onPointerDown={event=>{
+        if(event.button!==0)return
+        onSelectNode(p.id,event.shiftKey,true)
+        if(event.shiftKey)return
+        overviewDrag.current={pointer:event.pointerId,x:event.clientX,y:event.clientY}
+        event.currentTarget.setPointerCapture(event.pointerId)
+      }} onPointerUp={event=>{
+        const start=overviewDrag.current
+        overviewDrag.current=null
+        if(!start||event.pointerId!==start.pointer)return
+        const dx=event.clientX-start.x,dy=event.clientY-start.y
+        if(Math.hypot(dx,dy)>3)void onMoveNodes(p.id,dx/zoom,dy/zoom).catch(error=>setError(message(error)))
+      }} onLostPointerCapture={()=>{overviewDrag.current=null}} onDoubleClick={()=>setSelected({planId:p.id})}>
+        <strong>{p.title}</strong><span>{p.draft.board.goal}</span><small>双击阅读完整规划 ↗</small>
       </Button>
       {batchEnabled&&p.head_revision&&canEdit&&<Button variant="ghost" style={{position:'absolute',left:p.draft.board.x+50,top:p.draft.board.y+26}} onClick={()=>setBatchPanel({planId:p.id,revision:p.head_revision!,ids:[]})}>生产记录</Button>}
-      {p.draft.board.groups.map(group=><Stage key={group.id} projectId={projectId} plan={p} group={group} zoom={zoom} canEdit={canEdit} batch={batchEnabled&&canEdit&&p.head_revision?{
+      {p.draft.board.groups.map(group=><Stage selectedNode={selectedNodes.includes(p.id+':'+group.id)} selectNode={(shift,keep)=>onSelectNode(p.id+':'+group.id,shift,keep)} moveNode={selectedNodes.length>1?(dx,dy)=>onMoveNodes(p.id+':'+group.id,dx,dy):undefined} removeNode={task=>onRemoveNode(p.id,group.id,task)} key={group.id} projectId={projectId} plan={p} group={group} zoom={zoom} canEdit={canEdit} batch={batchEnabled&&canEdit&&p.head_revision?{
           selected:selection?.planId===p.id&&selection.revision===p.head_revision?selection.ids:[],
           toggle:id=>setSelection(last=>{const ids=last?.planId===p.id&&last.revision===p.head_revision?last.ids:[]
             return {planId:p.id,revision:p.head_revision!,ids:ids.includes(id)?ids.filter(value=>value!==id):[...ids,id]}}),
@@ -175,7 +189,15 @@ export function ProductionBoard({projectId,canvasId,zoom,canEdit,onPlans,onLocat
   </div>
 }
 
-function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,updateLayout,batch}:{batch?:{selected:string[];toggle:(id:string)=>void;open:(ids:string[])=>void};updateLayout:(layout:Partial<Pick<PlanGroup,'x'|'y'|'collapsed'>>)=>Promise<void>;projectId:string;plan:CanvasPlan;group:PlanGroup;zoom:number;canEdit:boolean;save:(ops:Op[])=>Promise<boolean>;onOpen:(s:Selected)=>void}){
+function RemoveMenu({label,onRemove}:{label:string;onRemove:()=>void}){
+  return <DropdownMenu.Root><DropdownMenu.Trigger asChild>
+    <Button size="icon-xs" variant="ghost" aria-label={label}><MoreHorizontal size={15}/></Button>
+  </DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="canvas-context-menu">
+    <DropdownMenu.Item onSelect={onRemove}>删除</DropdownMenu.Item>
+  </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
+}
+
+function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,updateLayout,batch,selectedNode,selectNode,removeNode,moveNode}:{moveNode?: (dx:number,dy:number)=>Promise<void>;selectedNode:boolean;selectNode:(shift:boolean,keep?:boolean)=>void;removeNode:(task?:string)=>void;batch?:{selected:string[];toggle:(id:string)=>void;open:(ids:string[])=>void};updateLayout:(layout:Partial<Pick<PlanGroup,'x'|'y'|'collapsed'>>)=>Promise<void>;projectId:string;plan:CanvasPlan;group:PlanGroup;zoom:number;canEdit:boolean;save:(ops:Op[])=>Promise<boolean>;onOpen:(s:Selected)=>void}){
   const [renaming,rename]=useState(false)
   type Position={x:number;y:number}
   const [position,setPosition]=useState<Position|null>(null)
@@ -195,7 +217,7 @@ function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,updateLayout,bat
     const revision=++moving.current
     setPosition(point)
     setFailure('')
-    try{await updateLayout(point)}
+    try{if(moveNode)await moveNode(point.x-g.x,point.y-g.y);else await updateLayout(point)}
     catch(error){if(revision===moving.current)setFailure(message(error))}
     finally{if(revision===moving.current&&!drag.current)setPosition(null)}
   }
@@ -210,7 +232,7 @@ function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,updateLayout,bat
     finally{if(sequence.current===id)setPending(null)}
   }
   const geometry=plan.draft.board.layout==='rows'?stageGeometry(tasks.length):null
-  return <section className="pp-stage" data-stage={g.id} style={{width:geometry?.width,left:(position?.x??g.x)+50,top:(position?.y??g.y)+68}}>
+  return <section onClick={e=>{if(!(e.target as Element).closest('button,input,textarea,[role=menu]'))selectNode(e.shiftKey)}} className={`pp-stage ${selectedNode?'pp-selected':''}`} data-plan-node={plan.id+':'+g.id} data-stage={g.id} style={{width:geometry?.width,left:(position?.x??g.x)+50,top:(position?.y??g.y)+68}}>
     {(guides.x!==undefined||guides.y!==undefined)&&createPortal(<div className="pp-drag-guides" aria-hidden="true">
       {guides.x!==undefined&&<i className="canvas-snap-guide vertical" style={{left:guides.x}}/>}
       {guides.y!==undefined&&<i className="canvas-snap-guide horizontal" style={{top:guides.y}}/>}
@@ -220,6 +242,8 @@ function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,updateLayout,bat
         const d=steps[e.key];if(d){e.preventDefault();void commitPosition({x:(position?.x??g.x)+d[0],y:(position?.y??g.y)+d[1]})}}}
       onPointerDown={e=>{
         if(e.button!==0||drag.current)return
+        selectNode(e.shiftKey,true)
+        if(e.shiftKey)return
         const stage=e.currentTarget.closest('section')!
         const peers=Array.from(stage.closest('.pp-board')!.querySelectorAll('.pp-stage,.pp-overview')).filter(el=>el!==stage).map(el=>el.getBoundingClientRect())
         e.preventDefault()
@@ -241,6 +265,7 @@ function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,updateLayout,bat
       {batch&&tasks.length>0&&<Button size="sm" variant="ghost" disabled={tasks.some(t=>!plan.results?.[t.id]?.matchesHead)} onClick={()=>batch.open(tasks.map(t=>t.id))}>执行阶段</Button>}
       {canEdit&&<Button variant="ghost" size="icon-xs" aria-label="重命名阶段" onClick={()=>rename(true)}><Pencil/></Button>}
       <Button disabled={!canEdit} variant="ghost" size="icon-xs" aria-label={collapsed?'展开阶段':'收起阶段'} aria-expanded={!collapsed} onClick={()=>void toggle()}>{collapsed?<ChevronRight/>:<ChevronDown/>}</Button>
+      {canEdit&&<RemoveMenu label="阶段操作" onRemove={()=>removeNode()}/>}
     </header>
     <div className="pp-progress">{tasks.filter(t=>plan.results?.[t.id]?.status==='已完成').length} / {tasks.length} 已完成</div>
     {failure&&<p role="alert" className="pp-stage-error">{failure}</p>}
@@ -250,6 +275,7 @@ function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,updateLayout,bat
       const material=pin?.materialId??result?.primary?.materialId??output?.materialId
       const openTask=()=>onOpen({planId:plan.id,taskId:t.id})
       return <div key={t.id} className="pp-task-card"><Button variant="ghost" data-task={t.id} onClick={openTask}><strong>{t.title}</strong><span>{t.instructions}</span><small>{result?.status??'待制作'}</small>{material&&<MaterialThumbnail projectId={projectId} materialId={material}/>}<small>{pin?`${pin.name} v${pin.versionNumber}`:result?.primary?.label??output?.preview??output?.name}</small></Button>
+        {canEdit&&<div className="pp-task-overflow"><RemoveMenu label="任务操作" onRemove={()=>removeNode(t.id)}/></div>}
         {batch&&result?.matchesHead&&<div className="pp-card-commands"><ProductionTaskToggle label={`选择${t.title}`} checked={batch.selected.includes(t.id)} onToggle={()=>batch.toggle(t.id)}>选择</ProductionTaskToggle><Button size="sm" variant="ghost" onClick={()=>batch.open([t.id])}>执行任务</Button></div>}
         {!batch&&canEdit&&result?.matchesHead&&!result.blocked&&!t.workflowRef&&['待制作','制作失败','待确认'].includes(result.status)&&<Button size="sm" variant="ghost" className="pp-task-action" onClick={openTask}>{result.status==='待确认'?'查看待确认成果':result.status==='制作失败'?'查看执行详情':'交给 Agent 制作'}</Button>}
       </div>})}

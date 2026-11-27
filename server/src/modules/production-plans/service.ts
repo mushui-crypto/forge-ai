@@ -111,12 +111,12 @@ export class ProductionPlans {
   }
 
   async list() {
-    const {rows} = await this.db.query<PlanSummary>(`SELECT ${summary} FROM production_plans WHERE project_id=$1 ORDER BY updated_at DESC,id`,[this.projectId])
+    const {rows} = await this.db.query<PlanSummary>(`SELECT ${summary} FROM production_plans WHERE project_id=$1 AND archived_at IS NULL ORDER BY updated_at DESC,id`,[this.projectId])
     return {plans:rows}
   }
 
   private async plan(id: string, lock = false) {
-    const {rows} = await this.db.query<PlanRow>(`SELECT ${summary},draft FROM production_plans WHERE project_id=$1 AND id=$2${lock?' FOR UPDATE':''}`,[this.projectId,id])
+    const {rows} = await this.db.query<PlanRow>(`SELECT ${summary},draft FROM production_plans WHERE project_id=$1 AND id=$2${lock?' AND archived_at IS NULL FOR UPDATE':''}`,[this.projectId,id])
     return rows[0] ?? missing()
   }
 

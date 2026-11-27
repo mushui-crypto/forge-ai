@@ -1,4 +1,4 @@
-import {reserveBatchDispatch} from '../production-plans/batch-budget.ts'
+import {productionDispatchAllowed,reserveBatchDispatch} from '../production-plans/batch-budget.ts'
 import type {SkillModelEvent} from '../asset-skills/model-authorizations.ts'
 import {ProductionPlanError} from '../production-plans/service.ts'
 import {boardCommand,canvasPlans} from '../production-plans/board.ts'
@@ -694,6 +694,7 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?'A source
   private beforeModelDispatch(job:AgentJob,id:string,kind:'text'|'image',tokens:number,slot=0){
     return withTransaction(this.pool,async({client})=>{
       await this.assertCurrent(client,job)
+      if(!await productionDispatchAllowed(client,job.project_id,job.task_run_id))throw Error('PLAN_ARCHIVED')
       await reserveBatchDispatch(this.pool,client,job.project_id,job.task_run_id,id,kind,tokens,slot)
     })
   }
@@ -713,6 +714,7 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?'A source
         await records.save(job.project_id,{id,projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,
           kind:'model',name:'asset.skill.'+event.kind,status:'pending',provider:'tokenbox',model:event.model,
           startedAt:new Date().toISOString(),completedAt:null,input:{parentInvocationId:parent}})
+        if(!await productionDispatchAllowed(client,job.project_id,job.task_run_id))throw Error('PLAN_ARCHIVED')
         await reserveBatchDispatch(this.pool,client,job.project_id,job.task_run_id,id,event.kind==='vision'?'text':'image',event.maxOutputTokens)
       }else{
         if(prior?.status!=='pending')throw Error('ASSET_WORKER_PROTOCOL')
