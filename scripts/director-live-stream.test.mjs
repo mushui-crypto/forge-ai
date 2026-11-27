@@ -586,6 +586,7 @@ test('split Director persists independent Markdown, checkpoints interruptions an
   const png=await sharp({create:{width:32,height:32,channels:3,background:'#555'}}).png().toBuffer()
   const objects=new Map()
   const storage=new StorageService({
+    readObject:async key=>objects.get(key),
     putObject:async(key,bytes)=>{objects.set(key,Buffer.from(bytes))},
     inspect:async key=>{
       const bytes=objects.get(key)
@@ -761,6 +762,37 @@ test('split Director persists independent Markdown, checkpoints interruptions an
         assert.equal(completed.runs.at(-1).jobState,'completed')
         assert.equal(completed.messages.at(-1).suggestedActions[0].label,'讨论布局')
       }
+      const nonImageId=randomUUID()
+      const document=(await call(owner,root+'/canvases/'+canvas.id)).data
+      const note={...document.objects.find(item=>item.id===image.id),id:nonImageId,kind:'text',content:{name:'说明',text:'说明'},source:{kind:'manual'}}
+      const added=await call(owner,root+'/canvases/'+canvas.id,'PATCH',{expectedRevision:document.document.revision,upsert:[note],deleteIds:[],objectIds:[...document.document.objectIds,nonImageId]})
+      assert.equal(added.status,200)
+      for(const source of ['attached','canvas','missing','text']){
+        const referenceObjectId=source==='missing'?randomUUID():source==='text'?nonImageId:image.id
+        const invalid=source==='missing'||source==='text'
+        const submitted=await call(owner,root+'/conversations','POST',{canvasId:canvas.id,prompt:'扩展盾牌边缘',...(source==='attached'?{referenceMaterialId:image.materialId}:{})})
+        assert.equal(submitted.status,202)
+        let edits=0
+        const provider=new TokenBoxAdapter({...env,TOKENBOX_IMAGE_API_KEY:randomUUID(),TOKENBOX_IMAGE_MODEL_ID:'fixture-image'},async(url,{body})=>{
+          if(url.endsWith('/images/edits')){
+            edits++
+            assert.ok(body.get('image').size>0)
+            assert.match(body.get('prompt'),/Preserve reference identity/)
+            return Response.json({data:[{b64_json:png.toString('base64')}]})
+          }
+          assert.match(url,/chat\/completions$/)
+          const request=JSON.parse(body)
+          if(request.response_format?.json_schema.schema.required.includes('candidates'))
+            return new Response(frame(JSON.stringify({image:1,text:0,candidates:0,next:'review'}))+done)
+          const steps=imageSteps.map(step=>step.tool==='canvas_object.generate_image'&&source!=='attached'
+            ?{...step,input:JSON.stringify({...JSON.parse(step.input),referenceObjectId})}:step)
+          return new Response(frame(JSON.stringify({answerMode:'execute',brief:'扩展边缘',contextUpdate:update,steps,intent:'image_edit',artifact:null}))+done)
+        })
+        await new ServerAgentRunner(pool,identity,{provider,tools,environment:'test'}).runOnce(projectId)
+        const edited=(await call(owner,root+'/conversations/'+submitted.data.conversationId)).data
+        assert.equal(edited.runs[0].jobState,invalid?'failed':'completed',JSON.stringify(edited.runs[0]))
+        assert.equal(edits,invalid?0:1)
+      }
       const original=(await call(owner,root+'/canvases/'+canvas.id)).data
       const object=original.objects.find(row=>row.id===image.id)
       const replacement=original.objects.find(row=>row.kind==='image'&&row.id!==image.id).content.material
@@ -808,7 +840,7 @@ test('split Director persists independent Markdown, checkpoints interruptions an
     const {conversationId,runId}=submitted.data
     const route=root+'/conversations/'+conversationId
     let step=0
-    const provider=new TokenBoxAdapter({...env,TOKENBOX_IMAGE_API_KEY:'fixture-image',TOKENBOX_IMAGE_MODEL_ID:'fixture-image'},async url=>{
+    const provider=new TokenBoxAdapter({...env,FORGE_AI_MAX_CONCURRENT:'1',TOKENBOX_IMAGE_API_KEY:'fixture-image',TOKENBOX_IMAGE_MODEL_ID:'fixture-image'},async url=>{
       if(url.endsWith('/images/generations'))return Response.json({data:[{b64_json:png.toString('base64')}]})
       step++
       if(step===1)return new Response(frame(JSON.stringify({answerMode:'execute',brief:'生成候选',contextUpdate:update,steps:imageSteps,intent:'image_generation',artifact:null}))+done)

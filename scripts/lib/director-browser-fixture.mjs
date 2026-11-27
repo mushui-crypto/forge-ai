@@ -33,7 +33,7 @@ export async function installDirectorFixture(browser,realReply,initialMode="plan
       else if(path.endsWith('/assets')&&fixture.mode==='image-delivery')data={items:[{id:'scene-asset',projectId:project.id,name:'图库场景',currentVersionId:'current-version',currentMaterial:material}]}
       else if(path.endsWith('/storage/uploads')&&options?.method==='POST')data={uploadId:'upload',uploadUrl:'/api/v1/fixture-media/put',headers:{}}
       else if(path.endsWith('/fixture-media/put')&&options?.method==='PUT')fixture.uploadedBytes=options.body.size
-      else if(path.endsWith('/storage/uploads/upload/complete')&&fixture.uploadedBytes>0)data={material:{...material,materialId:material.id}}
+      else if(path.endsWith('/storage/uploads/upload/complete')&&fixture.uploadedBytes>0)data={material:{...material,materialId:material.id,storageState:'verified'}}
       else if(path.endsWith('/assets/scene-asset'))data={asset:{id:'scene-asset',currentVersionId:fixture.currentVersion??'current-version'},versions:[{id:'current-version',material}],versionMaterials:{'current-version':[{materialId:material.id,storageState:'verified'}]}}
       else if(path.includes('/storage/materials/')&&(path.endsWith('/preview')||path.endsWith('/original'))){
         const c=document.createElement('canvas');c.width=640;c.height=360

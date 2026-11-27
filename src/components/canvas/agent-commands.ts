@@ -11,7 +11,7 @@ export type AgentCommand = {
 }
 
 export const agentCommands: readonly AgentCommand[] = [
- {id:'image',label:'创建图片',description:'在画布上生成图片',kind:'tool',generationType:'image',available:models=>Boolean(models.text&&models.image)},
+ {id:'image',label:'创建图片',description:'生成或基于参考图编辑画布图片',kind:'tool',generationType:'image',available:models=>Boolean(models.text&&models.image)},
  {id:'text',label:'文本创作',description:'用文字创作和编辑内容',kind:'tool',generationType:'text',available:models=>Boolean(models.text)},
  {id:'model',label:'模型设置',description:'选择本次任务使用的模型',kind:'settings',available:models=>Boolean(models.text)},
 ]

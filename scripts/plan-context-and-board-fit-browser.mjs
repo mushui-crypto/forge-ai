@@ -256,7 +256,7 @@ try {
 
   // Bug #7 assertions on confirmation replies vs ordinary reply
   const actionAudit = await browser.evaluate(`(() => {
-    const actionsFor = runId => [...document.querySelectorAll('[data-run-id="' + runId + '"] .director-reply-actions button')].map(b => b.textContent.trim())
+    const actionsFor = runId => [...document.querySelectorAll('[data-run-id="' + runId + '"] .director-reply-actions button')].map(b => b.getAttribute('aria-label') || b.textContent.trim())
     return {
       run2: actionsFor('run-2'),
       run3: actionsFor('run-3'),
@@ -270,9 +270,9 @@ try {
   assert.equal(actionAudit.run4.includes('添加到画布'), true, 'Normal reply must keep 添加到画布')
 
   // Full reader on confirmation reply must also omit 添加到画布
-  await browser.click('完整阅读', '[data-run-id="run-2"] .director-reply-actions button')
+  await browser.clickSelector('[data-run-id="run-2"] [data-action=read]')
   await browser.wait('Boolean(document.querySelector(".artifact-reader"))', 'full reader opened')
-  const readerButtons = await browser.evaluate('[...document.querySelectorAll(".artifact-toolbar button")].map(b => b.textContent.trim())')
+  const readerButtons = await browser.evaluate('[...document.querySelectorAll(".artifact-toolbar button")].map(b => b.getAttribute("aria-label") || b.textContent.trim())')
   assert.equal(readerButtons.includes('添加到画布'), false, 'Confirmation full reader must hide 添加到画布')
   await browser.click('关闭', '.artifact-toolbar button')
   await browser.wait('!document.querySelector(".artifact-reader")', 'full reader closed')

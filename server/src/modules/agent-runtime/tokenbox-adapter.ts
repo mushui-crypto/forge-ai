@@ -38,6 +38,8 @@ export class TokenBoxAdapter {
   private readonly fetchImpl:typeof fetch
   constructor(env:NodeJS.ProcessEnv=process.env,fetchImpl:typeof fetch=fetch){this.env=env;this.fetchImpl=fetchImpl}
 
+  get maxConcurrent(){return Math.max(1,dispatchLimit(this.env))}
+
   get availableModels(){
     if(!dispatchLimit(this.env))return {text:null,image:null}
     const {llm,image}=getTokenBoxConfig(this.env)

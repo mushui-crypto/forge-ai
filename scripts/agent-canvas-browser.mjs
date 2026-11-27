@@ -43,7 +43,7 @@ try{
   await browser.wait(`document.querySelector('${chip}')?.naturalWidth>0`,'quoted image thumbnail loads')
   await browser.wait("document.activeElement.tagName==='TEXTAREA'",'quote image focuses composer')
   await browser.clickSelector('[aria-label="移除参考图"]')
-  await browser.click('引用回复','.director-reply-actions button')
+  await browser.clickSelector('.director-reply-actions [data-action=quote]')
   await browser.wait(`document.querySelector('${chip}')?.naturalWidth && document.body.innerText.includes('已引用回复 · 含图片「横版场景」')`,'reply with thumbnail')
   assert.equal(await browser.evaluate("document.querySelectorAll('.director-suggested-actions button').length"),2)
   await browser.click('生成夜景','.director-suggested-actions button')

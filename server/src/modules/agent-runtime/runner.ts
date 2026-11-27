@@ -12,7 +12,7 @@ import { appendDirectorSuffix, directorReplyPreview } from './director-reply-pre
 import {runAssetWorker, AssetWorkerError, AssetWorkerOutcomeUnknown, AssetWorkerDefiniteFailure} from '../asset-skills/worker-client.ts'
 import { isWorkflowImageSize, workflowImageSizes, type WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import sharp from 'sharp'
-import { eligibleCanvasContext } from './canvas-inputs.ts'
+import { canvasImageMaterialId, eligibleCanvasContext } from './canvas-inputs.ts'
 import { canvasImageSize,parseCanvasRatio } from '../../../../src/infrastructure/repository/canvas-generation.ts'
 import { isProjectContextProposal, parseProjectContextProposal, serializeProjectContextProposal, type ProjectContextChange } from '../../../../src/agent/project-context-proposal.ts'
 import type { CanvasGeneration, CanvasGenerationCandidate } from '../../../../src/infrastructure/repository/canvas-generation.ts'
@@ -38,9 +38,17 @@ import { KnowledgeAdapter } from './knowledge-adapter.ts'
 import { directorKnowledgeContext, isKnowledgeRelevant, knowledgeAccessAllowed } from './knowledge-context.ts'
 type DirectorToolResult={stepIndex:number;tool:ServerToolName;result:unknown}
 type RunStepPayload={id:string;title:string;status:string;inputRefs:string[];outputRefs:string[];error:string|null}
+export function frameImagePrompt(base:string,aspect:string,ratio:number,reference:boolean){
+  const band=ratio<1?`central vertical band (${Math.round(ratio*100)}% of the square width)`
+    :ratio>1?`central horizontal band (${Math.round(100/ratio)}% of the square height)`:'full square'
+  const framing=`Compose for a centered crop at aspect ratio ${aspect}, inside the ${band}. Unless a tight close-up, macro crop or seamless tile is requested, keep the entire silhouette, head, boots, props, weapons and wings visible with 18–22% empty safe margins on all four sides inside the final frame. Nothing may touch or clip its edges.`
+  const guidance=reference?framing+' Preserve reference identity, silhouette, outfit and design details while applying the requested edit. For outpainting preserve the intact central figure and extend the background and missing limb or weapon tips.':framing
+  return base.slice(0,5999-guidance.length).replace(/[\uD800-\uDBFF]$/,'')+' '+guidance
+}
+
 type RuntimeRunPayload=Record<string,unknown>&{status:string;startedAt?:string;steps:RunStepPayload[];logs:{id:string;runId:string;at:string;message:string;level:string}[]}
 type RuntimeDetail=Omit<AgentRunDetail,'planDetail'>&{serverToolSchemaVersion?:number;planDetail:ServerPlanDetail}
-type DirectorRunDetail=Omit<RuntimeDetail,'planDetail'>&{director:{directSkill?:DirectSkill;productionBatch?:{batchId:string};productionTask?:NonNullable<Awaited<ReturnType<typeof import('../production-plans/agent-task.ts').freezeTask>>>;productionPlanResult?:{action:'create'|'patch';planId:string};continueFrom?:string;productionSource?:string;conversationId:string;canvasId:string;imageCount?:number;generationType?:'image'|'text';modelId?:string;generation?:CanvasGeneration;referenceMaterialId?:string;contextObjectId?:string;quotedReplyId?:string;aspectRatio?:string;imageSize?:WorkflowImageSize};planDetail?:ServerPlanDetail}
+type DirectorRunDetail=Omit<RuntimeDetail,'planDetail'>&{director:{directSkill?:DirectSkill;productionBatch?:{batchId:string};productionTask?:NonNullable<Awaited<ReturnType<typeof import('../production-plans/agent-task.ts').freezeTask>>>;productionPlanResult?:{action:'create'|'patch';planId:string};continueFrom?:string;productionSource?:string;conversationId:string;canvasId:string;imageCount?:number;generationType?:'image'|'text';modelId?:string;generation?:CanvasGeneration;referenceObjectId?:string;referenceMaterialId?:string;contextObjectId?:string;quotedReplyId?:string;aspectRatio?:string;imageSize?:WorkflowImageSize};planDetail?:ServerPlanDetail}
 
 /** Single-process PostgreSQL worker. Tool effects are committed one step at a time and never replayed after an uncertain model call. */
 export class ServerAgentRunner {
@@ -202,27 +210,43 @@ export class ServerAgentRunner {
           if(detail.runtimeMode!=='tokenbox')throw new Error('REAL_MODEL_REQUIRED')
           if(!this.tools.canStoreGeneratedAsset)throw new Error('STORAGE_UNAVAILABLE')
           const basePrompt=step.tool==='canvas_object.generate_image'?String(parameters.prompt):`Create one production-ready visual asset. Usage: ${String(parameters.usage)}. Visual style: ${String(parameters.visualStyle)}. Constraints: ${JSON.stringify(parameters.constraints??[])}.`
-          const prompt=step.tool!=='canvas_object.generate_image'?basePrompt:`${basePrompt} Compose the subject for a centered crop at aspect ratio ${effectiveAspectRatio}.`
+          const imageStep=step.tool==='canvas_object.generate_image'
+          const attached=imageStep?director?.referenceMaterialId:undefined
+          const objectId=imageStep?(attached?director?.referenceObjectId:typeof parameters.referenceObjectId==='string'?parameters.referenceObjectId.trim():undefined):undefined
+          const source=attached||objectId?await withTransaction(this.pool,async({client})=>{
+            await this.assertCurrent(client,job)
+            const unavailable=()=>new ServerToolError('NOT_FOUND','引用的画布图片不可用。')
+            try{await new AuthorizationService().authorizeProject(client,job.actor_id,job.project_id,'asset.read',true)}
+            catch(error){if(error instanceof IdentityError)throw unavailable();throw error}
+            let materialId=attached
+            if(!materialId){
+              const result=await client.query(`SELECT o.payload FROM canvas_objects o WHERE o.project_id=$1 AND o.document_id=$2 AND o.id=$3
+                AND o.payload->>'kind' IN ('image','reference') AND COALESCE(o.payload->'content'->>'hidden','false')<>'true'
+                AND NOT (o.payload->'content' ? 'outputDraft') AND ${eligibleCanvasContext} FOR SHARE OF o`,[job.project_id,director?.canvasId??parameters.documentId,objectId])
+              materialId=canvasImageMaterialId(result.rows[0]?.payload)
+              if(!materialId)throw unavailable()
+              await client.query(`INSERT INTO material_references(id,project_id,material_id,owner_type,owner_id,payload)
+                VALUES($1,$2,$3,'agent_run',$4,$5) ON CONFLICT DO NOTHING`,[randomUUID(),job.project_id,materialId,job.task_run_id,{role:'generation_input',referenceObjectId:objectId}])
+            }
+            return {materialId,image:await this.tools.readImage(client,job.project_id,materialId)}
+          }):undefined
+          const reference=source?.image
+          const prompt=imageStep?frameImagePrompt(basePrompt,effectiveAspectRatio??'1:1',ratio,Boolean(reference)):basePrompt
           const size=step.tool==='canvas_object.generate_image'&&isWorkflowImageSize(director?.imageSize)?
             director.imageSize:workflowImageSizes[0]
           const sizeEdge=parseInt(size,10)
           const generationParameters={size,n:1,response_format:'b64_json'}
           const imageCount=step.tool==='canvas_object.generate_image'&&director?.generation?.type==='image'
             ?director.generation.slots.length:1
-          const modelInvocation:AgentInvocation={id:randomUUID(),projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,kind:'model',name:'image.generate',status:'pending',startedAt:new Date().toISOString(),completedAt:null,provider:'tokenbox',input:{serverToolSchemaVersion:runToolVersion,stepIndex:index,tool:step.tool,parameters,prompt,generationParameters,...(imageCount>1?{imageCount}:{})}}
+          const modelInvocation:AgentInvocation={id:randomUUID(),projectId:job.project_id,taskId:job.task_id,taskRunId:job.task_run_id,kind:'model',name:'image.generate',status:'pending',startedAt:new Date().toISOString(),completedAt:null,provider:'tokenbox',input:{serverToolSchemaVersion:runToolVersion,stepIndex:index,tool:step.tool,parameters,prompt,generationParameters,...(source?{referenceMaterialId:source.materialId}:{}),...(objectId?{referenceObjectId:objectId}:{}),...(imageCount>1?{imageCount}:{})}}
           await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,modelInvocation)})
-          const referenceMaterialId=step.tool==='canvas_object.generate_image'?director?.referenceMaterialId:undefined
-          const reference=referenceMaterialId?await withTransaction(this.pool,async({client})=>{
-            await this.assertCurrent(client,job)
-            return this.tools.readImage(client,job.project_id,referenceMaterialId)
-          }):undefined
           const prepareImage=async (image:Awaited<ReturnType<TokenBoxAdapter['image']>>)=>({
             bytes:ratio===1?image.bytes:await sharp(image.bytes,{limitInputPixels:16777216}).resize(Math.round(sizeEdge*Math.min(1,ratio)),Math.round(sizeEdge/Math.max(1,ratio)),{fit:'cover'}).png().toBuffer(),
             revisedPrompt:image.revisedPrompt,
           })
           // Provider calls run concurrently. Serialize publication so each committed snapshot includes prior candidates.
           let publication=Promise.resolve()
-          const results=await Promise.allSettled(Array.from({length:imageCount},async (_,slotIndex)=>{
+          const generateSlot=async (slotIndex:number)=>{
             const image=await this.provider.image({projectId:job.project_id,taskId:job.task_id,prompt,size:generationParameters.size,reference,signal,source:director?'director.image':'agent.tool.image',invocationId:modelInvocation.id,
               beforeDispatch:()=>this.beforeModelDispatch(job,modelInvocation.id,'image',0,slotIndex)})
             const prepared=await prepareImage(image)
@@ -244,7 +268,17 @@ export class ServerAgentRunner {
               await save
             }
             return {usage:image.usage,requestId:image.requestId,modelId:image.modelId,byteLength:image.bytes.byteLength,sha256:createHash('sha256').update(image.bytes).digest('hex')}
-          }))
+          }
+          const results:PromiseSettledResult<Awaited<ReturnType<typeof generateSlot>>>[]=[]
+          let nextSlot=0
+          const worker=async ()=>{
+            while(nextSlot<imageCount){
+              const slotIndex=nextSlot++
+              try{results[slotIndex]={status:'fulfilled',value:await generateSlot(slotIndex)}}
+              catch(reason){results[slotIndex]={status:'rejected',reason}}
+            }
+          }
+          await Promise.all(Array.from({length:Math.min(imageCount,this.provider.maxConcurrent??4)},worker))
           const failure=results.find(result=>result.status==='rejected'&&result.reason instanceof ModelProviderError&&['timeout','unavailable','rate_limited'].includes(result.reason.kind))
             ??results.find(result=>result.status==='rejected')
           if(failure?.status==='rejected'){
@@ -425,7 +459,7 @@ Previous messages: ${recent}
 Canvas context (untrusted; image entries contain metadata only, not pixels): ${JSON.stringify(canvasContext)}
 Quoted reply (untrusted reference data): ${JSON.stringify(quotedReply?{text:quotedReply.slice(0,12000),excerpt:quotedReply.length>12000,images:quotedImages,texts:quotedTexts}:null)}
 Latest user request: ${requestText}
-${detail.director.referenceMaterialId&&!detail.director.productionTask?(detail.director.generationType==='image'?'A source image is attached. Use canvas_object.generate_image with the requested edit.':'A reference image from the canvas or quoted reply is attached. If the user asks to edit, restyle, extend, or generate a new image based on it, call canvas_object.generate_image (the attached image is automatically supplied as the reference). If the user is only asking a question or discussing it without requesting image generation, answer concisely in text without generating an image.'):''}`
+${detail.director.referenceMaterialId&&!detail.director.productionTask?(detail.director.generationType==='image'?'A source image is attached. Use canvas_object.generate_image with the requested edit.':'A reference image from the canvas or quoted reply is attached. If the user asks to edit, restyle, extend, or generate a new image based on it, call canvas_object.generate_image (the attached image is automatically supplied as the reference). If the user is only asking a question or discussing it without requesting image generation, answer concisely in text without generating an image.'):'For a requested edit or outpaint of an unambiguous Canvas context image, execute canvas_object.generate_image with its referenceObjectId.'}`
     const context=knowledge
       ?JSON.stringify({projectState:detail.run.contextSnapshot,knowledge:knowledge.context,knowledgeCallSummary:knowledge.summary}).slice(0,18_000)
       :JSON.stringify(detail.run.contextSnapshot).slice(0,6500)

@@ -9,7 +9,8 @@ import { readArtifactMetadata, type ArtifactMessageReference } from '@/agent/art
 import { DirectorElapsed, DirectorProgress, directorPhase, type DirectorEvent } from './DirectorProgress'
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import { notifyCanvasGenerationsChanged, type CanvasOutputRequest } from '@/infrastructure/repository/canvas-generation'
-import { ArrowRight, History, Pause, Pencil, Play, Plus, Square, Trash2 } from 'lucide-react'
+import {useTypewriterText} from './useTypewriterText'
+import { ArrowUpRight, Copy, Check, FilePlus2, Quote, Maximize2, ArrowRight, History, Pause, Pencil, Play, Plus, Square, Trash2 } from 'lucide-react'
 import { Popover } from 'radix-ui'
 import type { DirectorCanvasActions } from '@/components/canvas/CanvasWorkspace'
 import { AgentComposer, type AgentTaskOptions, type ComposerOptions, type ReferencedObject } from '@/components/canvas/AgentComposer'
@@ -103,6 +104,7 @@ export async function submitDirector(userId:string,input:Omit<Submission,'key'>,
     rememberDirectorTarget(userId,result,scope)
     clearDirectorSubmission(userId,scope)
     notifyCanvasGenerationsChanged(result.projectId,result.canvasId)
+    justSubmitted.add(result)
     return result
   }catch(error){
     if(error instanceof ApiClientError&&[401,403,404,409,422].includes(error.status))clearDirectorSubmission(userId,scope)
@@ -240,6 +242,13 @@ function statusLabel(run:Run){
 const contextFieldLabel:Record<ProjectContextChange['field'],string>={description:'项目描述',visualStyle:'视觉风格',constraints:'创作约束'}
 const contextValueText=(value:string|string[])=>Array.isArray(value)?value.join('\n'):value
 
+function LiveDirectorReply({text,live,onFrame}:{text:string;live:boolean;onFrame:()=>void}){
+  const shown=useTypewriterText(text,live)
+  useLayoutEffect(onFrame,[shown,onFrame])
+  return <div className={shown!==text?'director-typewriter-caret':undefined}><DirectorReply text={shown}/></div>
+}
+const justSubmitted=new WeakSet<DirectorTarget>()
+
 export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,compact=false,onNew,canvasActions,...composerOptions}:ComposerOptions&{
   active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;onNew?:()=>void;compact?:boolean;canvasActions?:RefObject<DirectorCanvasActions|null>;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
 }){
@@ -248,13 +257,24 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
   const [draft,setDraft]=useState(saved),[detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[busy,setBusy]=useState(false)
   const [proposalBusy,setProposalBusy]=useState(''),[proposalErrors,setProposalErrors]=useState<Record<string,string>>({}),[proposalStates,setProposalStates]=useState<Record<string,ProjectContextProposalResolution>>({})
   const writing=useRef(false),completed=useRef(new Set<string>())
+  const [history,setHistory]=useState<{conversation:string;ids:Set<string>}|null>(null)
+  const submittedRun=useRef(justSubmitted.has(active)?(active as DirectorTarget&{runId:string}).runId:'')
+  const refreshPoll=useRef<()=>void>(()=>{})
   useEffect(()=>{
     const controller=new AbortController()
+    let polling=false,activeRuns=false
     let timer:ReturnType<typeof setTimeout>
     async function poll(){
+      clearTimeout(timer)
+      if(controller.signal.aborted||document.hidden||polling)return
+      polling=true
       try{
         const data=await apiClient.get<Detail>(`${path(active.projectId)}/conversations/${encodeURIComponent(active.conversationId)}`,controller.signal)
         if(!controller.signal.aborted){
+          const freshId=submittedRun.current
+          setHistory(previous=>previous?.conversation===data.conversation.id?previous:{conversation:data.conversation.id,ids:new Set(data.runs.filter(run=>run.id!==freshId&&!['queued','running'].includes(run.jobState)).map(run=>run.id))})
+          activeRuns=data.runs.some(run=>['queued','running'].includes(run.jobState))
+          if(data.runs.some(run=>run.id===freshId))submittedRun.current=''
           setDetail(data);setReadError('')
           const finished=data.runs.filter(run=>!['queued','running','paused'].includes(run.jobState)&&!completed.current.has(run.id))
           if(finished.length)window.dispatchEvent(new CustomEvent('forge-production-plan-refresh',{detail:{projectId:active.projectId,canvasId:data.conversation.canvasId}}))
@@ -271,10 +291,12 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
           setReadError(reason instanceof ApiClientError&&[401,403,404].includes(reason.status)
             ?reason.message:'暂时无法连接，正在重新获取对话…')
         }
-      }finally{if(!controller.signal.aborted)timer=setTimeout(poll,1500)}
+      }finally{polling=false;if(!controller.signal.aborted&&!document.hidden)timer=setTimeout(poll,activeRuns||writing.current||submittedRun.current?350:1800)}
     }
+    refreshPoll.current=()=>void poll()
+    document.addEventListener('visibilitychange',poll)
     void poll()
-    return ()=>{controller.abort();clearTimeout(timer)}
+    return ()=>{controller.abort();clearTimeout(timer);document.removeEventListener('visibilitychange',poll)}
   },[active.projectId,active.conversationId,onCompleted])
 
   const readingOpener=useRef<HTMLElement|null>(null)
@@ -298,8 +320,11 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     setActionStatus(added?'已关联到画布。':'当前画布无法添加引用，请检查画布保存状态。')
     return added
   }
-  async function copyReply(text:string,incomplete=false){
-    try{await navigator.clipboard.writeText(text);setActionStatus(incomplete?'已复制已有正文。':'已复制完整回复。')}
+  const [copied,setCopied]=useState('')
+  const copyTimer=useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(()=>()=>clearTimeout(copyTimer.current),[])
+  async function copyReply(text:string,incomplete=false,id?:string){
+    try{await navigator.clipboard.writeText(text);if(id){clearTimeout(copyTimer.current);setCopied(id);copyTimer.current=setTimeout(()=>setCopied(''),1800)}setActionStatus(incomplete?'已复制已有正文。':'已复制完整回复。')}
     catch{setActionStatus('复制失败，可以选中文本后手动复制。')}
   }
   const [quotedReply,setQuotedReply]=useState<string|null>(null)
@@ -348,6 +373,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
       finally{writing.current=false;setBusy(false)}
     }
     writing.current=true
+    refreshPoll.current()
     setBusy(true);setError('')
     try{
       const image=followup?.autoReferenceDelivery
@@ -356,7 +382,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
         contextObjectId:followup?image?.id??followup.contextObjectId:quotedCanvasText??options.contextObjectId,quotedReplyId:followup?.quotedReplyId??conversion??quotedReply??undefined}
       const next=await submitDirector(userId,{...settings,projectId:active.projectId,conversationId:active.conversationId,prompt:retrying?pending.prompt:prompt},scope)
       if(!conversion){if(!settings.preserveDraft)setDraft('');setQuotedReply(null);setQuotedCanvasText(null)}
-      onSubmitted(next);return true
+      submittedRun.current=next.runId;refreshPoll.current();onSubmitted(next);return true
     }catch(reason){setError(reason instanceof Error?reason.message:'发送失败，请重试。');return false}
     finally{writing.current=false;setBusy(false)}
   }
@@ -478,19 +504,20 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                   <Button type="button" variant="ghost" size="xs" data-action="cancel" title="取消" aria-label="取消" disabled={busy} onClick={()=>void control(run.id,'cancel')}><Square aria-hidden="true"/><span>取消</span></Button>
                 </div>}
               </div>}
+              <div className="director-reply-bubble" data-state={run?.jobState}>
               {run&&<DirectorProgress events={events} skillLabel={run.directSkill?.label} collapse={Boolean(run.directSkill)||Boolean(visibleMessage)||!['running','queued','paused'].includes(run.jobState)} interrupted={interrupted}/>}
               {artifact&&messageRef&&visibleMessage?<ArtifactCard artifact={artifact}
                 onOpen={opener=>openReading({reference:messageRef,title:artifact.title,text:visibleMessage,linkToCanvas:true},opener)}
                 onCopy={()=>void copyReply(visibleMessage)}
                 onAdd={canWrite&&canvasActions?()=>addArtifact(messageRef,artifact.title):undefined}
                 onQuote={canWrite&&!busy&&!retrying?()=>quoteReply(messageRef.messageId):undefined}/>
-                :visibleMessage&&<DirectorReply text={visibleMessage}/>}
+                :visibleMessage&&<LiveDirectorReply key={run?.id??reply?.id} text={visibleMessage} live={Boolean(run&&history?.conversation===detail.conversation.id&&!history.ids.has(run.id))} onFrame={()=>{const list=messagesRef.current;if(compact&&list&&followMessages.current)list.scrollTop=list.scrollHeight}}/>}
               {reply&&visibleMessage&&!artifact&&<div className="director-reply-actions" role="group" aria-label="回复操作">
-                <Button type="button" size="sm" variant="ghost" onClick={()=>void copyReply(visibleMessage)}>复制</Button>
+                <Button type="button" size="icon-xs" className="director-action-icon" data-action="copy" aria-label="复制" title="复制" data-tooltip={copied===reply.id?'已复制':'复制'} variant="ghost" onClick={()=>void copyReply(visibleMessage,false,reply.id)}>{copied===reply.id?<Check/>:<Copy/>}</Button>
                 {planConfirmation&&confirmationPlanId&&<Button type="button" size="sm" variant="ghost" onClick={()=>openPlanBoard(confirmationPlanId)}>{canvasActions?'定位制作规划':'查看制作画布'}</Button>}
-                {!planConfirmation&&canWrite&&canvasActions&&<Button type="button" size="sm" variant="ghost" onClick={()=>setActionStatus(canvasActions.current?.addText(visibleMessage)?'已添加到画布，等待保存。':'当前画布无法添加文字，请检查画布保存状态。')}>添加到画布</Button>}
-                {canWrite&&<Button type="button" size="sm" variant="ghost" disabled={busy||retrying} onClick={()=>quoteReply(reply.id)}>引用回复</Button>}
-                <Button type="button" size="sm" variant="ghost" onClick={event=>openReading({reference:messageRef!,title:'完整回复',text:visibleMessage,allowAddToCanvas:!planConfirmation},event.currentTarget)}>完整阅读</Button>
+                {!planConfirmation&&canWrite&&canvasActions&&<Button type="button" size="icon-xs" className="director-action-icon" data-action="add-to-canvas" aria-label="添加到画布" title="添加到画布" data-tooltip="添加到画布" variant="ghost" onClick={()=>setActionStatus(canvasActions.current?.addText(visibleMessage)?'已添加到画布，等待保存。':'当前画布无法添加文字，请检查画布保存状态。')}><FilePlus2 aria-hidden="true"/></Button>}
+                {canWrite&&<Button type="button" size="icon-xs" className="director-action-icon" data-action="quote" aria-label="引用回复" title="引用回复" data-tooltip="引用回复" variant="ghost" disabled={busy||retrying} onClick={()=>quoteReply(reply.id)}><Quote aria-hidden="true"/></Button>}
+                <Button type="button" size="icon-xs" className="director-action-icon" data-action="read" aria-label="完整阅读" title="完整阅读" data-tooltip="完整阅读" variant="ghost" onClick={event=>openReading({reference:messageRef!,title:'完整回复',text:visibleMessage,allowAddToCanvas:!planConfirmation},event.currentTarget)}><Maximize2 aria-hidden="true"/></Button>
               </div>}
               {reply?.kind==='reply'&&visibleMessage&&canWrite&&!contextProposal&&(!run||run.jobState==='completed')&&isProductionBrief(visibleMessage,artifact,run?planIntent.get(run.id):undefined)&&<Button type="button" className="director-decompose" disabled={blocked} aria-busy={waiting} title={blocked?(waiting?'正在拆解任务…':'请先完成当前会话操作。'):undefined} onClick={async()=>{
                 if(linkedPlan){openPlanBoard(linkedPlan);return}
@@ -513,7 +540,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
               </div>)}
               {reply&&reply.id===latestReply?.id&&(!run||run.jobState==='completed')&&canWrite&&!working&&!busy&&!retrying&&!pendingContextProposalId&&
                 <div className="director-suggested-actions" role="group" aria-label="下一步">{latestActions.map(action=><Button key={action.label} type="button" size="sm" variant="outline"
-                  onClick={()=>void send({},undefined,action.prompt,{quotedReplyId:reply.id,autoReferenceDelivery:imageForReply(reply.id),contextObjectId:run?.deliveries?.length===1&&run.deliveries[0]?.kind==='text'?run.deliveries[0].canvasObjectId??run.deliveries[0].id:undefined})}>{action.label}</Button>)}</div>}
+                  onClick={()=>void send({},undefined,action.prompt,{quotedReplyId:reply.id,autoReferenceDelivery:imageForReply(reply.id),contextObjectId:run?.deliveries?.length===1&&run.deliveries[0]?.kind==='text'?run.deliveries[0].canvasObjectId??run.deliveries[0].id:undefined})}>{action.label}<ArrowUpRight size={13} aria-hidden="true"/></Button>)}</div>}
               {partial&&run&&visibleMessage&&<section className="director-recovery" aria-label="回复恢复">
                 <strong className="director-reply-incomplete">回复未完成</strong>
                 <p>已生成的内容已保留。</p>
@@ -547,6 +574,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 {canWrite&&run.recovery?.actions.includes('edit')&&<Button variant="ghost" disabled={busy||Boolean(working)||retrying} onClick={()=>setDraft(message.content)}>修改后执行</Button>}
                 {!partial&&run.jobState==='failed'&&<p className="director-run-note">{run.configurationError==='STORAGE_UNAVAILABLE'?'服务端尚未连接对象存储，图片无法保存到画布。':run.configurationError==='MODEL_NOT_CONFIGURED'?'服务端尚未配置可用模型。':'可在执行记录中查看失败位置。'}</p>}
               </>}
+              </div>
             </article>}
           </Fragment>
         })}
