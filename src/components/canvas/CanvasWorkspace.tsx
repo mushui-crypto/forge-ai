@@ -37,7 +37,7 @@ import { CanvasResourceLibrary } from './CanvasResourceLibrary'
 import { resolveCanvasResource, useCanvasResources, type CanvasResource } from '@/app/service-access/canvas-resources'
 import { AgentComposer } from './AgentComposer'
 import {WorkflowConnections,type OpenCanvasOutputPicker} from './WorkflowConnections'
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type ReactNode, type MouseEvent, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type ReactNode, type MouseEvent, type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { AlignLeft, AlignCenter, AlignRight, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceBetween, AlignStartHorizontal, AlignStartVertical, AlignVerticalSpaceBetween, FlipHorizontal2, FlipVertical2, RotateCwSquare, RotateCw } from 'lucide-react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Eye, EyeOff, Lock, Unlock, ChevronDown, ChevronRight, Circle, ClipboardPaste, Copy, Eraser, Expand, File, GitBranch, Group, ImageUp, Scan, ExternalLink, Hand, ImagePlus, Layers3, LayoutDashboard, LogIn, LogOut, Minus, MousePointer2, Move, PackagePlus, Pencil, Plus, Redo2, Ruler, Save, Sparkles, Square, Trash2, Type, Undo2, UserRound, Workflow, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -999,16 +999,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const selectedBounds=selectionBounds(selectedObjects.map(displayedBoundsFor))
  const [collapsedLayers,setCollapsedLayers]=useState<string[]>([])
  const collapsedLayerIds=new Set(collapsedLayers.map(id=>canvas.objectIdMap[id]??id))
- const hierarchyRows=layerRows(objects)
- const parentLayers=new Set(objects.map(object=>object.parentId))
- const hiddenLayerRows=new Set<string>()
- const visibleLayerRows=hierarchyRows.filter(({object,depth})=>{
-  if(depth===0)return true
-  const parent=object.parentId??''
-  if(!collapsedLayerIds.has(parent)&&!hiddenLayerRows.has(parent))return true
-  hiddenLayerRows.add(object.id)
-  return false
- })
+ const visibleLayerRows=layerRows(objects,collapsedLayerIds)
  const multiSelection=selectedObjects.length>1
  const canShowOutputAction=multiSelection||Boolean(selectedObject?.result&&selectedObject.domainSource?.kind==='task')
  const outputSelectionDisabled=canvas.saveState!=='Saved'||selectedObjects.some(object=>object.container||object.id.startsWith('draft:')||
@@ -1022,7 +1013,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const [sidebarMessage,setSidebarMessage]=useState('')
  const sidebarLayer=objects.find(object=>object.id===sidebarTarget)
  const [menuOnObject,setMenuOnObject]=useState(false)
- const layerDrag=useRef<string|null>(null)
+ const layerDrag=useRef<{id:string;family:Set<string>}|null>(null)
+ const [layerDrop,setLayerDrop]=useState<{id:string;position:'before'|'inside'}|null>(null)
  const selectedBinding=selectedObject?canvas.workflowBindings.find(item=>item.objectId===selectedObject.id):undefined
  const selectedDefinition=canvas.workflowDefinitions.find(item=>item.id===bindingDefinitionId)
  const definitionNodes=selectedDefinition?.nodes??[]
@@ -2025,15 +2017,26 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   },
  }))
  useImperativeHandle(server?.workflowLocationRef,()=>selectFlow)
- const reorderLayer=(targetId:string,inside:boolean)=>{
-  const id=layerDrag.current;layerDrag.current=null
-  if(!canEdit||!id||id===targetId)return
+ const layerDropPosition=(event:DragEvent<HTMLDivElement>,target:CanvasObject)=>{
+  const drag=layerDrag.current
+  if(!canEdit||!drag||drag.family.has(target.id)||lockedIds.has(target.id)||lockedIds.has(drag.id))return
+  const rect=event.currentTarget.getBoundingClientRect()
+  const fraction=(event.clientY-rect.top)/rect.height
+  return target.container&&fraction>=.25&&fraction<=.75?'inside':'before'
+ }
+ const finishLayerDrag=()=>{
+  layerDrag.current=null
+  setLayerDrop(null)
+ }
+ const reorderLayer=(id:string,targetId:string,inside:boolean)=>{
   const all=objectsRef.current
   const moving=all.find(object=>object.id===id),target=all.find(object=>object.id===targetId)
   if(!moving||!target||lockedIds.has(id)||lockedIds.has(targetId)||familyIds([id]).includes(targetId))return
   const next=all.filter(object=>object.id!==id)
   const index=next.findIndex(object=>object.id===targetId)
-  next.splice(index+(inside?1:0),0,{...moving,parentId:inside?target.id:target.parentId??null})
+  const firstChild=inside?next.findIndex(object=>object.parentId===targetId):-1
+  const insertion=inside?(firstChild<0?index+1:Math.min(index+1,firstChild)):index
+  next.splice(insertion,0,{...moving,parentId:inside?target.id:target.parentId??null})
   commit(next)
  }
  const reorderSelected=(toTop:boolean)=>{const ids=new Set(selectedObjects.filter(object=>!object.locked).map(object=>object.id)),chosen=objectsRef.current.filter(object=>ids.has(object.id)),rest=objectsRef.current.filter(object=>!ids.has(object.id));commit(toTop?[...rest,...chosen]:[...chosen,...rest])}
@@ -2956,7 +2959,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     <div className="canvas-layers-list">
      {boardPlans.filter(p=>p.draft.board.canvasId===canvas.document?.id).map(p=><Disclosure key={p.id} className="pp-layer-plan" title={p.title}>
        {p.draft.board.groups.map(g=><Button variant="ghost" size="sm" type="button" key={g.id} onClick={()=>fitSelection({x:g.x,y:g.y,...(p.draft.board.layout==='rows'?stageGeometry(p.draft.tasks.filter(t=>t.groupId===g.id).length):{width:308,height:280}),...(g.collapsed?{height:80}:{})},'layer')}>{g.title}</Button>)}</Disclosure>)}
-     {visibleLayerRows.map(({object,depth})=>{
+     <div className="canvas-layer-tree">{visibleLayerRows.map(({object,depth,hasChildren})=>{
       const editing=renamingLayer?.id===object.id&&renamingLayer.surface==='sidebar'
       const itemClass=`canvas-layer-item ${selected.includes(object.id)?'active':''}${isAssetMarked(object)?' is-asset':''}`
       const workflowCard=workflowCardFor(object)
@@ -2972,12 +2975,33 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
        </span>
        {renderLayerName(object,editing,true)}
       </>
-      return <div className="canvas-layer-row" data-layer-id={object.id} style={{paddingInlineStart:Math.min(depth,5)*9}} key={object.id} draggable={canEdit&&!lockedIds.has(object.id)&&renamingLayer?.id!==object.id}
-        onDragStart={event=>{layerDrag.current=object.id;event.dataTransfer.setData('application/x-forge-layer',object.id);event.dataTransfer.effectAllowed='move'}}
-        onDragEnd={()=>{layerDrag.current=null}}
-        onDragOver={event=>{if(layerDrag.current)event.preventDefault()}}
-        onDrop={event=>{if(layerDrag.current){event.preventDefault();const rect=event.currentTarget.getBoundingClientRect();const offset=event.clientY-rect.top;reorderLayer(object.id,Boolean(object.container)&&offset>=rect.height*.25&&offset<=rect.height*.75)}}}>
-        {object.container&&parentLayers.has(object.id)?<button type="button" className="canvas-icon canvas-layer-disclosure" draggable={false}
+      return <div className="canvas-layer-row" data-layer-id={object.id} style={{'--layer-depth':depth} as CSSProperties} key={object.id}
+        data-layer-drop={layerDrop?.id===object.id?layerDrop.position:undefined} draggable={canEdit&&!lockedIds.has(object.id)&&renamingLayer?.id!==object.id}
+        onDragStart={event=>{
+         layerDrag.current={id:object.id,family:new Set(familyIds([object.id]))}
+         event.dataTransfer.setData('application/x-forge-layer',object.id)
+         event.dataTransfer.effectAllowed='move'
+        }}
+        onDragEnd={finishLayerDrag}
+        onDragOver={event=>{
+         const position=layerDropPosition(event,object)
+         if(!position)return
+         event.preventDefault()
+         if(layerDrop?.id!==object.id||layerDrop.position!==position)setLayerDrop({id:object.id,position})
+        }}
+        onDragLeave={event=>{
+         if(!event.currentTarget.contains(event.relatedTarget as Node|null))
+          setLayerDrop(current=>current?.id===object.id?null:current)
+        }}
+        onDrop={event=>{
+         const position=layerDropPosition(event,object)
+         if(position&&layerDrag.current){
+          event.preventDefault()
+          reorderLayer(layerDrag.current.id,object.id,position==='inside')
+         }
+         finishLayerDrag()
+        }}>
+        {hasChildren?<button type="button" className="canvas-icon canvas-layer-disclosure" draggable={false}
          aria-label={`${collapsedLayerIds.has(object.id)?'展开':'收起'} ${object.name}`} aria-expanded={!collapsedLayerIds.has(object.id)}
          onClick={()=>setCollapsedLayers(current=>collapsedLayerIds.has(object.id)?current.filter(id=>(canvas.objectIdMap[id]??id)!==object.id):[...current,object.id])}>
          {collapsedLayerIds.has(object.id)?<ChevronRight size={13}/>:<ChevronDown size={13}/>}
@@ -2996,10 +3020,12 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
         }}>
          {itemContent}
         </button>}
-        <button className="canvas-icon" disabled={!canEdit} aria-label={`${object.locked?'解锁':'锁定'} ${layerTitle(object)}`} onClick={()=>patch(object.id,{locked:!object.locked})}>{object.locked?<Lock size={12}/>:<Unlock size={12}/>}</button>
-        <button className="canvas-icon" disabled={!canEdit} aria-label={`${object.hidden?'显示':'隐藏'} ${layerTitle(object)}`} onClick={()=>patch(object.id,{hidden:!object.hidden})}>{object.hidden?<EyeOff size={12}/>:<Eye size={12}/>}</button>
+        <div className="canvas-layer-actions">
+         <button className="canvas-icon" disabled={!canEdit} aria-label={`${object.locked?'解锁':'锁定'} ${layerTitle(object)}`} onClick={()=>patch(object.id,{locked:!object.locked})}>{object.locked?<Lock size={12}/>:<Unlock size={12}/>}</button>
+         <button className="canvas-icon" disabled={!canEdit} aria-label={`${object.hidden?'显示':'隐藏'} ${layerTitle(object)}`} onClick={()=>patch(object.id,{hidden:!object.hidden})}>{object.hidden?<EyeOff size={12}/>:<Eye size={12}/>}</button>
+        </div>
        </div>
-     })}
+     })}</div>
     </div>
    </aside>}
     <CanvasPanelResizeHandle side="left" width={leftPanelWidth} onResize={setLeftPanelWidth}/>
