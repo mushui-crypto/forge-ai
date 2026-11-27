@@ -266,16 +266,20 @@ try {
     // The explicit link frames this new plan inside the active viewport.
     await call('Page.navigate',{url:`${origin}/?view=canvas&project=${project.id}&canvas=${canvas.id}#plan-${created.data.planId}`})
     await find('.pp-overview-open')
+    await wait(()=>!location.hash,'plan link consumed')
     for(const [selector,useToolbar] of [['.pp-stage .pp-handle',false],['.pp-overview-open',true]]){
-      const point=await wait(selector=>{
+      const point=await wait(async selector=>{
         const target=document.querySelector(selector)
         if(!target)return false
+        const before=target.getBoundingClientRect()
+        await new Promise(requestAnimationFrame)
+        await new Promise(requestAnimationFrame)
         const r=target.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2
-        return target.contains(document.elementFromPoint(x,y))&&{x,y}
+        return before.x===r.x&&before.y===r.y&&before.width===r.width&&target.contains(document.elementFromPoint(x,y))&&{x,y}
       },'unobstructed '+selector,selector)
       await mouse('mousePressed',point)
       await mouse('mouseReleased',point)
-      await wait(()=>!document.querySelector('.canvas-topbar [aria-label="删除"]').disabled,'toolbar delete enabled')
+      await wait(()=>!document.querySelector('.canvas-topbar [aria-label="删除"]').disabled,'toolbar delete enabled after '+selector+' at '+width)
       if(useToolbar)await run(()=>document.querySelector('.canvas-topbar [aria-label="删除"]').click())
       else{
         await run(selector=>document.querySelector(selector).focus({preventScroll:true}),selector)

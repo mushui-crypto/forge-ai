@@ -27,9 +27,11 @@ export async function checkStageOneBoard(browser,url,width,height,stableBoard,un
   await visible('.pp-dialog-actions')
   assert.equal(await run(()=>document.querySelectorAll('.pp-dialog section li').length),24)
   for(const scroll of [0,400]){
-    const footer=await run(scroll=>{
+    const footer=await run(async scroll=>{
       const dialog=document.querySelector('.pp-dialog')
       dialog.scrollTop=scroll
+      await new Promise(requestAnimationFrame)
+      await new Promise(requestAnimationFrame)
       const d=dialog.getBoundingClientRect()
       return {long:dialog.scrollHeight>dialog.clientHeight,buttons:[...dialog.querySelectorAll('footer button')].map(b=>{
         const r=b.getBoundingClientRect()
