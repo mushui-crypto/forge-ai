@@ -24,21 +24,28 @@ export function rootLayers(items:Layer[],ids:string[]){
  })
 }
 
-export function layerRows(items:Layer[]){
+export function layerRows(items:Layer[],collapsed:ReadonlySet<string>=new Set()){
  const children=new Map<string|null,Layer[]>()
  for(const item of items){
   const parent=item.parentId??null
   const siblings=children.get(parent)??[]
   siblings.push(item);children.set(parent,siblings)
  }
- const rows:{object:Layer;depth:number}[]=[]
+ const rows:{object:Layer;depth:number;hasChildren:boolean}[]=[]
  const seen=new Set<string>()
- const visit=(object:Layer,depth:number)=>{
-  if(seen.has(object.id))return
-  seen.add(object.id);rows.push({object,depth})
-  for(const child of children.get(object.id)??[])visit(child,depth+1)
+ const visit=(root:Layer)=>{
+  const pending=[{object:root,depth:0,hidden:false}]
+  while(pending.length){
+   const {object,depth,hidden}=pending.pop()!
+   if(seen.has(object.id))continue
+   seen.add(object.id)
+   const nested=children.get(object.id)??[]
+   if(!hidden)rows.push({object,depth,hasChildren:nested.length>0})
+   const hideChildren=hidden||collapsed.has(object.id)
+   for(let i=nested.length-1;i>=0;i--)pending.push({object:nested[i],depth:depth+1,hidden:hideChildren})
+  }
  }
- for(const root of children.get(null)??[])visit(root,0)
- for(const item of items)visit(item,0)
+ for(const root of children.get(null)??[])visit(root)
+ for(const item of items)if(!seen.has(item.id))visit(item)
  return rows
 }

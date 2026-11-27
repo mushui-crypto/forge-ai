@@ -36,6 +36,8 @@ jobs:
         run: node --experimental-strip-types --test scripts/agent-canvas-contract.test.mjs scripts/ani01e-r1-replay.test.mjs scripts/director-live-stream.test.mjs
       - name: Agent canvas selection and follow-ups in Chrome
         run: node --experimental-strip-types scripts/agent-canvas-browser.mjs
+      - name: Canvas layer hierarchy and drag targets in Chrome
+        run: node --experimental-strip-types --test scripts/canvas-layer-hierarchy.test.mjs scripts/canvas-layer-hierarchy-browser.mjs
       - name: Production board browser regressions
         run: node --experimental-strip-types scripts/plan-context-and-board-fit-browser.mjs
       - name: Persisted canvas deletion and undo in Chrome
