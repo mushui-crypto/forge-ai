@@ -44,3 +44,5 @@
 .workspace-empty-state[data-compact] > strong {
   font-size: 12px;
 }
+
+.workspace-empty-state { animation: forge-surface-reveal 180ms var(--ease-apple-enter); }

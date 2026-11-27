@@ -44,3 +44,9 @@
   cursor: pointer;
 }
 .output-card-asset-option input { margin: 0; accent-color: var(--forge-orange); }
+
+.output-card-preview {
+  transition-property: background-color, border-color, color, opacity;
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-apple-enter);
+}

@@ -59,3 +59,7 @@
 .workflow-output-node :is([data-slot=button], .select-trigger, input, textarea, summary):focus-visible {
   outline-color: var(--node-accent);
 }
+
+.workflow-output-node {
+  transition: border-color var(--duration-fast) var(--ease-apple-enter), box-shadow var(--duration-fast) var(--ease-apple-enter);
+}

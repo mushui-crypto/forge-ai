@@ -77,8 +77,9 @@
   .app-shell > .sidebar {
     transform: translateX(calc(-100% - var(--workspace-inset)));
     visibility: hidden;
+    transition: transform 240ms var(--ease-apple-spring), visibility 0s 240ms;
   }
-  .app-shell > .sidebar.open { transform: none; visibility: visible; }
+  .app-shell > .sidebar.open { transform: none; visibility: visible; transition-delay: 0s; }
 }
 
 @media (prefers-reduced-transparency: reduce) {

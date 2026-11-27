@@ -166,3 +166,5 @@
 .production-lineage details + details {
   margin-block-start: .5rem;
 }
+
+.production-section details[open] > :not(summary) { animation: forge-surface-reveal var(--duration-fast) var(--ease-apple-enter); }

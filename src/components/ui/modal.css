@@ -124,3 +124,15 @@
   border-radius: var(--radius-md);
   color: var(--color-text-secondary);
 }
+
+.forge-modal-overlay[data-state="open"] { animation: forge-fade-in 160ms var(--ease-apple-enter); }
+.forge-modal-overlay[data-state="closed"] { animation: forge-fade-out 120ms var(--ease-apple-exit); }
+.forge-modal[data-size]:not([data-size="full"])[data-state="open"] { animation: forge-modal-enter var(--duration-base) var(--ease-apple-spring); }
+.forge-modal[data-size]:not([data-size="full"])[data-state="closed"] { animation: forge-modal-exit 140ms var(--ease-apple-exit); }
+.forge-modal[data-size="full"][data-state="open"] { animation: forge-modal-full-enter 180ms var(--ease-apple-enter); }
+.forge-modal[data-size="full"][data-state="closed"] { animation: forge-modal-full-exit 120ms var(--ease-apple-exit); }
+.forge-modal[data-modal-depth="0"]:not([data-size="full"]) { transition: transform 160ms var(--ease-apple-enter); }
+body:has(.forge-modal[data-modal-depth="1"][data-state="open"]) .forge-modal[data-modal-depth="0"]:not([data-size="full"]) {
+  transform: translate(-50%, -50%) scale(.985);
+}
+:is(.character-preview-overlay, .canvas-game-focus)[aria-modal="false"] { animation: forge-fade-in 160ms var(--ease-apple-enter); }

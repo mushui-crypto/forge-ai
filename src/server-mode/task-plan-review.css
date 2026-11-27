@@ -7,3 +7,5 @@
 .task-plan-review .task-plan-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .task-plan-review .task-plan-actions label { display: flex; gap: .35rem; align-items: center; }
 .task-plan-review :focus-visible { outline: 2px solid var(--forge-orange, #f08a3c); outline-offset: 2px; }
+
+.task-plan-review fieldset { animation: forge-surface-reveal var(--duration-fast) var(--ease-apple-enter); }

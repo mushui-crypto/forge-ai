@@ -68,3 +68,9 @@
     outline-offset: -1px;
   }
 }
+
+.inline-name, .inline-name > input[data-slot="inline-name-input"] {
+  transition-property: color, background-color, box-shadow;
+  transition-duration: 130ms;
+  transition-timing-function: var(--ease-apple-enter);
+}

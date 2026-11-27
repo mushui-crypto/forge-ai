@@ -62,11 +62,17 @@
   --shadow-md: 0 8px 24px rgb(0 0 0 / 28%);
   --shadow-lg: 0 18px 48px rgb(0 0 0 / 36%);
   --shadow-overlay: 0 24px 72px rgb(0 0 0 / 48%);
-  --duration-fast: 120ms;
-  --duration-normal: 180ms;
-  --duration-slow: 260ms;
-  --easing-standard: cubic-bezier(.2, 0, 0, 1);
-  --easing-emphasized: cubic-bezier(.2, .8, .2, 1);
+  --ease-apple-enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-apple-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-apple-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ease-apple-press: cubic-bezier(0.2, 0, 0, 1);
+  --duration-instant: 90ms;
+  --duration-fast: 150ms;
+  --duration-base: 220ms;
+  --duration-normal: var(--duration-base);
+  --duration-slow: 280ms;
+  --easing-standard: var(--ease-apple-press);
+  --easing-emphasized: var(--ease-apple-enter);
 
   --layer-base: 0;
   --layer-sticky: 10;
@@ -122,12 +128,22 @@
 
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   :is(button.ui-button.primary, [data-slot=button].forge-primary-button) {
-    transition: --forge-button-angle 380ms ease-in-out, translate 220ms ease-out;
+    transition: --forge-button-angle var(--duration-fast) var(--ease-apple-enter), filter 150ms ease, transform 90ms var(--ease-apple-press);
   }
   :is(button.ui-button.primary, [data-slot=button].forge-primary-button):enabled:hover {
     background: linear-gradient(var(--forge-button-angle), var(--forge-gradient-stops));
     --forge-button-angle: 135deg;
-    translate: 1px 0;
-    transition: --forge-button-angle 380ms ease-in-out, translate 360ms linear(0, -1.4 22%, 1.3 52%, .75 75%, 1);
+    filter: brightness(1.06);
   }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .forge-status-badge--running .forge-status-badge__mark { animation: forge-status-breathe 1.6s ease-in-out infinite alternate; }
+}
+@keyframes forge-status-breathe { to { opacity: .65; transform: scale(.9); } }
+
+.forge-status-badge, .badge {
+  transition-property: color, background-color, border-color;
+  transition-duration: 180ms;
+  transition-timing-function: var(--ease-apple-enter);
 }

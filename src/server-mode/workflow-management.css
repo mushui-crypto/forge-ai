@@ -253,8 +253,7 @@
 .workflow-create-save{display:flex;align-items:end;gap:8px;flex-wrap:wrap;flex:none;padding:4px}
 .workflow-create-save label{flex:1 1 130px}
 .workflow-create-graph{display:flex;flex:1;flex-direction:column;gap:12px;min-width:0;min-height:0}
-.workflow-create-graph,.workflow-create-inspector{animation:workflow-graph-enter 480ms cubic-bezier(.22,1,.36,1) both}
-@keyframes workflow-graph-enter{from{transform:translateX(24px);opacity:0}}
+.workflow-create-graph,.workflow-create-inspector{animation:forge-panel-slide-right var(--duration-base) var(--ease-apple-spring)}
 .workflow-graph-viewport{position:relative;display:flex;flex:1;min-height:0;min-width:0;isolation:isolate}
 .workflow-create-board{position:relative;overflow:auto;flex:1;min-height:0;min-width:0;border:1px solid var(--line);border-radius:8px;
   background:radial-gradient(#ffffff20 1px,transparent 1px);background-size:16px 16px}
@@ -486,3 +485,9 @@
 .workflow-primary-actions button{height:auto;min-height:36px;white-space:normal;padding:6px 8px}
 .workflow-management .d02-index li:has(>.workflow-list-rename){background:#ffffff1a}
 .workflow-graph-connection[data-relation]:not([data-relation=data]){stroke-dasharray:4 4;opacity:.65}
+
+.workflow-detail-card, .workflow-executions-card, .workflow-topology-node, .workflow-run-table tbody tr, .workflow-management .d02-index li, .workflow-view-tabs button {
+  transition-property: background-color, border-color, color, opacity;
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-apple-enter);
+}

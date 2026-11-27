@@ -193,3 +193,5 @@
     justify-content: flex-start;
   }
 }
+
+.server-project-content .d02-index button { transition: background-color var(--duration-fast) var(--ease-apple-enter), color var(--duration-fast) var(--ease-apple-enter); }
