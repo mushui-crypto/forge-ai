@@ -281,16 +281,15 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
       await reopen()
       await wait('document.querySelectorAll("[data-canvas-object-id]").length===3','saved nodes restored')
       await openWorkflow()
-      const result=`document.querySelector('.canvas-execution .output-card-excerpt')?.textContent===${JSON.stringify('草稿正式结果\n合成 UTF-8 Café')}`
+      const result=`document.querySelector('.canvas-managed-output .output-card-excerpt')?.textContent===${JSON.stringify('草稿正式结果\n合成 UTF-8 Café')}`
       await openTextWorkflowEditor(browser)
       await saveTextWorkflowEditor(browser,'桌面草稿中的文本 Workflow')
       assert.deepEqual(calls,[])
-      await click('检查执行条件')
-      await click('确认启动')
+      await browser.activate('生成','.canvas-managed-output button[aria-label="生成"]')
       await wait(result,'formal desktop Text Output')
       assert.deepEqual(calls,['桌面草稿中的文本 Workflow'])
       assert.ok(await evaluate('document.documentElement.scrollWidth<=1440'))
-      await browser.capture('desktop-text-output',evidence,'.canvas-execution .output-card-excerpt')
+      await browser.capture('desktop-text-output',evidence,'.canvas-managed-output .output-card-excerpt')
 
       const uploadRoute=prefix+'/'+draft.id+'/image'
       const imageRequests=()=>browser.requests.filter(request=>request.path===uploadRoute).length
@@ -367,8 +366,7 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
       const binding=(await request(canvasPath(workflowDraft.id)+'/workflow-bindings',{actor:mobile})).data.bindings
       assert.equal(binding.length,2)
       assert.ok(binding.every(node=>node.definitionRevision===1&&node.status==='valid'))
-      await click('检查执行条件')
-      await click('确认启动')
+      await browser.activate('生成','.canvas-managed-output button[aria-label="生成"]')
       await wait(result,'formal Text Output')
       assert.equal(calls.length,2)
       await reopen()
@@ -376,8 +374,8 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
       await wait(result,'formal Text Output after refresh')
       assert.equal(calls.length,2)
       assert.ok(await evaluate('document.documentElement.scrollWidth<=390'))
-      assert.ok(await evaluate('document.querySelector(".canvas-execution .output-card-excerpt").getBoundingClientRect().right<=390'))
-      await browser.capture('390px-text-output',evidence,'.canvas-execution .output-card-excerpt')
+      assert.ok(await evaluate('document.querySelector(".canvas-managed-output .output-card-excerpt").getBoundingClientRect().right<=390'))
+      await browser.capture('390px-text-output',evidence,'.canvas-managed-output .output-card-excerpt')
       await chooseFiles([formats[2]])
       await waitingForPreviews(1)
       await status('已保存')

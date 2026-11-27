@@ -25,13 +25,24 @@ export async function openTextWorkflowEditor(browser){
   await browser.wait(`Boolean(document.querySelector(${JSON.stringify(textInput)}))`,'Workflow editor')
 }
 
-export async function saveTextWorkflowEditor(browser,prompt){
+export async function saveTextWorkflowEditor(browser,prompt,name='未命名 Workflow'){
   await browser.type(textInput,prompt)
   await browser.clickSelector('.workflow-canvas-editor button[aria-label="在右侧添加节点"]')
-  await browser.click('生成文本','[role=menuitem]')
-  await browser.click('设为 Output','.workflow-canvas-editor .workflow-detail-card button')
+  await browser.click('Output · 文本','[role=menuitem]')
+  await browser.click('作为流程结果','.workflow-canvas-editor button.workflow-port-output-action')
   await browser.click('保存到画布','.workflow-canvas-editor button')
-  await browser.wait('!document.querySelector(".workflow-canvas-editor")','Workflow saved and editor closed')
+  const result=await browser.wait(`(()=>{
+    const editor=document.querySelector('.workflow-canvas-editor')
+    const message=editor?.querySelector('[role="alert"].server-error')?.textContent
+    return message?{error:message}:editor?null:{saved:true}
+  })()`,'Workflow editor save result')
+  assert.ok(result.saved,result.error)
+  const place=`button[aria-label="放到画布 ${name}"]:not(:disabled)`
+  const state=await browser.wait(`document.querySelector('.canvas-managed-output')?'placed':
+    document.querySelector(${JSON.stringify(place)})?'library':null`,'managed Output or ready placement action')
+  if(state==='library')await browser.clickSelector(place)
+  await browser.wait('!!document.querySelector(".canvas-managed-output")','placed managed Output')
+
 }
 
 export async function openChrome({headed=false}={}){
