@@ -16,7 +16,15 @@ function violations(source,file,pure=false){
   function inspect(node){
     // Inspect literals in import/export, dynamic import, require and URL forms;
     // normalized fallback also catches deleted paths and .js runtime spelling.
-    if(ts.isStringLiteralLike(node)){
+    const parent=node.parent
+    const moduleLiteral=ts.isStringLiteralLike(node)&&(
+      ((ts.isImportDeclaration(parent)||ts.isExportDeclaration(parent))&&parent.moduleSpecifier===node)||
+      ts.isExternalModuleReference(parent)||
+      (ts.isLiteralTypeNode(parent)&&ts.isImportTypeNode(parent.parent))||
+      (ts.isCallExpression(parent)&&parent.arguments[0]===node&&(parent.expression.kind===ts.SyntaxKind.ImportKeyword||parent.expression.getText(ast)==='require'))||
+      (ts.isNewExpression(parent)&&parent.arguments?.[0]===node&&parent.expression.getText(ast)==='URL')
+    )
+    if(moduleLiteral){
       const specifier=node.text
       const resolved=ts.resolveModuleName(specifier,file,options,ts.sys).resolvedModule?.resolvedFileName
       const fallback=specifier.startsWith('@/')?path.join(root,'src',specifier.slice(2)):path.resolve(path.dirname(file),specifier)
@@ -24,7 +32,7 @@ function violations(source,file,pure=false){
       if(!pure&&(target===legacy||target.startsWith(legacy+path.sep)))errors.push(specifier)
     }
     if(pure){
-      if(ts.isImportDeclaration(node)||ts.isImportEqualsDeclaration(node)||(ts.isExportDeclaration(node)&&node.moduleSpecifier))errors.push('module dependency')
+      if(ts.isImportDeclaration(node)||ts.isImportEqualsDeclaration(node)||ts.isImportTypeNode(node)||(ts.isExportDeclaration(node)&&node.moduleSpecifier))errors.push('module dependency')
       if(ts.isCallExpression(node)&&(node.expression.kind===ts.SyntaxKind.ImportKeyword||node.expression.getText(ast)==='require'))errors.push('dynamic dependency')
       if(ts.isIdentifier(node)&&['process','Buffer','require','module','exports','global','window','document','localStorage','indexedDB','fetch','XMLHttpRequest','WebSocket','Worker','eval','Function'].includes(node.text))errors.push(node.text)
     }
@@ -52,5 +60,6 @@ test('guard rejects static, alias, normalized, dynamic and URL legacy edges with
     "new URL('../../../src/services/export/file-builder.ts',import.meta.url)",
   ])assert.ok(violations(source,file).length,source)
   assert.deepEqual(violations("import {x} from '../../../src/services/workflow/contract.ts'",file),[])
-  for(const source of ["import x from 'node:fs'","export * from '../services/shared.ts'","await import('pg')","require('pg')","process.env.KEY","fetch('https://example.test')","new Function('return 1')"] )assert.ok(violations(source,shared,true).length,source)
+  assert.deepEqual(violations("const historicalPath='../../../src/services/export/file-builder.ts'",file),[])
+  for(const source of ["import x from 'node:fs'","export * from '../services/shared.ts'","type Pool = import('pg').Pool","await import('pg')","require('pg')","process.env.KEY","fetch('https://example.test')","new Function('return 1')"] )assert.ok(violations(source,shared,true).length,source)
 })
