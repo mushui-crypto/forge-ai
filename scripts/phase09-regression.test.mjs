@@ -13,7 +13,7 @@ const execute = promisify(execFile)
 const fakeCommand = `#!${process.execPath}
 import fs from 'node:fs'
 import path from 'node:path'
-import {spawnSync} from 'node:child_process'
+import {spawn,spawnSync} from 'node:child_process'
 const args=process.argv.slice(2), command=path.basename(process.argv[1])
 const walk=(dir='.')=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(dir,e.name)):[path.join(dir,e.name)])
 if(command==='git'&&args[0]==='ls-files'){process.stdout.write(walk().sort().join('\\0')+'\\0');process.exit(0)}
@@ -25,13 +25,24 @@ if(process.env.FORGE_REAL_LINT&&args.join(' ')==='run lint'){
 }
 for(const n of [2,9])for(const key of ['tests','pass','fail','skipped','cancelled'])console.log('# '+key+' '+(key==='tests'||key==='pass'?n:0))
 if(process.env.FORGE_LONG_LOG)console.log('x'.repeat(7000))
+if(process.env.FORGE_HOLD_PIPE&&[process.env.FORGE_FAIL_STEP,process.env.FORGE_SIGNAL_STEP].includes(args.join(' '))){
+ const holder=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:['ignore','inherit','inherit']});holder.unref()
+ fs.appendFileSync('pipe-pids',String(holder.pid)+'\\n')
+}
 if(process.env.FORGE_FAIL_STEP===args.join(' '))process.exit(23)
 if(process.env.FORGE_SIGNAL_STEP===args.join(' '))process.kill(process.pid,'SIGTERM')
 `
 
 async function fixture(t, stage) {
   const directory = await mkdtemp(path.join(tmpdir(), 'forge phase09-'))
-  t.after(() => rm(directory, { recursive: true, force: true }))
+  t.after(async () => {
+    try {
+      for (const pid of (await readFile(path.join(directory, 'pipe-pids'), 'utf8')).trim().split('\n')) {
+        try { process.kill(Number(pid), 'SIGKILL') } catch (error) { if (error.code !== 'ESRCH') throw error }
+      }
+    } catch (error) { if (error.code !== 'ENOENT') throw error }
+    await rm(directory, { recursive: true, force: true })
+  })
   for (const dir of ['scripts/lib', '.bin']) await mkdir(path.join(directory, dir), { recursive: true })
   const put = async (name, data) => writeFile(path.join(directory, name), data)
   for (const command of ['npm', 'git']) {
@@ -47,7 +58,7 @@ async function fixture(t, stage) {
   const run = async (entry, env = {}, args = []) => {
     await rm(path.join(directory, 'calls.jsonl'), { force: true })
     let result
-    try { result = { ...await execute(process.execPath, [entry, ...args], { cwd: directory, env: { ...process.env, PATH: `${directory}/.bin${path.delimiter}${process.env.PATH}`, FORGE_REGRESSION_MARKER: 'unchanged fixture environment', ...env } }), code: 0 } }
+    try { result = { ...await execute(process.execPath, [entry, ...args], { cwd: directory, timeout: env.FORGE_HOLD_PIPE ? 8000 : undefined, env: { ...process.env, PATH: `${directory}/.bin${path.delimiter}${process.env.PATH}`, FORGE_REGRESSION_MARKER: 'unchanged fixture environment', ...env } }), code: 0 } }
     catch (error) { result = { code: error.code, stdout: error.stdout, stderr: error.stderr } }
     let report, calls = []
     try { report = JSON.parse(await readFile(output, 'utf8')) } catch (error) { if (error.code !== 'ENOENT') throw error }
@@ -94,10 +105,10 @@ for (const stage of ['c02-02', 'c02-03', 'd1']) {
     assert.equal(Boolean(current.report.codeHash), stage !== 'c02-02')
   })
 
-  test(`${stage}: failing or signalled child stops at the same step and exits 1`, async t => {
+  test(`${stage}: failing or signalled child exits 1 promptly even while a grandchild holds its pipes`, async t => {
     const f = await fixture(t, stage)
     for (const variable of ['FORGE_FAIL_STEP', 'FORGE_SIGNAL_STEP']) {
-      const env = { [variable]: 'run lint', FORGE_LONG_LOG: '1' }
+      const env = { [variable]: 'run lint', FORGE_LONG_LOG: '1', FORGE_HOLD_PIPE: '1' }
       const old = await f.run('legacy.mjs', env)
       const current = await f.run('scripts/entry.mjs', env)
       assert.equal(old.code, 1)

@@ -34,7 +34,7 @@ codeHash 仍由 `git ls-files --cached --others --exclude-standard -z` 的既有
 `scripts/phase09-regression.test.mjs` 使用隔离临时目录和可控 npm/git 子进程，对冻结旧实现与新 CLI 做黑盒对照，不连接数据库或服务，不改真实 evidence：
 
 - 三个入口完整两轮的实际 argv、顺序、继承环境标记、报告字段/计数和有意差异相等；动态时间和临时日志绝对路径不要求字节相等，但保留字段及日志位置策略。
-- 非零 23 和信号退出都在相同步骤阻断、最终退出 1；长日志的 5000/6500 字符截断与旧版相等，不执行后续 build 或第二轮。
+- 非零 23 和信号退出都在相同步骤阻断、最终退出 1；故障子进程先启动继承输出管道的长驻孙进程，旧/新 CLI 均必须在 8 秒有限超时内退出，测试结束按记录 PID 清理所有注入的孙进程；长日志的 5000/6500 字符截断与旧版相等，不执行后续 build 或第二轮。
 - 失败后的 resume 只跳过成功步骤，完成后 resume 不执行已成功步骤；改源码后两个 checkpoint 入口拒绝运行，C02-02 仍忽略 resume 并执行两轮。
 - 选择内步骤名无重复，npm alias 和直接测试路径均存在，未知阶段失败；旧/新选择精确对照捕获遗漏或次序变化。
 - 两个删掉三条局部 syntax 选择的 D1 验收 runner 在临时副本中保留原收集流程，注入一个新增的空格路径无效 MJS；二者仍必经真实语法 lint，lint exitCode=1、日志含 SyntaxError、最终验收 CLI 退出 1；A gate 两轮均记录 lint 失败。不是只检查源字符串含 lint。
@@ -42,3 +42,7 @@ codeHash 仍由 `git ls-files --cached --others --exclude-standard -z` 的既有
 CI 新增的合同步骤运行语法 CLI 6 项和阶段回归 11 项，原 CI 的测试文件、顺序、过滤、环境和服务完全保留。新测试不依赖仓库 Git metadata：Git 命令仅在隔离 fixture 中模拟既有合同，可在 source archive 中运行。真实全量阶段验收仍需要原 PostgreSQL/HTTP/S3 fixture；本批没有伪称 mock 子进程证明了这些业务用例通过，也没有跳过失败用例。
 
 本地运行：上述 17 项均通过、0 skip，`npm run lint`、typecheck、build 与 diff-check 按最终改动重跑；最终 head、GitHub CI 和定向复审结果随调度交付。后续待决策的层级/preflight/必需门禁、Local reader 保留及业务运行边界不在本批改变。
+
+### 失败生命周期补正
+
+独立复审与冻结旧实现探针确认：`b04faeb` 将原 `process.exit(1)` 改为返回状态后设置 exitCode，会等待孙进程持有的输出管道。修复前，三个入口的新增持管道探针均到 8 秒超时而非退出 1，旧实现均退出 1；共享内核恢复写完日志和报告后立即 `process.exit(1)`，不改变成功退出或续跑路径。该修复独立提交，替代此前冻结点；探针同时覆盖非零退出与信号退出，避免仅验证失败报告而漏掉 CLI 生命周期。

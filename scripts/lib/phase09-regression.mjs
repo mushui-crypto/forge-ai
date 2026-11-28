@@ -67,7 +67,7 @@ export async function runPhase09Regression(stage, { resume = process.argv.includ
       current.entries.push(entry)
       await writeFile(output, JSON.stringify(report, null, 2) + '\n')
       console.log(JSON.stringify({ round, ...entry }))
-      if (exitCode !== 0) { console.error(log.slice(checkpoint ? -6500 : -5000)); return 1 }
+      if (exitCode !== 0) { console.error(log.slice(checkpoint ? -6500 : -5000)); process.exit(1) }
     }
   }
   report.completedAt = new Date().toISOString()
