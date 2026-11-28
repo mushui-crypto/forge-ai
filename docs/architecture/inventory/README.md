@@ -105,7 +105,7 @@ flowchart LR
 | Local IndexedDB domain/service 与 Server PostgreSQL domain/service | `src/services/*`、`src/infrastructure/database/*` 与 `server/src/modules/*`、`server/src/persistence/*` 各有写路径 | Server Mode 为产品写入权威；Local 仅兼容/回归 | 删除或只读封存 Local 写入口、旧双写 facade | composition-root guard、Local read-only marker、旧 key 迁移 contract |
 | Workflow Execution / TaskRun / NodeRun / Job.state / recovery_state | API、Scheduler、Runner、SQL 分别推进状态 | 用 versioned execution read DTO 映射多种底层状态 | 删除 UI 对底层表/多套状态的直接读取 | 状态映射 fixture、刷新/重启/lease-loss/output-recovery contract |
 | OutputSlot、Output Card、Canvas output | promotion、UI card、Canvas projection 各保存结果引用 | Attempt/OutputSlot 保存事实，Card/Canvas 只作引用/投影 | 删除重复 payload 或只保留 projection reference | lineage invariant、幂等 promotion、unknown outcome 不 replay |
-| Local/Server Agent Tool Registry、TokenBox client/provider | 同名工具/适配器有不同安全边界和运行时 | 共享最小 schema/名称/version；执行器分开 | 删除未使用的旧 registry/provider facade | schema contract、server-only import/secret scan |
+| Local/Server Agent Tool Registry、TokenBox client/provider | 五工具纯 predicate 已共享，执行、schema、扩展工具和 provider 仍有不同安全边界 | [本批只共享冻结输入与五值类型](./07-shared-agent-tool-input.md)，其余最小 schema/version 另行评估；执行器分开 | 已删旧 predicate 定义/导出及 server → Local executor 两条 value import；未删除 registry/provider facade | 独立真值/基线差分、type union/narrowing、精确导入/纯边界；后续仍需 schema contract/secret scan |
 | Local Review、Server Review、Production Review | 三套决定/审计语义并存；Server 写闭环尚未开放 | 先定义 reference/decision ownership，不强行合并 | 删除未被产品入口和回归 fixture 使用的旧写路径 | review lifecycle matrix、跨项目授权 fixture |
 | Error 类型、usage ledger、Conversation reply/preview/checkpoint | 多处记录 code/status/retryable、provider usage、消息和恢复状态 | 统一 envelope、字段和生命周期矩阵，保留底层实现差异 | 删除重复 ledger/legacy reply 仅在读写覆盖后进行 | contract tests、request/run/project correlation、replay fixtures |
 | 共享 ZIP/hash/name builder（本批完成） | 七个调用方统一导入 `src/shared/export-file-builder.ts` | 单份无 import 纯工具；领域包装保持独立 | 已删除旧 Local helper 路径与五条 server 反向箭头 | golden/独立 ZIP 解析、真实限额、AST 负向守卫 |
@@ -113,6 +113,10 @@ flowchart LR
 ## 本批进度：共享导出工具（2026-11-29）
 
 P0-4 的导出工具子项已迁移到 `src/shared/export-file-builder.ts`；五个 server 模块、Local ExportService 和测试已统一切换，旧文件删除，无 re-export。方案、合同、外部消费证据、回滚与验证限制见 [ADR 与进度](./06-shared-export-builder.md)。本文件其余统计为历史盘点，不代表继续存在旧反向依赖，也不代表整个 P0-4 已完成。
+
+## 本批进度：Agent 五工具纯输入校验（2026-11-29）
+
+P0-4 和 Local/Server Tool Registry 候选的纯 predicate 子项迁移至 `src/shared/agent-tool-input.ts`，四个真实消费模块统一切换，Local 旧 predicate 定义/导出及两条 server → Local executor value import 删除，无 re-export。执行器、扩展工具、授权/错误、plan/schema 和历史数据合同保留；不代表完整 Registry 统一或整个 P0-4 完成。[ADR、Deletion Test、行为边界与验证进度](./07-shared-agent-tool-input.md)。
 
 ## 治理任务池
 

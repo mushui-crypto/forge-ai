@@ -8,7 +8,8 @@ import type {TaskService} from '../task/task-service.ts'
 import type {AssetService} from '../asset/asset-service.ts'
 import type {CanvasService} from '../canvas/canvas-service.ts'
 import {tokenboxAdapter,type ProviderAdapter} from '../../ai/tokenbox-adapter.ts'
-import {createToolRegistry,validateToolInput} from './tool-registry.ts'
+import {createToolRegistry} from './tool-registry.ts'
+import {validateToolInput} from '../../shared/agent-tool-input.ts'
 import type {ProjectService} from '../project/project-service.ts'
 
 type WorkflowPort={

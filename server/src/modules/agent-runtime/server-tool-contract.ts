@@ -2,7 +2,7 @@ import { workflowImageRatios } from '../../../../src/infrastructure/repository/w
 import { parseCanvasRatio } from '../../../../src/infrastructure/repository/canvas-generation.ts'
 import {assetSkills, directions, validateSkillInput} from '../asset-skills/contract.ts'
 import type { PlanReview } from '../../../../src/agent/plan-review-contract.ts'
-import { validateToolInput } from '../../../../src/services/agent/tool-registry.ts'
+import { validateToolInput } from '../../../../src/shared/agent-tool-input.ts'
 import type { AgentPlanDetail } from '../../../../src/infrastructure/repository/agent-runtime-repository.ts'
 
 export const serverToolSchemaVersion=1 as const
