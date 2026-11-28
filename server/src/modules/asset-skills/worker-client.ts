@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
 import sharp from 'sharp'
 import {readMultiviewLayers,readSceneLayers,validateViews} from './bundle.ts'
-import {maxPixels, maxResultBytes, maxSourceBytes, type AssetSkill} from './contract.ts'
+import {maxPixels, maxResultBytes, maxSourceBytes, type AssetSkill, type AssetSkillSourceIdentity} from './contract.ts'
 
 export class AssetWorkerError extends Error {
   constructor(code: string) {
@@ -23,6 +23,7 @@ const terminalStates = ['passed','needs_review','failed','blocked','cancelled']
 
 export async function runAssetWorker(input: {
   key: string; skill: AssetSkill; assetId: string; intent: string; bytes: Uint8Array; signal: AbortSignal;
+  sourceIdentity?:AssetSkillSourceIdentity
   onModelEvent?:(event:SkillModelEvent)=>Promise<boolean>
   repair?:{direction:string;baseAssetId:string;baseVersionId:string;characterGroupId:string;baseBundle:Uint8Array;repairNotes?:string}
 }) {
@@ -34,13 +35,13 @@ export async function runAssetWorker(input: {
   if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname)))
     throw new AssetWorkerDefiniteFailure('ASSET_WORKER_TRANSPORT')
   const sha256 = createHash('sha256').update(input.bytes).digest('hex')
-  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(20 * 60 * 1000)])
+  let signal = input.signal
+  let started = false
   const headers = {authorization: `Bearer ${token}`}
   const path = `/jobs/${encodeURIComponent(input.key)}`
   const request = (suffix: string, options: RequestInit = {}) => fetch(new URL(path + suffix, endpoint), {
-    signal, ...options, headers: {...headers, ...options.headers}, redirect: 'error',
+    signal: AbortSignal.any([signal,AbortSignal.timeout(20 * 60 * 1000)]), ...options, headers: {...headers, ...options.headers}, redirect: 'error',
   })
-  // GETs address the original invocation even when the PUT receipt or an artifact stream is lost.
   const read = async <T>(suffix: string, limit: number, decode: (bytes: Buffer) => T) => {
     for (let attempt = 0; ; attempt++) {
       try {
@@ -57,21 +58,35 @@ export async function runAssetWorker(input: {
   const bytes = (buffer: Buffer) => buffer
   const json = (buffer: Buffer) => JSON.parse(buffer.toString())
   if (signal.aborted) throw new AssetWorkerDefiniteFailure('ASSET_WORKER_STOPPED')
-  try {
-    const receipt = await request(input.onModelEvent?'/metered':'', {method: 'PUT', headers: {'content-type': 'application/json'}, body: JSON.stringify({
+  const body=JSON.stringify({
       skill: input.skill, source_asset_id: input.assetId, intent: input.intent, sha256,
+      ...(input.sourceIdentity?{source_identity:input.sourceIdentity}:{}),
       ...(input.repair?{direction:input.repair.direction,base_asset_id:input.repair.baseAssetId,base_version_id:input.repair.baseVersionId,
         character_group_id:input.repair.characterGroupId,repair_notes:input.repair.repairNotes,base_bundle:Buffer.from(input.repair.baseBundle).toString('base64')}:{}),
       image: Buffer.from(input.bytes).toString('base64'),
-    })}).catch(() => undefined)
-    if (receipt?.status === 503 && receipt.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()==='application/json') {
-      const refusal=await readBounded(receipt,1024).then(json).catch(()=>null)
-      if (refusal?.code==='ASSET_WORKER_BUSY') throw new AssetWorkerDefiniteFailure('ASSET_WORKER_BUSY')
-    } else await receipt?.body?.cancel().catch(()=>{})
-    if (receipt?.status === 409) throw new AssetWorkerOutcomeUnknown()
-    if (receipt && [400,401,403,413,422].includes(receipt.status)) throw new AssetWorkerDefiniteFailure('ASSET_WORKER_HTTP')
+  })
+  const submit=(verifyExisting:boolean)=>request(input.onModelEvent?'/metered':'',{method:'PUT',body,
+    headers:{'content-type':'application/json',...(verifyExisting?{'if-match':'*'}:{})}})
+  const receipt=await submit(false).catch(()=>undefined)
+  if (receipt?.status === 503 && receipt.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()==='application/json') {
+    const refusal=await readBounded(receipt,1024).then(json).catch(()=>null)
+    if (refusal?.code==='ASSET_WORKER_BUSY') throw new AssetWorkerDefiniteFailure('ASSET_WORKER_BUSY')
+  } else await receipt?.body?.cancel().catch(()=>{})
+  if (receipt?.status === 409) throw new AssetWorkerOutcomeUnknown()
+  if (receipt && [400,401,403,413,422].includes(receipt.status)) throw new AssetWorkerDefiniteFailure('ASSET_WORKER_HTTP')
+  if (receipt?.status!==200 && receipt?.status!==202) {
+    if(signal.aborted)throw new AssetWorkerOutcomeUnknown()
+    const verification=await submit(true).catch(()=>undefined)
+    await verification?.body?.cancel().catch(()=>{})
+    if(verification?.status!==200)throw new AssetWorkerOutcomeUnknown()
+  }
+  try {
     while (true) {
       const state = await read('',8192,json) as {status: string; code?: string;events?:SkillModelEvent[]}
+      if(!started && state.status!=='queued'){
+        started=true
+        signal=AbortSignal.any([input.signal,AbortSignal.timeout(20 * 60 * 1000)])
+      }
       if(input.onModelEvent){
         if(!Array.isArray(state.events)&&!['blocked','failed','cancelled'].includes(state.status))throw new AssetWorkerError('ASSET_WORKER_PROTOCOL')
         for(const event of (state.events??[]).sort((a,b)=>Number(a.status==='pending')-Number(b.status==='pending'))){

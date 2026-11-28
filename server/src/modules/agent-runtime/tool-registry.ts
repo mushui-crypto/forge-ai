@@ -86,7 +86,9 @@ export class ServerToolRegistry{
     }
     if(!materialId)throw new ServerToolError('NOT_FOUND','Verified canvas image is unavailable.')
     const source=await this.readImage(client,scope.projectId,materialId)
-    return {assetId,materialId,skill:normalizeSkill(parameters.skill)!,intent:String(parameters.intent),bytes:source.bytes,...(repair?{repair}:{})}
+    const sourceIdentity={projectId:scope.projectId,sourceKind:parameters.source_asset_id?'asset' as const:'canvas' as const,
+      sourceId:assetId,versionId:sourceVersionId??null,canvasId:canvasId??null,materialId}
+    return {assetId,materialId,sourceIdentity,skill:normalizeSkill(parameters.skill)!,intent:String(parameters.intent),bytes:source.bytes,...(repair?{repair}:{})}
   }
 
   async execute(input:{tool:ServerToolName;parameters:unknown;scope:ServerToolScope;client:PoolClient;service:ServerModeService;generation?:CanvasGeneration;imageRatio?:number;generatedImage?:{bytes:Uint8Array;revisedPrompt:string|null};assetSkill?:Awaited<ReturnType<typeof runAssetWorker>>&{sourceMaterialId?:string};canvasCandidates?:CanvasGenerationCandidate[]}):Promise<unknown>{

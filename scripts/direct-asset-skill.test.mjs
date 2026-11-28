@@ -124,20 +124,22 @@ async function skillExecution(t,onWorkerRequest){
   const hierarchy={width:32,height:32,layers:[{id:'body',name:'主体',z_index:0,pivot_px:{x:16,y:16},source_bounds:{x:0,y:0,width:32,height:32}}]}
   const bundle=await zip([{path:'hierarchy.json',bytes:new Blob([JSON.stringify(hierarchy)])},{path:'parts/body.png',bytes:new Blob([png])},
     {path:'manifest.json',bytes:new Blob([JSON.stringify({artifacts:[{path:'parts/body.png',sha256:hash(png)}]})])}])
-  const calls=[],manifests=new Map()
+  const calls=[],manifests=new Map(),requests=new Map()
   t.mock.method(globalThis,'fetch',async(url,options)=>{
     if(new URL(url).origin!==endpoint)return fetchReal(url,options)
     const [, ,key,part='status']=new URL(url).pathname.split('/')
-    const call={method:options.method??'GET',key,part}
+    const call={method:options.method??'GET',key,part,verify:options.headers['if-match']==='*'}
     calls.push(call)
-    if(call.method==='PUT'){
+    if(call.method==='PUT'&&!call.verify){
+      requests.set(key,options.body)
       const job=JSON.parse(options.body)
       manifests.set(key,{schema_version:'0.3',run_id:key,skill:job.skill,source_asset_id:job.source_asset_id,source_sha256:job.sha256,status:'passed'})
     }
     const response=await onWorkerRequest(call,options)
     if(response)return response
+    if(call.verify&&requests.has(key)&&requests.get(key)!==options.body)return new Response(null,{status:409})
     if(!manifests.has(key))return new Response(null,{status:404})
-    if(call.method==='PUT')return new Response(null,{status:202})
+    if(call.method==='PUT')return new Response(null,{status:call.verify?200:202})
     if(part==='preview')return new Response(png)
     if(part==='bundle')return new Response(bundle)
     if(part==='manifest')return Response.json(manifests.get(key))
@@ -211,16 +213,17 @@ test('pause followed by a definite 503 offers rerun; a committed pause resumes w
 
 test('lost PUT receipt, status response and bundle stream recover with the same Worker key',async t=>{
   let statusReads=0,bundleReads=0
-  const f=await skillExecution(t,async({method,part})=>{
-    if(method==='PUT')throw new TypeError('receipt lost after acceptance')
-    if(part==='status'&&++statusReads===1)throw new TypeError('connection reset')
+  const f=await skillExecution(t,async({method,part,verify})=>{
+    if(method==='PUT'&&!verify)throw new TypeError('receipt lost after acceptance')
+    if(method==='GET'&&part==='status'&&++statusReads===1)throw new TypeError('connection reset')
     if(part==='bundle'&&++bundleReads===1)return new Response(new ReadableStream({start(c){c.error(new TypeError('truncated stream'))}}))
   })
   await f.runOnce()
   const run=(await f.detail()).runs[0]
   assert.equal(run.jobState,'completed')
   assert.deepEqual(run.deliveries.map(d=>d.kind),['asset-version'])
-  assert.equal(f.calls.filter(call=>call.method==='PUT').length,1)
+  assert.deepEqual(f.calls.filter(call=>call.method==='PUT').map(call=>call.verify),[false,true])
+  assert.ok(!f.calls.some(call=>call.method==='DELETE'||call.part==='ack'))
   assert.equal(new Set(f.calls.map(call=>call.key)).size,1)
   assert.equal(statusReads,2)
   assert.equal(bundleReads,2)
@@ -322,11 +325,11 @@ for(const disconnected of [false,true]){
     t.after(()=>child.kill())
     await until(()=>actualFetch(origin+'/health',{headers}).then(r=>r.ok).catch(()=>false),'real Worker ready')
     const accepted=[]
-    const f=await skillExecution(t,async({method,key,part},options)=>{
+    const f=await skillExecution(t,async({method,key,part,verify},options)=>{
       if(disconnected&&method==='GET')throw new TypeError('proxy dropped status query')
       const path='/jobs/'+key+(part==='status'?'':'/'+part)
       const actual=await actualFetch(origin+path,{...options,headers:{...options.headers,...headers}})
-      if(method!=='PUT')return actual
+      if(method!=='PUT'||verify)return actual
       const acceptedStatus=actual.status
       await actual.body?.cancel()
       if(acceptedStatus===202)accepted.push(key)
@@ -335,7 +338,8 @@ for(const disconnected of [false,true]){
     await f.runOnce()
     assert.equal(accepted.length,1)
     assert.deepEqual([...new Set(f.calls.map(c=>c.key))],accepted)
-    assert.equal(f.calls.filter(c=>c.method==='PUT').length,1)
+    assert.deepEqual(f.calls.filter(c=>c.method==='PUT').map(c=>c.verify),[false,true])
+    assert.ok(!f.calls.some(c=>c.method==='DELETE'||c.part==='ack'))
     const reads=f.calls.filter(c=>c.method==='GET'&&c.part==='status').length
     assert.ok(reads>0)
     const workerState=await until(async()=>{

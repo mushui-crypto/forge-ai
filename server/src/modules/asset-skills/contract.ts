@@ -6,8 +6,22 @@ export function normalizeSkill(value: unknown): AssetSkill | undefined {
   return assetSkills.find(skill => skill === value)
 }
 
+const id=(v:unknown):v is string=>typeof v==='string'&&/^[\w-]{1,160}$/.test(v)
+
+export type AssetSkillSourceIdentity = {
+  projectId:string; sourceKind:'asset'|'canvas'; sourceId:string; versionId:string|null; canvasId:string|null; materialId?:string
+}
+
+export function validSourceIdentity(value:unknown):value is AssetSkillSourceIdentity {
+  if (!value || typeof value!=='object' || Array.isArray(value)) return false
+  const row=value as Record<string,unknown>
+  return Object.keys(row).every(key=>['projectId','sourceKind','sourceId','versionId','canvasId','materialId'].includes(key)) &&
+    id(row.projectId) && id(row.sourceId) && (row.sourceKind==='asset'||row.sourceKind==='canvas') &&
+    (row.versionId===null||id(row.versionId)) && (row.canvasId===null||id(row.canvasId)) &&
+    (row.materialId===undefined||id(row.materialId))
+}
+
 export function validateSkillInput(value: Record<string, unknown>) {
-  const id=(v:unknown)=>typeof v==='string'&&/^[\w-]{1,160}$/.test(v)
   const optional=['source_canvas_object_id','canvas_id','source_asset_version_id','direction','base_asset_id','base_version_id','character_group_id','repair_notes']
   const repairFields=['direction','base_asset_id','base_version_id','character_group_id']
   const hasRepair=repairFields.some(key=>key in value)||'repair_notes' in value

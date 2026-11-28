@@ -30,6 +30,8 @@ jobs:
         env:
           DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
         run: node --experimental-strip-types --test scripts/production-upstream-budget.test.mjs scripts/production-upstream-runner.test.mjs scripts/plan-context-and-board-fit.test.mjs
+      - name: Metered worker conflict and lost receipt
+        run: node --experimental-strip-types --test --test-name-pattern='metered conflicts' scripts/asset-skill-concurrency-queue.test.mjs
       - name: Agent canvas contracts and Director integration
         env:
           DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
