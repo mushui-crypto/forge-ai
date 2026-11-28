@@ -1,3 +1,4 @@
+import type {AgentToolName} from '../../shared/agent-tool-input.ts'
 import {contractError,fail,type AsyncResult} from '../result/result.ts'
 import type {LockContext,WriteGuard} from '../concurrency/lock-types.ts'
 import type {DatabaseManager} from '../database/database.ts'
@@ -5,7 +6,7 @@ import {projectScope} from './shared.ts'
 import {key,scopeKey} from '../identity/persistent-id-generator.ts'
 import type {ProjectCommandReceipt} from './contract.ts'
 
-export type PlannedTool='project_context.get'|'canvas.list'|'asset.list'|'canvas_object.create_text'|'asset_specification.create'
+export type PlannedTool=AgentToolName
 export type ValidatedPlanStep={id:string;title:string;tool:PlannedTool;input:Record<string,unknown>;dependsOn:number[];expectedOutput:string;completionCriteria:string}
 export type AgentPlanDetail={id:string;planKey:string;projectId:string;taskId:string;planRevision:number;schemaVersion:1;runtimeMode:'mock'|'tokenbox';goal:string;steps:ValidatedPlanStep[];createdAt:string}
 export type AgentRunDetail={taskRunId:string;projectId:string;taskId:string;runtimeMode:'mock'|'tokenbox';schemaVersion:1;planDetail:AgentPlanDetail;createdAt:string}
