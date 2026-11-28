@@ -11,6 +11,8 @@
 
 来源提交只包含对应盘点文件；本次整合没有 cherry-pick 其它文件。当前 worktree 原有的 `package-lock.json` 修改保留原样，未纳入本次提交。
 
+源码盘点基于 `ee92ef4` 的 2026-11-28 快照；后续 main 的变化和治理实现应另附证据，不能用本目录的旧统计或候选项替代最新实现。整合保留来源结论，清理行尾空白、修复失效的源码行号链接，并校正 Provider 依赖方向及兼容层图示；未新增数据同步或只读封口实现。
+
 ## 如何阅读这份基线
 
 每份盘点都区分三种陈述：
@@ -41,7 +43,7 @@ Local 兼容图的保留期限和迁移触发方式、PostgreSQL/S3/Worker 的�
 
 ## Single Source of Truth（SSOT）与状态所有权
 
-下表是当前实现的权威写入者和允许的投影。React、URL、sessionStorage、localStorage、Worker 内存和签名 URL 缓存都只能是临时状态或投影，不能替代权威持久化。
+下表是盘点时的权威写入者和允许的投影。对于云端持久化领域数据，React、URL、sessionStorage、localStorage、Worker 内存和签名 URL 缓存不能替代 PostgreSQL/对象存储；浏览器交互态和旧 Local 数据仍由表中各自的 owner 管理。
 
 | 状态/概念 | 当前权威所有者 | 允许的副本/投影 | 不能据此推断的事项 |
 | --- | --- | --- | --- |
@@ -79,7 +81,7 @@ flowchart LR
   Runtime --> Shared
   Legacy[Local / IndexedDB compatibility] --> Compat[Explicit adapter boundary]
   Compat --> Shared
-  Provider[Model provider adapter] --> Runtime
+  Runtime --> Provider[Model provider adapter]
   Provider -. server-only credentials .-> Secrets[Server environment]
 ```
 
@@ -164,5 +166,7 @@ CI 当前使用 Node 22，执行选择性契约、浏览器、PostgreSQL/RustFS 
 - 文档相对链接存在性检查；锚点需与目标文档标题可对应。
 - Mermaid fenced block 成对、Markdown fenced block 成对，表格和链接无明显截断。
 - 可行时复跑 `npm run typecheck`、`npm run lint`；它们验证源码基线，不证明文档或外部 fixture 可用。
+
+2026-11-29 在原整合 worktree 复核：`8b8a25e` 仅新增四份文档，与最新 `origin/main` 的合并基准差异仍只有该目录；`npm run typecheck`、`npm run lint`、提交范围的 `git diff --check` 通过。四份文档的相对链接目标与 Markdown 锚点、代码行号范围、反引号及波浪线 fenced block、表格列数和 Mermaid 基本结构均检查通过；该检查不等于 Mermaid 渲染验收。未复跑全量 `npm test`、PostgreSQL 或 Linux 验收；前述环境缺失和已报告失败保留，不标记为通过。
 
 没有修改业务实现、`package-lock.json`、迁移、localStorage/IndexedDB 数据或 CI 配置。任何核心数据结构迁移、大规模目录移动、框架/部署拆分、Local 删除、真实 Provider 接入和发布门禁升级，都需要先提交独立方案并由协调者/产品/架构批准。

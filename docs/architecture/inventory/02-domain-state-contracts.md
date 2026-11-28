@@ -37,7 +37,7 @@
 | Identity / Session | IdentityService 写 identity_users、identity_sessions；router 设置 HttpOnly session + CSRF cookie | [router.ts](../../../server/src/api/router.ts#L90-L220)、[identity/service.ts](../../../server/src/modules/identity/service.ts)、migration 004 | 浏览器只有 cookie 状态；Worker 重新校验 session/membership | **事实：** Server DB 是身份权威。**待决策：** TTL/刷新策略。 |
 | Membership / Role | MembershipService 写 project_memberships、邀请和 ownership transfer；AuthorizationService 每次项目请求重查 | [membership/service.ts](../../../server/src/modules/membership/service.ts)、[authorization/policy.ts](../../../server/src/modules/authorization/policy.ts)、migration 005 | ProjectScope.role、UI role 投影、policy enum 三处表示 | **推断：** role DTO 应由单一 schema 导出。 |
 | Project / Context / GameSpecification | ServerModeService.updateProject 追加 Context revision，再更新 Project currentContextId | [service.ts](../../../server/src/modules/server-mode/service.ts#L37-L57)、migration 001、business-router project 分支 | Local ProjectProvider 仍以 localStorage 保存当前项目，且使用 local-user；Server 和 Local 不自动互读 | **事实：** Server Mode 是产品权威；Local 仅兼容。 |
-| CanvasDocument / CanvasObject | ServerModeService.createCanvas/applyCanvas 经 Canvas Repository 写 PG；workflow binding/placement 在 API 事务中写 | [service.ts](../../../server/src/modules/server-mode/service.ts#L59-L110)、[ServerConnectionCanvas.tsx](../../../src/server-mode/ServerConnectionCanvas.tsx#L20-L55)、migration 001 | UI 选择、视口、撤销栈是 React 内存；DOM 装饰线不是持久化 Edge；Local IDB 与 Server PG 并行 | **推断：** 需分开领域对象、视图状态、Workflow graph。 |
+| CanvasDocument / CanvasObject | ServerModeService.createCanvas/applyCanvas 经 Canvas Repository 写 PG；workflow binding/placement 在 API 事务中写 | [service.ts](../../../server/src/modules/server-mode/service.ts#L59-L110)、[ServerConnectionCanvas.tsx](../../../src/server-mode/ServerConnectionCanvas.tsx#L13-L35)、migration 001 | UI 选择、视口、撤销栈是 React 内存；DOM 装饰线不是持久化 Edge；Local IDB 与 Server PG 并行 | **推断：** 需分开领域对象、视图状态、Workflow graph。 |
 | Asset / Specification / Version | ServerModeService.createAsset/appendAssetVersion/selectAssetVersion；Version 追加保留历史 | [service.ts](../../../server/src/modules/server-mode/service.ts#L161-L271)、[domain.ts](../../../src/infrastructure/repository/domain.ts#L10-L13)、migration 001 | Local src/assets/repository.ts 有独立 AssetStore 和迁移/回滚；Server Material/AssetVersion 又有 PG/S3 引用 | **事实：** Server Asset/Version/Material 是 Server Mode 权威；Local AssetStore 不应双写。 |
 | Material / object storage | StorageService、upload session、orphan/recovery、MaterialDerivativeRunner | migrations 009、010、037；[storage/service.ts](../../../server/src/modules/storage/service.ts) | Local MaterialStorage 用 IndexedDB Blob；内部 forge-material URI 与签名 URL 语义不同 | **待决策：** 生产对象存储与派生 Worker 部署边界。 |
 | Task / AgentPlan / TaskRun | createAgentTask + Agent runtime 创建/更新；AgentJobQueue 只排已确认 Run | [service.ts](../../../server/src/modules/server-mode/service.ts#L272-L303)、[runner.ts](../../../server/src/modules/agent-runtime/runner.ts#L134-L314)、migration 001 | Local TaskService 也定义 Task/Run/Plan；TaskStep 与 WorkflowNodeRun 都有 status/attempt/outputRefs；AgentJob status 与 TaskRun 同步 | **事实：** TaskRun 是用户可见 Agent 状态；AgentJob 是执行租约。 |
@@ -70,8 +70,10 @@ flowchart TD
   SMS --> OBJ
   PG --> EVT[durable job/event/audit tables]
   EVT --> UI
-  PG --> COMPAT[Local IDB/localStorage adapters\nread-only compatibility + tests]
+  COMPAT[Local IDB/localStorage adapters\ncompatibility + regression tests]
 ~~~
+
+兼容层是独立的旧数据/回归边界，图中不表示 PostgreSQL 向 Local 复制或双写；只读封口是第 8 节的治理候选，并非全部旧 adapter 已经只读。
 
 状态 ownership：
 
