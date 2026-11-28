@@ -31,7 +31,9 @@ export function Select({ label, appearance = 'default', options, value, defaultV
         <SelectPrimitive.Icon className="select-chevron"><ChevronDown size={15} /></SelectPrimitive.Icon>
       </SelectPrimitive.Trigger>
       <SelectPrimitive.Portal>
-        <SelectPrimitive.Content style={modalMenuStyle(depth)} className={`select-content${depth || floating ? ' select-content-modal' : ''}`} position="popper" sideOffset={5} collisionPadding={12}>
+        <SelectPrimitive.Content style={modalMenuStyle(depth)} className={`select-content${depth || floating ? ' select-content-modal' : ''}`} position="popper" sideOffset={5} collisionPadding={12}
+          onEscapeKeyDown={event => event.stopPropagation()}
+          onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}>
           <SelectPrimitive.Viewport className="select-viewport">
             {options.map(option => (
               <SelectPrimitive.Item className="select-item" key={option.value} value={option.value} disabled={option.disabled}>
