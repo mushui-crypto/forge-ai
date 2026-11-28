@@ -25,6 +25,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
+      - name: Script syntax discovery regression
+        run: node --test scripts/check-script-syntax.test.mjs
       - name: Workflow output read transaction and authorization
         env:
           DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
