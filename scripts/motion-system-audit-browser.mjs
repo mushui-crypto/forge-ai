@@ -194,10 +194,18 @@ try {
   })()`)
   await escape()
   assert.ok(await evaluate(`!${q('.select-content')} && !document.activeElement.closest('[role="option"]')`), 'Select releases focus immediately')
-  await evaluate(`${q('.forge-modal button[aria-label="关闭弹窗"]')}.focus()`)
+  const tab = async () => {
+    for (const type of ['keyDown', 'keyUp']) {
+      await call('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 })
+    }
+  }
+  await tab()
+  assert.equal(await evaluate('document.activeElement.textContent'), 'Open level 2', 'Tab continues from the Select trigger')
   await escape()
   assert.ok(await evaluate(`!${q('.forge-modal')} && !document.activeElement.closest('.forge-modal') &&
     document.elementFromPoint(${reviewPoint.x}, ${reviewPoint.y}) === (${reviewButton})`), 'Review cleanup immediately receives pointer input')
+  await tab()
+  assert.ok(await evaluate(`document.activeElement === (${reviewButton})`), 'Tab reaches Review cleanup after dismissal')
   await mouse('mousePressed', reviewPoint.x, reviewPoint.y)
   await mouse('mouseReleased', reviewPoint.x, reviewPoint.y)
   await wait('!!' + q('.danger-confirmation'), 'native click opened cleanup confirmation')
