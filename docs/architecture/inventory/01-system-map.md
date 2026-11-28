@@ -1,5 +1,7 @@
 # FORGE AI 首轮系统架构地图
 
+2026-11-29 更新：唯一 ZIP/hash/name 实现已移至 `src/shared/export-file-builder.ts`，五个 server 与 Local 调用方均已切换，旧路径已删除；[ADR/合同与验证](./06-shared-export-builder.md)。下文旧路径叙述保留为原盘点快照，图中归属已更新。
+
 盘点日期：2026-11-28
 工作区：mushui-crypto/arch-map，基线提交 ee92ef4
 盘点性质：只读架构盘点；本文记录当前代码事实、基于事实的推断和待确认事项。目录名、历史提案和验收文档不会被当作当前实现，除非代码或命令结果能对应验证。
@@ -82,7 +84,7 @@ flowchart TD
     Domain["infrastructure/repository/domain + contract"]
     Graph["workflow-graph / binding / node-registry"]
     AgentContracts["src/agent + src/production + game-engines"]
-    ExportBuilder["services/export/file-builder"]
+    ExportBuilder["shared/export-file-builder"]
   end
 
   subgraph Server["服务端运行时"]

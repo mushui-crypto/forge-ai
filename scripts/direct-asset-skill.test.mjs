@@ -15,7 +15,7 @@ import {ServerToolRegistry} from '../server/src/modules/agent-runtime/tool-regis
 import {AuthorizationService} from '../server/src/modules/authorization/service.ts'
 import {IdentityService} from '../server/src/modules/identity/service.ts'
 import {StorageService} from '../server/src/modules/storage/service.ts'
-import {zip} from '../src/services/export/file-builder.ts'
+import {zip} from '../src/shared/export-file-builder.ts'
 
 test('frontend cannot embed technical Asset Skill prompts',async()=>{
   const root=new URL('../src/',import.meta.url)

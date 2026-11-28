@@ -1,5 +1,5 @@
 import type {PoolClient} from 'pg'
-import {EXPORT_MAX_BYTES,safeName,zip} from '../../../../src/services/export/file-builder.ts'
+import {EXPORT_MAX_BYTES,safeName,zip} from '../../../../src/shared/export-file-builder.ts'
 import type {ObjectStorageProvider} from '../storage/provider.ts'
 import {StorageError} from '../storage/service.ts'
 import {outputDigest} from './outputs.ts'

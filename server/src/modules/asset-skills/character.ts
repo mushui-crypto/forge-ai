@@ -1,7 +1,7 @@
 import {finishForegroundEdge} from './foreground-edge.ts'
 import {createHash} from 'node:crypto'
 import sharp from 'sharp'
-import {zip} from '../../../../src/services/export/file-builder.ts'
+import {zip} from '../../../../src/shared/export-file-builder.ts'
 import {maxPixels, maxResultBytes} from './contract.ts'
 
 type Point = [number, number]
