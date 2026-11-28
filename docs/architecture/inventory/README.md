@@ -186,3 +186,7 @@ CI 当前使用 Node 22，执行选择性契约、浏览器、PostgreSQL/RustFS 
 2026-11-29 在原整合 worktree 复核：`8b8a25e` 仅新增四份文档，与最新 `origin/main` 的合并基准差异仍只有该目录；`npm run typecheck`、`npm run lint`、提交范围的 `git diff --check` 通过。四份文档的相对链接目标与 Markdown 锚点、代码行号范围、反引号及波浪线 fenced block、表格列数和 Mermaid 基本结构均检查通过；该检查不等于 Mermaid 渲染验收。未复跑全量 `npm test`、PostgreSQL 或 Linux 验收；前述环境缺失和已报告失败保留，不标记为通过。
 
 没有修改业务实现、`package-lock.json`、迁移、localStorage/IndexedDB 数据或 CI 配置。任何核心数据结构迁移、大规模目录移动、框架/部署拆分、Local 删除、真实 Provider 接入和发布门禁升级，都需要先提交独立方案并由协调者/产品/架构批准。
+
+## Item23：资源分页执行 owner（2026-11-29）
+
+资产与素材追加分页统一同步互斥及 epoch 失效合同，删除两份旧执行体；列表、cursor 与路由状态仍由 Workspace 持有。[ADR、调用方与验证范围](./09-resource-pagination-owner.md)。上传恢复、Canvas 和全局 library 留待独立现查，不代表整个 Workspace 治理完成。
