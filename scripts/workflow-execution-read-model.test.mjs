@@ -23,3 +23,17 @@ test('Workflow Execution read model rejects cursors from another execution', asy
   const cursor = Buffer.from(JSON.stringify({ projectId: 'other-project', executionId: 'execution-1', nodeRunId: 'node-1' })).toString('base64url')
   await assert.rejects(() => model.outputs(db, 'project-1', 'execution-1', new URLSearchParams({ cursor }), false, false), error => error instanceof WorkflowExecutionReadModelError && error.code === 'INVALID_CURSOR')
 })
+
+ test('missing execution nodes and logs preserve NOT_FOUND instead of returning an empty history', async () => {
+  const model = new WorkflowExecutionReadModel({query: async () => ({rows: []})})
+  for (const read of [() => model.nodes('p', 'missing', 'owner', new URLSearchParams()), () => model.events('p', 'missing', new URLSearchParams())]) {
+    await assert.rejects(read, error => error instanceof WorkflowExecutionReadModelError && error.code === 'NOT_FOUND')
+  }
+})
+
+test('output compatibility flags reach the existing verified reader', async () => {
+  let parameters
+  const db = {query: async (_sql, args) => { parameters = args; return {rows: []} }}
+  await new WorkflowExecutionReadModel(db).outputs(db, 'p', 'e', new URLSearchParams(), true, true)
+  assert.deepEqual(parameters.slice(-2), [true, true])
+})

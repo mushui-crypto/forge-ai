@@ -571,10 +571,8 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         await read('workflow.read','workflow_executions',tail[2])
         if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true)
         const query=new URL(request.url||path,'http://localhost').searchParams
-        try{result=await workflowRuntime.outputs(projectId,tail[2]!,actor.userId,readTransaction!,query)}catch(error){
-          if(error instanceof WorkflowExecutionApiError)throw error
-          throw error
-        }
+        result=await workflowRuntime.outputs(projectId,tail[2]!,actor.userId,readTransaction!,query,
+          config.environment!=='production'&&query.get('includeTextPromotion')==='true')
       }
       else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail[3]==='outputs'&&tail[5]==='content'&&method==='GET'&&tail.length===6){
         const client=readTransaction!

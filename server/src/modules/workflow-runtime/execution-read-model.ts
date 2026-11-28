@@ -89,6 +89,7 @@ export class WorkflowExecutionReadModel {
   }
 
   async events(projectId: string, executionId: string, query: URLSearchParams) {
+    await this.runtimeView(projectId, executionId)
     const limit = limitValue(query.get('limit')), filter = `events:${executionId}`, cursor = decodeCursor(query.get('cursor') ?? undefined, projectId, filter)
     const rows = await this.pool.query<{ id: string; event_type: string; occurred_at: Date | string }>('SELECT e.id,e.event_type,e.occurred_at FROM server_workflow_job_events e JOIN server_workflow_jobs j ON j.project_id=e.project_id AND j.id=e.job_id WHERE e.project_id=$1 AND j.execution_id=$2 AND ($3::timestamptz IS NULL OR (e.occurred_at,e.id)<($3::timestamptz,$4::text)) ORDER BY e.occurred_at DESC,e.id DESC LIMIT $5', [projectId, executionId, cursor?.createdAt ?? null, cursor?.id ?? null, limit + 1])
     const items = rows.rows.slice(0, limit).map(row => ({ id: row.id, type: row.event_type, occurredAt: new Date(row.occurred_at).toISOString() })), last = rows.rows[Math.min(limit, rows.rows.length) - 1]
@@ -108,7 +109,7 @@ export class WorkflowExecutionReadModel {
 
   private async runtimeView(projectId: string, executionId: string) {
     const row = (await this.pool.query<{ execution_state: string; recovery_state: string | null; worker_active: boolean }>('SELECT e.status execution_state,j.recovery_state,coalesce(j.state=\'running\' AND j.lease_owner IS NOT NULL AND j.lease_expires_at>clock_timestamp(),false) worker_active FROM workflow_executions e LEFT JOIN server_workflow_jobs j ON j.project_id=e.project_id AND j.execution_id=e.id WHERE e.project_id=$1 AND e.id=$2', [projectId, executionId])).rows[0]
-    if (!row) throw new Error('NOT_FOUND')
+    if (!row) throw new WorkflowExecutionReadModelError('NOT_FOUND')
     return { executionState: row.execution_state, recoveryState: row.recovery_state ?? 'ready', workerActive: row.worker_active, recoveryReason: row.execution_state === 'paused' && row.recovery_state === 'outcome_unknown' ? 'UNRESOLVED_DISPATCH' : null }
   }
 }

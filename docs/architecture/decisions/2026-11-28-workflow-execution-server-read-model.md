@@ -20,7 +20,7 @@ Workflow Execution 的状态和结果读取统一经过 `WorkflowExecutionReadMo
 
 `workflow_node_attempts` 中没有 Batch/Slot 的历史成功 Attempt 仍由结果列表返回，并标记 `legacy: true`；这保留了真实 v1 reader 契约，且不修改历史行。结果内容和 Promotion 继续从 `workflow_output_slots` 及其已验证 Material 读取，因此刷新、Worker 重启、恢复和 Promotion 都不会从 UI 或 Local 数据推断结果。
 
-回滚只需让 API 路由恢复到本文件迁移前的查询实现；数据库列、表、旧 Attempt reader 和 Local IndexedDB 兼容仓库均不删除、不迁移、不重放。读模型版本不识别时，调用方可以回退到旧 DTO；本批次没有改变写入、状态转换、lease、unknown outcome 或 retry 行为。
+回滚只需让 API 路由恢复到本文件迁移前的查询实现；数据库列、表、旧 Attempt reader 和 Local IndexedDB 兼容仓库均不删除、不迁移、不重放。版本字段是增量响应元数据，现有前端继续消费原有 DTO 字段；当前没有自动版本回退或双读实现，回滚通过部署上一版本完成；本批次没有改变写入、状态转换、lease、unknown outcome 或 retry 行为。
 
 ## 淘汰边界
 
@@ -37,3 +37,11 @@ Workflow Execution 的状态和结果读取统一经过 `WorkflowExecutionReadMo
 | `outputs[].slots` | `workflow_output_slots`，关联成功 Attempt | 不可变结果槽位 |
 | `outputs[].legacy` | 是否存在对应 `workflow_output_batches` | v1 历史兼容标记 |
 
+
+## 2026-11-29 复核与验证
+
+真实前端消费者包括 CanvasExecutionController/ServerConnectionCanvas 的 history/detail/nodes port、Canvas Output 的 detail/cancel 读取、ProductionTaskRuns 的执行结果面板、ServerModeWorkspace 的执行列表和 Workflow 结果/Promotion 面板。五个执行读 API 通过同一适配器；内容验证、图片/文本 Promotion、Output Cards 导出和 Canvas 结果选择仍由现有独立职责模块读取成功 Attempt/不可变 Slot，未宣称这些模块已合并。Local Phase 04 Service/Repository 只在兼容与回归边界存续，不是云端 fallback。
+
+已恢复缺失 execution 的 logs/nodes 404 和非生产 includeTextPromotion 兼容选项；没有修改状态写入、重试、schema 或既有锁文件。运行仓库本地 127.0.0.1:54330 测试容器；restart reader fixture 创建并删除独立随机测试数据库，没有连接生产。46/46 基础 reader/API 契约通过，覆盖权限、取消、过期 lease 恢复、retry 拒绝与 API 重启后历史结果一致性。
+
+最终复跑基础 suite 48/48 通过（新增缺失日志/节点及 promotion flag 回归）；Scheduler/Canvas/non-media/output suite 112 通过、2 个媒体隔离测试跳过。typecheck、lint、生产构建通过；未做 Linux 媒体验收或浏览器视觉验收（无 UI 修改）。
