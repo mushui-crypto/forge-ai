@@ -8,7 +8,8 @@ import { IdentityError, IdentityService, type IssuedSession } from '../modules/i
 import { resolveAuthContext } from '../middleware/auth.ts'
 import { MembershipService } from '../modules/membership/service.ts'
 import { apiFailure, apiSuccess } from '../shared/api-response.ts'
-import { BusinessApiError, createBusinessApiHandler, isBusinessPath } from './business-router.ts'
+import { createBusinessApiHandler, isBusinessPath } from './business-router.ts'
+import { BusinessApiError } from './business-error.ts'
 import type { ObjectStorageProvider } from '../modules/storage/provider.ts'
 
 const REQUEST_ID = /^[\w.-]{1,100}$/
