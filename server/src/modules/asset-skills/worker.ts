@@ -87,6 +87,7 @@ createServer(async (req, res) => {
         input.base_version_id,input.character_group_id,input.repair_notes,repairBundle&&createHash('sha256').update(repairBundle).digest('hex')])
       const old = jobs.get(key)
       if (old) return json(old.identity===identity?200:409,{status:old.status})
+      if (req.headers['if-match']==='*') return json(404,{code:'NOT_FOUND'})
       if (executing && pendingQueue.length>=maxQueue) return json(503,{code:'ASSET_WORKER_BUSY'})
       const job: Job = {identity,status:'queued',controller:new AbortController(),touched:Date.now()}
       jobs.set(key,job)

@@ -308,3 +308,61 @@ test('repair idempotency includes base bundle bytes and legacy source parameters
   for(const change of [{base_bundle:Buffer.from([80,75,3,4,2]).toString('base64')},{source_asset_version_id:'v2'},{canvas_id:'other'}])
     assert.equal((await submit(change)).status,409)
 })
+
+test('metered conflicts, including a lost conflict receipt, leave the original job and its events untouched',async t=>{
+  const {calls,put,source,token,workerUrl}=await fixture(t,1)
+  const realFetch=globalThis.fetch
+  const priorUrl=process.env.FORGE_ASSET_WORKER_URL,priorToken=process.env.FORGE_ASSET_WORKER_TOKEN
+  process.env.FORGE_ASSET_WORKER_URL=workerUrl
+  process.env.FORGE_ASSET_WORKER_TOKEN=token
+  t.after(()=>{
+    for(const [key,value] of [['FORGE_ASSET_WORKER_URL',priorUrl],['FORGE_ASSET_WORKER_TOKEN',priorToken]]){
+      if(value===undefined)delete process.env[key]
+      else process.env[key]=value
+    }
+  })
+  const identity={projectId:'project',sourceKind:'asset',sourceId:'fixture',versionId:'v1',canvasId:null}
+  assert.equal((await put('original','eight views','/metered',{source_asset_id:'fixture',source_identity:identity})).status,202)
+  const endpoint=workerUrl+'/jobs/original'
+  const headers={authorization:'Bearer '+token}
+  const status=async()=>await (await realFetch(endpoint,{headers})).json()
+  await until(async()=>(await status()).events?.length)
+  const attempts=[]
+  let drop=false
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    const response=await realFetch(url,options)
+    attempts.push([options.method??'GET',options.headers['if-match'],response.status])
+    if(drop){drop=false;await response.body?.cancel();throw Error('lost receipt')}
+    return response
+  })
+  for(const lost of [false,true]){
+    drop=lost
+    attempts.length=0
+    await assert.rejects(runAssetWorker({key:'original',skill:'character-multiview',assetId:'fixture',bytes:source,intent:'eight views',
+      signal:AbortSignal.timeout(5000),sourceIdentity:{...identity,versionId:'v2'},onModelEvent:()=>assert.fail('foreign event')}),
+      {name:'ASSET_WORKER_OUTCOME_UNKNOWN',outcomeUnknown:true})
+    assert.deepEqual(attempts,lost?[['PUT',undefined,409],['PUT','*',409]]:[['PUT',undefined,409]])
+  }
+  const terminal=await until(async()=>{
+    const state=await status()
+    for(const event of state.events)await realFetch(endpoint+'/ack',{method:'POST',headers:{...headers,'x-event-id':event.id,'x-event-status':event.status}})
+    return ['passed','failed','cancelled','needs_review','blocked'].includes(state.status)&&state.status
+  })
+  assert.equal(terminal,'passed')
+  assert.deepEqual(calls.vision,['analysis','camera','review'])
+  assert.deepEqual(calls.edits,[0,2,6,4,1,3,5,7])
+  drop=true
+  attempts.length=0
+  const recovered=await runAssetWorker({key:'original',skill:'character-multiview',assetId:'fixture',bytes:source,intent:'eight views',
+    signal:AbortSignal.timeout(5000),sourceIdentity:identity,onModelEvent:()=>assert.fail('already settled')})
+  assert.equal(recovered.manifest.status,'passed')
+  assert.deepEqual(attempts.slice(0,2),[['PUT',undefined,200],['PUT','*',200]])
+  assert.ok(attempts.slice(2).every(([method])=>method==='GET'))
+  assert.equal(calls.vision.length,3)
+  assert.equal(calls.edits.length,8)
+  const missing=await realFetch(workerUrl+'/jobs/missing/metered',{method:'PUT',headers:{...headers,'if-match':'*'},body:JSON.stringify({
+    skill:'character-multiview',source_asset_id:'fixture',intent:'eight views',source_identity:identity,
+    image:source.toString('base64'),sha256:createHash('sha256').update(source).digest('hex')})})
+  assert.equal(missing.status,404)
+  assert.equal((await realFetch(workerUrl+'/jobs/missing',{headers})).status,404)
+})
