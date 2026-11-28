@@ -66,7 +66,6 @@ import { readTextTemplateInput, textTemplateDefinition, workflowImageTextTemplat
 import {readOutputContent} from '../modules/workflow-runtime/output-reader.ts'
 import {buildCardDownload,previewCanvasOutput,resolveCardExport} from '../modules/workflow-runtime/output-card-export.ts'
 import {OutputCards,parseOutputCardItems,parseOutputCardName,parseOutputCardRevision} from '../modules/workflow-runtime/output-cards.ts'
-import {readCommittedInlineOutputs} from '../modules/workflow-runtime/outputs.ts'
 import {promoteOutput,readImagePromotion} from '../modules/workflow-runtime/promotion.ts'
 import { generateTextExport, readTextExport } from '../modules/server-mode/text-export.ts'
 import { findGameEngine } from '../../../src/game-engines/catalog.ts'
@@ -569,14 +568,11 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         }
       }
       else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail[3]==='outputs'&&method==='GET'&&tail.length===4){
-        const role=await read('workflow.read','workflow_executions',tail[2])
-        const query=new URL(request.url||path,'http://localhost').searchParams,limit=Number(query.get('limit')??20)
-        if(!Number.isInteger(limit)||limit<1||limit>50)throw new BusinessApiError(400,'INVALID_LIMIT','Output limit must be from 1 to 50.')
-        let after=''
-        if(query.has('cursor')){try{const cursor=JSON.parse(Buffer.from(query.get('cursor')!,'base64url').toString('utf8'));if(cursor.projectId!==projectId||cursor.executionId!==tail[2]||typeof cursor.nodeRunId!=='string')throw Error();after=cursor.nodeRunId}catch{throw new BusinessApiError(400,'INVALID_CURSOR','Output cursor does not match this Run.')}}
-        const rows=await readCommittedInlineOutputs(readTransaction!,projectId,tail[2]!,after,limit,
-          config.environment!=='production'&&query.get('includeTextPromotion')==='true',role==='owner'||role==='editor'),page=rows.slice(0,limit)
-        result={items:page.map(row=>({nodeRunId:row.nodeRunId,attempt:row.attempt,batchId:row.batchId,legacy:row.legacy,slots:row.slots})),nextCursor:rows.length>limit?Buffer.from(JSON.stringify({projectId,executionId:tail[2],nodeRunId:page.at(-1)!.nodeRunId})).toString('base64url'):null}
+        await read('workflow.read','workflow_executions',tail[2])
+        if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true)
+        const query=new URL(request.url||path,'http://localhost').searchParams
+        result=await workflowRuntime.outputs(projectId,tail[2]!,actor.userId,readTransaction!,query,
+          config.environment!=='production'&&query.get('includeTextPromotion')==='true')
       }
       else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail[3]==='outputs'&&tail[5]==='content'&&method==='GET'&&tail.length===6){
         const client=readTransaction!

@@ -35,9 +35,11 @@ test('D1 compatibility reader coexists with Attempt projection across an API res
   async function readBoth(){
     const oldOutput=await f.call(owner,runPath(legacy)+'/outputs')
     assert.equal(oldOutput.status,200)
+    assert.equal(oldOutput.data.readModelVersion,1)
     assert.deepEqual(oldOutput.data.items.map(({legacy,batchId,slots})=>({legacy,batchId,slots})),[{legacy:true,batchId:null,slots:[]}])
     const currentOutput=await f.call(owner,runPath(current)+'/outputs')
     assert.equal(currentOutput.status,200)
+    assert.equal(currentOutput.data.readModelVersion,1)
     const [item]=currentOutput.data.items
     assert.equal(item.legacy,false)
     assert.ok(item.batchId)
