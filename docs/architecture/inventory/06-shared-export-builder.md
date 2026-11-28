@@ -23,6 +23,18 @@ GitHub 仓库为 private，根 package 为 private 且无 exports/publish 发布
 
 新增 golden 从基线捕获，在基线旧实现与新实现分别运行同一合同；Python 标准库 zipfile 独立解码、CRC 标准 check vector 与 NIST SHA256 向量提供独立依据。实际 Blob 覆盖 128 MiB 成功与超限拒绝、1000/1001 项、65535/65536 名字节、空 ZIP、顺序、offset 与 central directory。AST 守卫检测静态、alias、规范化路径、动态 import、require、URL 引用，单独用负向样本验证；共享模块禁止模块依赖及 Node/UI/网络副作用入口。
 
+### 独立复审后的守卫合同
+
+`3a1a4ff` 的生产迁移及字节合同通过独立复审，但旧守卫存在两个 P2（括号/常量/file URL 漏检、平台全局漏检）和一个 P3（HTTPS URL/普通属性误报）；原交付不能据此无条件通过。本次增量只改守卫、回归与文档，生产模块字节不动。
+
+守卫使用单文件 TypeScript checker 判断 ESM 词法绑定，不加载领域或平台声明。模块引用支持透明括号/类型断言、字符串 `+`、模板字符串、绑定到 `const` 的字符串以及标准 `new URL`/`import.meta.url`；求值深度最多 20 层且拒绝循环。URL 经标准协议、基址解析和 `fileURLToPath` 解码，只把 `file:` URL 作为仓库文件边界检查，HTTPS URL 保持网络 URL 语义。
+
+无法静态确定的 `import(expr)` 或未被局部绑定遮蔽的 `require(expr)` 给出 `unresolved module reference`，要求改用静态值或另行审查明确例外；当前没有例外表，也没有命中既有实现。以已知 `file:` 基址构造但路径不可确定的 URL 同样拒绝。普通运行时网络 URL 构造不属于模块边界；其后若用于动态 import，仍受前述失败关闭规则约束。规则仅检查 server 模块引用及这一共享文件，不推广到其他目录的既有依赖。
+
+共享工具禁用所有模块依赖，必要自由全局仅为 `Blob`、`BlobPart`、`TextEncoder`、`Uint8Array`、`DataView`、`Error`、`Promise`、`Record`、`Array.from`、`crypto.subtle.digest`；构造器实例上的现有字节/字符串方法由正常局部绑定和生产类型检查约束。`globalThis` 的直接或可静态求值成员也必须落在同一名单，不允许裸 namespace 逃逸；未知计算成员拒绝。局部参数/变量遮蔽与普通属性（包括名为 fetch 的属性）不视为自由平台入口。没有引入通用分析框架；不声明抵抗任意运行时反射、原型篡改或混淆执行的沙箱保证。
+
+独立原始探针全部按预期拒绝或放行；把新回归套在原守卫上为 2 通过 / 4 失败，修复后 6/6 通过，分别覆盖两类漏检与两个独立误报对照。增量共享合同/守卫/H1 合计 22/22 通过、零 skip；typecheck/lint/build 和新 head 的 CI 结果在增量交付报告记录。下方原批服务回归保留为原批证据，本次未冒充重跑。
+
 Local ExportService、record/file、IndexedDB/localStorage 历史数据、schema 与 OperationRecovery 全部保留。回滚为整体 revert 本批 commit：恢复旧文件及七个 import，不触及用户数据、不重新生成文件、不重放操作。H1 既有历史读取、升级中止、quota rollback 与失联恢复合同继续运行。
 
 ## 验证进度
