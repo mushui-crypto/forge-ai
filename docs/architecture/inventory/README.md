@@ -120,6 +120,10 @@ P0-4 和 Local/Server Tool Registry 候选的纯 predicate 子项迁移至 `src/
 
 ## 治理任务池
 
+### 已实施子批：资源 HTTP 职责（2026-11-29）
+
+系统图排名 3 / API 路由拆分的 Asset、Material、Upload 子批按方案 A 提取为 `api/resource-handler.ts`：中央删除 24 分支、library 实现和三分页 helper，保留中央认证/事务/锁/审计 owner；错误叶子保持公开构造器身份。其余资源域尚未拆分，本批不代表整个 business-router 治理完成。[ADR、完整路由冻结、Deletion Test 与真实验证限制](./08-resource-http-handler.md)。
+
 优先级表示风险和依赖顺序，不代表已经批准实施。每项都写明证据、前置条件、删除目标和防回归守卫，便于拆成独立 PR/ADR。任务只涉及文档或未来治理动作；本次提交不实现它们。
 
 ### P0：先建立可判定的边界和状态读模型
