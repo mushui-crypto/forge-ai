@@ -35,6 +35,14 @@ GitHub 仓库为 private，根 package 为 private 且无 exports/publish 发布
 
 独立原始探针全部按预期拒绝或放行；把新回归套在原守卫上为 2 通过 / 4 失败，修复后 6/6 通过，分别覆盖两类漏检与两个独立误报对照。增量共享合同/守卫/H1 合计 22/22 通过、零 skip；typecheck/lint/build 和新 head 的 CI 结果在增量交付报告记录。下方原批服务回归保留为原批证据，本次未冒充重跑。
 
+### URL 对象可变性增量修复
+
+`b9ee98a` 的原 2P2/1P3 已关闭，但独立终审发现新的 P2：`const url = new URL(...)` 绑定保持不变，`url.pathname`/`href` 仍可修改；用 initializer 折叠 `import(url)` 会分析过期目标。真实 Node 探针已证明修改 pathname 后可以加载仍存在的 Local ExportService，本次回归也实际加载该模块但不实例化服务、不读写业务数据。
+
+采用最小窄策略：只有不可变的原始字符串可沿 const 绑定折叠，任何 URL 对象经过变量引用后均不可静态求值，模块加载失败关闭，即使样本没有写属性也不例外。仍支持直接 `import(new URL(静态字符串, 静态基址))`、直接嵌套 URL 表达式、const 字符串参数和 `import.meta.url` 字符串基址。URL 对象变量作为基址、别名或模块参数同样不被假定不可变；需要改成受支持的直接表达式或单独审查明确例外。保留普通字符串与非文件 URL 的既有正向合同，不添加写入/逃逸追踪或通用数据流解释器。
+
+新回归套在 `b9ee98a` 守卫上为 6 通过 / 2 失败，修复后 8/8 通过；共享字节合同/守卫/H1 合计 24/24，通过、零 skip。生产模块及七调用方未修改；typecheck/lint/build 与新 head CI 的真实结果见本次增量交付报告，原批服务 fixture 和 Linux 图片分支限制保持原记录。
+
 Local ExportService、record/file、IndexedDB/localStorage 历史数据、schema 与 OperationRecovery 全部保留。回滚为整体 revert 本批 commit：恢复旧文件及七个 import，不触及用户数据、不重新生成文件、不重放操作。H1 既有历史读取、升级中止、quota rollback 与失联恢复合同继续运行。
 
 ## 验证进度

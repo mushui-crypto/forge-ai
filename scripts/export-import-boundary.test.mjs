@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {spawnSync} from 'node:child_process'
 import {readFile,readdir,access} from 'node:fs/promises'
 import path from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
@@ -34,7 +35,12 @@ function violations(source,file,pure=false){
     if(ts.isStringLiteralLike(node))return node.text
     if(ts.isIdentifier(node)){
       const declaration=symbol(node)?.valueDeclaration
-      if(declaration&&ts.isVariableDeclaration(declaration)&&ts.isVariableDeclarationList(declaration.parent)&&(declaration.parent.flags&ts.NodeFlags.Const))return value(declaration.initializer,next)
+      if(declaration&&ts.isVariableDeclaration(declaration)&&ts.isVariableDeclarationList(declaration.parent)&&(declaration.parent.flags&ts.NodeFlags.Const)){
+        const initial=value(declaration.initializer,next)
+        // const freezes a binding, not a URL object. Only primitive strings can
+        // cross variable references; object mutation/escape needs no dataflow.
+        return typeof initial==='string'?initial:undefined
+      }
     }
     if(ts.isBinaryExpression(node)&&node.operatorToken.kind===ts.SyntaxKind.PlusToken){
       const left=value(node.left,next),right=value(node.right,next)
@@ -57,7 +63,7 @@ function violations(source,file,pure=false){
   function edge(expression,urlOnly=false){
     const input=value(expression)
     if(input===undefined){
-      if(!urlOnly)errors.push('unresolved module reference: use a static string/const or review an explicit exception')
+      if(!urlOnly)errors.push('unresolved module reference: use a static string/const string or direct URL expression; URL variables require review')
       return
     }
     let target
@@ -216,4 +222,33 @@ for(const [label,source,pure] of [
   ['ordinary object property is not a platform global',"const x={fetch:1}; const y=x.fetch",true],
 ])test(`independent review positive control: ${label}`,()=>{
   assert.deepEqual(violations(source,pure?shared:path.join(root,'server/src/modules/example.ts'),pure),[])
+})
+
+test('mutable const URL really loads Local service and must fail closed at import',()=>{
+  const source=`const url=new URL(${JSON.stringify(pathToFileURL(shared).href)}); url.pathname=${JSON.stringify(path.join(legacy,'export-service.ts'))}; const loaded=await import(url); console.log(typeof loaded.createExportService)`
+  // Real Node import proves the changed URL loads the still-existing module;
+  // no service is instantiated and no business data is read or written.
+  const result=spawnSync(process.execPath,['--experimental-strip-types','--input-type=module','--eval',source],{encoding:'utf8'})
+  assert.equal(result.status,0,result.stderr)
+  assert.equal(result.stdout.trim(),'function')
+  const errors=violations(source,path.join(root,'server/src/modules/example.ts'))
+  assert.ok(errors.some(error=>error.startsWith('unresolved module reference')),JSON.stringify(errors))
+})
+
+test('URL object variables are conservatively unresolved; direct URLs and const strings stay supported',()=>{
+  const file=path.join(root,'server/src/modules/example.ts')
+  for(const source of [
+    "const url=new URL('../../../src/shared/export-file-builder.ts',import.meta.url); await import(url)",
+    "const url=new URL('../../../src/shared/export-file-builder.ts',import.meta.url); const alias=url; alias.pathname='/changed'; await import(url)",
+    "const base=new URL('../../../src/shared/',import.meta.url); base.pathname='/changed'; await import(new URL('export-file-builder.ts',base))",
+    "const url=new URL('https://example.test/safe'); url.href='file:///changed'; await import(url)",
+  ])assert.ok(violations(source,file).some(error=>error.startsWith('unresolved module reference')),source)
+  for(const source of [
+    "await import(new URL('../../../src/shared/export-file-builder.ts',import.meta.url))",
+    "const name='../../../src/shared/export-file-builder.ts'; await import(new URL(name,import.meta.url))",
+    "const base=import.meta.url; const name='../../../src/shared/export-file-builder.ts'; await import(name); await import(new URL(name,base))",
+    "await import(new URL('export-file-builder.ts',new URL('../../../src/shared/',import.meta.url)))",
+    "new URL('../../../src/services/export/export-service.ts','https://example.test/')",
+    "await import(new URL('https://example.test/module.js'))",
+  ])assert.deepEqual(violations(source,file),[],source)
 })
