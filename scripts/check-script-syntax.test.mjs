@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, rm, symlink, readdir, lstat } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, rm, symlink, readdir, lstat, copyFile } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { checkScriptSyntax, scriptFiles } from './check-script-syntax.mjs'
 
 async function fixture(t) {
@@ -11,6 +12,46 @@ async function fixture(t) {
   t.after(() => rm(directory, { recursive: true, force: true }))
   return directory
 }
+
+test('real CLI resolves symlink directory and file entries for success and syntax failures', async t => {
+  const directory = await fixture(t)
+  const actual = path.join(directory, 'actual scripts')
+  await mkdir(actual)
+  const checker = path.join(actual, 'checker.mjs')
+  await copyFile(fileURLToPath(new URL('./check-script-syntax.mjs', import.meta.url)), checker)
+  const alias = path.join(directory, 'directory alias')
+  const fileAlias = path.join(directory, 'entry alias.mjs')
+  await symlink(actual, alias, 'dir')
+  await symlink(checker, fileAlias)
+  const entries = [checker, path.join(alias, 'checker.mjs'), fileAlias]
+  for (const entry of entries) {
+    const result = spawnSync(process.execPath, [entry], { encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /1 checked, 0 failed/)
+  }
+  await writeFile(path.join(actual, 'new broken script.mjs'), 'const = ;')
+  for (const entry of entries) {
+    const result = spawnSync(process.execPath, [entry], { encoding: 'utf8' })
+    assert.equal(result.status, 1)
+    assert.match(result.stdout, /2 checked, 1 failed/)
+    assert.match(result.stderr, /new broken script.mjs/)
+    assert.match(result.stderr, /SyntaxError/)
+  }
+})
+
+test('import through a symlink has no CLI output or syntax-check side effects', async t => {
+  const directory = await fixture(t)
+  const checker = path.join(directory, 'checker.mjs')
+  await copyFile(fileURLToPath(new URL('./check-script-syntax.mjs', import.meta.url)), checker)
+  await writeFile(path.join(directory, 'broken.mjs'), 'const = ;')
+  const alias = `${directory}-alias`
+  await symlink(directory, alias, 'dir')
+  t.after(() => rm(alias, { force: true }))
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(path.join(alias, 'checker.mjs')).href)})`], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout, '')
+  assert.equal(result.stderr, '')
+})
 
 test('checks nested scripts and spaced paths without executing their code', async t => {
   const directory = await fixture(t)

@@ -1,5 +1,5 @@
 // Parse scripts without importing them or starting their fixtures/services.
-import { readdir } from 'node:fs/promises'
+import { readdir, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
@@ -30,9 +30,10 @@ export async function checkScriptSyntax(directory) {
   return { checked: files.length, failures }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const moduleFilename = await realpath(fileURLToPath(import.meta.url))
+if (process.argv[1] && await realpath(process.argv[1]).catch(() => null) === moduleFilename) {
   try {
-    const result = await checkScriptSyntax(fileURLToPath(new URL('.', import.meta.url)))
+    const result = await checkScriptSyntax(path.dirname(moduleFilename))
     for (const failure of result.failures) console.error(`${failure.filename}\n${failure.diagnostic}`)
     console.log(`Script syntax: ${result.checked} checked, ${result.failures.length} failed`)
     process.exitCode = result.failures.length ? 1 : 0
