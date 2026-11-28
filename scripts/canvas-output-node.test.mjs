@@ -69,6 +69,8 @@ test('Canvas Output starts with two connected sources and fills the same object'
   const retried=(await pool.query('SELECT payload FROM tasks WHERE project_id=$1 AND id=$2',[projectId,retry.taskId])).rows[0]
   assert.equal(retried.payload.intent,task.payload.intent)
   const retryDetail=(await pool.query('SELECT payload FROM agent_run_details WHERE task_run_id=$1',[retry.runId])).rows[0]
+  assert.equal(retryDetail.payload.director.generation.sourceObjectId,generation.sourceObjectId)
+  assert.equal(retryDetail.payload.director.referenceMaterialId,detail.payload.director.referenceMaterialId)
   assert.deepEqual(retryDetail.payload.director.fixedInputs,detail.payload.director.fixedInputs)
   const restored=await call(owner,route,'PATCH',{expectedRevision:edited.data.document.revision,
     upsert:[{...second,references:[{objectId:c}]}],deleteIds:[]})

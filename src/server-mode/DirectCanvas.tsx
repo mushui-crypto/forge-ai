@@ -1,3 +1,4 @@
+import {directorCanvasImages,uploadDirectorReference} from './director-reference-images'
 import {DangerConfirmation, type DangerAction} from '@/components/ui/danger-confirmation'
 import type {PromotedAsset} from './promotion-intent'
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react'
@@ -38,7 +39,7 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
   const [sending,setSending]=useState(false)
   const [referencedObject,setReferencedObject]=useState<ReferencedObject|null>(null)
   const onAgentObjectSelect=useCallback((object:CanvasAgentSelection|null)=>setReferencedObject(previous=>object?{...object,source:'canvas'}:previous?.source==='canvas'?null:previous),[])
-  const composerOptions={projectId:id,referencedObject,onReference:setReferencedObject,onClearReference:()=>setReferencedObject(null)}
+  const composerOptions={canvasImages:directorCanvasImages(data.objects),onUploadReferenceImage:saved?(file:File)=>uploadDirectorReference(id,file):undefined,projectId:id,referencedObject,onReference:setReferencedObject,onClearReference:()=>setReferencedObject(null)}
   const [chatError,setChatError]=useState('')
   const sendingRef=useRef(false)
   const directorCanvasActions=useRef<DirectorCanvasActions>(null)
