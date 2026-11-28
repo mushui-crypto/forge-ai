@@ -13,7 +13,7 @@
     "preview": "vite preview",
     "perf:bundle": "node scripts/perf-bundle-report.mjs",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src server/src vite.config.ts",
+    "lint": "node scripts/check-script-syntax.mjs && eslint src server/src vite.config.ts",
     "test": "node --experimental-strip-types --test scripts/*.test.mjs",
     "db:setup": "node scripts/postgres.mjs setup",
     "db:up": "node scripts/postgres.mjs up",
