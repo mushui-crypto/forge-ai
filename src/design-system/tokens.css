@@ -85,7 +85,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root { --duration-fast: 0ms; --duration-normal: 0ms; --duration-slow: 0ms; }
+  :root { --duration-instant: 0ms; --duration-fast: 0ms; --duration-base: 0ms; --duration-normal: 0ms; --duration-slow: 0ms; }
 }
 
 .forge-status-badge {

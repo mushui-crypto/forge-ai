@@ -1342,9 +1342,8 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
   transition: transform var(--duration-fast) var(--ease-apple-enter);
 }
 .canvas-inspector-tabs button[aria-pressed="true"]::after { transform: scaleX(1); }
-.canvas-layer-disclosure { transition: rotate var(--duration-fast) var(--ease-apple-enter); }
-.canvas-layer-disclosure[aria-expanded="true"] { rotate: 90deg; }
-.canvas-layer-disclosure[aria-expanded="true"] svg { rotate: -90deg; }
+.canvas-layer-disclosure svg { transition: transform var(--duration-fast) var(--ease-apple-enter); }
+.canvas-layer-disclosure[aria-expanded="true"] svg { transform: rotate(90deg); }
 .canvas-zoom-value input { font-variant-numeric: tabular-nums; }
 /* Selection can invoke successive commands before a previous portal finishes fading. */
 [data-radix-popper-content-wrapper] > .canvas-topbar-menu[aria-label="AI Tools"][data-state="closed"] {
