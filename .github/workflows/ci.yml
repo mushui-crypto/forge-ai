@@ -51,7 +51,7 @@ jobs:
           curl -fsS --retry 30 --retry-all-errors http://127.0.0.1:9000/health
           node --experimental-strip-types --test --test-concurrency=1 scripts/resource-read-transaction.test.mjs scripts/p085-d-asset-api.test.mjs scripts/p085-e-storage.test.mjs scripts/p085-c4-business.test.mjs scripts/pr03-material-derivatives.integration.mjs scripts/material-reference-coverage.test.mjs scripts/resource-upload-selection-browser.test.mjs
           node scripts/workspace-startup-browser.mjs
-      - run: node --experimental-strip-types --test scripts/modal-component-guard.test.mjs scripts/instant-canvas-history.test.mjs
+      - run: node --experimental-strip-types --test scripts/modal-component-guard.test.mjs scripts/instant-canvas-history.test.mjs scripts/item23-resource-pagination.test.mjs
       - name: Production task inputs and board framing
         env:
           DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test

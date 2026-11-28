@@ -1,3 +1,4 @@
+import {createResourcePagination} from './resource-pagination'
 import {directorCanvasImages,uploadDirectorReference} from './director-reference-images'
 import {assetSkills, isCharacterDirection, skillLabels, type AssetSkill} from '@/agent/direct-asset-skill'
 import {ModalDialog, ModalHeader, ModalBody, ModalFooter} from '@/components/ui/modal'
@@ -377,6 +378,8 @@ export default function ServerModeWorkspace() {
   const [materials,setMaterials]=useState<ServerMaterial[]>([]),[uploads,setUploads]=useState<UploadSession[]>([]),[uploadFile,setUploadFile]=useState<File|null>(null),[uploadId,setUploadId]=useState(''),[uploadProgress,setUploadProgress]=useState<number|null>(null),[preview,setPreview]=useState<{url:string;material:ServerMaterial}|null>(null)
   const [assetSecondaryError,setAssetSecondaryError]=useState('')
   const [assetNextCursor,setAssetNextCursor]=useState<string|null>(null),[materialNextCursor,setMaterialNextCursor]=useState<string|null>(null),[loadingAssetPage,setLoadingAssetPage]=useState(false),[loadingMaterialPage,setLoadingMaterialPage]=useState(false)
+  const assetPagination=useRef(createResourcePagination())
+  const materialPagination=useRef(createResourcePagination())
   const activeUpload=useRef<ActiveUpload|null>(null)
   const [uploadPhase,setUploadPhase]=useState<UploadPhase|null>(null)
   const [sidebarExport,setSidebarExport]=useState(false)
@@ -628,7 +631,7 @@ export default function ServerModeWorkspace() {
     const epoch=++requestEpoch.current
     const acceptData=(value:unknown)=>{if(epoch===requestEpoch.current)setData(value)}
     setData(null);setTaskDetails({});setWorkflowNames({});setCanvas(null)
-    if(tab==='assets'){setAssetSecondaryError('');setMaterials([]);setUploads([]);setAssetNextCursor(null);setMaterialNextCursor(null)}
+    if(tab==='assets'){setLoadingAssetPage(false);setLoadingMaterialPage(false);setAssetSecondaryError('');setMaterials([]);setUploads([]);setAssetNextCursor(null);setMaterialNextCursor(null)}
     setBusy(true);setError('')
     const routes:Record<Exclude<Tab,'trace'|'home'|'library'|'members'|'projects'|'community'|'output'|'workflows'>,string>={overview:'',agent:'/tasks',canvas:'/canvases',assets:'/assets',reviews:'/reviews',exports:'/exports'}
     try {
@@ -672,29 +675,28 @@ export default function ServerModeWorkspace() {
     if(tab==='workflows')void loadWorkflowManagement().catch(()=>{})
   },[tab,project?.id,projectId,canDirect])
   const loadMoreAssets=useCallback(async()=>{
-    if(!assetNextCursor||!path||loadingAssetPage)return
-    const epoch=requestEpoch.current
-    setLoadingAssetPage(true)
-    try{
-      const page=await apiClient.get<{items:AssetRecord[];nextCursor:string|null}>(`${path}/assets?limit=50&cursor=${encodeURIComponent(assetNextCursor)}` as `/api/v1/${string}`)
-      if(epoch!==requestEpoch.current)return
-      setData((current:unknown)=>{const record=current as {assets?:AssetRecord[]}|null;return {...record,assets:[...(record?.assets??[]),...page.items]}})
-      setAssetNextCursor(page.nextCursor)
-    }catch(reason){if(epoch===requestEpoch.current)setError(reason instanceof Error?reason.message:'加载更多资产失败。')}
-    finally{if(epoch===requestEpoch.current)setLoadingAssetPage(false)}
-  },[assetNextCursor,path,loadingAssetPage])
+    if(!path)return
+    await assetPagination.current({
+      cursor:assetNextCursor,epoch:requestEpoch.current,currentEpoch:()=>requestEpoch.current,
+      read:cursor=>apiClient.get<{items:AssetRecord[];nextCursor:string|null}>(`${path}/assets?limit=50&cursor=${encodeURIComponent(cursor)}` as `/api/v1/${string}`),
+      accept:page=>{
+        setData((current:unknown)=>{const record=current as {assets?:AssetRecord[]}|null;return {...record,assets:[...(record?.assets??[]),...page.items]}})
+        setAssetNextCursor(page.nextCursor)
+      },
+      loading:setLoadingAssetPage,
+      failure:reason=>setError(reason instanceof Error?reason.message:'加载更多资产失败。'),
+    })
+  },[assetNextCursor,path])
   const loadMoreMaterials=useCallback(async()=>{
-    if(!materialNextCursor||!path||loadingMaterialPage)return
-    const epoch=requestEpoch.current
-    setLoadingMaterialPage(true)
-    try{
-      const page=await apiClient.get<{items:ServerMaterial[];nextCursor:string|null}>(`${path}/storage/materials?limit=50&cursor=${encodeURIComponent(materialNextCursor)}` as `/api/v1/${string}`)
-      if(epoch!==requestEpoch.current)return
-      setMaterials(current=>[...current,...page.items])
-      setMaterialNextCursor(page.nextCursor)
-    }catch(reason){if(epoch===requestEpoch.current)setError(reason instanceof Error?reason.message:'加载更多素材失败。')}
-    finally{if(epoch===requestEpoch.current)setLoadingMaterialPage(false)}
-  },[materialNextCursor,path,loadingMaterialPage])
+    if(!path)return
+    await materialPagination.current({
+      cursor:materialNextCursor,epoch:requestEpoch.current,currentEpoch:()=>requestEpoch.current,
+      read:cursor=>apiClient.get<{items:ServerMaterial[];nextCursor:string|null}>(`${path}/storage/materials?limit=50&cursor=${encodeURIComponent(cursor)}` as `/api/v1/${string}`),
+      accept:page=>{setMaterials(current=>[...current,...page.items]);setMaterialNextCursor(page.nextCursor)},
+      loading:setLoadingMaterialPage,
+      failure:reason=>setError(reason instanceof Error?reason.message:'加载更多素材失败。'),
+    })
+  },[materialNextCursor,path])
   useEffect(()=>{void loadTab()},[loadTab])
   const [projectDeletionNotice,setProjectDeletionNotice]=useState(false)
   const projectListHeading=useRef<HTMLHeadingElement>(null)
