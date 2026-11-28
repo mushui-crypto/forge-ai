@@ -27,6 +27,8 @@ jobs:
       - run: npm run lint
       - name: Script syntax and phase-09 regression contracts
         run: node --test scripts/check-script-syntax.test.mjs scripts/phase09-regression.test.mjs
+      - name: Shared export bytes and import boundaries
+        run: node --experimental-strip-types --test scripts/export-file-builder.test.mjs scripts/export-import-boundary.test.mjs scripts/h1-export.test.mjs
       - name: Workflow output read transaction and authorization
         env:
           DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test

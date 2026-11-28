@@ -2,7 +2,7 @@ import type {ExportRecord,ExportRequest,ExportSourceSnapshot,ExportFileMetadata}
 import type {ProjectCommandOperation,ProjectCommandReceipt} from '../../infrastructure/repository/contract.ts'
 import type {AsyncResult,Commit} from '../../infrastructure/result/result.ts'
 import {allocateId,completeRoot,findExistingRoot,hashPayload,injectFault,nowIso,operationPayload,prepareRoot,projectScope,receiptFor,runProject,serviceError,unwrap,failure,ServiceFault,type ServiceDependencies,type ServiceRuntime} from '../shared.ts'
-import {digest,EXPORT_MAX_BYTES,EXPORT_MAX_ENTRIES,safeName,zip} from './file-builder.ts'
+import {digest,EXPORT_MAX_BYTES,EXPORT_MAX_ENTRIES,safeName,zip} from '../../shared/export-file-builder.ts'
 type Command={projectId:string;actorId:string;idempotencyKey:string}
 const valid=(s:unknown):s is string=>typeof s==='string'&&s.trim().length>0
 const committed=(value:ExportRecord):Commit<ExportRecord>=>({state:'committed',value})

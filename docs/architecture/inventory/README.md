@@ -92,7 +92,7 @@ flowchart LR
 允许的方向和当前偏差如下：
 
 - **允许**：UI → API client/窄 Port → HTTP → 授权/领域服务 → Repository/Runtime/Storage；各层可依赖无副作用的共享类型、schema 和图规则。
-- **当前偏差**：`src/server-mode` 仍有对旧 `src/services/workflow/*`、repository 实现的直接导入；服务端 Asset Skill、ZIP/export、game starter 仍复用 `src/services/export/file-builder.ts`；Local service/repository 与 Server service/repository 并行存在。
+- **当前偏差**：`src/server-mode` 仍有对旧 `src/services/workflow/*`、repository 实现的直接导入；服务端 Asset Skill、ZIP/export、game starter 已改用 `src/shared/export-file-builder.ts`（本批更新）；Local service/repository 与 Server service/repository 并行存在。
 - **禁止新增**：UI 直接导入 `server/src`、`pg`、S3/provider adapter 或读取服务端密钥；服务端新增对 Local service 的运行时反向依赖；把类型导入改成带副作用的值导入。
 - **治理顺序**：先统计和报告值导入边界，提取纯契约并保持 re-export 兼容，再按小 PR 拆 handler/adapter；不在本基线中移动目录、替换框架或迁移数据。
 
@@ -108,7 +108,11 @@ flowchart LR
 | Local/Server Agent Tool Registry、TokenBox client/provider | 同名工具/适配器有不同安全边界和运行时 | 共享最小 schema/名称/version；执行器分开 | 删除未使用的旧 registry/provider facade | schema contract、server-only import/secret scan |
 | Local Review、Server Review、Production Review | 三套决定/审计语义并存；Server 写闭环尚未开放 | 先定义 reference/decision ownership，不强行合并 | 删除未被产品入口和回归 fixture 使用的旧写路径 | review lifecycle matrix、跨项目授权 fixture |
 | Error 类型、usage ledger、Conversation reply/preview/checkpoint | 多处记录 code/status/retryable、provider usage、消息和恢复状态 | 统一 envelope、字段和生命周期矩阵，保留底层实现差异 | 删除重复 ledger/legacy reply 仅在读写覆盖后进行 | contract tests、request/run/project correlation、replay fixtures |
-| `src/services/export/file-builder.ts` 与 server export builder | 服务端多个模块直接依赖旧 service helper | 提取无副作用 shared/export port，再切换调用方 | 删除 server 对旧 service 路径的运行时依赖 | 等价输出 fixture、导出 hash/size/mediaType 校验 |
+| 共享 ZIP/hash/name builder（本批完成） | 七个调用方统一导入 `src/shared/export-file-builder.ts` | 单份无 import 纯工具；领域包装保持独立 | 已删除旧 Local helper 路径与五条 server 反向箭头 | golden/独立 ZIP 解析、真实限额、AST 负向守卫 |
+
+## 本批进度：共享导出工具（2026-11-29）
+
+P0-4 的导出工具子项已迁移到 `src/shared/export-file-builder.ts`；五个 server 模块、Local ExportService 和测试已统一切换，旧文件删除，无 re-export。方案、合同、外部消费证据、回滚与验证限制见 [ADR 与进度](./06-shared-export-builder.md)。本文件其余统计为历史盘点，不代表继续存在旧反向依赖，也不代表整个 P0-4 已完成。
 
 ## 治理任务池
 
