@@ -104,9 +104,10 @@ export class AgentJobQueue {
     await AgentJobQueue.event(client,job.project_id,job.id,state,job.actor_id,error?{error}:{});return true
   })}
 
-  async finishExecution(job:AgentJob,workerId:string,state:'completed'|'failed',error?:string):Promise<boolean>{return withTransaction(this.pool,async({client})=>{
+  async finishExecution(job:AgentJob,workerId:string,state:'completed'|'failed',error?:string,imageBatchFailed=false):Promise<boolean>{return withTransaction(this.pool,async({client})=>{
     const current=await client.query<{control_requested:'pause'|'cancel'|null}>('SELECT control_requested FROM server_agent_jobs WHERE id=$1 AND lease_owner=$2 AND fencing_token=$3 AND lease_expires_at>now() AND state=\'running\' FOR UPDATE',[job.id,workerId,job.fencing_token]);if(!current.rowCount)return false
     let control=current.rows[0]!.control_requested
+    if(control==='pause'&&imageBatchFailed)control=null
     if(control==='pause'&&state==='failed'){
       const direct=await client.query("SELECT 1 FROM agent_run_details WHERE project_id=$1 AND task_run_id=$2 AND payload->'director' ? 'directSkill'",[job.project_id,job.task_run_id])
       if(direct.rowCount)control=null

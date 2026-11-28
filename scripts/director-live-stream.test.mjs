@@ -868,6 +868,70 @@ test('split Director persists independent Markdown, checkpoints interruptions an
       }
     }
   }
+  for(const scenario of ['pause-resume','pause-first-and-last','unavailable','pause-with-rejection'])await t.test('four image slots: '+scenario,async()=>{
+    const submitted=await call(owner,root+'/conversations','POST',{canvasId:canvas.id,generationType:'image',imageCount:4,prompt:'生成四张候选图'})
+    assert.equal(submitted.status,202)
+    const {runId}=submitted.data
+    const control=action=>call(owner,root+'/runs/'+runId+'/control','POST',{action})
+    const state=async()=>(await pool.query('SELECT state FROM server_agent_jobs WHERE task_run_id=$1',[runId])).rows[0].state
+    const tool=async()=>{
+      const rows=(await pool.query("SELECT payload FROM agent_invocations WHERE task_run_id=$1 AND payload->>'name'='canvas_object.generate_image'",[runId])).rows
+      assert.equal(rows.length,1)
+      return rows[0].payload
+    }
+    let calls=0
+    const provider=new TokenBoxAdapter({...env,FORGE_AI_MAX_CONCURRENT:'1',TOKENBOX_IMAGE_API_KEY:randomUUID(),TOKENBOX_IMAGE_MODEL_ID:'fixture-image'},async(url,{body})=>{
+      if(url.endsWith('/images/generations')){
+        calls++
+        if(scenario==='pause-with-rejection'&&calls===2){
+          assert.equal((await control('pause')).status,202)
+          return new Response(null,{status:400})
+        }
+        if(scenario==='unavailable'&&calls===2)return new Response(null,{status:503})
+        return Response.json({data:[{b64_json:png.toString('base64')}]})
+      }
+      const summary=JSON.parse(body).response_format.json_schema.schema.required.includes('candidates')
+      return new Response(frame(JSON.stringify(summary?{image:0,text:0,candidates:4,next:'compare'}:
+        {answerMode:'execute',brief:'生成候选',contextUpdate:update,steps:imageSteps,intent:'image_generation',artifact:null}))+done)
+    })
+    class PauseAfterFirst extends ServerToolRegistry{
+      async markGeneratedCommitted(project,id){
+        await super.markGeneratedCommitted(project,id)
+        if((['pause-resume','pause-first-and-last'].includes(scenario)&&calls===1)||(scenario==='pause-first-and-last'&&calls===4))assert.equal((await control('pause')).status,202)
+      }
+    }
+    const runner=new ServerAgentRunner(pool,identity,{provider,tools:new PauseAfterFirst(new AuthorizationService(),storage),environment:'test'})
+    await runner.runOnce(projectId)
+    const first=await tool()
+    assert.deepEqual(first.output.candidates.map(candidate=>candidate.slotIndex),[0])
+    if(scenario==='unavailable'||scenario==='pause-with-rejection'){
+      assert.equal(await state(),scenario==='unavailable'?'outcome_unknown':'failed')
+      assert.notEqual(first.diagnostic?.resumablePartialCandidates,true)
+      assert.equal((await control('resume')).status,409)
+      assert.equal(await runner.runOnce(projectId),false)
+      assert.equal(calls,2)
+      return
+    }
+    assert.equal(await state(),'paused')
+    assert.equal(calls,1)
+    assert.equal(first.diagnostic.resumablePartialCandidates,true)
+    assert.equal((await control('resume')).status,202)
+    await runner.runOnce(projectId)
+    if(scenario==='pause-first-and-last'){
+      assert.equal(await state(),'paused')
+      assert.equal((await tool()).output.candidates.length,4)
+      assert.equal((await control('resume')).status,202)
+      await runner.runOnce(projectId)
+      const batches=await pool.query("SELECT id FROM agent_invocations WHERE task_run_id=$1 AND payload->>'name'='image.generate'",[runId])
+      assert.equal(batches.rowCount,2)
+    }
+    assert.equal(await state(),'completed')
+    const final=await tool()
+    assert.equal(final.id,first.id)
+    assert.deepEqual(final.output.candidates.map(candidate=>candidate.slotIndex),[0,1,2,3])
+    assert.deepEqual(final.output.candidates[0],first.output.candidates[0])
+    assert.equal(calls,4)
+  })
   for(const scenario of ['reject-first','reject-second','cancel-between','parallel-first']){
     const submitted=await call(owner,root+'/conversations','POST',{canvasId:canvas.id,generationType:'image',imageCount:4,prompt:'生成四张候选图'})
     assert.equal(submitted.status,202)
