@@ -215,7 +215,7 @@ test('lost PUT receipt, status response and bundle stream recover with the same 
   let statusReads=0,bundleReads=0
   const f=await skillExecution(t,async({method,part,verify})=>{
     if(method==='PUT'&&!verify)throw new TypeError('receipt lost after acceptance')
-    if(part==='status'&&++statusReads===1)throw new TypeError('connection reset')
+    if(method==='GET'&&part==='status'&&++statusReads===1)throw new TypeError('connection reset')
     if(part==='bundle'&&++bundleReads===1)return new Response(new ReadableStream({start(c){c.error(new TypeError('truncated stream'))}}))
   })
   await f.runOnce()
