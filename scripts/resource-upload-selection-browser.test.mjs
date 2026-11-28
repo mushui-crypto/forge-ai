@@ -6,6 +6,11 @@ import sharp from 'sharp'
 import {DeleteBucketCommand,DeleteObjectsCommand,S3Client} from '@aws-sdk/client-s3'
 import {createPostgresPool,migratePostgres} from '../server/src/persistence/postgres.ts'
 import {openChrome} from './lib/workflow-fixture-chrome.mjs'
+import {IdentityService} from '../server/src/modules/identity/service.ts'
+import {ServerModeService} from '../server/src/modules/server-mode/service.ts'
+import {StorageError} from '../server/src/modules/storage/service.ts'
+import {createBusinessApiHandler} from '../server/src/api/business-router.ts'
+import {createFrozenBusinessApiHandler} from './lib/frozen-resource-router.mjs'
 
 test('real Chrome uploads, previews and adopts one direction through the extracted HTTP handler',{timeout:120000},async t=>{
   if(!process.env.DATABASE_URL_TEST)return t.skip('DATABASE_URL_TEST and local RustFS are required for browser resource integration')
@@ -88,5 +93,30 @@ test('real Chrome uploads, previews and adopts one direction through the extract
   for(const id of fixture.children.slice(1))assert.equal(objects.find(row=>row.id===id).payload.references[0].versionId,fixture.later)
   assert.equal(objects.find(row=>row.id===fixture.groupId).payload.content.characterPreview.candidates.front[0].adopted,true)
   assert.deepEqual(browser.errors,[])
+  await t.test('old and new handlers roll back a real selected AssetVersion when Canvas persistence fails',async sub=>{
+    // Simulate a later current Asset version while the immutable candidate remains available.
+    await pool.query("UPDATE assets SET current_version_id=$2,payload=jsonb_set(payload,'{currentVersionId}',to_jsonb($2::text)) WHERE id=$1",[fixture.assetId,fixture.later])
+    const before=(await pool.query('SELECT * FROM assets WHERE id=$1',[fixture.assetId])).rows[0]
+    const cookies=(await browser.call('Network.getCookies',{urls:[origin]})).cookies
+    const token=cookies.find(cookie=>cookie.name==='forge_session').value,csrf=cookies.find(cookie=>cookie.name==='forge_csrf').value
+    let persistedSelections=0
+    sub.mock.method(ServerModeService.prototype,'applyCanvas',async function(){
+      const state=await this.asset(fixture.projectId,fixture.assetId)
+      assert.equal(state.asset.currentVersionId,fixture.candidate,'the real Asset write is visible inside its transaction before the failing Canvas step')
+      persistedSelections++
+      throw new StorageError(409,'CONFLICT','fixture canvas persistence conflict')
+    })
+    for(const [index,factory] of [createFrozenBusinessApiHandler,createBusinessApiHandler].entries()){
+      const handler=factory(pool,new IdentityService(pool,config),config)
+      const path=`/api/v1/projects/${fixture.projectId}/assets/${fixture.assetId}/versions/${fixture.candidate}/select`,requestId=`rollback-${index}`
+      const response=await handler({method:'POST',url:path,headers:{origin,cookie:`forge_session=${token}; forge_csrf=${csrf}`,'x-csrf-token':csrf,'idempotency-key':'rollback-selection'}},path,
+        {expectedRevision:before.revision,canvasId:fixture.canvasId,groupId:fixture.groupId,direction:'front'},requestId)
+      assert.equal(response.status,409);assert.equal(response.error.code,'CONFLICT')
+      assert.deepEqual((await pool.query('SELECT * FROM assets WHERE id=$1',[fixture.assetId])).rows[0],before,'Asset mutation rolls back with Canvas failure')
+      assert.deepEqual((await pool.query('SELECT id,payload FROM canvas_objects WHERE document_id=$1',[fixture.canvasId])).rows,objects)
+      assert.equal((await pool.query('SELECT 1 FROM security_audit_events WHERE request_id=$1',[requestId])).rowCount,0,'failed transaction cannot commit success audit')
+    }
+    assert.equal(persistedSelections,2)
+  })
   t.diagnostic('Real production upload client handles PUT 412 and completion replay; private image decodes in Chrome; UI adoption commits only the selected direction and AssetVersion.')
 })
