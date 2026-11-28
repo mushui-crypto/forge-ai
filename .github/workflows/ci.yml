@@ -25,6 +25,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
+      - name: Workflow output read transaction and authorization
+        env:
+          DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
+        run: node --experimental-strip-types --test scripts/workflow-execution-read-model.test.mjs scripts/workflow-outputs-transaction.test.mjs
       - run: node --experimental-strip-types --test scripts/modal-component-guard.test.mjs scripts/instant-canvas-history.test.mjs
       - name: Production task inputs and board framing
         env:
