@@ -276,7 +276,7 @@
 :is(.canvas-managed-output, .canvas-output-history-dialog, .canvas-output-continue-dialog) [data-slot=button].forge-primary-button {
   background: var(--color-workflow-output);
   color: var(--forge-on-gradient);
-  transition: background 160ms ease;
+  transition: background-color var(--duration-fast) var(--ease-apple-enter);
 }
 :is(.canvas-managed-output, .canvas-output-history-dialog, .canvas-output-continue-dialog) [data-slot=button].forge-primary-button:enabled:hover {
   background: color-mix(in srgb, var(--color-workflow-output) 88%, white);
@@ -299,11 +299,7 @@
 .canvas-managed-output-reveal {
   display: grid;
   grid-template-rows: 1fr;
-  animation: canvas-output-reveal 200ms ease-out both;
-}
-
-@keyframes canvas-output-reveal {
-  from { grid-template-rows: 0fr; opacity: 0; }
+  animation: forge-surface-reveal 180ms var(--ease-apple-enter);
 }
 
 .canvas-managed-output-reveal > .canvas-managed-output-result {

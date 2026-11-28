@@ -83,3 +83,5 @@
   .trace-panel { padding: var(--space-3); }
   .trace-diagnostic-reason { font-size: var(--font-size-md); }
 }
+
+.agent-trace { animation: forge-surface-reveal var(--duration-fast) var(--ease-apple-enter); }

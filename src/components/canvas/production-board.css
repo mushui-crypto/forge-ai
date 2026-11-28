@@ -88,3 +88,9 @@
 .pp-task-overflow{position:absolute;top:2px;right:2px;opacity:0}
 .pp-task-card strong{padding-inline-end:20px}
 .pp-task-card:hover .pp-task-overflow,.pp-task-card:focus-within .pp-task-overflow{opacity:1}
+
+.pp-tasks > button, .pp-overview, .pp-task-overflow {
+  transition-property: background-color, border-color, color, opacity;
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-apple-enter);
+}

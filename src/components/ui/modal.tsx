@@ -40,6 +40,12 @@ function ModalRoot({alert, open, defaultOpen, onOpenChange, trigger, busy = fals
   const layer = {'--modal-depth': depth} as CSSProperties
   function changeOpen(next: boolean) {
     if (!next && busy) return
+    // Capture the actual initiating control before Radix moves focus into the
+    // portal.  onOpenAutoFocus can run after that move (especially for nested
+    // portals), which otherwise makes dismissal restore focus to body.
+    if (next && document.activeElement instanceof HTMLElement) {
+      activeBeforeOpen.current = document.activeElement
+    }
     if (open === undefined) setTriggerOpen(next)
     onOpenChange?.(next)
   }
@@ -75,6 +81,9 @@ function ModalRoot({alert, open, defaultOpen, onOpenChange, trigger, busy = fals
 
   function handleEscape(event: KeyboardEvent) {
     const target = event.target instanceof Element ? event.target : document.activeElement
+    // Select menus are portaled outside the dialog DOM but still belong to it;
+    // their Escape must only dismiss the menu.
+    if (target?.closest('.select-content')) return
     const owner = target?.closest('.forge-modal')
     if (contentRef.current && owner && owner !== contentRef.current) {
       // Give the owner the original, still-vetoable key before cancelling Radix's stale dismiss.
@@ -107,7 +116,7 @@ function ModalRoot({alert, open, defaultOpen, onOpenChange, trigger, busy = fals
           else onInteractOutside?.(event)
         }}
         onOpenAutoFocus={event => {
-          activeBeforeOpen.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+          if (!activeBeforeOpen.current) activeBeforeOpen.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
           onOpenAutoFocus?.(event)
         }}
         onCloseAutoFocus={event => {

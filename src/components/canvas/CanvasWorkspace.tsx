@@ -3010,7 +3010,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
         {hasChildren?<button type="button" className="canvas-icon canvas-layer-disclosure" draggable={false}
          aria-label={`${collapsedLayerIds.has(object.id)?'展开':'收起'} ${object.name}`} aria-expanded={!collapsedLayerIds.has(object.id)}
          onClick={()=>setCollapsedLayers(current=>collapsedLayerIds.has(object.id)?current.filter(id=>(canvas.objectIdMap[id]??id)!==object.id):[...current,object.id])}>
-         {collapsedLayerIds.has(object.id)?<ChevronRight size={13}/>:<ChevronDown size={13}/>}
+         <ChevronRight size={13}/>
         </button>:null}
         {editing?<div className={itemClass}>{itemContent}</div>:<button
          className={itemClass} data-canvas-selection-id={object.id}

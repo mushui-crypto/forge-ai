@@ -42,3 +42,17 @@
 .canvas-artifact-preview strong svg{flex:none}
 .canvas-artifact-preview p{white-space:pre-wrap;overflow-wrap:anywhere;color:#b5bfc8}
 .canvas-artifact-preview>div{display:flex;gap:4px;flex-wrap:wrap}
+
+.artifact-card, .artifact-toc button, .artifact-toolbar button {
+  transition-property: background-color, border-color, color, opacity;
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-apple-enter);
+}
+
+/* The reader can toggle fullscreen in place. Keep its viewport edges fixed during the switch. */
+.forge-modal.artifact-reader[data-modal-depth][data-size][data-state="open"] {
+  animation: forge-fade-in 180ms var(--ease-apple-enter);
+  transition: none;
+}
+/* Release the reader's document tree and heading references on dismissal. */
+.forge-modal.artifact-reader[data-size][data-state="closed"] { animation: none; }

@@ -35,7 +35,7 @@
   height: 100%;
   border-radius: inherit;
   background: var(--forge-gradient);
-  animation: server-canvas-load 1.25s ease-in-out infinite;
+  animation: server-canvas-load 1.25s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
 }
 
 @keyframes server-canvas-load {

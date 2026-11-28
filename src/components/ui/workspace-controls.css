@@ -39,3 +39,15 @@
 .workspace-text-control:focus-visible { outline:2px solid var(--orange); outline-offset:-1px; }
 .workspace-text-control:disabled { opacity:.65; }
 .workspace-disclosure[data-state="open"] > svg:first-child { transform:rotate(90deg); }
+
+.workspace-search-field, .workspace-field, .workspace-text-control {
+  transition-property: border-color, background-color, color, box-shadow;
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-apple-enter);
+}
+
+.workspace-disclosure > svg:first-child {
+  transition-property: transform;
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-apple-enter);
+}
