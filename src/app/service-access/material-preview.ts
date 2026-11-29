@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { apiClient } from '@/api/client'
 
 export type MaterialImageVariant='thumbnail'|'preview'|'original'
@@ -7,6 +7,9 @@ type ResourceResponse={url?:string;expiresAt?:string;expiresIn?:number;state:Mat
 type CachedResource=ResourceResponse&{expiresAtMs:number}
 const links=new Map<string,CachedResource>()
 const pending=new Map<string,Promise<CachedResource>>()
+const imageFailures=new Map<string,{version?:string;url:string;resource?:CachedResource;terminal:boolean}>()
+const scopeListeners=new Set<()=>void>()
+const subscribeScope=(listener:()=>void)=>{scopeListeners.add(listener);return()=>{scopeListeners.delete(listener)}}
 const refreshMargin=15_000
 const maxEntries=512
 let accessScope='anonymous'
@@ -29,7 +32,7 @@ function observeAbort<T>(promise:Promise<T>,signal?:AbortSignal):Promise<T>{
 export function setMaterialPreviewAccessScope(scope:string){
   const next=scope||'anonymous'
   if(next===accessScope)return
-  accessScope=next;clearResources()
+  accessScope=next;clearResources();imageFailures.clear();for(const listener of scopeListeners)listener()
 }
 
 export function invalidateMaterialResource(projectId:string,materialId:string,variant?:MaterialImageVariant){
@@ -75,29 +78,52 @@ export async function getMaterialPreview(projectId:string,materialId:string,sign
 }
 
 export function useMaterialResource(projectId:string|undefined,materialId:string|undefined,variant:MaterialImageVariant,enabled=true){
-  const [state,setState]=useState<{url?:string;status?:MaterialResourceState;expiresAt?:number;error?:unknown;loading:boolean}>({loading:false})
+  const [state,setState]=useState<{key?:string;url?:string;status?:MaterialResourceState;expiresAt?:number;resourceVersion?:string;resource?:CachedResource;error?:unknown;loading:boolean}>({loading:false})
+  const scope=useSyncExternalStore(subscribeScope,()=>accessScope)
+  const key=projectId&&materialId?cacheKey(projectId,materialId,variant):""
+  const [imageFailed,setImageFailed]=useState<string>()
   const [attempt,setAttempt]=useState(0)
   const retry=useCallback(()=>{
+    imageFailures.delete(key);setImageFailed(undefined)
     if(projectId&&materialId)invalidateMaterialResource(projectId,materialId,variant)
     setAttempt(value=>value+1)
-  },[projectId,materialId,variant])
+  },[projectId,materialId,variant,key])
   useEffect(()=>{
     if(!enabled||!projectId||!materialId){setState({loading:false});return}
+    setImageFailed(undefined)
     const controller=new AbortController()
     let timer:ReturnType<typeof setTimeout>|undefined
     setState({loading:true})
     void getMaterialResource(projectId,materialId,variant,controller.signal).then(resource=>{
       if(controller.signal.aborted)return
-      setState({url:resource.url,status:resource.state,expiresAt:resource.expiresAtMs,loading:false})
+      setState({key,url:resource.url,status:resource.state,expiresAt:resource.expiresAtMs,resourceVersion:resource.resourceVersion,resource,loading:false})
       if(resource.state==='pending')timer=setTimeout(()=>setAttempt(value=>value+1),1200)
       else if(resource.state==='ready'){
         const delay=Math.max(1000,resource.expiresAtMs-Date.now()-refreshMargin)
-        timer=setTimeout(()=>{invalidateMaterialResource(projectId,materialId,variant);setAttempt(value=>value+1)},delay)
+        timer=setTimeout(()=>{if(imageFailures.get(key)?.terminal)return;invalidateMaterialResource(projectId,materialId,variant);setAttempt(value=>value+1)},delay)
       }
     }).catch(error=>{if(!controller.signal.aborted)setState({error,loading:false})})
     return()=>{controller.abort();if(timer)clearTimeout(timer)}
-  },[projectId,materialId,variant,enabled,attempt])
-  return {...state,retry}
+  },[projectId,materialId,variant,enabled,attempt,scope,key])
+  const reportImageError=useCallback(()=>{
+    if(state.key!==key||scope!==accessScope||!projectId||!materialId||!state.url)return
+    let failure=imageFailures.get(key)
+    if(failure?.version!==state.resourceVersion)failure=undefined
+    if(!failure){
+      imageFailures.set(key,{version:state.resourceVersion,url:state.url,resource:state.resource,terminal:false})
+      while(imageFailures.size>maxEntries)imageFailures.delete(imageFailures.keys().next().value!)
+      invalidateMaterialResource(projectId,materialId,variant)
+      setAttempt(value=>value+1)
+    }else if(failure.resource===state.resource&&!failure.terminal){
+      // Another mounted consumer already owns this URL refresh.
+      setAttempt(value=>value+1)
+    }else{
+      imageFailures.set(key,{...failure,terminal:true});setImageFailed(state.url)
+    }
+  },[projectId,materialId,variant,key,state.url,state.resourceVersion,state.resource,state.key,scope])
+  const reportImageLoad=useCallback(()=>{if(links.get(key)===state.resource)imageFailures.delete(key);setImageFailed(undefined)},[key,state.resource])
+  const failed=Boolean(state.url&&imageFailed===state.url)
+  return {...state,url:failed||state.key!==key?undefined:state.url,imageFailed:failed,retry,reportImageError,reportImageLoad}
 }
 
 /** PR-02 compatibility hook. Its implicit variant remains Original. */

@@ -552,3 +552,6 @@ button.director-decompose svg{width:16px;height:16px;flex:none}
 }
 
 :is(.home-mode-switch button, .home-tool-grid > button, .home-project-card, .home-asset-grid .asset-card):enabled:active { transform: translateY(0) scale(.985); }
+.asset-card-info button,.server-library-meta>button{appearance:none;border:0;padding:0;background:transparent;color:inherit;text-align:left;min-width:0;max-width:100%;font:inherit}
+.asset-card-info button:focus-visible,.server-library-meta>button:focus-visible{outline:2px solid var(--cyan);outline-offset:2px;border-radius:2px}
+.home-asset-grid .asset-card:has(.asset-card-info button:active){transform:translateY(0) scale(.985)}

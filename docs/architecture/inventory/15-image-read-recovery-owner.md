@@ -1,0 +1,33 @@
+# Item35：图片读取恢复 owner
+
+2026-11-29，基线 ac7bcdb；本地实施，发布与合并未授权。
+
+## 事实与决定
+
+独占 Vite HTTP fixture 实际挂载 MaterialThumbnail；签名 API 返回 ready，图片 GET 持续 403。原实现约 1.2 秒发出 74 次签名请求、73 次对象请求，确认 onError→retry→invalidate 的循环可达，而非仅 VM 推断。
+
+material-preview.ts 继续拥有签名 URL、pending 去重、账户 scope、variant 和处理器版本合同。新增的窄图片失败预算也归此 owner：第一次对象读取失败允许一次强制重签，再次失败停止自动请求并显示手动重试。预算按签名缓存键和服务端 resourceVersion 区分，成功加载清除，手动重试重置；scope 切换清除并通知已挂载 hook。对同一响应的并发错误只复用一次刷新。比较响应实例而非 URL 字符串，因为同秒重签可得到完全相同 URL。
+
+三个相同语义消费者 MaterialThumbnail、CanvasResourceLibrary/ResourceThumbnail、CreationHome/AssetCover 使用 reportImageError/reportImageLoad；删除直接 onError=retry 和 AssetCover 的 failedUrls 平行账本。静态失败提供原生重试按钮，阻止冒泡触发卡片操作；卡片主体改为容器与独立名称按钮，避免嵌套按钮，保留点击与拖拽。未找到环境可用 impeccable skill，按现有 Industrial Creative 层级和原生键盘控件审视，不重做布局。
+
+## 保留的不同合同
+
+DirectorDeliveryImage 和 WorkflowInputFields/WorkflowDefinitionEditor 原有的失败占位、显式重试/原图 fallback 并非无条件自动重签，保持其语义；普通画布素材读取也不迁移成自动重签。上传剩余有效期 PUT、下载 attachment、原图及 derivative 不合并。API 401/403 不自动重放；derivative pending 轮询、非图片 failed/unsupported 缓存、正常签名 TTL 提前刷新不改变。终态图片失败的 TTL 定时器停止自动刷新，用户显式操作可恢复。
+
+## 验证与限制
+
+scripts/item35-image-recovery-browser.test.mjs 使用实际 Chrome、实际 React 组件/hook 与独占 HTTP 图片 fixture；覆盖坏对象只签两次、手动恢复、成功后的新失败、同素材并发、相同 URL、项目/素材/variant/resourceVersion/scope 切换、pending 与正常 TTL，以及 API 403 无自动重放。CI 接入现有 UI contract 步骤。
+
+该 fixture 不连接 PostgreSQL 或 RustFS，不声称验证数据库授权事务、真实存储签名到期或生产故障频率；HTTP 403 是受控对象 fixture。没有付费模型、schema、保留策略或存储配置变更。测试 finally 关闭独占服务器、Chrome 和临时 profile；未创建数据库/bucket/容器。原工作区 lockfile 修改保留；隔离工作区未修改 lockfile。
+
+回滚为整体 revert 本批，无持久化迁移。独立任务池：画布资源 DTO 缓存的账户 scope 与普通画布长期 URL 恢复仍需专门真实页面证据，不由此批扩大。
+
+## 独立复审修订
+
+首次实现漏查了 MaterialThumbnail 的父级交互：AgentComposer 参考图选择 Button 与 ProductionBoard 任务主 Button 中都可能出现嵌套重试 button，原先两类卡片测试通过不足以排除这一 P1。修订后 renderAction 只把非交互缩略图交给原主按钮，重试由 MaterialThumbnail 渲染为主按钮的兄弟控件，不以 stopPropagation 掩盖非法 DOM。任务主按钮的 data-task、阶段点击排除按钮、参考图选择/弹层关闭与焦点返回逻辑继续保留。
+
+全部消费者复核：ServerModeWorkspace 的 article 素材行、PlanTaskAgent 的成果 div、AgentComposer 当前参考图 div 允许独立重试；AgentComposer 选择器和 ProductionBoard 卡片使用兄弟控件接线。Composer 只读/提交/上传锁定同时禁用选择与重试。手动重试控件在恢复后保留，加载期间 disabled/aria-busy，恢复焦点时不抢占用户已移往其他控件的焦点。
+
+scripts/item35-thumbnail-consumers-browser.test.mjs 挂载真实 AgentComposer、ProductionBoard 与 GlobalAssetLibrary，加载 main 的全局 token/button/home/glass CSS，以及 server-mode/canvas/production CSS，以独占 HTTP 坏对象验证终态与实际签名计数。覆盖指针、Enter、Space、任务/参考图动作不误触、锁定、延迟签名加载态、焦点恢复、1280/390px 几何及截图；原并发/scope/TTL 回归继续运行。截图写入 /tmp/item35-consumers-evidence。资产名称按钮补透明无边框与 focus-visible 样式，首页名称按压反馈恢复。真实 CSS 下给弹层 28px、任务 40px 图片槽固定尺寸，避免图片替换图标后零尺寸；图片签名仍以 IntersectionObserver 可见性门控，去除其后的第二重 img lazy 门控。
+
+这些是组件级真实 DOM/CSS/Chrome 与受控 HTTP 证据，不是完整 Workspace、所有辅助技术、PG/RustFS 到期签名或生产验证；未更改失败预算、上传保留策略、模型调用或 lockfile。

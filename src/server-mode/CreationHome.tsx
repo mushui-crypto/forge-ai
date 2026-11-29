@@ -60,7 +60,6 @@ export function ProjectCover({entry,className}:{entry:WorkspaceEntry;className:s
 function AssetCover({asset,className}:{asset:LibraryAsset;className:string}){
   const previewRef=useRef<HTMLDivElement>(null)
   const [visible,setVisible]=useState(false)
-  const [failedUrls,setFailedUrls]=useState<string[]>([])
   useEffect(()=>{
     if(!previewRef.current||visible)return
     if(typeof IntersectionObserver==='undefined'){setVisible(true);return}
@@ -73,10 +72,10 @@ function AssetCover({asset,className}:{asset:LibraryAsset;className:string}){
   const material=asset.currentMaterial??(asset.materialId?{id:asset.materialId,mediaType:asset.materialMediaType??null,mock:asset.materialMock===true}:null)
   const supported=Boolean(material&&!material.mock&&['image/png','image/jpeg','image/webp'].includes(material.mediaType??''))
   const preview=useMaterialResource(asset.projectId,supported?material!.id:undefined,'thumbnail',visible&&supported)
-  const cover=preview.url&&!failedUrls.includes(preview.url)?preview.url:undefined
+  const cover=preview.url
   const Icon=assetPreviewIcons[classifyProjectAsset(asset)]??Image
-  return <div ref={previewRef} className={className+' home-card-preview'} aria-hidden="true">
-    {cover?<img className="concept-image" src={cover} alt="" loading="lazy" decoding="async" onError={()=>{if(cover===preview.url)preview.retry();setFailedUrls(urls=>[...urls,cover])}}/>:
+  return <div ref={previewRef} className={className+' home-card-preview'}>
+    {preview.imageFailed?<button type="button" aria-label="重新加载图片" onClick={event=>{event.stopPropagation();preview.retry()}}>重试</button>:cover?<img className="concept-image" src={cover} alt="" loading="lazy" decoding="async" onError={preview.reportImageError} onLoad={preview.reportImageLoad}/>:
       <div className="home-card-placeholder"><Icon size={28}/></div>}
   </div>
 }
@@ -282,10 +281,10 @@ export function CreationHome({ projects, entries, projectId, assets, prompt, onP
     {recentAssets.length>0&&<section className="home-section" aria-labelledby="home-assets-title">
       <div className="home-section-heading"><h2 id="home-assets-title">最近创作</h2><button onClick={()=>onTools('library')}>查看全部 <ArrowRight size={14}/></button></div>
       <div className="asset-grid home-asset-grid">
-        {recentAssets.map(asset=><button type="button" className="asset-card" key={asset.id} onClick={()=>onAsset(asset)}>
+        {recentAssets.map(asset=><article className="asset-card" key={asset.id} onClick={()=>onAsset(asset)}>
           <AssetCover asset={asset} className="home-asset-preview"/>
-          <div className="asset-card-info"><div><strong>{asset.name}</strong><small>{asset.type}</small></div></div>
-        </button>)}
+          <div className="asset-card-info"><div><button type="button" onClick={event=>{event.stopPropagation();onAsset(asset)}}><strong>{asset.name}</strong></button><small>{asset.type}</small></div></div>
+        </article>)}
       </div>
     </section>}
   </div>
@@ -305,14 +304,14 @@ export function GlobalAssetLibrary({ assets, projects, loaded, hasMore, loadingM
     <div className="workspace-page-heading"><h1 id="asset-library-title">资产库</h1></div>
     <div className="server-global-assets">
     {!loaded ? <p role="status">正在加载资产…</p> : sorted.length === 0 ? <EmptyState title="暂无资产"/> : sorted.map(asset =>
-      <button className="server-creation-item server-library-card" key={`${asset.projectId}:${asset.id}`} type="button" onClick={() => onAsset(asset)}>
+      <article className="server-creation-item server-library-card" key={`${asset.projectId}:${asset.id}`} onClick={() => onAsset(asset)}>
         <AssetCover asset={asset} className="server-library-cover"/>
         <span className="server-library-meta">
-          <strong title={asset.name}>{asset.name}</strong>
+          <button type="button" onClick={event=>{event.stopPropagation();onAsset(asset)}}><strong title={asset.name}>{asset.name}</strong></button>
           <small>{asset.type} · {projects.find(project => project.id === asset.projectId)?.name}</small>
           <time dateTime={asset.updatedAt}>{new Date(asset.updatedAt).toLocaleDateString()}</time>
         </span>
-      </button>)}
+      </article>)}
     </div>
     {hasMore&&<div className="workspace-page-actions"><Button variant="outline" className="ui-button" onClick={onLoadMore} disabled={loadingMore}>{loadingMore?'正在加载…':'加载更多资产'}</Button></div>}
   </section>
