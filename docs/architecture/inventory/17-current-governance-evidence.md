@@ -1,0 +1,86 @@
+# 当前治理证据与剩余价值
+
+2026-11-29，源码基准 main `fc2185470d22d73dff1bf8e001ec3503b7f383d1`，本轮 fetch 与 GitHub PR 查询核实。职责 owner 指模块而非未经确认的个人。已核验只表示指定合同有证据，局部不代表整个领域完成，未证明不自动生成重构任务。未部署、合并或调用付费模型。
+
+## 实际交付
+
+[PR93](https://github.com/mushui-crypto/forge-ai/pull/93) 至 PR108 以及 PR110 已合并；PR109 已于2026-11-29合并（fc218547），图片读取失败预算为已合并实现；精确main CI因账户付款/额度限制未启动，不能写完整验收Done。93执行读取、94历史盘点、95 runner/语法、96导出、97工具输入、98资源HTTP、99分页、100上传、101Trace、102Canvas Output、103信号退出、104依赖门禁、105 PG preflight、106 CORS、107 UI文档、108日志路径安全、110 batch fixture CORS分别是局部交付。合并不是生产发布证据。各批 ADR 见本目录 04–16；历史 README 和 inventory 01–03 不可当最新统计。
+
+## 十二领域
+
+|领域|权威 owner 与实际消费者|机器合同/证据|判断及限制|
+|---|---|---|---|
+|UI设计系统|components/ui、tokens 与业务 CSS；ServerModeWorkspace/Canvas|modal-component-guard；Item34真实登录组件浏览器fixture|局部；品牌Button替换改变高度/字重/布局，不能按类名重复删除；全页面键盘窄屏未证明|
+|业务领域|PG domain repositories；Workflow read-model、Production plans/results、Agent|workflow-execution-read-model.test；E04/batch合同|局部；通用Review写API unavailable，Production批准与Agent计划评审不同|
+|API契约|business-router及resource/trace/canvas-output handler；apiClient|inventory08/11/12边界与行为fixture|局部；中央事务/授权不属于子handler，未证明全路由schema统一|
+|状态数据流|state.ts、CanvasOutputRepository、OutputCardRepository；scheduler、OutputCards、Canvas|Item31最终132 pass/0 skip（历史隔离PG证据）|局部；Execution、Job lease、slot、人工采用和Card draft是不同事实；不合并owner|
+|数据访问缓存|PG/S3事实、material-preview与upload-controller投影；缩略图与上传UI|item23/24；Item35坏对象6次错误6次签名复现|局部；PR109实现已合并、完整验收未证，签名TTL bearer边界保留；跨tab恢复未证明|
+|配置环境|server config/env、composition root；HTTP/storage/runtime|storage CORS owner合同及PR106/110|局部；公开变量白名单/全产物密钥门禁未证明，不凭未知新增抽象|
+|错误重试|各domain error与provider outcome；API catch、worker、上传恢复|取消/unknown合同；PR109已合并实现|局部；unknown不能自动replay，浏览器transport与server adapter语义不同|
+|日志可观测|http request局部metadata、trace owner；HTTP catch/finally与trace UI|PR108路径隐私负例与inventory16|局部；请求日志不等于安全审计/usage ledger，保留政策不是当前阻塞|
+|权限身份|Identity/Membership/Authorization；HTTP、worker重新校验|C1–C4 PG合同；Item38边界核实|局部；Membership读拒绝没有统一security writer，但未找到已批准全事件政策，不能报既定违约|
+|命名目录边界|composition root/shared纯合同；UI与runtime消费者|item29-dependency-snapshot.test + --check，CI接入|已核验直接语法边；传递依赖/执行字符串未证明，纯搬目录关闭|
+|公共基础设施|shared/export-file-builder、agent-tool-input；7导出消费者及4工具输入模块|export/input独立fixture、负向导入guard|局部；旧helper/predicate已删；registry执行与provider保留安全差异|
+|测试构建开发工具链|package scripts、CI checks、phase09 runner；PR/本地/Linux入口|PR95/103/105；Item36选定CI缺PG负向exit1/skip0|局部；选定preflight无exit0+skip漏洞；全套Linux不是当前CI必验证明|
+
+## 七工程属性
+
+|属性|权威实现/消费者与门禁|判断|
+|---|---|---|
+|SSOT|PG repositories→read-model/UI；分页与上传单owner fixture|局部；独立领域事实不能强制合一|
+|canonical implementation|shared export/input→Local及server；独立内容/导入测试|局部；已删除旧体，不外推全仓|
+|deep modules|execution read-model→API隐藏legacy输出；cursor/兼容合同|局部；handler搬文件本身不证明深模块|
+|高内聚低耦合|shared纯合同→双端；item29生产值边门禁|局部；类型SCC与兼容图保留|
+|局部修改|resource/upload/trace owner→真实调用方；定向fixture|局部；全仓变更传播成本未测|
+|删除优先|export/input/runner真实旧体删除；边界fixture防回归|已核验这些切口；单点无删除收益候选关闭|
+|机器约束|CI→dependency fixture/check、lint与PG preflight|局部；不宣称全程序分析或全领域验收|
+
+## 当前依赖证据与限制
+
+历史627d456基线 `node scripts/item29-dependency-snapshot.mjs /tmp/item39-dependencies.json --check` exit0：675节点、4540引用，2791 internal、1290 builtin、391 external、54 asset、9 computed、1 unresolved-local、3 unresolved-bare、1 outside-inventory；diagnostics0，已解析runtime SCC0、type SCC2、combined SCC3、跨层157。数量是引用而非独立调用方。
+
+方向为 UI→API/窄Port→HTTP→授权/领域服务→PG/runtime/storage/provider；双端可依赖纯shared合同；Local/IndexedDB仍限兼容回归。禁止UI直接server/pg/S3与server直接Local service/database值边由现有门禁约束。未解析包括容器/app/node_modules/pg、模板cc/phaser、JSON schema、computed表达式；脚本执行字符串、自定义wrapper、eval、第三方loader与传递包数据流不完整。详细分类/历史修正见[item29](item29/README.md)，以其顶部修正覆盖旧段落。无运行时环仅限已解析图。
+
+## 任务池裁决与下一批
+
+关闭候选而非关闭领域：Item31取消统一helper因现代路径已同owner、legacy/API错误与startedAt合同不同而关闭；Item34仅Button类名替换无安全删除收益关闭；Item36选定PG preflight已直接失败，新增summary工具关闭；Item37通用Review/Production合并与selection/review再次提取关闭（后者已委托同owner且有真实兼容消费者）。Item38新增Membership审计政策仅未来决策，不制造当前阻塞。Local保留期限、通用Review开放、多角色会签、部署拆分同样仅未来选择。
+
+### 原任务池逐项处置（本轮修订）
+
+下表区分已交付子项、证据否决、未调查与政策；未调查不等于没有安全价值。
+
+|原任务|当前处置与依据|仍开放的具体范围|
+|---|---|---|
+|P0-1 Execution ownership|局部交付PR93 read-model；Item31取消helper证据否决|跨域恢复与所有旧reader尚未全查；本轮不追加删除|
+|P0-2 Local封口|产品Server-only已存在；迁移/保留期限属政策|Local全部写调用方与封存条件未调查，不标关闭|
+|P0-3 测试矩阵|PR95/103/105局部交付；Item36仅选定preflight新增summary否决|其他入口、环境fingerprint、exit0+skip历史resume责任仍开放，适用必验层级属政策|
+|P0-4 导入边界|PR96/97/104局部交付，直接边check通过|执行字符串/传递图未证明；纯搬目录否决不覆盖这些限制|
+|P1-1 schema/error|Item32显示HTTP envelope与provider error刻意不同|全API字段重复映射未调查；不等于全部否决|
+|P1-2 lineage|Item31确认slot/Card/Canvas不同事实，不合并owner|所有AssetVersion/Material来源和重复payload删除未调查|
+|P1-3 recovery projection|Item31仅取消/managed output关键链局部核验|Agent与Workflow全部恢复消费者/读投影未调查，unknown不重放合同保留|
+|P1-4 Review|Item37两候选证据否决，selection已委托同owner|开放通用Review/多角色会签属未来政策，不是当前阻塞|
+|P1-5 observability|PR108日志路径安全已交付；Item32 usage SSOT属政策|Worker/迁移/storage全关联链未调查；不宣称全logger完成|
+|P2-1 conversation|本轮定点读conversation-repository，仍有legacy_candidates及reply兼容读取|完整写入/恢复/preview/checkpoint消费与可删除性未调查；消息可见性改变需决策|
+|P2-2 Production|Item37生命周期与批准合同局部核验，PR110修fixture|跨域所有直接写入未调查；独立生命周期不构成重复收益|
+|P2-3 Linux发布门禁|已有Linux入口及局部隔离验收报告|全套本轮未跑；是否required workflow属运维/产品政策|
+|P2-4 依赖构建门禁|本轮未重跑audit/bundle/checksum|当前风险/阈值/例外未调查；release gate级别属政策|
+
+usage ledger在Item32中明确权威待决策，本轮未追踪所有读写；conversation只读了SQL兼容选择片段，不能据此删legacy；恢复仅沿Item31指定链核实，不能代表Agent所有恢复；Item36选定CI无resume不能外推历史runner。本轮现读phase09-regression.mjs仍按entry.exitCode===0跳过checkpoint，记录skipped但按exitCode退出；这是现有合同事实，未证明某项适用必验被错误认证，也不将其关掉。
+
+### 已合并切口与当前下一批
+
+[PR109](https://github.com/mushui-crypto/forge-ai/pull/109)已合并至fc218547：material-preview hook与MaterialThumbnail真实消费者的有界失败恢复及父级交互修订已进入main，详见[Item35 owner及验证限制](15-image-read-recovery-owner.md)。不再作为待实施候选；其组件HTTP/Chrome报告不是PG/RustFS到期签名或生产验收。精确main CI run 46230651902因账户付款/额度未启动，非代码测试失败，也非完整验收Done。
+
+当前一项实施中的下一批：[Issue80](https://github.com/mushui-crypto/forge-ai/issues/80)仍OPEN。冻结main触发链为私有草稿→useProjectWorkflowNodes.save→POST canvases/:canvasId/workflows→business-router scopedWorkflow归一→canvas-authoring managed检查→requireProjectCanvasOutput SQL排除canvasDraftOwnerId；这是UI允许发起但持久层404的已知缺陷。Owner已批准私有本人隔离行为，Item40正在独立实施，不再等待重复产品确认；尚未交付/验收。收益是消除此保存失败，验收仍需原W02/W03、账号隔离/来源固定版本/历史数据及普通项目W01，不能直接放宽跨账号授权。本批未改产品或重现浏览器。
+
+未选额外任务：未调查范围仍按上表保留，不能声称无价值或自动派生无限重构；Item31/34/36/37/38仅关闭各自受审切口。
+
+### 合入main后的证据边界
+
+本批常规merge保留main所有产品、脚本和CI增量，冲突只涉及inventory README，未自行编辑产品或CI。旧完整本地CI证据冻结于a4fccc0，其基础产品树来自627d456；它不能证明新增PR109 hook、消费者、样式及两个浏览器测试已经通过。旧证据仍可作为未变测试/源码的历史基线，不能转记新head完整通过。新head仅运行文档链接/diff及依赖门禁；PR109产品新增浏览器合同本轮未跑，具体退出码与冻结head见本批报告。Actions仍为账户额度阻塞，不刷远程重跑、不改计费或分支保护。
+
+## 证据来源与验证范围
+
+核读 /tmp/item28-audit.md、item31-state-owner-audit.md、item31-cancellation-baseline.md、item34-ui-browser-baseline.md、item35-resource-cache-audit.md、item36-test-responsibility-manifest.md、item37-review-production-owners.md、item38-auth-boundary-map.md最终追加段；临时报告不是长期仓库依赖。本页保存其关键裁决：Item31最终132/132；Item37原缺URL失败及后续隔离Linux E04/batch 3/3、无skip（PR110固化fixture）；Item34仅真实组件+API fixture，不是生产登录；Item36负向不是PG正向重测。历史D1/Linux与生产记录各自按原环境/跳过限制，不升级为本轮通过。
+
+本轮仅文档与依赖快照，具体文档检查和PR CI结果见交付报告；未重跑数据库、浏览器、媒体或全套Linux。原package-lock.json修改保留且不入提交。
