@@ -211,3 +211,7 @@ P0-3 部分收口：现有 phase09 入口每次（含 resume）先验证显式 D
 
 Item30 [测试责任矩阵及验证边界](./14-test-responsibility-matrix.md)：静态可达、CI声明与实际结果分别记录，不维护第二执行清单。
 CORS 配置收敛本地实施与独立日志任务池：[14-storage-cors-owner.md](./14-storage-cors-owner.md)。
+
+## Item34：UI 文档权威归一
+
+已收敛 [当前设计系统 owner](../../design-system/README.md)，P06 App/Local 消费者和截图记录保留为明确历史引用；不再以旧 App 为 future modal shell 基线。本批仅文档，待独立 PR 审查，不代表全 UI 治理完成。任务池继续开放 Button variant/legacy class 与认证 Input 候选；实施前核实消费者、CSS 层叠、键盘/焦点/窄屏/状态及真实浏览器视觉基线，不能以静态相似或历史验收替代。
