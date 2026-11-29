@@ -301,7 +301,9 @@ test('PR-03 derivatives use private real objects, recover safely, and retain Ori
     t.diagnostic('Chrome loaded private RustFS originals and WebP derivatives through the real asset library and Canvas resource picker; screenshot and byte/decode metrics were captured.')
   }finally{
     socket?.close();await Promise.all([terminateChild(browser),terminateChild(vite)])
-    await rm(profile,{recursive:true,force:true})
+    // Chrome helpers may finish profile writes just after the main process exits.
+    // Retry transient directory races, but keep a persistent cleanup failure fatal.
+    await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100})
   }
   console.log(JSON.stringify({event:'pr03.derivative.performance.fixture',images:perf,queueCreated:queued,sharedMaterialVersions:2,sourceBytes:perf.reduce((sum,item)=>sum+item.originalBytes,0),derivativeBytes:perf.reduce((sum,item)=>sum+item.totalDerivedBytes,0)}))
   t.diagnostic('Real RustFS image bytes, isolated PostgreSQL migration, source SHA-256 preservation, WebP sizes, ACL denial, retry/recovery and reference-aware deletion were exercised.')

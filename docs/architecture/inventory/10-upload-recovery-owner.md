@@ -28,3 +28,7 @@ useServerCanvasController 的 importImage 使用 uploadProjectMaterial，saveAss
 - typecheck、lint、production build 通过；最终精确 PR head 的 CI 另行记录。未跑全量 npm test、Linux cgroup/decoder 门禁、真实模型或全端到端窄屏/历史矩阵。没有新增视觉或布局改动。
 
 回滚为整体 revert 本批代码、测试、CI 接线及文档，无 schema、依赖或存储迁移。原工作区 package-lock.json 改动保留且不提交；不自行合并、部署或推 main。
+
+## CI 新证据与独立清理修复
+
+PR100 首个 head `072f16a0adc578a6da28b2cd3b09c784805b0cf0` 的 run `46205426645` 在 PR-03 真实图片/Canvas 断言及指标输出后，唯一失败为 `ENOTEMPTY: directory not empty, rmdir /tmp/forge-pr03-chrome-jNYoUe/Default`。这是本轮才出现的新证据，不能用前述基线未见错误的结论抹去。该脚本已有 terminateChild/SIGTERM、超时 SIGKILL 和 exit 等待；不重复添加 shutdown owner。仅给此处 recursive rm 加 `maxRetries:5,retryDelay:100`，与现有 Chrome fixture 的有限清理策略一致，容忍退出后短暂目录竞态，持续失败仍让测试失败。未更改浏览器断言、缩短集成范围或通过吞错标绿；完整修复 head 的真实 PR-03 回放与 CI 以交付报告为准。
