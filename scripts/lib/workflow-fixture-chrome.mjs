@@ -83,17 +83,37 @@ export async function openChrome({headed=false,evidence}={}){
     const pending=new Map(),listeners=new Map(),requests=[],errors=[]
     let sequence=0
     const inputCalls=new Set()
-    let documentCount=0
+    let documentCount=0,lastDocumentEpoch
+    const contexts=new Map(),networkDocuments=new Map()
+    let networkClock
     socket.addEventListener('message',event=>{
       const message=JSON.parse(event.data),reply=pending.get(message.id)
       if(inputCalls.delete(message.id))evidence?.record('cdp',{id:message.id,phase:message.error?'error':'reply'})
-      if(message.method==='Runtime.bindingCalled'&&message.params.name==='__forgeEvidence'){try{const {kind,data}=JSON.parse(message.params.payload);evidence?.record(kind,data)}catch{}}
+      if(evidence&&message.method==='Runtime.executionContextCreated'&&message.params.context.auxData?.isDefault){
+        const context=message.params.context.id;contexts.set(context,{});if(contexts.size>64)contexts.delete(contexts.keys().next().value)
+        evidence.record('context-created',{context})
+      }
+      if(evidence&&message.method==='Runtime.executionContextDestroyed'){
+        const context=message.params.executionContextId;if(contexts.has(context))evidence.record('context-destroyed',{context,...contexts.get(context)});contexts.delete(context)
+      }
+      if(evidence&&message.method==='Runtime.executionContextsCleared'){evidence.record('contexts-cleared');contexts.clear()}
+      if(message.method==='Runtime.bindingCalled'&&message.params.name==='__forgeEvidence'){try{
+        const {kind,data}=JSON.parse(message.params.payload),context=message.params.executionContextId
+        if(typeof data.documentEpoch==='number'){contexts.set(context,{documentEpoch:data.documentEpoch});if(contexts.size>64)contexts.delete(contexts.keys().next().value);lastDocumentEpoch=data.documentEpoch}
+        evidence?.record(kind,{...data,context})
+      }catch{}}
       if(evidence&&['Network.requestWillBeSent','Network.responseReceived'].includes(message.method)){
         const response=message.method==='Network.responseReceived'
         const payload=response?message.params.response:message.params.request
         const url=new URL(payload.url)
         const category=url.pathname.includes('/storage/materials/')?'signing':url.pathname.startsWith('/object/')?'object':null
-        if(category)evidence.record('network',{phase:response?'response':'request',category,...(response?{status:payload.status}:{})})
+        if(category){
+          const requestId=message.params.requestId
+          if(!response){networkDocuments.set(requestId,lastDocumentEpoch);if(networkDocuments.size>128)networkDocuments.delete(networkDocuments.keys().next().value);if(message.params.wallTime!==undefined)networkClock={epoch:message.params.wallTime*1000,mono:message.params.timestamp*1000}}
+          const cdpMono=message.params.timestamp*1000
+          evidence.record('network',{phase:response?'response':'request',category,documentEpoch:networkDocuments.get(requestId),cdpMono,sourceEpoch:networkClock?networkClock.epoch+cdpMono-networkClock.mono:undefined,...(response?{status:payload.status}:{})})
+          if(response)networkDocuments.delete(requestId)
+        }
       }
       if(message.method==='Page.frameNavigated'&&!message.params.frame.parentId)evidence?.record('navigation',{phase:'commit',count:++documentCount})
       if(reply){
@@ -128,6 +148,7 @@ export async function openChrome({headed=false,evidence}={}){
       if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description??result.exceptionDetails.text)
       return result.result.value
     }
+    const clockSync=async()=>{const nodeStart=Date.now();const data=await evaluate('({documentEpoch:performance.timeOrigin,rendererEpoch:performance.timeOrigin+performance.now()})');evidence.record('clock-sync',{nodeStart,nodeEnd:Date.now(),...data})}
     const wait=(expression,label)=>until(()=>evaluate(expression),label)
     async function reload(){
       const {frameTree:{frame}}=await call('Page.getFrameTree')
@@ -138,6 +159,7 @@ export async function openChrome({headed=false,evidence}={}){
       try{
         await call('Page.reload',{ignoreCache:true})
         await until(()=>loaded,'reloaded main frame')
+        if(evidence)await clockSync()
       }finally{unsubscribe()}
     }
     async function navigate(url){
@@ -150,6 +172,7 @@ export async function openChrome({headed=false,evidence}={}){
         assert.ok(!errorText,errorText)
         if(loaderId)await until(()=>loaded.has(loaderId),'fixture document loaded: '+target)
         else await wait('location.href==='+JSON.stringify(target),'same-document navigation: '+target)
+        if(evidence)await clockSync()
       }finally{unsubscribe()}
     }
     const point=async expression=>await wait(`(() => {

@@ -19,3 +19,9 @@ CI仅在失败时上传上述目录中interaction-*.json，保留7天；不上�
 图片恢复等待将原表达式的同一个 `image?.naturalWidth===1` 返回值透传，不增加成功条件或等待时间；仅在布尔状态变化时记录image存在/complete/widthOne/heightPositive、重试控件存在/busy/disabled/focused。load/error capture额外记录这些无URL图片边界；consumer固定区分composer/board/cover。HTTP200不等同图片load或谓词成功。`browser-document-evidence.test.mjs` 使用自有HTTP页面验证一次受控reload确实得到新epoch及reload类型。
 
 旧70条Space超时附件存在busy与release之间的Vite helper reload混杂，因此仅作为诊断写出案例，不再作为干净产品故障因果样本；原始失败与日志继续保留，不因撤回解释而删除。
+
+D2补充：记录默认execution context的创建/销毁/清空，binding每条自带context编号与document epoch，不把新context的事件并入旧document。测试runtime注册Vite beforeFullReload/beforeUpdate监听，仅写固定事件名；受控验证通过Vite协议触发一次真实reload，不编辑源码。summary含有限stage计数与Vite计数，便于成功样本证明观测点实际命中。
+
+仅测试构建在真实state setter返回后记录enqueue，在MaterialThumbnail的useLayoutEffect记录commit及retried/loading/urlPresent/imageFailed布尔值；该commit表示此组件已经进入React布局提交阶段，不代表浏览器已经绘制、图片解码成功或整个应用完成。resource effect另记录attempt。原图谓词仍只检查naturalWidth===1，其余布尔量均不参与成功判断。
+
+时间字段：time是Node接收时Date.now，nodeMono是Node performance.now；Renderer sourceEpoch=documentEpoch+mono；CDP网络保留cdpMono，并由request.wallTime/timestamp锚点换算sourceEpoch。导航完成后一次clock-sync保留Node请求前后区间与Renderer epoch，精度只限该往返区间（Date.now有毫秒量化）。不同进程的接收顺序不能冒充执行顺序；网络锚点与异步binding仍有调度延迟，不据毫秒邻近断言因果。无持续校时/高频额外轮询，图片状态沿原等待轮询且只在布尔变化时发出。

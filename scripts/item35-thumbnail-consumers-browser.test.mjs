@@ -27,6 +27,7 @@ test('real styled thumbnail consumers keep recovery outside their primary action
  let browser
  t.after(async()=>{held.splice(0).forEach(send=>send());await browser?.close();await vite.close()})
  await vite.listen();browser=await openChrome({evidence})
+ console.log('browser-product',(await browser.call('Browser.getVersion')).product)
  browser.onEvent('Network.requestWillBeSent',event=>{if(event.request.method==='GET'&&event.request.url.includes('/storage/materials/'))signingGets.push({time:Date.now(),id:event.requestId,method:event.request.method,url:event.request.url})})
  await browser.navigate(vite.resolvedUrls.local[0]+'item35-consumers')
  await browser.evaluate(`(()=>{window.__item35Keys=[];for(const type of ['keydown','keyup','pointerdown','pointerup','click','focusin','focusout'])document.addEventListener(type,event=>{const e=document.activeElement;window.__item35Keys.push({time:Date.now(),type,key:event.key,trusted:event.isTrusted,target:event.target?.outerHTML?.slice(0,600),focus:e?.outerHTML?.slice(0,600),disabled:e?.disabled});if(window.__item35Keys.length>100)window.__item35Keys.shift()},{capture:true,passive:true})})()`)
