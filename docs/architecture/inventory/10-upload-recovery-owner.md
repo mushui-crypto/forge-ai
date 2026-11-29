@@ -32,3 +32,5 @@ useServerCanvasController 的 importImage 使用 uploadProjectMaterial，saveAss
 ## CI 新证据与独立清理修复
 
 PR100 首个 head `072f16a0adc578a6da28b2cd3b09c784805b0cf0` 的 run `46205426645` 在 PR-03 真实图片/Canvas 断言及指标输出后，唯一失败为 `ENOTEMPTY: directory not empty, rmdir /tmp/forge-pr03-chrome-jNYoUe/Default`。这是本轮才出现的新证据，不能用前述基线未见错误的结论抹去。该脚本已有 terminateChild/SIGTERM、超时 SIGKILL 和 exit 等待；不重复添加 shutdown owner。仅给此处 recursive rm 加 `maxRetries:5,retryDelay:100`，与现有 Chrome fixture 的有限清理策略一致，容忍退出后短暂目录竞态，持续失败仍让测试失败。未更改浏览器断言、缩短集成范围或通过吞错标绿；完整修复 head 的真实 PR-03 回放与 CI 以交付报告为准。
+
+修复 head `c94bc18` 的 run `46205892054` 完整成功，另一 run `46205887939` attempt1 在既有 Modal 测试 `Level 3 closed and focus restored` 超时；本机使用独占空数据库复现同一超时。脚本此前点击 Finish 后直接 Escape，没有等待 React 提交 busy=false。补充可观察的 `aria-busy=false` 且关闭按钮启用前置条件后，本机完整 Modal 回放正常 exit0，保留原层数、焦点、busy、Escape、窄屏与项目删除断言，不改产品 Modal 或拉长 timeout。失败记录和同 head 重跑历史保留；最终提交的 CI 仍需单独核验。

@@ -131,6 +131,8 @@ try {
   await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:3,y:3,button:'left',clickCount:1})
   assert.ok(await evaluate(`document.querySelector('${top}[aria-busy=true] .forge-modal-close')?.disabled`))
   await click('Finish',top+' button')
+  await wait(`document.querySelector('${top}')?.getAttribute('aria-busy')==='false' &&
+    !document.querySelector('${top} .forge-modal-close')?.disabled`, 'Level 3 finished and dismissible')
   await escape()
   await wait('document.querySelectorAll(".forge-modal").length===2 && document.activeElement.textContent==="Open level 3"','Level 3 closed and focus restored')
   await escape()
