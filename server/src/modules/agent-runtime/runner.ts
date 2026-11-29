@@ -269,6 +269,7 @@ export class ServerAgentRunner {
           })
           // Provider calls run concurrently. Serialize publication so each committed snapshot includes prior candidates.
           let publication=Promise.resolve()
+          const committedImages:{requestId:string|null;usage:Awaited<ReturnType<TokenBoxAdapter['image']>>['usage']}[]=[]
           const generateSlot=async (slotIndex:number)=>{
             const image=await this.provider.image({projectId:job.project_id,taskId:job.task_id,prompt,size:generationParameters.size,reference,signal,source:director?'director.image':'agent.tool.image',invocationId:modelInvocation.id,
               beforeDispatch:()=>this.beforeModelDispatch(job,modelInvocation.id,'image',0,slotIndex)})
@@ -281,9 +282,13 @@ export class ServerAgentRunner {
                   const material=await this.tools.saveCanvasImage(client,scope,prepared.bytes)
                   const candidate={id:randomUUID(),name:`${String(parameters.name).trim()} ${slotIndex+1}`,materialId:material.materialId,slotIndex}
                   await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...invocation,output:{candidates:[...candidates,candidate]}})
+                  // Keep known provider facts with the candidate, including when a later slot or lease is lost.
+                  const receipts=[...committedImages,{requestId:image.requestId,usage:image.usage}]
+                  await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...modelInvocation,output:{requestIds:receipts.map(item=>item.requestId),usageByRequest:receipts.map(item=>item.usage)}})
                   return candidate
                 })
                 candidates.push(candidate)
+                committedImages.push({requestId:image.requestId,usage:image.usage})
                 try{await this.tools.markGeneratedCommitted(job.project_id,candidate.materialId)}
                 catch{console.warn(JSON.stringify({event:'agent.generated-orphan-marker.retained',projectId:job.project_id,taskRunId:job.task_run_id}))}
               })
@@ -311,7 +316,7 @@ export class ServerAgentRunner {
           if(failures.length){
             const error=failures.find(reason=>reason instanceof ModelProviderError&&['timeout','unavailable','rate_limited'].includes(reason.kind))??failures[0]
             const unknown=error instanceof ModelProviderError&&['timeout','unavailable','rate_limited'].includes(error.kind)
-            await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...modelInvocation,status:unknown?'outcome_unknown':'failed',completedAt:new Date().toISOString(),error:error instanceof ModelProviderError?error.kind:error instanceof Error&&error.message==='CONTROL_REQUESTED'?'CONTROL_REQUESTED':'invalid_response'})})
+            await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...modelInvocation,status:unknown?'outcome_unknown':'failed',completedAt:new Date().toISOString(),error:error instanceof ModelProviderError?error.kind:error instanceof Error&&error.message==='CONTROL_REQUESTED'?'CONTROL_REQUESTED':'invalid_response',...(committedImages.length?{output:{requestIds:committedImages.map(item=>item.requestId),usageByRequest:committedImages.map(item=>item.usage)}}:{})})})
             if(unknown)throw Object.assign(new Error('MODEL_OUTCOME_UNKNOWN'),{outcomeUnknown:true})
             if(imageCount>1&&error instanceof ModelProviderError)throw Object.assign(error,{imageBatchFailed:true})
             throw error
