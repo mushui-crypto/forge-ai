@@ -23,3 +23,11 @@ scripts/storage-cors-contract.test.mjs：fake S3Client 捕获真实 PutBucketCor
 HTTP logRequest 未匹配 route 原样写 pathname 的问题另批处理，建立有限 route 模板与未知路径固定值门禁；本批不改日志。日志保留/访问控制及 usage ledger 权威仍须产品决策。
 
 真实存储验证：本机新建独立 RustFS 容器与 item32-isolated 桶，factory 显式传入两个 example origins，ensureBucket 后通过 GetBucketCorsCommand 读回完全一致；测试容器及匿名卷已删除，未访问既有桶。最终组合测试 9/9 通过，日志 /tmp/item32-final-tests.log；类型、Lint、构建日志分别为 /tmp/item32-final-{typecheck,lint,build}.log，RustFS 结果 /tmp/item32-rustfs.log。lockfile 运行前后 shasum 一致。
+
+## Batch fixture 初始化修复（Item37）
+
+`pp-v11-batch.test.mjs` 在构造 Server/Storage adapter 前提供合法初始 origin，随后保留动态测试 origin 的授权。原先空 Set 在 adapter 构造时被复制，稍后添加 origin 无法更新存储配置，真实 RustFS PutBucketCors 返回 MalformedXML，并被事务错误包装为 PersistenceError。只改 fixture 配置，不改产品空集合政策、parseOrigins 或存储断言。
+
+原合同在隔离 PG 补验为 3 项 2 通过 1 失败；仅补初始 origin 后两文件 3/3 通过、0 skip，包含真实 S3 图片与 Skill 路径。Review/Proposal/Production 两候选仍无合并收益，本修复不统一领域模型。
+
+固化修复在独占 Docker 内部网络的 PostgreSQL 17、固定 digest RustFS、Node22 Linux 容器运行原两文件，无 loader：3 tests/3 pass/0 fail/0 skip（18.9秒）。沿既有 Linux 验收装配仅选择这两文件；并非全套 Linux 媒体验收。数据库 readiness、S3 health、cgroup v2 与零发布端口已核验，退出清理容器和网络。

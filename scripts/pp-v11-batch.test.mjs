@@ -32,7 +32,7 @@ test('production single-item batch records one authorized attempt, honors zero b
   const f=await executionFixture()
   let server
   t.after(async()=>{if(server?.listening){await new Promise(resolve=>server.close(resolve));await server.waitForWorkerShutdown()}await f.close()})
-  const owner=f.actors.owner,config={environment:'test',corsOrigins:new Set(),maxBodyBytes:262144,apiOnly:false,
+  const owner=f.actors.owner,config={environment:'test',corsOrigins:new Set(["http://localhost:5173"]),maxBodyBytes:262144,apiOnly:false,
     sessionTtlSeconds:3600,sessionIdleSeconds:1800,registrationEnabled:true,loginFailureLimit:5,loginFailureWindowSeconds:60}
   const canvas=(await f.call(owner,f.root+'/canvases','POST',{})).data
   const creation=JSON.parse(await readFile(new URL('../docs/architecture/pp-01/cases.json',import.meta.url),'utf8')).A
