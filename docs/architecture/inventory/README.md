@@ -198,3 +198,7 @@ CI 当前使用 Node 22，执行选择性契约、浏览器、PostgreSQL/RustFS 
 ## Item25：项目 Agent Trace HTTP（2026-11-29）
 
 项目执行追踪独立 HTTP handler 完整接管功能开关、查询与路由分派，删除中央旧正文；身份、单连接读取、事务和 denial audit 继续由中央负责。全局 Trace 与 Canvas/Workflow 状态不合并。[ADR、冻结差分与证据限制](./11-project-agent-trace-http.md)。
+
+## Item26：Canvas Output HTTP
+
+[窄实施规格与本地部分实施状态](./12-canvas-output-http-spec.md)。完整 handler 已迁移；有效UUID的40组分支差分通过，独占PG Phase B 13通过/3媒体环境跳过，typecheck/lint/build通过；未提交，待独立复审。见记录末尾最新验收补充。
