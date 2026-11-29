@@ -16,8 +16,12 @@ containers=[]; tags=[]
 try:
     with tempfile.TemporaryDirectory() as temp:
         d=pathlib.Path(temp)
+        # Import immutable ancestor through a dedicated local resolver tag (R3).
+        ancestor=prefix+"-ancestor:local"; tags.append(ancestor)
+        docker("tag",base,ancestor)
+        assert json.loads(docker("image","inspect",ancestor))[0]["Id"] == base
         # Dirty synthetic inherited tree, including AppleDouble and dependency sentinel.
-        (d/'Dockerfile.base').write_text('FROM '+base+'\nUSER 0\nRUN mkdir -p /app/dist /app/src /app/server /app/node_modules && touch /app/dist/stale /app/src/._old /app/node_modules/preserve\nUSER 1000\n')
+        (d/'Dockerfile.base').write_text('FROM '+ancestor+'\nUSER 0\nRUN mkdir -p /app/dist /app/src /app/server /app/node_modules && touch /app/dist/stale /app/src/._old /app/node_modules/preserve\nUSER 1000\n')
         tag=prefix+'-base:local'; tags.append(tag)
         docker('build','--pull=false','--network','none','-f',str(d/'Dockerfile.base'),'-t',tag,str(d))
         identity=json.loads(docker('image','inspect',tag))[0]['Id']
