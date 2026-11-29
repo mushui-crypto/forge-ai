@@ -33,3 +33,5 @@ request-route-metadata.test.mjs 使用真实 HTTP 捕获并发 health200/unknown
 2026-11-29：专属metadata、resource handler及边界、project trace、canvas output共15 tests通过（797组resource、1080组trace原合同差分）；补充资源summary真实HTTP成功fixture后专属5 tests再次通过。npm run typecheck、npm run lint（301 scripts syntax）、npm run build（2118 modules）、git diff --check均通过。PR与精确head的远程CI终态由worker单独报告，交协调者独立复审。
 
 提交前基于95ebea2复验：加入storage-cors-contract后17 tests全通过；typecheck、lint（302 scripts）、build、diff-check全通过。原lockfile SHA-256 c3633f57624fab3c9f845915f1748ec5fe7589f1a02631160ae103426aba3b2f 保持一致，未纳入本批提交。
+
+独立复审P2修正：membership在storage已配置后的原JSON解析位置设置body-parse，消除畸形JSON400/错误Content-Type415误记membership-storage。新增真实HTTP负向fixture（畸形JSON、非对象JSON、错误Content-Type），同时断言authenticate未被调用，证明原解析优先级与响应保持；不移动storage检查或鉴权。

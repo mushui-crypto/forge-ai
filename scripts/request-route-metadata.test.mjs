@@ -110,3 +110,22 @@ test('route metadata is literal-only and inline dispatch branches declare metada
   visit(tree)
  }
 })
+
+test('membership malformed JSON and content type record parse phase before authentication',async t=>{
+ const {IdentityService}=await import('../server/src/modules/identity/service.ts')
+ let authCalls=0
+ t.mock.method(IdentityService.prototype,'authenticate',async()=>{authCalls++;throw Error('authentication must not precede parse failure')})
+ const logs=[];t.mock.method(console,'info',value=>logs.push(JSON.parse(value)))
+ const config={corsOrigins:new Set(),maxBodyBytes:1024,environment:'test',sessionTtlSeconds:3600,sessionIdleSeconds:3600,loginFailureLimit:5,loginFailureWindowSeconds:60,registrationEnabled:false}
+ const handler=createApiHandler(config,{}),server=createServer((req,res)=>{handler(req,res).catch(error=>{res.statusCode=500;res.end(error.name)})})
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+ try{
+  for(const [contentType,body,status] of [['application/json','{',400],['text/plain','BODY_SECRET',415],['application/json','[]',400]]){
+   const response=await fetch(`http://127.0.0.1:${server.address().port}/api/v1/projects?token=QUERY_SECRET`,{method:'POST',body,headers:{'content-type':contentType,'x-request-id':'parse-fixture',cookie:'forge_session=COOKIE_SECRET',authorization:'Bearer AUTH_SECRET'}})
+   const envelope=await response.json()
+   assert.equal(response.status,status);assert.equal(envelope.error.code,'VALIDATION');assert.equal(envelope.meta.requestId,'parse-fixture')
+   assert.equal(logs.at(-1).route,'body-parse');assert.equal(logs.at(-1).status,status)
+  }
+  assert.equal(authCalls,0);assert.doesNotMatch(JSON.stringify(logs),/BODY_SECRET|QUERY_SECRET|COOKIE_SECRET|AUTH_SECRET/)
+ }finally{await new Promise(resolve=>server.close(resolve))}
+})

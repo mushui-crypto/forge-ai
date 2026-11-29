@@ -315,6 +315,7 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
       try {
         const method=request.method||'GET', pathname=requestUrl.pathname
         let body:Record<string,unknown>={}
+        recordRoute('body-parse')
         if(bodyText.trim()){
           if(!String(request.headers['content-type']||'').toLowerCase().startsWith('application/json'))throw new IdentityError('VALIDATION','A JSON request body is required.',415)
           try{const value:unknown=JSON.parse(bodyText);if(!isRecord(value))throw new Error();body=value}catch{throw new IdentityError('VALIDATION','Request body must be a valid JSON object.',400)}
