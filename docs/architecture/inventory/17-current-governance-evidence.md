@@ -45,7 +45,34 @@
 
 关闭候选而非关闭领域：Item31取消统一helper因现代路径已同owner、legacy/API错误与startedAt合同不同而关闭；Item34仅Button类名替换无安全删除收益关闭；Item36选定PG preflight已直接失败，新增summary工具关闭；Item37通用Review/Production合并与selection/review再次提取关闭（后者已委托同owner且有真实兼容消费者）。Item38新增Membership审计政策仅未来决策，不制造当前阻塞。Local保留期限、通用Review开放、多角色会签、部署拆分同样仅未来选择。
 
-精确下一批只有一项：跟进[PR109](https://github.com/mushui-crypto/forge-ai/pull/109)既有图片恢复预算切口，由material-preview owner承接真实img消费者，删掉无条件onError重签旁路；验证持续坏对象只自动重签一次、手动重试、成功清预算、project/material/variant/version隔离、TTL及pending不受损，并持有浏览器请求计数与CI。它仍未交付，不另造竞争实现。除此没有由当前证据支持且有真实删除收益的安全实施候选；未知覆盖保留为限制，不设无限重构清单。历史P0/P1整项维持局部/未证明，不能因上述候选关闭宣称全领域完成。
+### 原任务池逐项处置（本轮修订）
+
+下表区分已交付子项、证据否决、未调查与政策；未调查不等于没有安全价值。
+
+|原任务|当前处置与依据|仍开放的具体范围|
+|---|---|---|
+|P0-1 Execution ownership|局部交付PR93 read-model；Item31取消helper证据否决|跨域恢复与所有旧reader尚未全查；本轮不追加删除|
+|P0-2 Local封口|产品Server-only已存在；迁移/保留期限属政策|Local全部写调用方与封存条件未调查，不标关闭|
+|P0-3 测试矩阵|PR95/103/105局部交付；Item36仅选定preflight新增summary否决|其他入口、环境fingerprint、exit0+skip历史resume责任仍开放，适用必验层级属政策|
+|P0-4 导入边界|PR96/97/104局部交付，直接边check通过|执行字符串/传递图未证明；纯搬目录否决不覆盖这些限制|
+|P1-1 schema/error|Item32显示HTTP envelope与provider error刻意不同|全API字段重复映射未调查；不等于全部否决|
+|P1-2 lineage|Item31确认slot/Card/Canvas不同事实，不合并owner|所有AssetVersion/Material来源和重复payload删除未调查|
+|P1-3 recovery projection|Item31仅取消/managed output关键链局部核验|Agent与Workflow全部恢复消费者/读投影未调查，unknown不重放合同保留|
+|P1-4 Review|Item37两候选证据否决，selection已委托同owner|开放通用Review/多角色会签属未来政策，不是当前阻塞|
+|P1-5 observability|PR108日志路径安全已交付；Item32 usage SSOT属政策|Worker/迁移/storage全关联链未调查；不宣称全logger完成|
+|P2-1 conversation|本轮定点读conversation-repository，仍有legacy_candidates及reply兼容读取|完整写入/恢复/preview/checkpoint消费与可删除性未调查；消息可见性改变需决策|
+|P2-2 Production|Item37生命周期与批准合同局部核验，PR110修fixture|跨域所有直接写入未调查；独立生命周期不构成重复收益|
+|P2-3 Linux发布门禁|已有Linux入口及局部隔离验收报告|全套本轮未跑；是否required workflow属运维/产品政策|
+|P2-4 依赖构建门禁|本轮未重跑audit/bundle/checksum|当前风险/阈值/例外未调查；release gate级别属政策|
+
+usage ledger在Item32中明确权威待决策，本轮未追踪所有读写；conversation只读了SQL兼容选择片段，不能据此删legacy；恢复仅沿Item31指定链核实，不能代表Agent所有恢复；Item36选定CI无resume不能外推历史runner。本轮现读phase09-regression.mjs仍按entry.exitCode===0跳过checkpoint，记录skipped但按exitCode退出；这是现有合同事实，未证明某项适用必验被错误认证，也不将其关掉。
+
+### 当前两项下一批（不是项目全部剩余工作）
+
+1. [PR109](https://github.com/mushui-crypto/forge-ai/pull/109)现查仍OPEN：material-preview hook→MaterialThumbnail真实img onError→invalidate/get重新签名。收益是删除无条件重签旁路，统一失败预算；验收持续坏对象请求上限、手动重试、成功清预算、项目/版本隔离及TTL/pending原合同。现有PR持有实施，不另造竞争版本。
+2. [Issue80](https://github.com/mushui-crypto/forge-ai/issues/80)现查OPEN，已知产品缺陷仍在地图：无正式项目账号的私有草稿→Workflow编辑添加Output文本→useProjectWorkflowNodes.save（144–149，authoring地址44）→POST canvases/:canvasId/workflows→business-router scopedWorkflow路由归一（237起）→canvas-authoring managed分支260→requireProjectCanvasOutput（canvas-output-repository81–83）SQL要求canvasDraftOwnerId IS NULL，故私有草稿被排除而UI允许保存。具体收益为消除可发起但必404的保存体验；必须先明确私有草稿支持/限制的产品行为，再独立修复并恢复W02/W03原浏览器断言，保留账号隔离、来源/固定版本、历史数据及普通项目W01。此处不是要求直接放宽授权，本轮未改产品或重现浏览器。
+
+没有选第三项：上述未调查范围未获得可证明的具体重复体或缺陷触发证据，不能声称无价值，也不能自动派生无限重构。历史P0/P1/P2整项仍按表保留开放范围；Item31/34/36/37/38仅关闭其受审切口。Issue80即使需要产品行为确认，也仍是当前已知问题。
 
 ## 证据来源与验证范围
 

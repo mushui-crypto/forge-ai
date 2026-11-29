@@ -1,4 +1,4 @@
-当前进度与剩余价值以 [Item39 权威证据地图](./17-current-governance-evidence.md) 为准（main 627d456，2026-11-29）。下方任务池保留历史候选，不是自动实施清单；Item39 的关闭裁决与证据限制优先。
+当前进度与剩余价值以 [Item39 权威证据地图](./17-current-governance-evidence.md) 为准（main 627d456，2026-11-29）。下方任务池保留历史候选，不是自动实施清单；各项当前处置见 Item39 的逐项表，关闭仅限已审切口，未调查不等于无价值。已知开放问题包括 Issue80 私有草稿 Workflow 保存404，以及未合并PR109图片恢复预算。
 
 # 架构基线与治理任务池
 
@@ -218,4 +218,4 @@ CORS 配置收敛本地实施与独立日志任务池：[14-storage-cors-owner.m
 
 ## Item34：UI 文档权威归一
 
-已收敛 [当前设计系统 owner](../../design-system/README.md)，P06 App/Local 消费者和截图记录保留为明确历史引用；不再以旧 App 为 future modal shell 基线。本批仅文档，待独立 PR 审查，不代表全 UI 治理完成。任务池继续开放 Button variant/legacy class 与认证 Input 候选；实施前核实消费者、CSS 层叠、键盘/焦点/窄屏/状态及真实浏览器视觉基线，不能以静态相似或历史验收替代。
+已收敛 [当前设计系统 owner](../../design-system/README.md)，P06 App/Local 消费者和截图记录保留为明确历史引用；不再以旧 App 为 future modal shell 基线。本批仅文档，待独立 PR 审查，不代表全 UI 治理完成。Button variant/legacy class 的本次替换候选已由 Item34 浏览器基线否决；认证 Input 候选未调查；实施前核实消费者、CSS 层叠、键盘/焦点/窄屏/状态及真实浏览器视觉基线，不能以静态相似或历史验收替代。
