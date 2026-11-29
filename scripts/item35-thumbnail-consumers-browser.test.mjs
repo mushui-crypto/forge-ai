@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {createServer} from 'vite'
+import {createMaterialFixture} from './lib/item35-browser-fixture.mjs'
 import {openChrome} from './lib/workflow-fixture-chrome.mjs'
 import {until} from './lib/p09-c02-03-fixture.mjs'
 
@@ -8,7 +8,7 @@ test('real styled thumbnail consumers keep recovery outside their primary action
  const signs=new Map(),held=[]
  let good=false,hold=false
  const plan={id:'plan',title:'Fixture plan',draft_version:1,head_revision:1,draft:{brief:{intentText:'fixture',fields:{},materialIds:[]},tasks:[{id:'task',groupId:'group',title:'Fixture task',instructions:'Keep task action separate',phase:'production',kind:'manual',required:true,dependsOn:[],workflowRef:null}],board:{canvasId:'canvas',source:'fixture',goal:'fixture',x:0,y:0,groups:[{id:'group',title:'Fixture stage',description:'',parentGroupId:null,x:0,y:120,collapsed:false}],pins:[{taskId:'task',primary:true,materialId:'board-image',name:'Image',versionNumber:1}]}},results:{}}
- const vite=await createServer({server:{host:'127.0.0.1',port:0},plugins:[{name:'thumbnail-consumer-http',configureServer(server){server.middlewares.use((req,res,next)=>{
+ const vite=await createMaterialFixture({server:{host:'127.0.0.1',port:0},plugins:[{name:'thumbnail-consumer-http',configureServer(server){server.middlewares.use((req,res,next)=>{
   if(req.url==='/item35-consumers'){res.setHeader('content-type','text/html');res.end('<meta name="viewport" content="width=device-width, initial-scale=1"><div id="root" class="app-shell"></div>');return}
   const reply=data=>{res.setHeader('content-type','application/json');res.end(JSON.stringify({data,error:null,meta:{requestId:'fixture'}}))}
   if(req.url?.includes('/storage/materials/')){
@@ -26,8 +26,8 @@ test('real styled thumbnail consumers keep recovery outside their primary action
  await browser.evaluate(`(async()=>{
  const refresh=await import('/@react-refresh');refresh.default.injectIntoGlobalHook(window);window.$RefreshReg$=()=>{};window.$RefreshSig$=()=>type=>type;window.__vite_plugin_react_preamble_installed__=true
  await Promise.all(['/src/index.css','/src/design-system/tokens.css','/src/components/ui/button.css','/src/home.css','/src/design-system/workspace-glass.css','/src/server-mode/server-mode.css','/src/components/canvas/canvas.css'].map(path=>import(path)))
- const React=(await import('/node_modules/.vite/deps/react.js')).default
- const {createRoot}=(await import('/node_modules/.vite/deps/react-dom_client.js')).default
+ const {React}=await import('/__item35/runtime.mjs')
+ const {createRoot}=await import('/__item35/runtime.mjs')
  const {AgentComposer}=await import('/src/components/canvas/AgentComposer.tsx')
  const {ProductionBoard}=await import('/src/components/canvas/ProductionBoard.tsx')
  const {GlobalAssetLibrary}=await import('/src/server-mode/CreationHome.tsx')
@@ -97,7 +97,13 @@ test('real styled thumbnail consumers keep recovery outside their primary action
  await browser.wait('document.querySelector(".pp-task-card img")?.naturalWidth===1','board Space retry')
  await browser.wait('!document.querySelector(".pp-task-card>.material-thumbnail-retry").disabled','board idle')
  await browser.clickSelector(boardRetry)
- await until(()=>signs.get('board-image')===5,'board pointer signing request')
+ await until(()=>signs.get('board-image')===5,'board pointer signing request').catch(async error=>{
+  // Observe only on failure; keep the original pointer and strict count contract.
+  console.error('board-pointer-failure',JSON.stringify({signs:Object.fromEntries(signs),requests:browser.requests.filter(request=>request.path.includes('/storage/materials/'))}))
+  try{console.error('board-pointer-dom',JSON.stringify(await browser.evaluate(`(()=>{const b=document.querySelector('.pp-task-card>.material-thumbnail-retry'),r=b?.getBoundingClientRect();return {button:b?.outerHTML,rect:r?.toJSON(),hit:r?document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.outerHTML:null,focus:document.activeElement?.outerHTML?.slice(0,2000),point:window.__fixturePointMiss,actions:[window.taskActions,window.nodeActions]}})()`)))}catch(diagnosticError){console.error('failure-dom',diagnosticError.message)}
+  try{await browser.capture('board-pointer-failure',process.env.FORGE_W01_EVIDENCE_DIR??'/tmp/item35-consumers-evidence','body')}catch(captureError){console.error('failure-capture',captureError.message)}
+  throw error
+ })
  await browser.wait('document.querySelector(".pp-task-card img")?.naturalWidth===1','board pointer retry')
  await browser.wait('!document.querySelector(".pp-task-card>.material-thumbnail-retry").disabled','board pointer idle')
  assert.deepEqual(await browser.evaluate('[window.taskActions,window.nodeActions]'),[0,0])
