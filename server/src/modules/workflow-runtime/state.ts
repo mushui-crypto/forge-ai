@@ -1,3 +1,7 @@
+import {isLegacyPrivateAdmission} from './legacy-private-admission.ts'
+import type {WorkflowExecutionSnapshot} from './persistence.ts'
+import {IdentityError} from '../identity/service.ts'
+import {authorizeWorkflowActor} from '../authorization/policy.ts'
 import {productionDispatchAllowed,reserveBatchDispatch} from '../production-plans/batch-budget.ts'
 import { CanvasOutputRepository } from './canvas-output-repository.ts'
 import type { CanvasOutputExecutionV1 } from './canvas-output-inputs.ts'
@@ -33,6 +37,7 @@ async function save(pool:Pool,tx:DbExecutor,job:WorkflowJob,execution:WorkflowEx
   await repos.tasks.saveRun(job.project_id,{...task,status,startedAt:task.startedAt??new Date().toISOString(),completedAt:execution.completedAt,error:execution.status==='failed'?'WORKFLOW_FAILED':task.error})
 }
 async function terminalize(pool:Pool,tx:DbExecutor,job:WorkflowJob,status:'succeeded'|'failed'|'cancelled'|'paused') {
+  if(status==='succeeded')await authorizeJobActor(tx,job)
   const row=await load(tx,job),e=row.payload
   if(['succeeded','failed','cancelled'].includes(e.status))throw new NodeExecutionError('graph_contract')
   if(e.status==='pending' && status!=='cancelled'){e.status='running';await save(pool,tx,job,e,row.revision);row.revision++}
@@ -148,8 +153,7 @@ export class WorkflowStateRepository {
     await withTransaction(this.pool,async({client})=>{
       const current=await this.lock(client,job,workerId)
       if(current.cancel_requested_at)throw new NodeExecutionError('cancelled')
-      const allowed=await client.query("SELECT 1 FROM project_memberships m JOIN identity_users u ON u.id=m.user_id WHERE m.project_id=$1 AND m.user_id=$2 AND m.status='active' AND m.role IN ('owner','editor') AND u.status='active' FOR SHARE OF m,u",[job.project_id,job.actor_id])
-      if(!allowed.rowCount)throw new NodeExecutionError('authorization')
+      await authorizeJobActor(client,job)
       const {payload:execution}=await load(client,job)
       if(!await productionDispatchAllowed(client,job.project_id,execution.taskRunId))throw new NodeExecutionError('cancelled')
       const taskRun=(await client.query<{task_id:string}>('SELECT task_id FROM task_runs WHERE project_id=$1 AND id=$2',[job.project_id,execution.taskRunId])).rows[0]
@@ -228,8 +232,7 @@ export class WorkflowStateRepository {
     return withTransaction(this.pool,async({client})=>{
       const current=await this.lock(client,job,workerId)
       if(current.cancel_requested_at)throw new NodeExecutionError('cancelled')
-      const authorized=await client.query("SELECT 1 FROM project_memberships m JOIN identity_users u ON u.id=m.user_id WHERE m.project_id=$1 AND m.user_id=$2 AND m.status='active' AND m.role IN ('owner','editor') AND u.status='active' FOR SHARE OF m,u",[job.project_id,job.actor_id])
-      if(!authorized.rowCount)throw new NodeExecutionError('authorization')
+      await authorizeJobActor(client,job)
       const row=await load(client,job),e=row.payload,n=e.nodeRuns.find(n=>n.id===nodeRunId)
       if(!n||n.status!=='pending'||!['pending','running'].includes(e.status))throw new NodeExecutionError('graph_contract')
       if(!hasMultipleGenerators(e.definitionSnapshot)&&e.nodeRuns.some(n=>n.status==='failed'))throw new NodeExecutionError('definitive')
@@ -254,8 +257,7 @@ export class WorkflowStateRepository {
       }
       const status=error==='outcome_unknown'?'outcome_unknown':current.cancel_requested_at||error==='cancelled'?'cancelled':error?'failed':'succeeded'
       if(status==='succeeded') {
-        const authorized=await client.query("SELECT 1 FROM project_memberships m JOIN identity_users u ON u.id=m.user_id WHERE m.project_id=$1 AND m.user_id=$2 AND m.status='active' AND m.role IN ('owner','editor') AND u.status='active' FOR SHARE OF m,u",[job.project_id,job.actor_id])
-        if(!authorized.rowCount)throw new NodeExecutionError('authorization')
+        await authorizeJobActor(client,job)
         if(!outputs)throw new NodeExecutionError('output_validation')
         await publishInlineOutputs(client,{projectId:job.project_id,executionId:job.execution_id,nodeRunId:n.id,attempt:n.attempts,token:originalToken,outputs})
         if(e.definitionSnapshot.nodes.some(item=>item.id===n.nodeId&&item.type==='ai.image.generate@1'&&
@@ -293,4 +295,14 @@ export class WorkflowStateRepository {
       await terminalize(this.pool,client,job,status)
     })
   }
+}
+
+async function authorizeJobActor(db:DbExecutor,job:WorkflowJob) {
+  const {rows:[row]}=await db.query<{execution:WorkflowExecution;snapshot:WorkflowExecutionSnapshot;content_hash:string}>(
+    "SELECT e.payload AS execution,s.payload AS snapshot,s.content_hash FROM workflow_executions e JOIN workflow_execution_snapshots s ON s.project_id=e.project_id AND s.execution_id=e.id WHERE e.project_id=$1 AND e.id=$2",
+    [job.project_id,job.execution_id])
+  if(!row)throw new NodeExecutionError('authorization')
+  const legacy=isLegacyPrivateAdmission(row.execution,row.snapshot,row.content_hash)
+  try { await authorizeWorkflowActor(db,job.project_id,job.actor_id,row.snapshot.actorSessionId,legacy) }
+  catch(error) { if(error instanceof IdentityError)throw new NodeExecutionError('authorization');throw error }
 }

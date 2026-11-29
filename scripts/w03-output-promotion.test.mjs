@@ -20,6 +20,8 @@ test('W03 promotes the selected committed Text Output through the normal Server'
   assert.ok(!process.env.TOKENBOX_LLM_API_KEY&&!process.env.TOKENBOX_IMAGE_API_KEY&&!process.env.FORGE_S3_ENDPOINT)
   const pool=createPostgresPool(database)
   const corsOrigins=new Set()
+  const heldGenerations=[]
+  const heldActive=new Set()
   let calls=0,origin,server
   async function stop(){
     if(!server)return
@@ -27,7 +29,7 @@ test('W03 promotes the selected committed Text Output through the normal Server'
     server=undefined
     await new Promise(resolve=>{current.close(resolve);current.closeAllConnections()})
   }
-  t.after(async()=>{await stop();await pool.end()})
+  t.after(async()=>{for(const held of [...heldGenerations,...heldActive])held.release.resolve();await stop();await pool.end()})
   assert.equal((await pool.query("SELECT to_regclass('public.projects') AS projects")).rows[0].projects,null)
   await migratePostgres(pool)
   process.env.FORGE_WORKFLOW_TEXT_ENABLED='true'
@@ -37,6 +39,8 @@ test('W03 promotes the selected committed Text Output through the normal Server'
       sessionIdleSeconds:1800,registrationEnabled:true,loginFailureLimit:5,loginFailureWindowSeconds:60},
     pool,{projectId:null,provider:{async generateText(){
       const number=++calls
+      const held=heldGenerations.shift()
+      if(held){heldActive.add(held);held.started.resolve(number);try{await held.release.promise}finally{heldActive.delete(held)}}
       return {text:bodyText(number),requestId:`w03-fixture-${number}`,usage:{inputTokens:2,outputTokens:5,totalTokens:7}}
     }}})
     server.listen(port,'127.0.0.1')
@@ -179,16 +183,84 @@ test('W03 promotes the selected committed Text Output through the normal Server'
       await evaluate('document.querySelector(".workflow-canvas-editor .workflow-create-save input").select()')
       await call('Input.insertText',{text:'文本生成'})
       await saveTextWorkflowEditor(browser,'W03 浏览器合成提示','文本生成')
+      if(width===390&&await evaluate(`!!document.querySelector(${JSON.stringify('button[title="收起属性"]')})`))await clickSelector('button[title="收起属性"]')
       const [{id:projectId}]=await until(async()=>{
         const {drafts}=(await request('/api/v1/canvas-drafts',{actor})).data
         return drafts.length&&drafts
       },'saved private project scope')
+      async function rawPointer(label,selector){
+        const lookup=selector?`[...document.querySelectorAll(${JSON.stringify(selector)})].find(e=>e.getClientRects().length&&!e.disabled)`:
+          `[...document.querySelectorAll('.canvas-managed-output button')].find(e=>e.textContent.trim()===${JSON.stringify(label)}&&!e.disabled)`
+        const horizontal=await evaluate(`(()=>{const e=${lookup},bar=e?.closest('.canvas-topbar');if(!bar)return null;const r=e.getBoundingClientRect(),b=bar.getBoundingClientRect();return r.right>innerWidth||r.left<0?{x:Math.max(20,Math.min(innerWidth-20,b.x+b.width/2)),y:b.y+b.height/2,delta:r.right>innerWidth?r.right-innerWidth+24:r.left-24,before:bar.scrollLeft}:null})()`)
+        if(horizontal){
+          await call('Input.dispatchMouseEvent',{type:'mouseWheel',x:horizontal.x,y:horizontal.y,deltaX:horizontal.delta,deltaY:0})
+          await wait(`document.querySelector('.canvas-topbar').scrollLeft!==${horizontal.before}`,'real horizontal toolbar wheel')
+          console.log('W03 real toolbar wheel',width,label)
+        }
+        const probe=await wait(`(()=>{const e=${lookup};if(!e)return null;const r=e.getBoundingClientRect();
+          const x=r.x+r.width/2,y=r.y+r.height/2,hit=document.elementFromPoint(x,y);
+          return r.width>0&&r.height>0&&r.x>=0&&r.y>=0&&r.right<=innerWidth&&r.bottom<=innerHeight&&e.contains(hit)?{x,y,rect:{x:r.x,y:r.y,width:r.width,height:r.height}}:null})()`,'unobscured full-rect pointer: '+label)
+        await call('Input.dispatchMouseEvent',{type:'mousePressed',x:probe.x,y:probe.y,button:'left',clickCount:1})
+        await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:probe.x,y:probe.y,button:'left',clickCount:1})
+        console.log('W03 real pointer no-scroll',width,label,JSON.stringify(probe.rect))
+      }
+      async function fitOutput(){
+        await openWorkflow()
+        await rawPointer('定位 Workflow','button[aria-label="定位 Workflow"]')
+        await new Promise(resolve=>setTimeout(resolve,400))
+        if(width===390&&await evaluate(`!!document.querySelector(${JSON.stringify('button[title="收起属性"]')})`))await rawPointer('收起属性','button[title="收起属性"]')
+      }
+      async function pointerOutput(label,selector){
+        if(!selector?.includes('dialog')&&width===390&&await evaluate(`!!document.querySelector(${JSON.stringify('button[title="收起属性"]')})`))await rawPointer('收起属性','button[title="收起属性"]')
+        await rawPointer(label,selector)
+      }
+      const camera=()=>evaluate('document.querySelector(".canvas-world").style.transform')
+      async function pan(){
+        const point=await evaluate(`(()=>{
+          const board=document.querySelector('.canvas-stage-scroll'),r=board.getBoundingClientRect()
+          for(const [x,y] of Array.from({length:80},(_,i)=>[30+(i%8)*Math.max(25,(innerWidth-60)/8),200+Math.floor(i/8)*45])){
+            const hit=document.elementFromPoint(x,y)
+            if(x>r.left&&x<r.right&&y>r.top&&y<r.bottom&&board.contains(hit)&&!hit.closest('.canvas-object,button,input,textarea,.canvas-side,.canvas-left-panel'))return {x,y}
+          }return null
+        })()`)
+        assert.ok(point,'blank Canvas pan target')
+        const before=await camera()
+        await call('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'middle',buttons:4,clickCount:1})
+        await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:point.x+45,y:point.y+35,button:'middle',buttons:4})
+        await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:point.x+45,y:point.y+35,button:'middle',buttons:0,clickCount:1})
+        await wait(`document.querySelector('.canvas-world').style.transform!==${JSON.stringify(before)}`,'real user pan')
+        return camera()
+      }
+      await fitOutput()
+      let firstGeneration=true
       const run=async()=>{
         const expected=bodyText(calls+1)
-        if(await evaluate('!!document.querySelector(".canvas-managed-output button[aria-label=\"重新生成\"]")'))
-          await activate('重新生成','.canvas-managed-output button[aria-label="重新生成"]')
-        await activate('生成','.canvas-managed-output button[aria-label="生成"]')
-        await wait(`[...document.querySelectorAll('.canvas-managed-output .output-card-excerpt')].some(preview=>preview.textContent===${JSON.stringify(expected)})`,'committed Text')
+        const held=firstGeneration?{started:Promise.withResolvers(),release:Promise.withResolvers()}:null
+        if(held)heldGenerations.push(held)
+        const continuing=await evaluate(`!!document.querySelector(${JSON.stringify('.canvas-managed-output button[aria-label="重新生成"]')})`)
+        if(continuing){
+          await pointerOutput('迭代版本')
+          await browser.type('.canvas-output-continue-dialog textarea','生成第二个合成版本')
+          await pointerOutput('生成迭代版本','.canvas-output-continue-dialog button[aria-label="生成迭代版本"]')
+        }else {await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))');await pointerOutput('生成','.canvas-managed-output button[aria-label="生成"]')}
+        if(held){
+          await held.started.promise
+          const panned=await pan()
+          held.release.resolve()
+          await wait(`!!document.querySelector('.canvas-managed-output [aria-label="当前采用版本 1"]')`,'published first result without script scrolling')
+          await new Promise(resolve=>setTimeout(resolve,500))
+          const published=await camera()
+          console.log('W03 late result camera',width,JSON.stringify({panned,published}))
+          assert.equal(published,panned,'late result must not steal the user viewport')
+          firstGeneration=false
+          await fitOutput()
+        }
+        if(continuing){
+          await wait(`[...document.querySelectorAll('.canvas-output-continue-dialog .output-card-excerpt')].some(e=>e.textContent===${JSON.stringify(expected)})`,'second committed Run')
+          await click('采用此版本 · v2','.canvas-output-continue-dialog button')
+          await wait(`!document.querySelector('.canvas-output-continue-dialog')`,'adopted second Run')
+        }
+        await wait(`[...document.querySelectorAll('.canvas-managed-output .output-card-excerpt')].some(preview=>preview.textContent===${JSON.stringify(expected)})`,'committed Text without scripted scrolling')
         const route=requests.filter(request=>/\/workflow-outputs\/[^/]+\/executions$/.test(request.path)).at(-1).path
         const collection=route.split('/').slice(0,-2).join('/')
         return evaluate(`fetch(${JSON.stringify(collection)}).then(response=>response.json()).then(value=>value.data.items.find(item=>item.id===${JSON.stringify(route.split('/').at(-2))}).lastExecutionId)`)
@@ -198,11 +270,26 @@ test('W03 promotes the selected committed Text Output through the normal Server'
       assert.notEqual(firstId,secondId)
       assert.deepEqual((await request(root(projectId)+'/assets',{actor})).data.assets,[])
       const first=await readOutput(projectId,firstId,actor)
-      await wait('document.querySelectorAll(".execution-history button").length===2','both Runs')
-      await clickSelector('.execution-history li:last-child button')
+      await pointerOutput('查看结果历史','.canvas-managed-output button[aria-label="查看结果历史"]')
+      await wait('document.querySelectorAll(".canvas-output-history-dialog .canvas-output-history-entry").length===2','both Runs')
+      await click('采用此版本','.canvas-output-history-dialog button')
+      await clickSelector('.canvas-output-history-dialog button[aria-label="关闭"]')
       await wait(`document.querySelector('.canvas-managed-output .output-card-excerpt')?.textContent===${JSON.stringify(first.value)}`,'historical result')
-      await click('保存为资产')
-      await wait('Boolean(document.querySelector(".canvas-text-promotion-dialog"))','asset save dialog')
+      await pointerOutput('保存为资产','.canvas-managed-output button[aria-label="保存为资产"]')
+      await wait(`document.querySelector('.canvas-text-promotion-dialog')?.textContent.includes('文本生成')`,'asset save source metadata')
+      for(let index=0;index<10;index++){
+        const key={key:'Tab',code:'Tab',windowsVirtualKeyCode:9,modifiers:index>=5?8:0}
+        await call('Input.dispatchKeyEvent',{type:'keyDown',...key})
+        await call('Input.dispatchKeyEvent',{type:'keyUp',...key})
+        assert.ok(await evaluate(`(()=>{const dialog=document.querySelector('.canvas-text-promotion-dialog'),active=document.activeElement,r=active?.getBoundingClientRect();return dialog?.contains(active)&&r.width>0&&r.height>0&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight})()`),'promotion dialog traps visible Tab/Shift+Tab focus')
+      }
+      const escape={key:'Escape',code:'Escape',windowsVirtualKeyCode:27}
+      await call('Input.dispatchKeyEvent',{type:'keyDown',...escape});await call('Input.dispatchKeyEvent',{type:'keyUp',...escape})
+      await wait(`!document.querySelector('.canvas-text-promotion-dialog')`,'promotion escaped')
+      await wait(`document.activeElement===document.querySelector('.canvas-managed-output button[aria-label="保存为资产"]')`,'promotion focus restored to originating action')
+      await pointerOutput('保存为资产','.canvas-managed-output button[aria-label="保存为资产"]')
+      await wait(`document.querySelector('.canvas-text-promotion-dialog')?.textContent.includes('文本生成')`,'pinned source after keyboard traversal')
+      console.log('W03 focus traversal',width,'Tab/ShiftTab containment, Escape and exact opener restoration')
       const source=await evaluate(`(() => {
         const dialog=document.querySelector('.canvas-text-promotion-dialog')
         const time=dialog.querySelector('time')
@@ -231,7 +318,7 @@ test('W03 promotes the selected committed Text Output through the normal Server'
       assert.equal(attempts().length,2)
       assert.ok(attempts()[0].key)
       assert.equal(attempts()[0].key,attempts()[1].key)
-      await click('查看资产')
+      await pointerOutput('查看资产','.canvas-managed-output button[aria-label="查看资产"]')
       await wait(`document.querySelector('.server-asset-detail')?.textContent.includes('历史资产 ${width}')`,'asset management detail')
       const target=await evaluate(`(() => {
         const q=new URLSearchParams(location.search)
@@ -245,20 +332,76 @@ test('W03 promotes the selected committed Text Output through the normal Server'
       await wait(`performance.getEntriesByType('navigation')[0]?.type==='reload'&&
         document.querySelector('.server-asset-detail')?.textContent.includes('历史资产 ${width}')`,'fixed asset after refresh')
       assert.equal(await evaluate('new URLSearchParams(location.search).get("assetVersion")'),target.versionId)
-      const materialDialog='[role="dialog"].server-material-preview'
+      const materialDialog='[role="dialog"].artifact-reader'
       await clickSelector('.server-linked-preview')
-      await wait(`document.querySelector(${JSON.stringify(materialDialog+' pre')})?.textContent===${JSON.stringify(first.value)}`,'asset Material exact text')
+      await wait(`document.querySelector(${JSON.stringify(materialDialog)})?.textContent.includes('复制完整内容')`,'asset Material reader')
+      await call('Browser.grantPermissions',{origin,permissions:['clipboardReadWrite','clipboardSanitizedWrite']})
+      await click('复制完整内容',materialDialog+' button')
+      await wait(`document.querySelector(${JSON.stringify(materialDialog)})?.textContent.includes('已复制完整内容')`,'copied exact Material')
+      assert.equal(await evaluate('navigator.clipboard.readText()'),first.value)
       assert.ok(await evaluate('document.documentElement.scrollWidth<=innerWidth'))
       await browser.capture(width+'-asset-version',evidence,materialDialog)
       await clickSelector(materialDialog+' button[aria-label="关闭"]')
       await wait(`!document.querySelector(${JSON.stringify(materialDialog)})`,'Material preview closed')
       await click('返回画布')
       await openWorkflow()
+      await fitOutput()
       await wait(`document.querySelector('.canvas-managed-output .output-card-excerpt')?.textContent===${JSON.stringify(first.value)}`,'historic Output preserved')
-      await wait('document.querySelector(".canvas-execution .canvas-workflow-outputs")?.textContent.includes("资产保存成功")','confirmed version restored on Canvas')
+      await wait('document.querySelector(".canvas-managed-output")?.textContent.includes("资产保存成功")','confirmed version restored on Canvas')
+      // Controlled real Worker responses: two independently published Outputs cannot steal an adjusted camera.
+      const canvasApi=root(projectId)+'/canvases/'+projectId
+      const originalOutput=(await request(canvasApi+'/workflow-outputs',{actor})).data.items[0]
+      async function queuedBranch(){
+        const current=(await request(canvasApi,{actor})).data
+        const {outputInstanceId}=(await request(canvasApi+'/workflow-outputs/'+originalOutput.id+'/regeneration-draft',{actor,body:{version:1,expectedCanvasRevision:current.document.revision},status:201})).data
+        return outputInstanceId
+      }
+      const targets=[await queuedBranch(),await queuedBranch()]
+      const gates=targets.map(()=>({started:Promise.withResolvers(),release:Promise.withResolvers()}))
+      heldGenerations.push(...gates)
+      const runs=[]
+      for(const target of targets){
+        const current=(await request(canvasApi,{actor})).data
+        runs.push((await request(canvasApi+'/workflow-outputs/'+target+'/executions',{actor,body:{version:1,action:'generate',expectedCanvasRevision:current.document.revision},status:202})).data.executionId)
+      }
+      await gates[0].started.promise
+      await browser.reload()
+      await wait(`document.querySelectorAll('.canvas-managed-output').length===3`,'three real Output instances after reload')
+      console.log('W03 inspector geometry',width,await evaluate(`(()=>{const e=document.querySelector('button[title="收起属性"]');if(!e)return null;const r=e.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {rect:{x:r.x,y:r.y,w:r.width,h:r.height},hit:h?.outerHTML.slice(0,400)}})()`))
+      if(width===390&&await evaluate(`!!document.querySelector(${JSON.stringify('button[title="收起属性"]')})`))await rawPointer('收起属性','button[title="收起属性"]')
+      let adjusted=await pan()
+      for(let index=0;index<gates.length;index++){
+        await gates[index].started.promise
+        gates[index].release.resolve()
+        await until(async()=>((await request(root(projectId)+'/workflows/executions/'+runs[index],{actor})).data.execution.status==='succeeded'),'independent delayed Output publication')
+        await wait(`document.querySelectorAll('.canvas-managed-output [aria-label="当前采用版本 1"]').length>=${index+2}`,'delayed Output observed without DOM scrolling')
+        await new Promise(resolve=>setTimeout(resolve,300))
+        assert.equal(await camera(),adjusted,'independent result cannot retake the camera')
+        if(index===0)adjusted=await pan()
+      }
+      // A real SPA scope switch while the old scope has a pending response must also preserve the new camera.
+      const detachedTarget=await queuedBranch(),detached={started:Promise.withResolvers(),release:Promise.withResolvers()}
+      heldGenerations.push(detached)
+      const current=(await request(canvasApi,{actor})).data
+      const detachedRun=(await request(canvasApi+'/workflow-outputs/'+detachedTarget+'/executions',{actor,body:{version:1,action:'generate',expectedCanvasRevision:current.document.revision},status:202})).data.executionId
+      await detached.started.promise
+      await click('返回工作台')
+      await wait(`!![...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='即兴创作')`,'workbench after SPA unmount')
+      await click('即兴创作')
+      await wait(`document.querySelector('.canvas-direct-status')?.textContent.includes('尚未保存')`,'new scope')
+      if(width===390&&await evaluate(`!!document.querySelector(${JSON.stringify('button[title="收起属性"]')})`))await rawPointer('收起属性','button[title="收起属性"]')
+      const newScope=await evaluate('location.href'),newCamera=await pan()
+      detached.release.resolve()
+      await until(async()=>((await request(root(projectId)+'/workflows/executions/'+detachedRun,{actor})).data.execution.status==='succeeded'),'old scope commits after unmount')
+      await new Promise(resolve=>setTimeout(resolve,500))
+      assert.equal(await camera(),newCamera);assert.equal(await evaluate('location.href'),newScope)
+      assert.equal(await evaluate(`document.querySelectorAll('.canvas-managed-output').length`),0)
+      console.log('W03 request-scoped viewport',width,'first response pan, two async Outputs, SPA unmount/scope switch preserved without scripted scrolling')
       console.log(`W03 Chrome ${width}: historical Output, original-key ACK recovery, fixed asset and Canvas return`)
       assert.deepEqual(errors,[])
     }catch(error){
+      for(const held of [...heldGenerations.splice(0),...heldActive])held.release.resolve()
+      console.error(error.stack)
       console.error(`Chrome W03 ${width}px state:`,await browser.evaluate('document.body.innerText.slice(-2500)').catch(error=>String(error)))
       throw error
     }finally{await browser.close()}

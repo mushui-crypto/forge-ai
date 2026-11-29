@@ -45,7 +45,7 @@ type Props = {
   inputRevision: number
   attestCanvas: () => Promise<number>
   onChanged: (mutation?: CanvasOutputMutation) => Promise<void> | void
-  onBranch?: (outputInstanceId: string) => void
+  onBranch?: (outputInstanceId: string,sourceId:string) => void
   onOpenAsset?: (target: PromotedAsset) => void
 }
 
@@ -337,7 +337,7 @@ export function CanvasManagedOutput({
       } else setContinueOpen(false)
       const newNode = command.input.action === 'branch' || command.input.action === 'regenerate'
       await refresh(newNode ? receipt : undefined)
-      if (newNode) onBranch?.(receipt.outputInstanceId)
+      if (newNode) onBranch?.(receipt.outputInstanceId,output.id)
     }, '提交生成失败。请检查输入后重试。')
   }
 
@@ -346,7 +346,7 @@ export function CanvasManagedOutput({
     void act(async()=>{
       const receipt=await createCanvasOutputRegenerationDraft(projectId,canvasId,output.id,await attestCanvas())
       await refresh(receipt)
-      onBranch?.(receipt.outputInstanceId)
+      onBranch?.(receipt.outputInstanceId,output.id)
     },'创建新 Output 失败。')
   }
 
@@ -588,7 +588,7 @@ export function CanvasManagedOutput({
       {(!disabled || promotion) && promotionResult && <div className="canvas-managed-output-promotion" key={promotionKey}>
         {promotionResult.generationType === 'text' ? <CanvasTextPromotion projectId={projectId} actorId={actorId}
           runId={promotionResult.executionId} outputId={promotionResult.outputId} workflowName={name} finishedAt={promotionFinishedAt}
-          onOpenAsset={onOpenAsset} onDialogOpenChange={onPromotionOpen} sourceLabel="来源节点" iconOnly/> : promotionKey && savedImage ? <>
+          onOpenAsset={onOpenAsset} onDialogOpenChange={onPromotionOpen} sourceLabel="来源流程" iconOnly/> : promotionKey && savedImage ? <>
             <span className="sr-only" role="status">已保存为资产 · v{savedImage.version}</span>
             {savedImage.target && onOpenAsset ? <Button type="button" size="icon-sm" variant="outline" aria-label="查看资产" title="查看资产"
               onClick={() => onOpenAsset(savedImage.target!)}><PackageCheck aria-hidden="true"/></Button>:<PackageCheck size={16} aria-hidden="true"/>}

@@ -97,7 +97,7 @@ type ProjectWorkflowNodes=Pick<ReturnType<typeof useProjectWorkflowNodes>,
  'addConnectedOutput'|'outputs'|'saving'|'inputTypes'|'outputTypes'|'changeInput'|'changeOutput'|'register'|'inputErrors'|'textDrafts'|'inputTaskStates'|'setTextDraft'|'trackInputTask'|'catalog'> & {
  actorId:string
  prepare:(target?:CanvasOutput)=>Promise<number>;refresh:(mutation?:CanvasOutputMutation)=>Promise<void>
- onBranch:(id:string)=>void;onOpenAsset:(asset:PromotedAsset)=>void
+ onBranch:(id:string,sourceId:string)=>void;onOpenAsset:(asset:PromotedAsset)=>void
 }
 
 type Props = { project:{id:string;name:string;genre:string;style:string;description?:string;specs?:Record<string,string>;cover?:string|null}; onNavigate:(page:'dashboard'|'projects'|'context'|'creative'|'assets'|'workflow'|'export'|'review')=>void }

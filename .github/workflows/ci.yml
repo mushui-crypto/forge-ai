@@ -116,3 +116,17 @@ jobs:
           createdb "$fixture_db"
           FORGE_MODAL_FIXTURE_DATABASE="postgresql://postgres@127.0.0.1:54330/$fixture_db" node --experimental-strip-types scripts/modal-system-browser.mjs
       - run: npm run build
+      - name: Private Output and W01 W02 W03 browser contracts
+        timeout-minutes: 15
+        env:
+          DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
+          FORGE_S3_ENDPOINT: http://127.0.0.1:9000
+          FORGE_S3_BUCKET: forge-private-output-fixture
+          FORGE_S3_ACCESS_KEY_ID: forge-local-s3
+          FORGE_S3_SECRET_ACCESS_KEY: forge-local-only-secret
+          FORGE_S3_FORCE_PATH_STYLE: 'true'
+        run: |
+          storage=$(docker run -d -p 127.0.0.1:9000:9000 -e RUSTFS_ACCESS_KEY=forge-local-s3 -e RUSTFS_SECRET_KEY=forge-local-only-secret rustfs/rustfs@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74 /data)
+          trap 'docker rm -fv "$storage" >/dev/null' EXIT
+          curl -fsS --retry 30 --retry-all-errors "$FORGE_S3_ENDPOINT/health"
+          node --experimental-strip-types scripts/private-output-acceptance.mjs

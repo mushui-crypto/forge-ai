@@ -1,8 +1,8 @@
 import {ModalDialog, ModalHeader, ModalBody, ModalFooter} from '@/components/ui/modal'
-import {useId,useRef,useState} from 'react'
+import {useEffect,useId,useRef,useState} from 'react'
 import {PackageCheck,PackagePlus} from 'lucide-react'
 import {Dialog} from 'radix-ui'
-import {ApiClientError} from '@/api/client'
+import {apiClient,ApiClientError} from '@/api/client'
 import {Button} from '@/components/ui/button'
 import {
   readTextPromotionIntent,submitTextPromotion,textOutputPromotionPath,textPromotionStorageKey,writeTextPromotionIntent,
@@ -17,6 +17,19 @@ export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowNa
   const storageKey=textPromotionStorageKey(actorId,route)
   const formId=useId()
   const [open,setOpen]=useState(false)
+  const [source,setSource]=useState<{scope:string;name?:string;completedAt?:string}>()
+  const sourceScope=JSON.stringify([actorId,projectId,runId])
+  useEffect(()=>{
+    if(!open)return
+    const controller=new AbortController()
+    void apiClient.get<{definition?:{name?:string};execution:{completedAt?:string}}>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/workflows/executions/${encodeURIComponent(runId)}`,controller.signal)
+      .then(value=>{if(!controller.signal.aborted)setSource({scope:sourceScope,name:value.definition?.name,completedAt:value.execution.completedAt})})
+      .catch(()=>{/* The saved source remains server-validated by the promotion endpoint. */})
+    return ()=>controller.abort()
+  },[open,projectId,runId,sourceScope])
+  const sourceName=source?.scope===sourceScope?source.name??workflowName:workflowName
+  const sourceTime=source?.scope===sourceScope?source.completedAt??finishedAt:finishedAt
   const [draftName,setName]=useState<string>()
   const name=draftName??(workflowName.trim()||'文本结果').slice(0,160)
   const [busy,setBusy]=useState(false)
@@ -102,8 +115,8 @@ export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowNa
         <label>资产名称<input required maxLength={160} readOnly={busy||Boolean(intent)}
           value={intent?.name??name} onChange={event=>setName(event.target.value)}/></label>
         <dl className="canvas-promotion-source">
-          <div><dt>{sourceLabel}</dt><dd>{workflowName}</dd></div>
-          {finishedAt&&<div><dt>生成时间</dt><dd><time dateTime={finishedAt}>{new Date(finishedAt).toLocaleString('zh-CN')}</time></dd></div>}
+          <div><dt>{sourceLabel}</dt><dd>{sourceName}</dd></div>
+          {sourceTime&&<div><dt>生成时间</dt><dd><time dateTime={sourceTime}>{new Date(sourceTime).toLocaleString('zh-CN')}</time></dd></div>}
         </dl>
       </form>
     </ModalBody>
