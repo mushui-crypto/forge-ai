@@ -1,3 +1,4 @@
+import {withBrowserFailureEvidence,materialEvidencePlugin} from './lib/browser-failure-evidence.mjs'
 import {fixtureKeyParams} from './lib/fixture-keyboard.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -5,18 +6,18 @@ import {createMaterialFixture} from './lib/item35-browser-fixture.mjs'
 import {openChrome} from './lib/workflow-fixture-chrome.mjs'
 import {until} from './lib/p09-c02-03-fixture.mjs'
 
-test('real styled thumbnail consumers keep recovery outside their primary actions',{timeout:90000},async t=>{
+test('real styled thumbnail consumers keep recovery outside their primary actions',{timeout:90000},async t=>withBrowserFailureEvidence(async evidence=>{
  const signs=new Map(),held=[]
  const signingGets=[],keyPhases=[]
  let good=false,hold=false
  const phase=(name,data={})=>{const entry={time:Date.now(),phase:name,...data,hold,held:held.length,signs:Object.fromEntries(signs)};keyPhases.push(entry);console.log('item35-key-phase',JSON.stringify(entry))}
  const plan={id:'plan',title:'Fixture plan',draft_version:1,head_revision:1,draft:{brief:{intentText:'fixture',fields:{},materialIds:[]},tasks:[{id:'task',groupId:'group',title:'Fixture task',instructions:'Keep task action separate',phase:'production',kind:'manual',required:true,dependsOn:[],workflowRef:null}],board:{canvasId:'canvas',source:'fixture',goal:'fixture',x:0,y:0,groups:[{id:'group',title:'Fixture stage',description:'',parentGroupId:null,x:0,y:120,collapsed:false}],pins:[{taskId:'task',primary:true,materialId:'board-image',name:'Image',versionNumber:1}]}},results:{}}
- const vite=await createMaterialFixture({server:{host:'127.0.0.1',port:0},plugins:[{name:'thumbnail-consumer-http',configureServer(server){server.middlewares.use((req,res,next)=>{
+ const vite=await createMaterialFixture({server:{host:'127.0.0.1',port:0},plugins:[materialEvidencePlugin(),{name:'thumbnail-consumer-http',configureServer(server){server.middlewares.use((req,res,next)=>{
   if(req.url==='/item35-consumers'){res.setHeader('content-type','text/html');res.end('<meta name="viewport" content="width=device-width, initial-scale=1"><div id="root" class="app-shell"></div>');return}
   const reply=data=>{res.setHeader('content-type','application/json');res.end(JSON.stringify({data,error:null,meta:{requestId:'fixture'}}))}
   if(req.url?.includes('/storage/materials/')){
    const id=req.url.split('/materials/')[1].split('/')[0];signs.set(id,(signs.get(id)??0)+1)
-   const send=()=>reply({state:'ready',url:'/object/'+id+'?n='+signs.get(id),expiresIn:180,resourceVersion:'v1'})
+   evidence.record('sign-http',{count:signs.get(id),consumer:id==='board-image'?'board':id==='composer-image'?'composer':'cover'});const send=()=>reply({state:'ready',url:'/object/'+id+'?n='+signs.get(id),expiresIn:180,resourceVersion:'v1'})
    if(hold)held.push(send);else send();return
   }
   if(req.url?.startsWith('/object/')){res.setHeader('cache-control','no-store');if(good){res.setHeader('content-type','image/gif');res.end(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7','base64'))}else{res.statusCode=403;res.end('owned bad object')}return}
@@ -25,7 +26,8 @@ test('real styled thumbnail consumers keep recovery outside their primary action
  })}}]})
  let browser
  t.after(async()=>{held.splice(0).forEach(send=>send());await browser?.close();await vite.close()})
- await vite.listen();browser=await openChrome()
+ await vite.listen();browser=await openChrome({evidence})
+ console.log('browser-product',(await browser.call('Browser.getVersion')).product)
  browser.onEvent('Network.requestWillBeSent',event=>{if(event.request.method==='GET'&&event.request.url.includes('/storage/materials/'))signingGets.push({time:Date.now(),id:event.requestId,method:event.request.method,url:event.request.url})})
  await browser.navigate(vite.resolvedUrls.local[0]+'item35-consumers')
  await browser.evaluate(`(()=>{window.__item35Keys=[];for(const type of ['keydown','keyup','pointerdown','pointerup','click','focusin','focusout'])document.addEventListener(type,event=>{const e=document.activeElement;window.__item35Keys.push({time:Date.now(),type,key:event.key,trusted:event.isTrusted,target:event.target?.outerHTML?.slice(0,600),focus:e?.outerHTML?.slice(0,600),disabled:e?.disabled});if(window.__item35Keys.length>100)window.__item35Keys.shift()},{capture:true,passive:true})})()`)
@@ -96,16 +98,16 @@ test('real styled thumbnail consumers keep recovery outside their primary action
  const activated=await activation
  if(observationError){await diagnose('held-observation-error');throw observationError}
  if(activated.error)throw activated.error
- await browser.wait('document.querySelector(".director-image-choice img")?.naturalWidth===1','manual Space recovery')
+ await browser.wait('window.__forgeImagePredicate("composer",document.querySelector(".director-image-choice img"),document.querySelector(".director-image-choice>.material-thumbnail-retry"))','manual Space recovery')
  assert.equal(signs.get('composer-image'),3)
  assert.equal(await browser.evaluate(`document.activeElement===document.querySelector('${retry}')`),true)
  await key(retry,'Enter')
  await until(()=>signs.get('composer-image')===4,'Enter signing request')
- await browser.wait('document.querySelector(".director-image-choice img")?.naturalWidth===1','manual Enter recovery')
+ await browser.wait('window.__forgeImagePredicate("composer",document.querySelector(".director-image-choice img"),document.querySelector(".director-image-choice>.material-thumbnail-retry"))','manual Enter recovery')
  await browser.wait('!document.querySelector(".director-image-choice>.material-thumbnail-retry").disabled','Enter recovery idle')
  await browser.clickSelector(retry)
  await until(()=>signs.get('composer-image')===5,'pointer signing request')
- await browser.wait('document.querySelector(".director-image-choice img")?.naturalWidth===1','manual pointer recovery')
+ await browser.wait('window.__forgeImagePredicate("composer",document.querySelector(".director-image-choice img"),document.querySelector(".director-image-choice>.material-thumbnail-retry"))','manual pointer recovery')
  await browser.wait('!document.querySelector(".director-image-choice>.material-thumbnail-retry").disabled','pointer recovery idle')
  assert.equal(await browser.evaluate('window.referenceActions'),0)
  await key('.director-image-choice>button:first-child','Enter')
@@ -114,11 +116,11 @@ test('real styled thumbnail consumers keep recovery outside their primary action
  await browser.wait('document.activeElement?.tagName==="TEXTAREA"','composer close focus')
  await browser.evaluate(`document.querySelector('${boardRetry}').scrollIntoView({block:'center'})`)
  await key(boardRetry,'Enter')
- await browser.wait('document.querySelector(".pp-task-card img")?.naturalWidth===1','board manual recovery')
+ await browser.wait('window.__forgeImagePredicate("board",document.querySelector(".pp-task-card img"),document.querySelector(".pp-task-card>.material-thumbnail-retry"))','board manual recovery')
  assert.equal(signs.get('board-image'),3)
  await key(boardRetry,'Space')
  await until(()=>signs.get('board-image')===4,'board Space signing request')
- await browser.wait('document.querySelector(".pp-task-card img")?.naturalWidth===1','board Space retry')
+ await browser.wait('window.__forgeImagePredicate("board",document.querySelector(".pp-task-card img"),document.querySelector(".pp-task-card>.material-thumbnail-retry"))','board Space retry')
  await browser.wait('!document.querySelector(".pp-task-card>.material-thumbnail-retry").disabled','board idle')
  await browser.clickSelector(boardRetry)
  await until(()=>signs.get('board-image')===5,'board pointer signing request').catch(async error=>{
@@ -128,7 +130,7 @@ test('real styled thumbnail consumers keep recovery outside their primary action
   try{await browser.capture('board-pointer-failure',process.env.FORGE_W01_EVIDENCE_DIR??'/tmp/item35-consumers-evidence','body')}catch(captureError){console.error('failure-capture',captureError.message)}
   throw error
  })
- await browser.wait('document.querySelector(".pp-task-card img")?.naturalWidth===1','board pointer retry')
+ await browser.wait('window.__forgeImagePredicate("board",document.querySelector(".pp-task-card img"),document.querySelector(".pp-task-card>.material-thumbnail-retry"))','board pointer retry')
  await browser.wait('!document.querySelector(".pp-task-card>.material-thumbnail-retry").disabled','board pointer idle')
  assert.deepEqual(await browser.evaluate('[window.taskActions,window.nodeActions]'),[0,0])
  await browser.capture('board-recovered-390','/tmp/item35-consumers-evidence','body')
@@ -141,5 +143,6 @@ test('real styled thumbnail consumers keep recovery outside their primary action
  await key('.pp-task-card>button[data-task]','Space')
  assert.equal(await browser.evaluate('window.taskActions'),1)
  assert.equal(await browser.evaluate('document.querySelectorAll("button button").length'),0)
+ console.log('browser-evidence-summary',JSON.stringify(evidence.summary()))
  console.log(JSON.stringify({signs:Object.fromEntries(signs),css:true,widths:[1280,390]}))
-})
+},{signal:t.signal}))

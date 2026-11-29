@@ -102,7 +102,17 @@ jobs:
           curl -fsS --retry 30 --retry-all-errors http://127.0.0.1:9000/health
           node --experimental-strip-types --test --test-concurrency=1 scripts/resource-read-transaction.test.mjs scripts/p085-d-asset-api.test.mjs scripts/p085-e-storage.test.mjs scripts/p085-c4-business.test.mjs scripts/pr03-material-derivatives.integration.mjs scripts/material-reference-coverage.test.mjs scripts/resource-upload-selection-browser.test.mjs scripts/item35-real-storage-lifecycle.integration.mjs
           node scripts/workspace-startup-browser.mjs
-      - run: node --experimental-strip-types --test scripts/modal-component-guard.test.mjs scripts/instant-canvas-history.test.mjs scripts/item23-resource-pagination.test.mjs scripts/item24-upload-owner.test.mjs scripts/item24-upload-browser.test.mjs scripts/item35-image-recovery-browser.test.mjs scripts/item35-thumbnail-consumers-browser.test.mjs scripts/item35-vite-startup.test.mjs scripts/fixture-keyboard.test.mjs
+      - run: node --experimental-strip-types --test scripts/modal-component-guard.test.mjs scripts/instant-canvas-history.test.mjs scripts/item23-resource-pagination.test.mjs scripts/item24-upload-owner.test.mjs scripts/item24-upload-browser.test.mjs scripts/item35-image-recovery-browser.test.mjs scripts/item35-thumbnail-consumers-browser.test.mjs scripts/item35-vite-startup.test.mjs scripts/fixture-keyboard.test.mjs scripts/browser-failure-evidence.test.mjs scripts/browser-document-evidence.test.mjs
+        env:
+          FORGE_W01_EVIDENCE_DIR: ${{ runner.temp }}/item43-evidence
+      - name: Retain sanitized browser failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: item43-interaction-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/item43-evidence/interaction-*.json
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Production task inputs and board framing
         env:
           DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test

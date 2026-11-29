@@ -1,3 +1,4 @@
+import {browserEvidenceScript} from './browser-failure-evidence.mjs'
 import {fixtureKeyParams} from './fixture-keyboard.mjs'
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
@@ -46,7 +47,7 @@ export async function saveTextWorkflowEditor(browser,prompt,name='未命名 Work
 
 }
 
-export async function openChrome({headed=false}={}){
+export async function openChrome({headed=false,evidence}={}){
   const chrome=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome'].find(file=>file&&existsSync(file))
   assert.ok(chrome,'Chrome executable required')
   const profile=await mkdtemp(join(tmpdir(),'forge-fixture-chrome-'))
@@ -81,8 +82,40 @@ export async function openChrome({headed=false}={}){
     await once(socket,'open')
     const pending=new Map(),listeners=new Map(),requests=[],errors=[]
     let sequence=0
+    const inputCalls=new Set()
+    let documentCount=0,lastDocumentEpoch
+    const contexts=new Map(),networkDocuments=new Map()
+    let networkClock
     socket.addEventListener('message',event=>{
       const message=JSON.parse(event.data),reply=pending.get(message.id)
+      if(inputCalls.delete(message.id))evidence?.record('cdp',{id:message.id,phase:message.error?'error':'reply'})
+      if(evidence&&message.method==='Runtime.executionContextCreated'&&message.params.context.auxData?.isDefault){
+        const context=message.params.context.id;contexts.set(context,{});if(contexts.size>64)contexts.delete(contexts.keys().next().value)
+        evidence.record('context-created',{context})
+      }
+      if(evidence&&message.method==='Runtime.executionContextDestroyed'){
+        const context=message.params.executionContextId;if(contexts.has(context))evidence.record('context-destroyed',{context,...contexts.get(context)});contexts.delete(context)
+      }
+      if(evidence&&message.method==='Runtime.executionContextsCleared'){evidence.record('contexts-cleared');contexts.clear()}
+      if(message.method==='Runtime.bindingCalled'&&message.params.name==='__forgeEvidence'){try{
+        const {kind,data}=JSON.parse(message.params.payload),context=message.params.executionContextId
+        if(typeof data.documentEpoch==='number'){contexts.set(context,{documentEpoch:data.documentEpoch});if(contexts.size>64)contexts.delete(contexts.keys().next().value);lastDocumentEpoch=data.documentEpoch}
+        evidence?.record(kind,{...data,context})
+      }catch{}}
+      if(evidence&&['Network.requestWillBeSent','Network.responseReceived'].includes(message.method)){
+        const response=message.method==='Network.responseReceived'
+        const payload=response?message.params.response:message.params.request
+        const url=new URL(payload.url)
+        const category=url.pathname.includes('/storage/materials/')?'signing':url.pathname.startsWith('/object/')?'object':null
+        if(category){
+          const requestId=message.params.requestId
+          if(!response){networkDocuments.set(requestId,lastDocumentEpoch);if(networkDocuments.size>128)networkDocuments.delete(networkDocuments.keys().next().value);if(message.params.wallTime!==undefined)networkClock={epoch:message.params.wallTime*1000,mono:message.params.timestamp*1000}}
+          const cdpMono=message.params.timestamp*1000
+          evidence.record('network',{phase:response?'response':'request',category,documentEpoch:networkDocuments.get(requestId),cdpMono,sourceEpoch:networkClock?networkClock.epoch+cdpMono-networkClock.mono:undefined,...(response?{status:payload.status}:{})})
+          if(response)networkDocuments.delete(requestId)
+        }
+      }
+      if(message.method==='Page.frameNavigated'&&!message.params.frame.parentId)evidence?.record('navigation',{phase:'commit',count:++documentCount})
       if(reply){
         pending.delete(message.id)
         if(message.error)reply.reject(Error(message.error.message))
@@ -102,8 +135,10 @@ export async function openChrome({headed=false}={}){
     }
     function call(method,params={}){
       const id=++sequence
+      if(['Page.navigate','Page.reload'].includes(method))evidence?.record('navigation',{phase:method==='Page.reload'?'reload':'navigate'})
+      if(evidence&&method.startsWith('Input.')){inputCalls.add(id);evidence.record('cdp',{id,method,phase:'send'})}
       return new Promise((resolve,reject)=>{
-        const timer=setTimeout(()=>{pending.delete(id);reject(Error(`CDP timeout: ${method}`))},10000)
+        const timer=setTimeout(()=>{pending.delete(id);inputCalls.delete(id);evidence?.record('cdp',{id,phase:'timeout'});reject(Error(`CDP timeout: ${method}`))},10000)
         pending.set(id,{resolve:value=>{clearTimeout(timer);resolve(value)},reject:error=>{clearTimeout(timer);reject(error)}})
         socket.send(JSON.stringify({id,method,params}))
       })
@@ -113,6 +148,7 @@ export async function openChrome({headed=false}={}){
       if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description??result.exceptionDetails.text)
       return result.result.value
     }
+    const clockSync=async()=>{const nodeStart=Date.now();const data=await evaluate('({documentEpoch:performance.timeOrigin,rendererEpoch:performance.timeOrigin+performance.now()})');evidence.record('clock-sync',{nodeStart,nodeEnd:Date.now(),...data})}
     const wait=(expression,label)=>until(()=>evaluate(expression),label)
     async function reload(){
       const {frameTree:{frame}}=await call('Page.getFrameTree')
@@ -123,6 +159,7 @@ export async function openChrome({headed=false}={}){
       try{
         await call('Page.reload',{ignoreCache:true})
         await until(()=>loaded,'reloaded main frame')
+        if(evidence)await clockSync()
       }finally{unsubscribe()}
     }
     async function navigate(url){
@@ -135,6 +172,7 @@ export async function openChrome({headed=false}={}){
         assert.ok(!errorText,errorText)
         if(loaderId)await until(()=>loaded.has(loaderId),'fixture document loaded: '+target)
         else await wait('location.href==='+JSON.stringify(target),'same-document navigation: '+target)
+        if(evidence)await clockSync()
       }finally{unsubscribe()}
     }
     const point=async expression=>await wait(`(() => {
@@ -149,6 +187,7 @@ export async function openChrome({headed=false}={}){
     })()`,'visible enabled control: '+expression)
     async function press(expression){
       const coordinates=await point(expression)
+      evidence?.record('point',coordinates)
       await call('Input.dispatchMouseEvent',{type:'mousePressed',...coordinates,button:'left',clickCount:1})
       await call('Input.dispatchMouseEvent',{type:'mouseReleased',...coordinates,button:'left',clickCount:1})
     }
@@ -183,6 +222,7 @@ export async function openChrome({headed=false}={}){
     }
     for(const domain of ['Page','Runtime','Network'])await call(domain+'.enable')
     await call('Page.setLifecycleEventsEnabled',{enabled:true})
+    if(evidence){await call('Runtime.addBinding',{name:'__forgeEvidence'});await call('Page.addScriptToEvaluateOnNewDocument',{source:browserEvidenceScript})}
     return {call,onEvent,evaluate,wait,navigate,reload,click,clickSelector,activate,type,capture,requests,errors,close}
   }catch(error){
     await close()
