@@ -59,7 +59,7 @@ jobs:
           storage=$(docker run -d -p 127.0.0.1:9000:9000 -e RUSTFS_ACCESS_KEY=forge-local-s3 -e RUSTFS_SECRET_KEY=forge-local-only-secret rustfs/rustfs@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74 /data)
           trap 'docker rm -fv "$storage" >/dev/null' EXIT
           curl -fsS --retry 30 --retry-all-errors http://127.0.0.1:9000/health
-          node --experimental-strip-types --test --test-concurrency=1 scripts/resource-read-transaction.test.mjs scripts/p085-d-asset-api.test.mjs scripts/p085-e-storage.test.mjs scripts/p085-c4-business.test.mjs scripts/pr03-material-derivatives.integration.mjs scripts/material-reference-coverage.test.mjs scripts/resource-upload-selection-browser.test.mjs
+          node --experimental-strip-types --test --test-concurrency=1 scripts/resource-read-transaction.test.mjs scripts/p085-d-asset-api.test.mjs scripts/p085-e-storage.test.mjs scripts/p085-c4-business.test.mjs scripts/pr03-material-derivatives.integration.mjs scripts/material-reference-coverage.test.mjs scripts/resource-upload-selection-browser.test.mjs scripts/item35-real-storage-lifecycle.integration.mjs
           node scripts/workspace-startup-browser.mjs
       - run: node --experimental-strip-types --test scripts/modal-component-guard.test.mjs scripts/instant-canvas-history.test.mjs scripts/item23-resource-pagination.test.mjs scripts/item24-upload-owner.test.mjs scripts/item24-upload-browser.test.mjs scripts/item35-image-recovery-browser.test.mjs scripts/item35-thumbnail-consumers-browser.test.mjs scripts/item35-vite-startup.test.mjs scripts/fixture-keyboard.test.mjs
       - name: Production task inputs and board framing
