@@ -190,3 +190,7 @@ CI 当前使用 Node 22，执行选择性契约、浏览器、PostgreSQL/RustFS 
 ## Item23：资源分页执行 owner（2026-11-29）
 
 资产与素材追加分页统一同步互斥及 epoch 失效合同，删除两份旧执行体；列表、cursor 与路由状态仍由 Workspace 持有。[ADR、调用方与验证范围](./09-resource-pagination-owner.md)。上传恢复、Canvas 和全局 library 留待独立现查，不代表整个 Workspace 治理完成。
+
+## Item24：项目素材上传恢复 owner（2026-11-29）
+
+上传、取消与检查完成共享同步互斥 owner，删除 Workspace 的执行体和 JSX 恢复旁路；文件/列表/路由状态仍由 Workspace 持有。[ADR、冻结合同与实际验证](./10-upload-recovery-owner.md)。Canvas 保存/文本资产 attempt、Workflow runtime 完整依赖和状态裁决、全局 library、上传离开/超时策略留待独立批次；本批不代表完整 Workspace 或 Workflow 治理完成。
