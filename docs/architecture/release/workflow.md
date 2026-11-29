@@ -41,6 +41,6 @@ RELEASE_APPROVED_SHA必须精确等于审核目标，仅是防误执行闸门，
 
 运行 python3 scripts/release/workflow/regression_test.py；覆盖真实变换执行、旧COPY/AppleDouble严格拒绝、固定删除范围、未知user、启动502→200、401立即失败与连续502有界结束。bash -n检查全部shell，Python compileall检查脚本。
 
-具备Docker时使用 python3 scripts/release/workflow/docker_regression.py BASE_ID CADDY_ID PG_ID，三个参数必须是**本地已有**不可变镜像ID，BASE为含sh/mkdir/touch的基础镜像（例如Node），Caddy含BusyBox nc。脚本仅本地network none合成fixture：真实BuildKit带陈旧/AppleDouble基础替换并保留依赖哨兵、真实Caddy正常/维护/恢复普通与storage四写方法及对照站点矩阵、空白PG整库dump/restore及账本比较；finally清理自身容器/卷/tag，保留原镜像和build cache。不读生产Compose，不连接生产或付费模型。真实跨reload旧连接关闭/重连与迁移051旧runner兼容仍沿历史限定证据，不冒称本地新增证明。
+具备Docker时使用 python3 scripts/release/workflow/docker_regression.py BASE_ID CADDY_ID PG_ID，三个参数必须是**本地已有**不可变镜像ID，BASE为含sh/mkdir/touch的基础镜像（例如Node），Caddy含BusyBox nc。脚本仅本地合成fixture：容器network none，真实BuildKit带陈旧/AppleDouble基础替换并保留依赖哨兵、完整内容清单与错误层负例、同版本Caddy正常/维护/恢复普通与storage四写方法及对照站点矩阵、R5语法合法但路由失效负例；实际调用backup.sh完成空白PG整库dump/restore及账本比较，坏dump拒绝且EXIT清理；实际ready.sh用宿主loopback合成HTTP和真实容器inspect验证初始502/503后成功、401/坏200立即失败、持续502十次耗尽、错误身份及退出容器在HTTP前拒绝；finally清理自身容器/卷/tag，保留原镜像和build cache。不读生产Compose，不连接生产或付费模型。真实跨reload旧连接关闭/重连与迁移051旧runner兼容仍沿历史限定证据，不冒称本地新增证明。
 
-本次Docker daemon不可达，容器回归未运行，必须在合适本地主机补齐后才可把仓库版称为真实容器验证通过；无需刷billing CI重跑。脚本回归不替代每次发布真实Caddy实际503及私有备份恢复。
+初次交付时Docker daemon不可达；后续经授权诊断为Docker Desktop未运行，通过后台正常启动恢复，本地真实容器回归已通过，详见 [本地验证记录](item50-local-validation.md)。无需刷billing CI重跑。脚本回归不替代每次发布真实Caddy实际503及私有备份恢复。
