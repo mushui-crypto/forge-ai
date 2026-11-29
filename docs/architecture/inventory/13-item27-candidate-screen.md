@@ -49,3 +49,13 @@ checkpoint 前信号退出会令 exitCode 保持 null，旧回调持续返回 fa
 该回归默认由npm test glob发现；当前CI为显式测试列表，未包含新文件或完整D1 cleanup分支，本批只允许三文件故不扩大CI配置。CI绿灯只证明现有门禁通过，精准回归另附本地证据；没有PG/S3、abort、孙进程继承管道或完整cleanup进程故障集成证据。真实cleanup没有AbortSignal，本次不新增它；信号退出后已有finally不会重复杀进程，15秒误等仅影响保留测试工具的失败速度与诊断，不影响生产领域数据。
 
 三共享候选最终均不实施：阶段runner已完成收敛；cleanup/media子入口仅重复少量安全gate且生命周期不同；media父生命周期无当前第二消费执行体可删。本方向关闭，不继续扩展全仓审计；本次只修复有真实调用方的退出识别缺口。
+
+## 独立复审后的持续门禁补充
+
+395be35 的独立审查通过，后续补充覆盖缺口：CI 的现有 Script syntax and phase-09 regression contracts 命令追加 d1-cleanup-exit.test.mjs，避免仅由本地或 npm test glob 执行。此前“CI未包含新测试”的说明只适用于395be35；本补充提交起持续运行该回归，但仍不运行完整D1 PG/S3场景。
+
+用完整真实 killAt 源码替换 callback-only 接缝，与真实 until 一起执行其原 try/finally。唯一源码替换是 import.meta.url 的等值源文件URL绑定；fork注入真实Node spawn，保留实际IPC通道，原 child.send 请求到达子进程后才触发响应。fixture数据库/桶变量仅占位，不调用PG/S3。信号退出、自然0、非零7均约78–82ms按原stderr拒绝；checkpoint分支真实发送IPC消息，原killAt执行SIGKILL、等待exit并写diagnostic。存活子进程等默认15秒后由原finally强杀回收，断言在测试兜底清理前检查exitCode/signalCode；兜底finally再等exit及close，防止断言失败泄漏子进程。
+
+五项完整生命周期回归通过，超时15036.73ms；用它替换旧的超时用例，常规门禁仍只付一次15秒等待。完整源码若无法提取则明确失败，无复制谓词或通用进程框架。原始日志：/tmp/item27-complete-killat.log；旧谓词对照与组合CI命令结果另随本批交付。该测试仍不覆盖生产Worker、后代进程树、AbortSignal或真实对象删除，不扩展全仓治理完成度。
+
+最终本地验证：同套完整生命周期测试对临时旧谓词副本为4通过/1失败，仅signal退出等待15023.58ms后抛Timed out而非原stderr；新增CI组合命令实跑22通过、0失败、0跳过（81.90秒），见 /tmp/item27-complete-killat-old.log 与 /tmp/item27-ci-command.log。lint（296脚本及ESLint）和diff-check通过。本补充只改CI、此记录和回归文件；一行退出修复未再改，lockfile哈希保持原值。

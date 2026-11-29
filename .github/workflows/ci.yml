@@ -26,7 +26,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - name: Script syntax and phase-09 regression contracts
-        run: node --test scripts/check-script-syntax.test.mjs scripts/phase09-regression.test.mjs
+        run: node --test scripts/check-script-syntax.test.mjs scripts/phase09-regression.test.mjs scripts/d1-cleanup-exit.test.mjs
       - name: Shared export bytes and import boundaries
         run: node --experimental-strip-types --test scripts/export-file-builder.test.mjs scripts/export-import-boundary.test.mjs scripts/h1-export.test.mjs
       - name: Frozen Agent tool inputs and pure import boundaries
