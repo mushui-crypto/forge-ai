@@ -1,5 +1,7 @@
 # FORGE AI 架构审查与演进方案
 
+应用发布、门禁、停机备份恢复与兼容回退见 [发布流程](release/workflow.md)，包含 Item48 R6 历史证据边界及仓库版验证限制。
+
 ## Production Plan V1.2（2026-11-27）
 
 Production Verified / Known Issues。规划与普通画布对象共享选择及历史操作。删除与撤销重做通过服务端事务提交。Migration 049 保留规划 ID 和历史成果，并限制归档后的编辑与新模型派发。[生产验收及回滚记录](pp-v11/canvas-edit-acceptance.md)
