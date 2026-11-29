@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {createServer} from 'vite'
+import {createMaterialFixture} from './lib/item35-browser-fixture.mjs'
 import {openChrome} from './lib/workflow-fixture-chrome.mjs'
 
 test('mounted MaterialThumbnail bounds bad-object signing and manual retry recovers',{timeout:60000},async t=>{
  let signs=0,objects=0,good=false,pending=false,ttl=180,stable=false,version='v1',apiDenied=false
- const vite=await createServer({server:{host:'127.0.0.1',port:0},plugins:[{name:'owned-image-http',configureServer(server){
+ const vite=await createMaterialFixture({server:{host:'127.0.0.1',port:0},plugins:[{name:'owned-image-http',configureServer(server){
  server.middlewares.use((req,res,next)=>{
   if(req.url==='/item35'){res.setHeader('content-type','text/html');res.end('<div id="root"></div>');return}
   if(req.url?.startsWith('/api/v1/projects/')){signs++;res.setHeader('content-type','application/json');if(apiDenied){res.statusCode=403;res.end(JSON.stringify({data:null,error:{code:'FORBIDDEN',message:'fixture denied',retryable:false},meta:{requestId:'fixture'}}));return}res.end(JSON.stringify({data:{state:pending?'pending':'ready',url:pending?undefined:'/bad-object?n='+(stable?'same':signs),expiresIn:pending?undefined:ttl,resourceVersion:version},error:null,meta:{requestId:'fixture'}}));return}
@@ -15,7 +15,7 @@ test('mounted MaterialThumbnail bounds bad-object signing and manual retry recov
  let browser
  t.after(async()=>{await browser?.close();await vite.close()})
  await vite.listen();browser=await openChrome();await browser.navigate(vite.resolvedUrls.local[0]+'item35')
- await browser.evaluate(`(async()=>{const refresh=await import("/@react-refresh");refresh.default.injectIntoGlobalHook(window);window.$RefreshReg$=()=>{};window.$RefreshSig$=()=>type=>type;window.__vite_plugin_react_preamble_installed__=true;const React=await import('/node_modules/.vite/deps/react.js');const {default:{createRoot}}=await import('/node_modules/.vite/deps/react-dom_client.js');const {MaterialThumbnail}=await import('/src/server-mode/MaterialThumbnail.tsx');(window.firstRoot=createRoot(document.getElementById('root'))).render(React.default.createElement(MaterialThumbnail,{projectId:'p',materialId:'m'}));return true})()`)
+ await browser.evaluate(`(async()=>{const refresh=await import("/@react-refresh");refresh.default.injectIntoGlobalHook(window);window.$RefreshReg$=()=>{};window.$RefreshSig$=()=>type=>type;window.__vite_plugin_react_preamble_installed__=true;const {React}=await import('/__item35/runtime.mjs');const {createRoot}=await import('/__item35/runtime.mjs');const {MaterialThumbnail}=await import('/src/server-mode/MaterialThumbnail.tsx');(window.firstRoot=createRoot(document.getElementById('root'))).render(React.createElement(MaterialThumbnail,{projectId:'p',materialId:'m'}));return true})()`)
  if(process.env.ITEM35_BASELINE){await browser.wait('document.querySelector("img")!==null','mounted image');await new Promise(r=>setTimeout(r,1200));assert.ok(signs>=3);console.log(JSON.stringify({baseline:true,signs,objects}));return}
  await browser.wait('Boolean(document.querySelector("button[data-image-retry][data-image-failed]"))','bounded failure')
  assert.equal(signs,2);assert.equal(objects,2)
@@ -30,8 +30,8 @@ test('mounted MaterialThumbnail bounds bad-object signing and manual retry recov
  await new Promise(resolve=>setTimeout(resolve,300));assert.equal(signs,4)
  await browser.evaluate(`(async()=>{
  window.firstRoot.unmount()
- const React=(await import('/node_modules/.vite/deps/react.js')).default
- const {createRoot}=(await import('/node_modules/.vite/deps/react-dom_client.js')).default
+ const {React}=await import('/__item35/runtime.mjs')
+ const {createRoot}=await import('/__item35/runtime.mjs')
  const {MaterialThumbnail}=await import('/src/server-mode/MaterialThumbnail.tsx')
  const {useMaterialResource}=await import('/src/app/service-access/material-preview.ts')
  function Probe({projectId,materialId,variant}){
@@ -85,8 +85,8 @@ test('mounted MaterialThumbnail bounds bad-object signing and manual retry recov
  await new Promise(resolve=>setTimeout(resolve,300));assert.equal(signs,beforeDenied+1)
  apiDenied=false
  await browser.evaluate(`(async()=>{
- const React=(await import('/node_modules/.vite/deps/react.js')).default
- const {createRoot}=(await import('/node_modules/.vite/deps/react-dom_client.js')).default
+ const {React}=await import('/__item35/runtime.mjs')
+ const {createRoot}=await import('/__item35/runtime.mjs')
  const {CanvasResourceLibrary}=await import('/src/components/canvas/CanvasResourceLibrary.tsx')
  const {GlobalAssetLibrary}=await import('/src/server-mode/CreationHome.tsx')
  const container=document.createElement('div');document.body.append(container)
