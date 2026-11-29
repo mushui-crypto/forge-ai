@@ -1,3 +1,4 @@
+import {createUploadController,type UploadOptions,type UploadPhase} from './upload-controller'
 import {createResourcePagination} from './resource-pagination'
 import {directorCanvasImages,uploadDirectorReference} from './director-reference-images'
 import {assetSkills, isCharacterDirection, skillLabels, type AssetSkill} from '@/agent/direct-asset-skill'
@@ -112,8 +113,6 @@ type AssetRecord={id:string;name:string;type?:string;revision:number;currentVers
 type AssetVersionRecord={id:string;versionNumber:number;material?:{id:string;mediaType?:string;mock?:boolean}}
 type ServerMaterial={projectId:string;materialId:string;uri:string;originalFileName:string;mediaType:string;sizeBytes:number;sha256:string;storageState:string;createdAt:string;content?:string}
 type UploadSession={id:string;original_file_name:string;declared_media_type:string;declared_size_bytes:string;status:string;expires_at:string}
-type UploadPhase='sending'|'finishing'|'cancelling'
-type ActiveUpload={phase:UploadPhase;request?:XMLHttpRequest}
 type Tab = 'trace'|'agent'|'projects'|'community'|'home'|'library'|'overview'|'canvas'|'assets'|'workflows'|'output'|'reviews'|'exports'|'members'
 const workspaceViews: readonly Tab[]=['home','projects','library','community','overview','canvas','assets','workflows','output','exports','members','reviews','agent','trace']
 type WorkspaceLocation={tab:Tab;projectId:string;canvasId?:string;workflowId?:string;draftId?:string}
@@ -380,7 +379,7 @@ export default function ServerModeWorkspace() {
   const [assetNextCursor,setAssetNextCursor]=useState<string|null>(null),[materialNextCursor,setMaterialNextCursor]=useState<string|null>(null),[loadingAssetPage,setLoadingAssetPage]=useState(false),[loadingMaterialPage,setLoadingMaterialPage]=useState(false)
   const assetPagination=useRef(createResourcePagination())
   const materialPagination=useRef(createResourcePagination())
-  const activeUpload=useRef<ActiveUpload|null>(null)
+  const uploadController=useRef(createUploadController())
   const [uploadPhase,setUploadPhase]=useState<UploadPhase|null>(null)
   const [sidebarExport,setSidebarExport]=useState(false)
   const [materialView,setMaterialView]=useState<'list'|'grid'>('list')
@@ -1044,95 +1043,15 @@ export default function ServerModeWorkspace() {
   const toggleAssetTrash=()=>{if(!assetData)return;void mutate(async()=>{const route=`${path}/assets/${encodeURIComponent(assetData.asset.id)}${assetData.asset.deletedAt?'/restore':''}` as `/api/v1/${string}`;if(assetData.asset.deletedAt)await apiClient.post(route,{expectedRevision:assetData.asset.revision});else await apiClient.delete(route,{expectedRevision:assetData.asset.revision});invalidateCanvasResourceCache(projectId);await openAsset(assetData.asset.id)})}
   const uploadRoute=(id:string)=>`/api/v1/projects/${encodeURIComponent(projectId)}/storage/uploads/${encodeURIComponent(id)}` as const
   const clearUpload=()=>{setUploadId('');setUploadFile(null);setUploadProgress(null)}
-  const uploadMaterial=async()=>{
-    if(!uploadFile||activeUpload.current)return
-    const epoch=requestEpoch.current
-    const operation:ActiveUpload={phase:uploadId?'finishing':'sending'}
-    activeUpload.current=operation
-    const changePhase=(phase:UploadPhase)=>{operation.phase=phase;setUploadPhase(phase)}
-    const cancelled=()=>operation.phase==='cancelling'
-    const current=()=>epoch===requestEpoch.current
-    let id=uploadId
-    setBusy(true);setError('');setUploadProgress(0)
-    setUploadPhase(operation.phase)
-    try{
-      type Ticket={uploadUrl:string;headers:Record<string,string>}
-      let ticket:Ticket
-      if(id){
-        try{
-          await apiClient.post(`${uploadRoute(id)}/complete`,{})
-          if(current()){clearUpload();await loadTab()}
-          return
-        }catch{
-          if(!current())return
-          changePhase('sending')
-          ticket=await apiClient.post<Ticket>(`${uploadRoute(id)}/retry`,{})
-        }
-      }else{
-        const session=await apiClient.post<Ticket&{uploadId:string}>(`${path}/storage/uploads` as `/api/v1/${string}`,
-          {fileName:uploadFile.name,mediaType:uploadFile.type,sizeBytes:uploadFile.size})
-        id=session.uploadId
-        ticket=session
-      }
-      if(cancelled())return
-      if(!current())return
-      setUploadId(id)
-      await new Promise<void>((resolve,reject)=>{
-        const request=new XMLHttpRequest()
-        operation.request=request
-        request.open('PUT',ticket.uploadUrl)
-        for(const [key,value] of Object.entries(ticket.headers))request.setRequestHeader(key,value)
-        request.upload.onprogress=event=>{if(current()&&event.lengthComputable)setUploadProgress(Math.round(event.loaded/event.total*100))}
-        request.onload=()=>request.status>=200&&request.status<300?resolve():reject(new Error(`对象存储上传失败 (${request.status})`))
-        request.onerror=()=>reject(new Error('网络中断，上传未完成。'))
-        request.onabort=()=>reject(new Error('上传已取消。'))
-        request.send(uploadFile)
-      })
-      if(cancelled()||!current())return
-      changePhase('finishing')
-      await apiClient.post(`${uploadRoute(id)}/complete`,{})
-      if(current()){clearUpload();await loadTab()}
-    }catch(reason){
-      if(current()&&!cancelled())setError(reason instanceof Error?reason.message:'上传失败，可保留文件后重试。')
-    }finally{
-      if(cancelled()){
-        try{
-          if(id)await apiClient.delete(uploadRoute(id),{})
-          if(current()){clearUpload();await loadTab()}
-        }catch{
-          if(current()){setUploadId(id);setError('取消请求未完成，可从未完成上传列表重试。')}
-        }
-      }
-      if(activeUpload.current===operation){
-        activeUpload.current=null
-        setUploadPhase(null)
-      }
-      if(current())setBusy(false)
-    }
-  }
-  const cancelUpload=async(id:string)=>{
-    const operation=activeUpload.current
-    if(operation){
-      if(operation.phase!=='sending')return
-      operation.phase='cancelling'
-      setUploadPhase('cancelling')
-      operation.request?.abort()
-      return
-    }
-    if(!id){clearUpload();return}
-    const epoch=requestEpoch.current
-    setBusy(true);setError('')
-    try{
-      await apiClient.delete(uploadRoute(id),{})
-      if(epoch!==requestEpoch.current)return
-      if(id===uploadId)clearUpload()
-      await loadTab()
-    }catch{
-      if(epoch===requestEpoch.current)setError('取消请求未完成，可从未完成上传列表重试。')
-    }finally{
-      if(epoch===requestEpoch.current)setBusy(false)
-    }
-  }
+  const uploadOptions=():UploadOptions=>({
+    file:uploadFile,id:uploadId,epoch:requestEpoch.current,currentEpoch:()=>requestEpoch.current,
+    storage:`${path}/storage/uploads` as `/api/v1/${string}`,route:uploadRoute,
+    post:(route,body)=>apiClient.post(route,body),remove:(route,body)=>apiClient.delete(route,body),
+    clear:clearUpload,reload:loadTab,busy:setBusy,error:setError,progress:setUploadProgress,
+    phase:setUploadPhase,remember:setUploadId,
+  })
+  const uploadMaterial=()=>uploadController.current.upload(uploadOptions())
+  const cancelUpload=(id:string)=>uploadController.current.cancel(uploadOptions(),id)
   const cleanupUpload=(id:string)=>void mutate(()=>apiClient.post(`${path}/storage/uploads/${encodeURIComponent(id)}/cleanup` as `/api/v1/${string}`,{}))
   const openMaterial=(material:ServerMaterial)=>{void (async()=>{setError('');try{
     let url:string
@@ -1781,7 +1700,7 @@ export default function ServerModeWorkspace() {
           {tab==='assets'&&!draftAssetScope&&<section className="server-storage"><div className="server-storage-head"><h3>项目素材</h3><div className="server-material-toolbar"><div className="server-material-view" role="group" aria-label="素材视图">
             <Button type="button" variant="ghost" className="ui-button" aria-label="网格视图" title="网格视图" aria-pressed={materialView==='grid'} onClick={()=>setMaterialView('grid')}><LayoutGrid size={16}/></Button>
             <Button type="button" variant="ghost" className="ui-button" aria-label="列表视图" title="列表视图" aria-pressed={materialView==='list'} onClick={()=>setMaterialView('list')}><List size={16}/></Button>
-          </div>{['owner','editor'].includes(project?.role??'')&&<label className="server-file-picker ui-button"><Upload size={15}/>选择文件<input type="file" disabled={busy||uploadPhase!==null} accept=".png,.jpg,.jpeg,.webp,.svg,.psd,.glb,.gltf,.fbx,.obj,.mp3,.wav,.ogg,.mp4,.mov,.zip,.json,.txt" onChange={event=>{const file=event.target.files?.[0]??null;setUploadFile(file);setUploadId(file?uploads.find(item=>item.original_file_name===file.name&&Number(item.declared_size_bytes)===file.size)?.id??'':'')}}/></label>}</div></div>{uploadFile&&<div className="server-upload-row"><span>{uploadFile.name} · {(uploadFile.size/1024/1024).toFixed(2)} MB</span>{uploadProgress!==null&&<progress value={uploadProgress} max={100} aria-label="上传进度"/>}<Button className="ui-button primary" disabled={busy||uploadPhase!==null} onClick={()=>void uploadMaterial()}>{uploadId?'继续上传':'上传'}</Button><Button variant="outline" className="ui-button" disabled={uploadPhase?uploadPhase!=='sending':busy} onClick={()=>void cancelUpload(uploadId)}>{uploadPhase==='cancelling'?'正在取消…':'取消'}</Button></div>}{uploads.length>0&&<div className="server-pending-uploads" aria-live="polite"><strong>未完成上传</strong>{uploads.map(item=><div key={item.id}><span>{item.original_file_name} · {item.status}</span>{['completed','cancelled','expired'].includes(item.status)?<Button variant="outline" className="ui-button" disabled={busy} onClick={()=>cleanupUpload(item.id)}>清理临时对象</Button>:<><Button variant="outline" className="ui-button" disabled={busy} onClick={()=>{void apiClient.post(`${path}/storage/uploads/${encodeURIComponent(item.id)}/complete` as `/api/v1/${string}`,{}).then(()=>loadTab()).catch(reason=>setError(reason instanceof Error?reason.message:'请重新选择原文件后重试。'))}}>检查并完成</Button><Button variant="outline" className="ui-button" disabled={busy||uploadPhase!==null} onClick={()=>void cancelUpload(item.id)}>取消</Button></>}</div>)}</div>}{assetCategoryEmpty&&<EmptyState title={error?'暂无关联资产':'此分类暂无内容'}/>}{visibleMaterials.length>0&&<div className="server-material-list" data-view={materialView}>{visibleMaterials.map(material=>{
+          </div>{['owner','editor'].includes(project?.role??'')&&<label className="server-file-picker ui-button"><Upload size={15}/>选择文件<input type="file" disabled={busy||uploadPhase!==null} accept=".png,.jpg,.jpeg,.webp,.svg,.psd,.glb,.gltf,.fbx,.obj,.mp3,.wav,.ogg,.mp4,.mov,.zip,.json,.txt" onChange={event=>{const file=event.target.files?.[0]??null;setUploadFile(file);setUploadId(file?uploads.find(item=>item.original_file_name===file.name&&Number(item.declared_size_bytes)===file.size)?.id??'':'')}}/></label>}</div></div>{uploadFile&&<div className="server-upload-row"><span>{uploadFile.name} · {(uploadFile.size/1024/1024).toFixed(2)} MB</span>{uploadProgress!==null&&<progress value={uploadProgress} max={100} aria-label="上传进度"/>}<Button className="ui-button primary" disabled={busy||uploadPhase!==null} onClick={()=>void uploadMaterial()}>{uploadId?'继续上传':'上传'}</Button><Button variant="outline" className="ui-button" disabled={uploadPhase?uploadPhase!=='sending':busy} onClick={()=>void cancelUpload(uploadId)}>{uploadPhase==='cancelling'?'正在取消…':'取消'}</Button></div>}{uploads.length>0&&<div className="server-pending-uploads" aria-live="polite"><strong>未完成上传</strong>{uploads.map(item=><div key={item.id}><span>{item.original_file_name} · {item.status}</span>{['completed','cancelled','expired'].includes(item.status)?<Button variant="outline" className="ui-button" disabled={busy} onClick={()=>cleanupUpload(item.id)}>清理临时对象</Button>:<><Button variant="outline" className="ui-button" disabled={busy} onClick={()=>{void uploadController.current.complete(uploadOptions(),item.id)}}>检查并完成</Button><Button variant="outline" className="ui-button" disabled={busy||uploadPhase!==null} onClick={()=>void cancelUpload(item.id)}>取消</Button></>}</div>)}</div>}{assetCategoryEmpty&&<EmptyState title={error?'暂无关联资产':'此分类暂无内容'}/>}{visibleMaterials.length>0&&<div className="server-material-list" data-view={materialView}>{visibleMaterials.map(material=>{
             const canPreviewImage=material.mediaType.startsWith('image/')&&material.mediaType!=='image/svg+xml'&&
               ['verified','referenced'].includes(material.storageState)
             const isLinked=linkedMaterialIds.has(material.materialId)
