@@ -1,3 +1,4 @@
+import {fixtureKeyParams} from './lib/fixture-keyboard.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createMaterialFixture} from './lib/item35-browser-fixture.mjs'
@@ -56,7 +57,7 @@ test('real styled thumbnail consumers keep recovery outside their primary action
   phase('focus-start',{selector,key})
   assert.equal(await browser.evaluate(`(()=>{const b=document.querySelector(${JSON.stringify(selector)});b.focus();return document.activeElement===b})()`),true)
   phase('focus-ready',{selector,key})
-  const params={key:key==='Space'?' ':key,code:key,windowsVirtualKeyCode:key==='Space'?32:13,nativeVirtualKeyCode:key==='Space'?32:13}
+  const params=fixtureKeyParams(key)
   for(const type of ['keyDown','keyUp']){
    phase('dispatch-start',{selector,key,type})
    try{await browser.call('Input.dispatchKeyEvent',{type,...params,...(type==='keyDown'&&key==='Enter'?{text:'\r'}:{})});phase('dispatch-ack',{selector,key,type})}

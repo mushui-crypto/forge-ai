@@ -43,3 +43,12 @@ scripts/item35-thumbnail-consumers-browser.test.mjs 挂载真实 AgentComposer�
 失败关闭需先等待Vite扫描结束再关闭optimizer：Vite6.4.5并行关闭扫描与当时已有优化结果，扫描稍后登记的结果可能在root删除后继续写入。helper现等待scanProcessing及optimizer.close完成，然后关闭server，finally删除root，并传播关闭错误。受控扫描屏障回归验证扫描未完成时不提前关闭，完成关闭后及后续I/O回合缓存仍不存在；另验证关闭错误不被吞。没有用固定sleep窗口猜测停止时间。
 
 签名诊断改用真正的GET Network.requestWillBeSent集合；旧Chrome helper的requests只收POST，不能充当签名GET证据。Mac Node24/Chrome158新增一次完整八文件验证为35/36：具体卡在第一个Composer Space的keyUp CDP响应，keyDown已ack；10秒CDP超时和15秒held HTTP观察超时时，服务端held=0、composer签名仍2。原生keyup/click约在发keyUp后7.19秒记录；错误路径释放hold后，约18.05秒才记录到第三次GET并计数3，不能认定点击永久丢失，也不能定为已有held响应的等待闭环。后续延迟根因未证。诊断逐阶段记录并在错误路径释放held fixture且保留早期CDP rejection；未增加超时、重试/跳过断言或修改产品事件。本修订不关闭键盘或旧pointer风险。
+
+
+## Fixture native keyboard contract
+
+CDP Windows VK and native hardware codes are distinct. Chrome 158.0.8127.89 input_handler.cc copies nativeVirtualKeyCode unchanged; native_input_event_builder_mac.mm passes it directly to NSEvent keyCode. macOS HIToolbox Events.h defines Return=0x24 and Space=0x31, whereas old 13/32 identify W/U. The narrow fixture-keyboard owner now builds Enter/Space for the shared Chrome activate helper and Item35 consumer; Windows keeps its VK and Linux omits the optional native field rather than inventing a hardware code. Native pointer, DOM key/code, Windows VK, text, timeouts and assertions remain unchanged.
+
+Sources: https://chromium.googlesource.com/chromium/src/+/158.0.8127.89/content/browser/devtools/protocol/input_handler.cc ; https://chromium.googlesource.com/chromium/src/+/158.0.8127.89/content/browser/devtools/protocol/native_input_event_builder_mac.mm ; https://chromedevtools.github.io/devtools-protocol/tot/Input/#method-dispatchKeyEvent . SDK source is Carbon.framework/HIToolbox.framework/Headers/Events.h.
+
+One instrumented old/new comparison both passed; both old and correct Mac parameters recorded visibility hidden, so the comparison does not attribute hiding to the code mismatch. This confirms the field-contract defect, not the unique cause of every historical timeout. Consumer stability and original board pointer remain open pending independent review; no claim of production or hosted CI acceptance.
