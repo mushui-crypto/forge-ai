@@ -202,3 +202,9 @@ CI 当前使用 Node 22，执行选择性契约、浏览器、PostgreSQL/RustFS 
 ## Item26：Canvas Output HTTP
 
 [窄实施规格与本地部分实施状态](./12-canvas-output-http-spec.md)。完整 handler 已迁移；有效UUID的40组分支差分通过，独占PG Phase B 13通过/3媒体环境跳过，typecheck/lint/build通过；未提交，待独立复审。见记录末尾最新验收补充。
+
+### Item30 PG preflight 子项
+
+P0-3 部分收口：现有 phase09 入口每次（含 resume）先验证显式 DATABASE_URL_TEST 或既有 .env.postgres fallback 的只读 SELECT 1；缺失/不可达返回稳定失败码，CI 接入注入合同与真实 PG 探针。详见 [ADR 补充](./05-phase09-regression-kernel.md)；完整环境矩阵、skip 门禁和 required CI 决策仍开放，不新增 manifest 第二权威。当前仅本地可审，待 PR/独立复审。
+
+Item30 [测试责任矩阵及验证边界](./14-test-responsibility-matrix.md)：静态可达、CI声明与实际结果分别记录，不维护第二执行清单。

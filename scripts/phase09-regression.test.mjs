@@ -19,7 +19,7 @@ const walk=(dir='.')=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDi
 if(command==='git'&&args[0]==='ls-files'){process.stdout.write(walk().sort().join('\\0')+'\\0');process.exit(0)}
 if(command==='git'&&args[0]==='rev-parse'){console.log('fixture-head');process.exit(0)}
 if(args[0]==='--version'){console.log('fixture-version');process.exit(0)}
-fs.appendFileSync('calls.jsonl',JSON.stringify({command,args,marker:process.env.FORGE_REGRESSION_MARKER})+'\\n')
+fs.appendFileSync('calls.jsonl',JSON.stringify({command,args,marker:process.env.FORGE_REGRESSION_MARKER,...(process.env.FORGE_PG_RECORD?{database:process.env.DATABASE_URL_TEST,secret:process.env.FORGE_ITEM30_SECRET}: {})})+'\\n')
 if(process.env.FORGE_REAL_LINT&&args.join(' ')==='run lint'){
  const r=spawnSync(process.execPath,['scripts/check-script-syntax.mjs'],{stdio:'inherit'});process.exit(r.status??1)
 }
@@ -50,6 +50,9 @@ async function fixture(t, stage) {
     await chmod(path.join(directory, '.bin', command), 0o755)
   }
   await put('package.json', '{"type":"module"}')
+  await mkdir(path.join(directory, 'node_modules/pg'), { recursive: true })
+  await put('node_modules/pg/package.json', JSON.stringify({type: 'module', main: 'index.js'}))
+  await put('node_modules/pg/index.js', `import fs from 'node:fs'; export class Client { constructor(options) { if(process.env.FORGE_PG_RECORD) fs.writeFileSync('probe.json', JSON.stringify(options)) } async connect() { if(process.env.FORGE_PG_FAIL) throw Error('secret-url') } async query() {} async end() {} }`)
   await copyFile(path.join(root, 'scripts/lib/phase09-regression.mjs'), path.join(directory, 'scripts/lib/phase09-regression.mjs'))
   await copyFile(path.join(root, `scripts/p09-${stage}-regression.mjs`), path.join(directory, 'scripts/entry.mjs'))
   await copyFile(path.join(root, `scripts/fixtures/phase09-regression/${stage}.legacy.txt`), path.join(directory, 'legacy.mjs'))
@@ -58,7 +61,7 @@ async function fixture(t, stage) {
   const run = async (entry, env = {}, args = []) => {
     await rm(path.join(directory, 'calls.jsonl'), { force: true })
     let result
-    try { result = { ...await execute(process.execPath, [entry, ...args], { cwd: directory, timeout: env.FORGE_HOLD_PIPE ? 8000 : undefined, env: { ...process.env, PATH: `${directory}/.bin${path.delimiter}${process.env.PATH}`, FORGE_REGRESSION_MARKER: 'unchanged fixture environment', ...env } }), code: 0 } }
+    try { result = { ...await execute(process.execPath, [entry, ...args], { cwd: directory, timeout: env.FORGE_HOLD_PIPE ? 8000 : undefined, env: { ...process.env, PATH: `${directory}/.bin${path.delimiter}${process.env.PATH}`, FORGE_REGRESSION_MARKER: 'unchanged fixture environment', DATABASE_URL_TEST: 'postgresql://fixture.invalid/test', ...env } }), code: 0 } }
     catch (error) { result = { code: error.code, stdout: error.stdout, stderr: error.stderr } }
     let report, calls = []
     try { report = JSON.parse(await readFile(output, 'utf8')) } catch (error) { if (error.code !== 'ENOENT') throw error }
@@ -183,5 +186,44 @@ test('both syntax-check migrations still reach real lint and fail their final ac
       assert.equal(entry.exitCode, 1)
       assert.match(await readFile(path.join(f.directory, entry.logPath), 'utf8'), /SyntaxError/)
     }
+  }
+})
+
+for (const stage of ['c02-02', 'c02-03', 'd1']) {
+  test(`${stage}: PG validation precedes checkpoint reads and completed resume reuse`, async t => {
+    const f = await fixture(t, stage)
+    const completed = await f.run('scripts/entry.mjs')
+    assert.equal(completed.code, 0, completed.stderr)
+    const before = await readFile(f.output, 'utf8')
+    for (const env of [{ DATABASE_URL_TEST: '' }, { FORGE_PG_FAIL: '1' }]) {
+      const result = await f.run('scripts/entry.mjs', env, ['--resume'])
+      assert.equal(result.code, 1)
+      assert.equal(result.stderr.trim(), env.FORGE_PG_FAIL ? 'PG_UNREACHABLE' : 'PG_ENV_MISSING')
+      assert.deepEqual(result.calls, [])
+      assert.equal(await readFile(f.output, 'utf8'), before)
+    }
+    await writeFile(f.output, JSON.stringify({ ...JSON.parse(before), codeHash: 'stale checkpoint' }))
+    const result = await f.run('scripts/entry.mjs', { FORGE_PG_FAIL: '1' }, ['--resume'])
+    assert.equal(result.stderr.trim(), 'PG_UNREACHABLE')
+  })
+}
+
+
+test('fixture database and explicit override match the probe and every child without loading other fields', async t => {
+  const f = await fixture(t, 'c02-02')
+  await f.put('.env.postgres', 'DATABASE_URL_TEST=postgresql://fixture.invalid/fallback\nFORGE_ITEM30_SECRET=synthetic-do-not-load')
+  for (const supplied of [undefined, 'postgresql://fixture.invalid/explicit']) {
+    const result = await f.run('scripts/entry.mjs', {
+      DATABASE_URL_TEST: supplied, FORGE_PG_RECORD: '1', FORGE_ITEM30_SECRET: undefined,
+    })
+    assert.equal(result.code, 0, result.stderr)
+    const expected = supplied ?? 'postgresql://fixture.invalid/fallback'
+    assert.equal(JSON.parse(await readFile(path.join(f.directory, 'probe.json'), 'utf8')).connectionString, expected)
+    assert.ok(result.calls.length > 0)
+    for (const call of result.calls) {
+      assert.equal(call.database, expected)
+      assert.equal(call.secret, undefined)
+    }
+    assert.doesNotMatch(result.stdout + result.stderr + JSON.stringify(result.report), /fixture.invalid|synthetic-do-not-load/)
   }
 })

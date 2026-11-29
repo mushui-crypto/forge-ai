@@ -26,13 +26,17 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - name: Script syntax and phase-09 regression contracts
-        run: node --test scripts/check-script-syntax.test.mjs scripts/phase09-regression.test.mjs scripts/d1-cleanup-exit.test.mjs
+        run: node --test scripts/phase09-preflight.test.mjs scripts/check-script-syntax.test.mjs scripts/phase09-regression.test.mjs scripts/d1-cleanup-exit.test.mjs
       - name: Shared export bytes and import boundaries
         run: node --experimental-strip-types --test scripts/export-file-builder.test.mjs scripts/export-import-boundary.test.mjs scripts/h1-export.test.mjs
       - name: Frozen Agent tool inputs and pure import boundaries
         run: node --experimental-strip-types --test scripts/agent-tool-input.test.mjs scripts/agent-tool-import-boundary.test.mjs scripts/p08-agent-runtime.test.mjs scripts/p085-d-server-tool-contract.test.mjs scripts/p085-d-next-step.test.mjs
       - name: Frozen resource HTTP behavior and ownership boundaries
         run: node --experimental-strip-types --test scripts/resource-handler.test.mjs scripts/resource-handler-boundary.test.mjs scripts/project-agent-trace-handler.test.mjs scripts/canvas-output-handler.test.mjs
+      - name: Phase-09 real PostgreSQL preflight
+        env:
+          DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
+        run: node --test scripts/phase09-preflight.integration.mjs
       - name: Server Agent plan and recovery integration
         env:
           DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test

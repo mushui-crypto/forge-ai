@@ -46,3 +46,23 @@ CI 新增的合同步骤运行语法 CLI 6 项和阶段回归 11 项，原 CI �
 ### 失败生命周期补正
 
 独立复审与冻结旧实现探针确认：`b04faeb` 将原 `process.exit(1)` 改为返回状态后设置 exitCode，会等待孙进程持有的输出管道。修复前，三个入口的新增持管道探针均到 8 秒超时而非退出 1，旧实现均退出 1；共享内核恢复写完日志和报告后立即 `process.exit(1)`，不改变成功退出或续跑路径。该修复独立提交，替代此前冻结点；探针同时覆盖非零退出与信号退出，避免仅验证失败报告而漏掉 CLI 生命周期。
+
+
+## Item30：PG preflight 子批（本地可审，尚未提交）
+
+每次 runPhase09Regression 在建立/读取 checkpoint 与计算源码指纹前执行 PG preflight，含完成后的 resume；选择顺序、两轮、子测试断言与 timeout 不变。缺连接返回 `PG_ENV_MISSING`，连接/SELECT 1/关闭失败返回 `PG_UNREACHABLE`，CLI 退出 1，无数据库地址或原始异常输出；未成功前不写 evidence 或启动子步骤。Client 在 connect/query 的 finally 中关闭。
+
+合同核对纠正最初规格：p085-b-postgres.test.mjs:9、p085-e-storage.test.mjs:7 等现有测试明确读取仓库根 `.env.postgres`，不能强制只允许 shell env。实现按显式 DATABASE_URL_TEST 优先，未提供时仅从该文件 parseEnv 提取同名字段，不读取通用 `.env`、不加载文件中的其他变量；选定地址仅用于 probe 并传给子命令，不写报告。显式空值拒绝而不回退。
+
+选用现有 pg Client 的只读 SELECT 1，不新增服务管理或依赖；5 秒连接/查询边界仅用于新增探针，不修改现有测试 timeout。无独立 manifest，也不修改 phase09Steps。注入 client 的单元测试验证缺配置、显式优先与文件来源、失败脱敏及关闭；现有三阶段黑盒 fixture 用临时 pg 替身保留旧/新顺序合同，并验证完整 checkpoint 或旧指纹 checkpoint 均不能绕过 PG 验证。替身只存在临时测试目录，不参与生产环境配置。
+
+CI 原合同步骤显式加入 phase09-preflight.test.mjs；额外在现有 PG service 上运行 phase09-preflight.integration.mjs（从不 skip），验证真实成功与不可达失败。普通 npm test 不匹配该 integration.mjs，避免无环境时把真实集成混入纯探针合同测试。本地另建独立临时 PG 容器，成功 SELECT 1 与不可达均已验证并销毁容器；此证据仅属于 preflight，不代表完整 phase09、RustFS、媒体、browser 或 provider 验收。
+
+仍未完成 P0-3：探针不证明 CREATE DATABASE 权限、RustFS/Chrome/cgroup、fixture 专属变量或每个子测试未 skip；源码 hash 未新增环境指纹，旧 checkpoint 的业务步骤复用策略仍保留。149/39 为 Item30 基线静态文本计数，新增测试后应重算，不能当最新覆盖数，更不能当 CI 实际执行结果。远端 main 76fc7b3 已由协调者 API 独立确认；本地 main 落后，不据此改写分支。
+
+验证环境 Node v24.18.0；CI 声明 Node 22（尚未远程执行）。本地 lint、typecheck、build 成功；最终语法扫描 298 文件 0 失败；真实 PG integration 1 pass/0 skip，临时容器已清理。原 lockfile 工作区差异保留，未安装依赖或修改锁文件。
+
+最终定向结果：新增 preflight unit 4 pass/0 skip；三阶段 PG validation checkpoint/旧指纹阻断 3 pass/0 skip（/tmp/item30-resume-tests.log）；原 runner 11 项在 /tmp/item30-tests.log 均通过。该首次组合运行末尾三项因新增旧 checkpoint fixture 缺 logDirectory 导致测试清理失败，补成完整旧报告后仅重跑受影响三项并全部通过，未修改产品断言/超时；不要把首次组合日志标为全绿。语法/cleanup 另组14 pass/0 skip（含当时3项preflight unit），真实 PG integration 1 pass/0 skip。等待远程 CI 与独立复审，无提交。
+
+最终完整组合重跑：node --test scripts/phase09-regression.test.mjs scripts/phase09-preflight.test.mjs scripts/phase09-preflight.integration.mjs scripts/check-script-syntax.test.mjs scripts/d1-cleanup-exit.test.mjs；使用独立临时PG容器并于finally移除，结果见 /tmp/item30-final-combined.log。原始组合失败日志保留 /tmp/item30-first-combined-failure.log；新增配置来源与全部子进程地址一致性测试不读取真实env，所有文件并发执行下通过。
+最终汇总：31 tests，31 pass，0 fail，0 cancelled，0 skipped。
