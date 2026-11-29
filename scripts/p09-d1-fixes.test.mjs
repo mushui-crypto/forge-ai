@@ -265,7 +265,7 @@ test('D1 fixes real PostgreSQL, HTTP and private object-store evidence',{timeout
      const messages=[];let stderr='';child.on('message',m=>messages.push(m));child.stderr.on('data',c=>{stderr+=c})
      try{
        child.send({databaseUrl:pool.options.connectionString,operationId:op,point,storage:{endpoint:'http://127.0.0.1:9000',region:'us-east-1',bucket:cleanupBucket,accessKeyId:'forge-local-s3',secretAccessKey:'forge-local-only-secret',forcePathStyle:true,allowedOrigins:['http://localhost']}})
-       await until(()=>{if(messages.some(m=>['failure','unexpected-completion'].includes(m.event))||child.exitCode!==null)throw Error(stderr||JSON.stringify(messages));return messages.some(m=>m.event==='checkpoint')},`cleanup ${point}`)
+       await until(()=>{if(messages.some(m=>['failure','unexpected-completion'].includes(m.event))||child.exitCode!==null||child.signalCode!==null)throw Error(stderr||JSON.stringify(messages));return messages.some(m=>m.event==='checkpoint')},`cleanup ${point}`)
        child.kill('SIGKILL');await new Promise(resolve=>child.once('exit',resolve));assert.equal(child.signalCode,'SIGKILL');t.diagnostic(`cleanup ${point}: real SIGKILL pid=${child.pid}`)
      }finally{if(child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await new Promise(resolve=>child.once('exit',resolve))}}
    }
