@@ -1,3 +1,4 @@
+import type { RecordRequestRoute } from './request-route.ts'
 import {handleCanvasOutputs} from './canvas-output-handler.ts'
 import {stable} from '../../../src/infrastructure/repository/shared.ts'
 import {canvasPlans,boardCommand,editCanvasPlans} from '../modules/production-plans/board.ts'
@@ -118,7 +119,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
   const canvasWorkflowCapability=(integration:WorkflowTextIntegration|undefined)=>integration
     ?{enabled:true,model:integration.model,maxPromptBytes:integration.maxPromptBytes,...(imageModelFor(integration)?{imageModel:integration.imageModel}:{})}
     :{enabled:false}
-  return async function handle(request:IncomingMessage,path:string,body:Record<string,unknown>,requestId:string):Promise<Result|null>{
+  return async function handle(request:IncomingMessage,path:string,body:Record<string,unknown>,requestId:string,recordRoute:RecordRequestRoute=()=>{}):Promise<Result|null>{
     const draftRoute=path==='/api/v1/canvas-drafts'||path.startsWith('/api/v1/canvas-drafts/')
     if(!draftRoute&&!isBusinessPath(path))return null
     const method=request.method||'GET'
@@ -127,14 +128,18 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
     let readTransaction:PoolClient|undefined
     const finishRead=async(commit:boolean)=>{if(!readTransaction)return;const client=readTransaction;readTransaction=undefined;try{await client.query(commit?'COMMIT':'ROLLBACK')}finally{client.release()}}
     try {
+      recordRoute("business-storage")
       if(!pool||!identity)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Server project storage is not configured.',true)
       const workspaceAssetsRoute=/^\/api\/v1\/library\/assets(?:\/recent)?$/.test(path)
+      recordRoute("business-decode")
       const parts=path.split('/').filter(Boolean).map(decodeURIComponent),projectId=workspaceAssetsRoute?'':(parts[3]??'')
       if(!draftRoute&&!workspaceAssetsRoute&&!projectId)throw new BusinessApiError(404,'NOT_FOUND','Resource not found.')
+      recordRoute("business-auth")
       const sessionToken=decodeCookie(cookie(request,sessionCookie(config.environment))),session=await identity.authenticate(sessionToken),auth=resolveAuthContext(session)
       if(!session||!auth)throw new BusinessApiError(401,'UNAUTHENTICATED','Sign in is required.')
       authenticatedUserId=auth.userId
       if(['POST','PATCH','PUT','DELETE'].includes(method)){
+        recordRoute("business-csrf")
         const origin=request.headers.origin,referer=request.headers.referer
         const originOk=typeof origin==='string'?config.corsOrigins.has(origin):typeof referer==='string'&&(()=>{try{return config.corsOrigins.has(new URL(referer).origin)}catch{return false}})()
         const csrf=request.headers['x-csrf-token'],csrfHeader=typeof csrf==='string'?csrf:undefined
@@ -143,21 +148,25 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       if(draftRoute){
         const actor={userId:auth.userId,email:auth.email}
         const suffix=parts[4]
-        if(!projectId&&method==='GET')return {status:200,data:{drafts:await new MembershipService(pool).listProjects(actor,pool,true)}}
+        if(!projectId&&method==='GET'){recordRoute('/api/v1/canvas-drafts');return {status:200,data:{drafts:await new MembershipService(pool).listProjects(actor,pool,true)}}}
+        recordRoute('canvas-draft-validate')
         if(!projectId||!canvasDraftId.test(projectId))throw new BusinessApiError(404,'NOT_FOUND','草稿不存在。')
         const integration=textForProject(projectId)
         if((suffix==='capabilities'||suffix==='agent-models')&&parts.length===5&&method==='GET'){
+          recordRoute(suffix==='capabilities'?'/api/v1/canvas-drafts/:draftId/capabilities':'/api/v1/canvas-drafts/:draftId/agent-models')
           const owner=await readCanvasDraftOwner(pool,projectId)
           if(owner&&owner.owner!==actor.userId)throw new BusinessApiError(404,'NOT_FOUND','草稿不存在。')
           return {status:200,data:suffix==='agent-models'?agentModels():canvasWorkflowCapability(integration)}
         }
         if(!suffix&&method==='GET'){
+          recordRoute('/api/v1/canvas-drafts/:draftId')
           const owner=await readCanvasDraftOwner(pool,projectId)
           if(owner?.owner!==actor.userId)throw new BusinessApiError(404,'NOT_FOUND','草稿不存在。')
           await authorization.authorizeProject(pool,actor.userId,projectId,'canvas.read')
           return {status:200,data:await new ServerModeService(createPostgresRepositories(pool)).canvas(projectId,projectId)}
         }
         if(method==='POST'&&(!suffix||suffix==='image')&&parts.length===(suffix?5:4)){
+          recordRoute(suffix==='image'?'/api/v1/canvas-drafts/:draftId/image':'/api/v1/canvas-drafts/:draftId')
           const key=idempotency(request)
           const data=await withTransaction(pool,async({client})=>{
             await identity.lockActiveSession(client,session)
@@ -168,14 +177,17 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           })
           return {status:201,data}
         }
+        recordRoute('unmatched')
         throw new BusinessApiError(404,'NOT_FOUND','草稿不存在。')
       }
       if(method==='GET'){
+        recordRoute("business-read-init")
         const client=await pool.connect()
         readTransaction=client
         await client.query('BEGIN')
         await identity.lockActiveSession(client,session)
       }
+      recordRoute('business-route-setup')
       let readRole: ProjectRole = 'viewer'
       const actor={userId:auth.userId,email:auth.email},key=method==='GET'?undefined:idempotency(request)
       const authorizationDb=readTransaction??pool
@@ -183,7 +195,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       const svc=new ServerModeService(createPostgresRepositories(pool,readTransaction?{client:readTransaction}:undefined),registry)
       if(workspaceAssetsRoute){
         const handled=await handleWorkspaceAssets({request,path,method,parts,userId:actor.userId},svc,
-          scopedProject=>authorization.authorizeProject(authorizationDb,actor.userId,scopedProject,'asset.read',Boolean(readTransaction)))
+          scopedProject=>authorization.authorizeProject(authorizationDb,actor.userId,scopedProject,'asset.read',Boolean(readTransaction)),recordRoute)
         await finishRead(true)
         return {status:handled.status,data:handled.data}
       }
@@ -220,7 +232,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       const route=parts.slice(4)
       if(route[0]==='agent-traces')return await handleProjectAgentTrace(
         {method,route,path,url:request.url,projectId,storageAvailable:Boolean(storage)},
-        readTransaction!,()=>read('agent.trace.read'),()=>finishRead(true),
+        readTransaction!,()=>read('agent.trace.read'),()=>finishRead(true),recordRoute,
       )
       const scopedWorkflow=route[0]==='canvases'&&route[2]==='workflows'&&
         (method==='POST'&&route.length===3||method==='PATCH'&&route.length===4)
@@ -230,8 +242,10 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           throw new BusinessApiError(422,'VALIDATION','画布或画布版本无效。')
         body={...body,placeOnCanvas:workflowCanvasId}
       }
+      const recordInlineRoute=recordRoute
+      recordRoute=template=>recordInlineRoute(workflowCanvasId&&template.startsWith('/api/v1/projects/:projectId/workflows/definitions')?(route.length===3?'/api/v1/projects/:projectId/canvases/:canvasId/workflows':'/api/v1/projects/:projectId/canvases/:canvasId/workflows/:definitionId'):template)
       const tail=workflowCanvasId?['workflows','definitions',...route.slice(3)]:route
-      if(tail[0]==='game-engines'&&tail[2]==='starter'&&tail.length===3&&method==='GET'){
+      if(tail[0]==='game-engines'&&tail[2]==='starter'&&tail.length===3&&method==='GET'){recordRoute("/api/v1/projects/:projectId/game-engines/:engineId/starter");
         await read('project.read')
         const engine=findGameEngine(tail[1]!)
         if(!engine)throw new BusinessApiError(404,'NOT_FOUND','游戏引擎不存在。')
@@ -244,9 +258,9 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           'cache-control':'private, no-store',
         }}}
       }
-      else if(tail[0]==='production-plans'){
+      else if(tail[0]==='production-plans'){recordRoute("production-plan-match");
         const [,planId,resource,version]=tail
-        if(planId==='canvas'&&resource&&tail.length===3){
+        if(planId==='canvas'&&resource&&tail.length===3){recordRoute("/api/v1/projects/:projectId/production-plans/canvas/:canvasId");
           if(method==='GET'){
             const role=await read('production-plan.read')
             if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','制作草稿不可用。')
@@ -259,7 +273,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
             })
           }else throw new BusinessApiError(405,'METHOD_NOT_ALLOWED','不支持此操作。')
         }else if(method==='GET'&&planId&&(resource==='draft'&&version==='lineage'&&tail.length===4||
-          resource==='revisions'&&tail[4]==='lineage'&&tail.length===5)){
+          resource==='revisions'&&tail[4]==='lineage'&&tail.length===5)){recordRoute(resource==='draft'?"/api/v1/projects/:projectId/production-plans/:planId/draft/lineage":"/api/v1/projects/:projectId/production-plans/:planId/revisions/:revision/lineage");
           const role=await read('production-plan.read')
           if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','Plan lineage unavailable.')
           const plans=new ProductionPlans(readTransaction!,projectId)
@@ -270,22 +284,22 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
               throw new BusinessApiError(422,'VALIDATION','制作计划版本无效。')
             result=await plans.revisionLineage(planId,revision)
           }
-        }else if(resource==='proposals'&&planId&&version&&tail.length===5&&method==='GET'&&tail[4]==='review'){
+        }else if(resource==='proposals'&&planId&&version&&tail.length===5&&method==='GET'&&tail[4]==='review'){recordRoute("/api/v1/projects/:projectId/production-plans/:planId/proposals/:proposalId/review");
           const role=await read('production-plan.read')
           if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','Production proposal unavailable.')
           result=await getProposalReview(readTransaction!,{projectId,planId,proposalId:version},Boolean(proposals))
-        }else if(resource==='proposals'&&planId&&version&&tail.length===5&&method==='POST'&&proposals&&(tail[4]==='apply'||tail[4]==='reject')){
+        }else if(resource==='proposals'&&planId&&version&&tail.length===5&&method==='POST'&&proposals&&(tail[4]==='apply'||tail[4]==='reject')){recordRoute(tail[4]==='apply'?"/api/v1/projects/:projectId/production-plans/:planId/proposals/:proposalId/apply":"/api/v1/projects/:projectId/production-plans/:planId/proposals/:proposalId/reject");
           const action=tail[4]
           result=await write('production-plan.write',`proposal-${action}`,version,(_service,repos,_audit,client)=>
             decideProposal(client,repos,{projectId,planId,proposalId:version},actor.userId,key!,action,body))
-        }else if(method==='GET'&&resource==='proposals'&&planId&&tail.length<=4){
+        }else if(method==='GET'&&resource==='proposals'&&planId&&tail.length<=4){recordRoute(version===undefined?"/api/v1/projects/:projectId/production-plans/:planId/proposals":"/api/v1/projects/:projectId/production-plans/:planId/proposals/:proposalId");
           const role=await read('production-plan.read')
           if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','Production proposal unavailable.')
           const after=new URL(request.url??path,'http://localhost').searchParams.get('after')
           if(after!==null&&(!after||after.length>160))throw new BusinessApiError(422,'VALIDATION','Invalid proposal cursor.')
           const scope={projectId,planId}
           result=version?await getProposal(readTransaction!,scope,version):await listProposals(readTransaction!,scope,after)
-        }else if(method==='POST'&&(resource==='proposal-preview'||resource==='proposals'&&proposals)&&tail.length===3&&planId){
+        }else if(method==='POST'&&(resource==='proposal-preview'||resource==='proposals'&&proposals)&&tail.length===3&&planId){recordRoute(resource==='proposal-preview'?"/api/v1/projects/:projectId/production-plans/:planId/proposal-preview":"/api/v1/projects/:projectId/production-plans/:planId/proposals");
           await read('agent.execute')
           if(!proposals)throw new BusinessApiError(503,'PROPOSAL_FIXTURE_ONLY','Proposal preview requires an isolated Fixture.')
           const input=readProposalRequest(planId,body)
@@ -296,70 +310,70 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           if(request.socket.destroyed)abort()
           try{result=await proposals.generate(projectId,session,input,disconnect.signal,resource==='proposals')}
           finally{request.socket.removeListener('close',abort)}
-        }else if(resource==='revisions'&&tail[4]==='batches'){
+        }else if(resource==='revisions'&&tail[4]==='batches'){recordRoute("production-batch-parse");
           const revision=Number(version)
           if(!version||!/^[1-9]\d*$/.test(version)||revision>2147483647)
             throw new BusinessApiError(422,'VALIDATION','制作计划版本无效。')
           const scope={projectId,planId:planId!,planRevision:revision}
           await read('workflow.execute')
           if(method==='GET'&&tail.length===5)
-            result=await listBatches(readTransaction!,scope,actor.userId,productionBatchEnabled||workflowRuntime?.fixtureEnabled()===true,productionBatchEnabled)
-          else if(method==='POST'&&workflowRuntime&&(productionBatchEnabled||workflowRuntime.fixtureEnabled())&&tail.length===6&&tail[5]==='prepare'){
+            {recordRoute("/api/v1/projects/:projectId/production-plans/:planId/revisions/:revision/batches");result=await listBatches(readTransaction!,scope,actor.userId,productionBatchEnabled||workflowRuntime?.fixtureEnabled()===true,productionBatchEnabled)}
+          else if(method==='POST'&&workflowRuntime&&(productionBatchEnabled||workflowRuntime.fixtureEnabled())&&tail.length===6&&tail[5]==='prepare'){recordRoute("/api/v1/projects/:projectId/production-plans/:planId/revisions/:revision/batches/prepare");
             result=await write('workflow.execute','production-batch',planId!,(_svc,repos,_audit,client)=>
               prepareBatch(client,repos,pool,workflowRuntime!,scope,actor.userId,key!,body,productionBatchEnabled))
-          }else if(method==='POST'&&workflowRuntime&&(productionBatchEnabled||workflowRuntime.fixtureEnabled())&&tail.length===7&&tail[6]==='control'){
+          }else if(method==='POST'&&workflowRuntime&&(productionBatchEnabled||workflowRuntime.fixtureEnabled())&&tail.length===7&&tail[6]==='control'){recordRoute("/api/v1/projects/:projectId/production-plans/:planId/revisions/:revision/batches/:batchId/control");
             result=await write('workflow.execute','production-batch-control',tail[5]!,(_svc,repos,_audit,client)=>
               controlBatch(client,repos,pool,workflowRuntime,scope,session,tail[5]!,key!,body,productionBatchEnabled))
-          }else throw new BusinessApiError(404,'NOT_FOUND','批次接口不存在。')
-        }else if(resource==='revisions'&&tail[4]==='tasks'&&tail.length>=7){
+          }else {recordRoute('unmatched');throw new BusinessApiError(404,'NOT_FOUND','批次接口不存在。')}
+        }else if(resource==='revisions'&&tail[4]==='tasks'&&tail.length>=7){recordRoute("production-task-parse");
           const revision=Number(version)
           if(!version||!/^[1-9]\d*$/.test(version)||revision>2147483647)
             throw new BusinessApiError(422,'VALIDATION','制作计划版本无效。')
           const scope={projectId,planId:planId!,planRevision:revision,taskId:tail[5]!}
           const operation=tail[6],command=tail[7]
-          if(operation==='results'){
-            if(method==='GET'&&tail.length===7){
+          if(operation==='results'){recordRoute("production-results-match");
+            if(method==='GET'&&tail.length===7){recordRoute("/api/v1/projects/:projectId/production-plans/:planId/revisions/:revision/tasks/:taskId/results");
               await read('workflow.execute')
               const after=new URL(request.url||path,'http://localhost').searchParams.get('after')
               result=await productionCandidates(readTransaction!,scope,actor.userId,after)
-            }else if(method==='GET'&&tail.length===8&&command==='selection'){
+            }else if(method==='GET'&&tail.length===8&&command==='selection'){recordRoute("/api/v1/projects/:projectId/production-plans/:planId/revisions/:revision/tasks/:taskId/results/selection");
               await read('workflow.execute')
               const raw=new URL(request.url||path,'http://localhost').searchParams.get('before')
               if(raw!==null&&(!/^[1-9]\d*$/.test(raw)||Number(raw)>2147483647))
                 throw new BusinessApiError(422,'VALIDATION','选择历史页码无效。')
               result=await selectionHistory(readTransaction!,scope,raw===null?null:Number(raw))
-            }else if(method==='GET'&&tail.length===8&&command==='review'){
+            }else if(method==='GET'&&tail.length===8&&command==='review'){recordRoute("/api/v1/projects/:projectId/production-plans/:planId/revisions/:revision/tasks/:taskId/results/review");
               await read('production-plan.read')
               const raw=new URL(request.url||path,'http://localhost').searchParams.get('before')
               if(raw!==null&&(!/^[1-9]\d*$/.test(raw)||Number(raw)>2147483647))
                 throw new BusinessApiError(422,'VALIDATION','审查历史页码无效。')
               result=await taskReviewHistory(readTransaction!,scope,raw===null?null:Number(raw))
-            }else if(method==='POST'&&tail.length===8&&command==='selection'){
+            }else if(method==='POST'&&tail.length===8&&command==='selection'){recordRoute("/api/v1/projects/:projectId/production-plans/:planId/revisions/:revision/tasks/:taskId/results/selection");
               result=await write('production-plan.write','production-task-selection',scope.taskId,(_svc,repos,_audit,client)=>
                 saveSelection(client,repos,scope,actor.userId,key!,body))
-            }else if(method==='POST'&&tail.length===8&&command==='review'){
+            }else if(method==='POST'&&tail.length===8&&command==='review'){recordRoute("/api/v1/projects/:projectId/production-plans/:planId/revisions/:revision/tasks/:taskId/results/review");
               result=await write('production-plan.write','production-task-review',scope.taskId,(_svc,repos,_audit,client)=>
                 saveTaskReview(client,repos,scope,actor.userId,key!,body))
-            }else throw new BusinessApiError(404,'NOT_FOUND','制作任务成果接口不存在。')
-          }else if(operation==='completion'&&tail.length===7&&method==='GET'){
+            }else {recordRoute('unmatched');throw new BusinessApiError(404,'NOT_FOUND','制作任务成果接口不存在。')}
+          }else if(operation==='completion'&&tail.length===7&&method==='GET'){recordRoute("/api/v1/projects/:projectId/production-plans/:planId/revisions/:revision/tasks/:taskId/completion");
             await read('workflow.execute')
             result=await manualCompletion(readTransaction!,scope)
-          }else if(operation==='completion'&&tail.length===7&&method==='POST'){
+          }else if(operation==='completion'&&tail.length===7&&method==='POST'){recordRoute("/api/v1/projects/:projectId/production-plans/:planId/revisions/:revision/tasks/:taskId/completion");
             if(Object.keys(body).length)throw new BusinessApiError(422,'VALIDATION','确认无需输入。')
             result=await write('production-plan.write','production-task-completion',scope.taskId,(_svc,_repo,_audit,client)=>
               manualCompletion(client,scope,actor.userId))
-          }else if(operation==='runs'&&tail.length===7&&method==='GET'){
+          }else if(operation==='runs'&&tail.length===7&&method==='GET'){recordRoute("/api/v1/projects/:projectId/production-plans/:planId/revisions/:revision/tasks/:taskId/runs");
             const role=await read('production-plan.read')
             const full=role==='owner'||role==='editor'
             const before=new URL(request.url||path,'http://localhost').searchParams.get('before')
             result={...await productionExecutionHistory(readTransaction!,scope,full,before),canReadOutput:full,
               fixtureEnabled:full&&workflowRuntime?.fixtureEnabled()===true}
-          }else if(operation==='runs'&&tail.length===11&&tail[8]==='outputs'&&tail[10]==='content'&&method==='GET'){
+          }else if(operation==='runs'&&tail.length===11&&tail[8]==='outputs'&&tail[10]==='content'&&method==='GET'){recordRoute("/api/v1/projects/:projectId/production-plans/:planId/revisions/:revision/tasks/:taskId/runs/:runId/outputs/:outputId/content");
             const role=await read('production-plan.read')
             if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','制作成果不可用。')
             result=await readProductionTaskOutput(readTransaction!,scope,tail[9]!,tail[7]!,actor.userId)
           }else if(operation==='runs'&&(tail.length===7&&method==='POST'||tail.length===8&&
-            (command==='preflight'&&method==='POST'||command==='options'&&method==='GET'))){
+            (command==='preflight'&&method==='POST'||command==='options'&&method==='GET'))){recordRoute(command==='preflight'?"/api/v1/projects/:projectId/production-plans/:planId/revisions/:revision/tasks/:taskId/runs/preflight":command==='options'?"/api/v1/projects/:projectId/production-plans/:planId/revisions/:revision/tasks/:taskId/runs/options":"/api/v1/projects/:projectId/production-plans/:planId/revisions/:revision/tasks/:taskId/runs");
             await read('workflow.execute')
             if(!workflowRuntime?.fixtureEnabled())throw new BusinessApiError(503,'CAPABILITY_UNAVAILABLE','制作任务执行仅在隔离 Fixture 开放。')
             if(method==='GET')result=await productionFixtureOptions(pool,workflowRuntime,scope,actor.userId,readTransaction!)
@@ -376,48 +390,49 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
               result=execution.data
               status=execution.status
             }
-          }else throw new BusinessApiError(404,'NOT_FOUND','制作任务接口不存在。')
+          }else {recordRoute('unmatched');throw new BusinessApiError(404,'NOT_FOUND','制作任务接口不存在。')}
         }else if(method==='GET'){
           const role=await read('production-plan.read')
           const plans=new ProductionPlans(readTransaction!,projectId)
           const full=role==='owner'||role==='editor'
-          if(tail.length===1)result=await plans.list()
-          else if(tail.length===2)result=await plans.detail(planId!,full)
-          else if(resource==='revisions'&&tail.length<=4){
+          if(tail.length===1){recordRoute("/api/v1/projects/:projectId/production-plans");result=await plans.list()}
+          else if(tail.length===2){recordRoute("/api/v1/projects/:projectId/production-plans/:planId");result=await plans.detail(planId!,full)}
+          else if(resource==='revisions'&&tail.length<=4){recordRoute(version===undefined?"/api/v1/projects/:projectId/production-plans/:planId/revisions":"/api/v1/projects/:projectId/production-plans/:planId/revisions/:revision");
             const revision=version===undefined?null:Number(version)
             if(version!==undefined&&(!/^[1-9]\d*$/.test(version)||Number(revision)>2147483647))
               throw new BusinessApiError(422,'VALIDATION','制作计划版本无效。')
             result=await plans.revisions(planId!,revision,full)
-          }else throw new BusinessApiError(404,'NOT_FOUND','制作计划接口不存在。')
+          }else {recordRoute('unmatched');throw new BusinessApiError(404,'NOT_FOUND','制作计划接口不存在。')}
         }else{
           const action=method==='POST'&&tail.length===1?'create'
             :method==='PATCH'&&tail.length===3&&resource==='draft'?'draft'
             :method==='POST'&&tail.length===3&&resource==='brief'?'confirm-brief'
             :method==='POST'&&tail.length===3&&resource==='revisions'?'commit':null
-          if(!action)throw new BusinessApiError(404,'NOT_FOUND','制作计划接口不存在。')
+          if(!action){recordRoute('unmatched');{recordRoute('unmatched');throw new BusinessApiError(404,'NOT_FOUND','制作计划接口不存在。')}}
+          recordRoute(action==='create'?'/api/v1/projects/:projectId/production-plans':action==='draft'?'/api/v1/projects/:projectId/production-plans/:planId/draft':action==='confirm-brief'?'/api/v1/projects/:projectId/production-plans/:planId/brief':'/api/v1/projects/:projectId/production-plans/:planId/revisions')
           result=await write('production-plan.write','production-plan',planId??null,(_svc,repos,_audit,client)=>
             new ProductionPlans(client,projectId).command(repos,actor.userId,key!,action,planId??null,body))
           status=action==='create'||action==='commit'?201:200
         }
       }
-      else if(tail[0]==='workflows'&&tail[1]==='output-cards'){
+      else if(tail[0]==='workflows'&&tail[1]==='output-cards'){recordRoute("output-card-match");
         const cardId=tail[2],section=tail[3]
         if(method==='GET'){
           const role=await read('workflow.read')
           if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','Output Card not found.')
           const cards=new OutputCards(readTransaction!,projectId)
-          if(tail.length===2){
+          if(tail.length===2){recordRoute("/api/v1/projects/:projectId/workflows/output-cards");
             const after=new URL(request.url||path,'http://localhost').searchParams.get('after')
             result=await cards.list(after,50)
-          }else if(cardId&&tail.length===3)result=await cards.get(cardId)
-          else if(cardId&&section==='draft'&&tail.length===7&&tail[4]==='items'&&tail[6]==='content'){
+          }else if(cardId&&tail.length===3){recordRoute("/api/v1/projects/:projectId/workflows/output-cards/:cardId");result=await cards.get(cardId)}
+          else if(cardId&&section==='draft'&&tail.length===7&&tail[4]==='items'&&tail[6]==='content'){recordRoute("/api/v1/projects/:projectId/workflows/output-cards/:cardId/draft/items/:itemId/content");
             const item=await cards.draftItem(cardId,tail[5]!)
             if(item.executionId!==null)throw new BusinessApiError(404,'NOT_FOUND','Canvas result not found.')
             const [source]=await resolveCardExport(readTransaction!,projectId,[item])
             await finishRead(true)
             result=await previewCanvasOutput(source!,new URL(request.url||path,'http://localhost').searchParams.get('preview')==='true',storageProvider)
           }
-          else if(cardId&&section==='versions'&&tail.length===4){
+          else if(cardId&&section==='versions'&&tail.length===4){recordRoute("/api/v1/projects/:projectId/workflows/output-cards/:cardId/versions");
             const query=new URL(request.url||path,'http://localhost').searchParams
             const after=Number(query.get('after')??0),limit=Number(query.get('limit')??20)
             if(!Number.isInteger(after)||after<0||after>2147483647||!Number.isInteger(limit)||limit<1||limit>50){
@@ -426,7 +441,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
             result=await cards.versions(cardId,after,limit)
           }else if(cardId&&section==='versions'&&(
             tail.length===6&&tail[5]==='zip'||tail.length===8&&tail[5]==='items'&&tail[7]==='download'
-          )){
+          )){recordRoute(tail.length===6?"/api/v1/projects/:projectId/workflows/output-cards/:cardId/versions/:version/zip":"/api/v1/projects/:projectId/workflows/output-cards/:cardId/versions/:version/items/:itemId/download");
             await read('export.download')
             const version=parseOutputCardRevision(Number(tail[4]))
             const archive=tail.length===6
@@ -441,7 +456,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
             const sources=await resolveCardExport(readTransaction!,projectId,items)
             await finishRead(true)
             return {status:200,file:await buildCardDownload(sources,archive?`output-card-${cardId}-v${version}`:null,storageProvider)}
-          }else if(cardId&&section==='versions'&&(tail.length===5||tail.length===8&&tail[5]==='items'&&tail[7]==='content')){
+          }else if(cardId&&section==='versions'&&(tail.length===5||tail.length===8&&tail[5]==='items'&&tail[7]==='content')){recordRoute(tail.length===5?"/api/v1/projects/:projectId/workflows/output-cards/:cardId/versions/:version":"/api/v1/projects/:projectId/workflows/output-cards/:cardId/versions/:version/items/:itemId/content");
             const version=parseOutputCardRevision(Number(tail[4]))
             if(tail.length===5)result=await cards.version(cardId,version)
             else{
@@ -453,8 +468,8 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
                 result=await previewCanvasOutput(source!,preview,storageProvider)
               }else result=await readOutputContent(readTransaction!,projectId,item.executionId,item.outputId,actor.userId,()=>finishRead(true),preview)
             }
-          }else throw new BusinessApiError(404,'NOT_FOUND','Output Card route not found.')
-        }else if(method==='POST'&&cardId&&section==='versions'&&tail.length===8&&tail[5]==='items'&&tail[7]==='promote'){
+          }else {recordRoute('unmatched');throw new BusinessApiError(404,'NOT_FOUND','Output Card route not found.')}
+        }else if(method==='POST'&&cardId&&section==='versions'&&tail.length===8&&tail[5]==='items'&&tail[7]==='promote'){recordRoute("/api/v1/projects/:projectId/workflows/output-cards/:cardId/versions/:version/items/:itemId/promote");
           const version=parseOutputCardRevision(Number(tail[4]))
           const outputId=tail[6]!
           const target=body.assetId===undefined?undefined:{
@@ -483,7 +498,8 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           const create=method==='POST'&&tail.length===2
           const save=method==='PATCH'&&cardId&&section==='draft'&&tail.length===4
           const confirm=method==='POST'&&cardId&&section==='versions'&&tail.length===4
-          if(!create&&!save&&!confirm&&!addCanvas&&!addWorkflow)throw new BusinessApiError(404,'NOT_FOUND','Output Card route not found.')
+          if(!create&&!save&&!confirm&&!addCanvas&&!addWorkflow){recordRoute('unmatched');throw new BusinessApiError(404,'NOT_FOUND','Output Card route not found.')}
+          recordRoute(create?'/api/v1/projects/:projectId/workflows/output-cards':save?'/api/v1/projects/:projectId/workflows/output-cards/:cardId/draft':confirm?'/api/v1/projects/:projectId/workflows/output-cards/:cardId/versions':addCanvas?(createWithItems?'/api/v1/projects/:projectId/workflows/output-cards/canvas-items':'/api/v1/projects/:projectId/workflows/output-cards/:cardId/canvas-items'):(createWithItems?'/api/v1/projects/:projectId/workflows/output-cards/workflow-items':'/api/v1/projects/:projectId/workflows/output-cards/:cardId/workflow-items'))
           const name=create||createWithItems?parseOutputCardName(body.name):''
           const revision=create||addWorkflow?0:parseOutputCardRevision(addCanvas?body.expectedCanvasRevision:body.expectedDraftRevision)
           const canvasId=addCanvas?parseOutputCardName(body.canvasId):null
@@ -517,26 +533,26 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           if(create||confirm||createWithItems)status=201
         }
       }
-      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail[3]==='outputs'&&method==='GET'&&tail.length===4){
+      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail[3]==='outputs'&&method==='GET'&&tail.length===4){recordRoute("/api/v1/projects/:projectId/workflows/executions/:executionId/outputs");
         await read('workflow.read','workflow_executions',tail[2])
         if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true)
         const query=new URL(request.url||path,'http://localhost').searchParams
         result=await workflowRuntime.outputs(projectId,tail[2]!,actor.userId,readTransaction!,query,
           config.environment!=='production'&&query.get('includeTextPromotion')==='true')
       }
-      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail[3]==='outputs'&&tail[5]==='content'&&method==='GET'&&tail.length===6){
+      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail[3]==='outputs'&&tail[5]==='content'&&method==='GET'&&tail.length===6){recordRoute("/api/v1/projects/:projectId/workflows/executions/:executionId/outputs/:outputId/content");
         const client=readTransaction!
         const active=await client.query("SELECT id FROM identity_users WHERE id=$1 AND status='active' FOR SHARE",[actor.userId])
         if(!active.rowCount)throw new IdentityError('UNAUTHENTICATED','User is no longer active.',401)
         await read('workflow.read','workflow_executions',tail[2])
         result=await readOutputContent(client,projectId,tail[2]!,tail[4]!,actor.userId,()=>finishRead(true),new URL(request.url||path,'http://localhost').searchParams.get('preview')==='true')
       }
-      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail[3]==='outputs'&&tail[5]==='promote'&&method==='GET'&&tail.length===6){
+      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail[3]==='outputs'&&tail[5]==='promote'&&method==='GET'&&tail.length===6){recordRoute("/api/v1/projects/:projectId/workflows/executions/:executionId/outputs/:outputId/promote");
         await read('workflow.read','workflow_executions',tail[2])
         await read('asset.read')
         result=await readImagePromotion(readTransaction!,projectId,tail[2]!,tail[4]!)
       }
-      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail[3]==='outputs'&&tail[5]==='promote'&&method==='POST'&&tail.length===6){
+      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail[3]==='outputs'&&tail[5]==='promote'&&method==='POST'&&tail.length===6){recordRoute("/api/v1/projects/:projectId/workflows/executions/:executionId/outputs/:outputId/promote");
         if(typeof body.name!=='string'||!body.name.trim()||body.name.length>160||typeof body.outputId!=='string'||body.outputId!==tail[4])throw new BusinessApiError(422,'VALIDATION','Output promotion input is invalid.')
         const tags=body.tags===undefined?[]:Array.isArray(body.tags)&&body.tags.every(tag=>typeof tag==='string')?body.tags as string[]:null
         if(!tags||body.description!==undefined&&typeof body.description!=='string')throw new BusinessApiError(422,'VALIDATION','Asset description or tags are invalid.')
@@ -555,14 +571,14 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         }
         status=201
       }
-      else if(tail.length===0&&method==='GET'){await read('project.read');result=await svc.project(projectId)}
-      else if(tail[0]==='context'&&tail.length===1&&method==='GET'){await read('project.read');result=(await svc.project(projectId)).context}
-      else if(tail.length===0&&method==='PATCH'){
+      else if(tail.length===0&&method==='GET'){recordRoute("/api/v1/projects/:projectId");await read('project.read');result=await svc.project(projectId)}
+      else if(tail[0]==='context'&&tail.length===1&&method==='GET'){recordRoute("/api/v1/projects/:projectId/context");await read('project.read');result=(await svc.project(projectId)).context}
+      else if(tail.length===0&&method==='PATCH'){recordRoute("/api/v1/projects/:projectId");
         const output=await write('project.settings.write','project',projectId,(service)=>service.updateProject(projectId,Number(body.expectedRevision),body as {name:unknown;description:unknown;visualStyle:unknown;constraints:unknown}))
         result=output
       }
-      else if(tail[0]==='canvases'&&tail.length===1&&method==='GET'){await read('canvas.read');result={canvases:await svc.listCanvases(projectId)}}
-      else if(tail[0]==='canvases'&&tail.length===1&&method==='POST'){
+      else if(tail[0]==='canvases'&&tail.length===1&&method==='GET'){recordRoute("/api/v1/projects/:projectId/canvases");await read('canvas.read');result={canvases:await svc.listCanvases(projectId)}}
+      else if(tail[0]==='canvases'&&tail.length===1&&method==='POST'){recordRoute("/api/v1/projects/:projectId/canvases");
         const inputHash=JSON.stringify({projectId,operation:'canvas.create'})
         result=await write('canvas.write','canvas',null,async(service,repositories)=>{
           const canvas=await service.createCanvas(projectId)
@@ -573,7 +589,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           return canvas
         });status=201
       }
-      else if(tail[0]==='canvases'&&tail.length===3&&tail[2]==='generations'&&method==='GET'){
+      else if(tail[0]==='canvases'&&tail.length===3&&tail[2]==='generations'&&method==='GET'){recordRoute("/api/v1/projects/:projectId/canvases/:canvasId/generations");
         await read('canvas.read','canvases',tail[1])
         const conversations=new ConversationRepository(authorizationDb)
         const [runs,nodeRuns]=await Promise.all([
@@ -582,7 +598,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         ])
         result={runs,nodeRuns}
       }
-      else if(tail[0]==='canvases'&&tail.length===4&&tail[2]==='generations'&&method==='POST'){
+      else if(tail[0]==='canvases'&&tail.length===4&&tail[2]==='generations'&&method==='POST'){recordRoute("/api/v1/projects/:projectId/canvases/:canvasId/generations/:generationId");
         const canvasId=tail[1]!,runId=tail[3]!,ids=body.ids
         if(!Array.isArray(ids)||!ids.length||ids.length>4||new Set(ids).size!==ids.length||ids.some(id=>typeof id!=='string'))throw new BusinessApiError(422,'VALIDATION','请选择候选图片。')
         result=await write('canvas.write','canvas',canvasId,async(service,repositories,_audit,client)=>{
@@ -611,10 +627,10 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           return saved
         })
       }
-      else if(tail[0]==='canvases'&&tail.length===2&&method==='GET'){await read('canvas.read','canvases',tail[1]);result=await svc.canvas(projectId,tail[1]!)}
-      else if(tail[0]==='canvases'&&tail.length===4&&tail[2]==='workflow-binding-upgrades'&&tail[3]==='preview'&&method==='POST'){await read('canvas.read','canvases',tail[1]);if(Object.keys(body).some(k=>!['definitionId','sourceRevision','targetRevision','expectedCanvasRevision'].includes(k))||typeof body.definitionId!=='string'||![body.sourceRevision,body.targetRevision,body.expectedCanvasRevision].every(value=>Number.isSafeInteger(value)&&Number(value)>0))throw new BusinessApiError(422,'VALIDATION','Invalid upgrade preview.');result=await svc.previewCanvasBindingRevisionUpgrade(projectId,tail[1]!,body as never)}
-      else if(tail[0]==='canvases'&&tail.length===3&&tail[2]==='workflow-binding-upgrades'&&method==='POST'){if(Object.keys(body).some(k=>!['definitionId','sourceRevision','targetRevision','expectedCanvasRevision'].includes(k))||typeof body.definitionId!=='string'||![body.sourceRevision,body.targetRevision,body.expectedCanvasRevision].every(value=>Number.isSafeInteger(value)&&Number(value)>0))throw new BusinessApiError(422,'VALIDATION','Invalid binding upgrade commit.');result=await write('canvas.write','canvas-binding-upgrade',tail[1]!,service=>service.commitCanvasBindingRevisionUpgrade(projectId,tail[1]!,{...body,actorId:actor.userId,idempotencyKey:key!} as never))}
-      else if(tail[0]==='canvases'&&tail.length===3&&tail[2]==='workflow-placement'&&method==='POST'){
+      else if(tail[0]==='canvases'&&tail.length===2&&method==='GET'){recordRoute("/api/v1/projects/:projectId/canvases/:canvasId");await read('canvas.read','canvases',tail[1]);result=await svc.canvas(projectId,tail[1]!)}
+      else if(tail[0]==='canvases'&&tail.length===4&&tail[2]==='workflow-binding-upgrades'&&tail[3]==='preview'&&method==='POST'){recordRoute("/api/v1/projects/:projectId/canvases/:canvasId/workflow-binding-upgrades/preview");await read('canvas.read','canvases',tail[1]);if(Object.keys(body).some(k=>!['definitionId','sourceRevision','targetRevision','expectedCanvasRevision'].includes(k))||typeof body.definitionId!=='string'||![body.sourceRevision,body.targetRevision,body.expectedCanvasRevision].every(value=>Number.isSafeInteger(value)&&Number(value)>0))throw new BusinessApiError(422,'VALIDATION','Invalid upgrade preview.');result=await svc.previewCanvasBindingRevisionUpgrade(projectId,tail[1]!,body as never)}
+      else if(tail[0]==='canvases'&&tail.length===3&&tail[2]==='workflow-binding-upgrades'&&method==='POST'){recordRoute("/api/v1/projects/:projectId/canvases/:canvasId/workflow-binding-upgrades");if(Object.keys(body).some(k=>!['definitionId','sourceRevision','targetRevision','expectedCanvasRevision'].includes(k))||typeof body.definitionId!=='string'||![body.sourceRevision,body.targetRevision,body.expectedCanvasRevision].every(value=>Number.isSafeInteger(value)&&Number(value)>0))throw new BusinessApiError(422,'VALIDATION','Invalid binding upgrade commit.');result=await write('canvas.write','canvas-binding-upgrade',tail[1]!,service=>service.commitCanvasBindingRevisionUpgrade(projectId,tail[1]!,{...body,actorId:actor.userId,idempotencyKey:key!} as never))}
+      else if(tail[0]==='canvases'&&tail.length===3&&tail[2]==='workflow-placement'&&method==='POST'){recordRoute("/api/v1/projects/:projectId/canvases/:canvasId/workflow-placement");
         const {definitionId,definitionRevision,expectedCanvasRevision,position,reuseLegacyDefinition}=body
         const point=position as {x:number;y:number}|undefined
         if(Object.keys(body).some(field=>!['definitionId','definitionRevision','expectedCanvasRevision','position','reuseLegacyDefinition'].includes(field))||
@@ -679,8 +695,8 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           return saved
         })
       }
-      else if(tail[0]==='canvases'&&tail.length===3&&tail[2]==='workflow-bindings'&&method==='GET'){await read('canvas.read','canvases',tail[1]);result=await svc.listCanvasWorkflowBindings(projectId,tail[1]!,readRole)}
-      else if(tail[0]==='canvases'&&tail.length===4&&tail[2]==='workflow-bindings'&&method==='POST'){
+      else if(tail[0]==='canvases'&&tail.length===3&&tail[2]==='workflow-bindings'&&method==='GET'){recordRoute("/api/v1/projects/:projectId/canvases/:canvasId/workflow-bindings");await read('canvas.read','canvases',tail[1]);result=await svc.listCanvasWorkflowBindings(projectId,tail[1]!,readRole)}
+      else if(tail[0]==='canvases'&&tail.length===4&&tail[2]==='workflow-bindings'&&method==='POST'){recordRoute("/api/v1/projects/:projectId/canvases/:canvasId/workflow-bindings/:bindingId");
         result=await write('canvas.write','canvas-binding',tail[1]!,async(service,repositories,_audit,client)=>{
           if(Object.keys(body).some(key=>!['expectedRevision','workflowDefinitionId','definitionRevision','nodeId'].includes(key))||typeof body.expectedRevision!=='number'||typeof body.workflowDefinitionId!=='string'||typeof body.nodeId!=='string'||!Number.isSafeInteger(body.definitionRevision))throw new BusinessApiError(422,'VALIDATION','Workflow binding request is invalid.')
           const canvasId=tail[1]!,objectId=tail[3]!,definitionId=body.workflowDefinitionId,definitionRevision=Number(body.definitionRevision),nodeId=body.nodeId
@@ -700,13 +716,13 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           return canvas
         })
       }
-      else if(tail[0]==='canvases'&&tail.length===4&&tail[2]==='workflow-bindings'&&method==='DELETE'){
+      else if(tail[0]==='canvases'&&tail.length===4&&tail[2]==='workflow-bindings'&&method==='DELETE'){recordRoute("/api/v1/projects/:projectId/canvases/:canvasId/workflow-bindings/:bindingId");
         result=await write('canvas.write','canvas-binding',tail[1]!,async service=>{
           if(Object.keys(body).some(key=>key!=='expectedRevision')||typeof body.expectedRevision!=='number')throw new BusinessApiError(422,'VALIDATION','Workflow unbinding request is invalid.')
           return service.unbindCanvasWorkflowNode(projectId,tail[1]!,body.expectedRevision,tail[3]!)
         })
       }
-      else if(tail[0]==='canvases'&&tail.length===5&&tail[2]==='objects'&&(tail[4]==='remove-background'||tail[4]==='text-to-image')&&method==='POST'){
+      else if(tail[0]==='canvases'&&tail.length===5&&tail[2]==='objects'&&(tail[4]==='remove-background'||tail[4]==='text-to-image')&&method==='POST'){recordRoute(tail[4]==='remove-background'?"/api/v1/projects/:projectId/canvases/:canvasId/objects/:objectId/remove-background":"/api/v1/projects/:projectId/canvases/:canvasId/objects/:objectId/text-to-image");
         const canvasId=tail[1]!,objectId=tail[3]!,expectedRevision=Number(body.expectedRevision)
         const textToImage=tail[4]==='text-to-image'
         const kind=textToImage?'text-image':'background'
@@ -821,7 +837,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           }
         }
       }
-      else if(tail[0]==='canvases'&&tail.length===2&&method==='PATCH'){
+      else if(tail[0]==='canvases'&&tail.length===2&&method==='PATCH'){recordRoute("/api/v1/projects/:projectId/canvases/:canvasId");
         result=await write('canvas.write','canvas',tail[1]!,async(service,repos,_audit,client)=>{
           const canvasId=tail[1]!
           const receiptKey=JSON.stringify([actor.userId,canvasId,key])
@@ -871,19 +887,20 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         })
       }
       else if(tail[0]==='assets'||tail[0]==='storage'){
+        recordRoute('resource-match')
         const handled=await handleProjectResources({request,path,method,tail,body,projectId,actor,key}, {
           svc,read,write,readClient:readTransaction,requireStorage:()=>storageRequired(storage),storageProvider,
           authorizeResource:(client,resource,id,parentId)=>authorization.authorizeResource(client,projectId,resource,id,parentId),
           authorizeCanvasWrite:client=>authorization.authorizeProject(client,actor.userId,projectId,'canvas.write',true),
-        })
-        if(!handled.matched)throw new BusinessApiError(404,'NOT_FOUND','API route not found.')
+        },recordRoute)
+        if(!handled.matched){recordRoute('unmatched');throw new BusinessApiError(404,'NOT_FOUND','API route not found.')}
         result=handled.data;status=handled.status
       }
-      else if(tail[0]==='agent-models'&&tail.length===1&&method==='GET'){
+      else if(tail[0]==='agent-models'&&tail.length===1&&method==='GET'){recordRoute("/api/v1/projects/:projectId/agent-models");
         await read('agent.read')
         result=agentModels()
       }
-      else if(tail[0]==='conversations'&&method==='GET'&&tail.length<=2){
+      else if(tail[0]==='conversations'&&method==='GET'&&tail.length<=2){recordRoute(tail.length===1?"/api/v1/projects/:projectId/conversations":"/api/v1/projects/:projectId/conversations/:conversationId");
         await read('agent.read')
         const conversations=new ConversationRepository(authorizationDb)
         if(tail.length===1){
@@ -899,7 +916,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           }))}
         }
       }
-      else if(tail[0]==='conversations'&&tail.length===4&&['rerun','continue'].includes(tail[2]!)&&method==='POST'){
+      else if(tail[0]==='conversations'&&tail.length===4&&['rerun','continue'].includes(tail[2]!)&&method==='POST'){recordRoute(tail[2]==='rerun'?"/api/v1/projects/:projectId/conversations/:conversationId/rerun/:runId":"/api/v1/projects/:projectId/conversations/:conversationId/continue/:runId");
         if(body.directSkill!==undefined)throw new BusinessApiError(422,'VALIDATION','恢复任务沿用原始资产工具参数。')
         await authorization.authorizeProject(pool,actor.userId,projectId,'agent.execute')
         const {rows:[original]}=await pool.query<{content:string}>(`
@@ -909,7 +926,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         result=await new DirectorService(pool,identity).submit({projectId,conversationId:tail[1]!,...(tail[2]==='continue'?{continueFrom:tail[3]!}:{rerunId:tail[3]!}),prompt:original.content,actorId:actor.userId,session,key:key!,requestId})
         status=202
       }
-      else if(tail[0]==='conversations'&&tail.length===2&&(method==='PATCH'||method==='DELETE')){
+      else if(tail[0]==='conversations'&&tail.length===2&&(method==='PATCH'||method==='DELETE')){recordRoute("/api/v1/projects/:projectId/conversations/:conversationId");
         const id=tail[1]!,title=method==='PATCH'&&typeof body.title==='string'?body.title.trim():null
         if(method==='PATCH'&&(!title||title.length>80||/[\r\n]/.test(title)))
           throw new BusinessApiError(422,'VALIDATION','会话名称须为 1–80 个字符，且为单行。')
@@ -919,7 +936,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           return {id}
         })
       }
-      else if(tail[0]==='conversations'&&tail[2]==='context-proposals'&&tail.length===4&&method==='POST'){
+      else if(tail[0]==='conversations'&&tail[2]==='context-proposals'&&tail.length===4&&method==='POST'){recordRoute("/api/v1/projects/:projectId/conversations/:conversationId/context-proposals/:proposalId");
         const conversationId=tail[1]!,proposalRunId=tail[3]!,action=body.action
         if(!conversationId||!proposalRunId||action!=='confirm'&&action!=='cancel')throw new BusinessApiError(422,'VALIDATION','上下文草稿操作无效。')
         const authorizationAction=action==='confirm'?'project.settings.write':'agent.execute'
@@ -966,7 +983,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           return {status:resolution.status,projectRevision}
         })
       }
-      else if(tail[0]==='conversations'&&method==='POST'&&(tail.length===1||tail.length===3&&tail[2]==='messages')){
+      else if(tail[0]==='conversations'&&method==='POST'&&(tail.length===1||tail.length===3&&tail[2]==='messages')){recordRoute(tail.length===1?"/api/v1/projects/:projectId/conversations":"/api/v1/projects/:projectId/conversations/:conversationId/messages");
         if(process.env.FORGE_AGENT_RUNTIME_ENABLED==='false'&&config.environment!=='test')throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true)
         if(body.directSkill!==undefined && Object.keys(body).some(key=>!['directSkill','canvasId','prompt','imageCount'].includes(key)))
           throw new BusinessApiError(422,'VALIDATION','资产工具需单独提交。')
@@ -974,8 +991,8 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           directSkill:body.directSkill,prompt:body.prompt,productionTask:body.productionTask,productionSource:body.productionSource,imageCount:body.imageCount,generationType:body.generationType,modelId:body.modelId,referenceObjectId:body.referenceObjectId,referenceMaterialId:body.referenceMaterialId,contextObjectId:body.contextObjectId,quotedReplyId:body.quotedReplyId,aspectRatio:body.aspectRatio,imageSize:body.imageSize,output:body.output,actorId:actor.userId,session,key:key!,requestId})
         status=202
       }
-      else if(tail[0]==='tasks'&&tail.length===1&&method==='GET'){await read('agent.read');result={tasks:relatedProjection(await svc.listTasks(projectId),readRole)}}
-      else if(tail[0]==='tasks'&&tail.length===2&&method==='GET'){
+      else if(tail[0]==='tasks'&&tail.length===1&&method==='GET'){recordRoute("/api/v1/projects/:projectId/tasks");await read('agent.read');result={tasks:relatedProjection(await svc.listTasks(projectId),readRole)}}
+      else if(tail[0]==='tasks'&&tail.length===2&&method==='GET'){recordRoute("/api/v1/projects/:projectId/tasks/:taskId");
         const role=await read('agent.read','tasks',tail[1])
         const detail=await svc.task(projectId,tail[1]!),plan=detail.plan as {status?:string;revision?:number}|null
         const planDetail=detail.planDetail as ServerPlanDetail|null
@@ -984,24 +1001,24 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           ?await currentReviewValidation(readTransaction!,svc,projectId,actor.userId,planDetail):undefined
         result=relatedProjection({...detail,reviewValidation},role)
       }
-      else if(tail[0]==='tasks'&&tail.length===3&&tail[2]==='invocations'&&method==='GET'){await read('agent.read','tasks',tail[1]);result={invocations:relatedProjection(await svc.invocations(projectId,tail[1]!),readRole)}}
-      else if(tail[0]==='tasks'&&tail.length===1&&method==='POST'){if(!agentRuntime)throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true);result=await agentRuntime.createTask({projectId,actorId:actor.userId,session,intent:body.intent,assetVersionIds:body.assetVersionIds,idempotencyKey:key!,requestId});status=201}
-      else if(tail[0]==='tasks'&&tail.length===3&&tail[2]==='plan'&&method==='POST'){if(!agentRuntime)throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true);result=await agentRuntime.plan({projectId,taskId:tail[1]!,actorId:actor.userId,session,runtimeMode:body.runtimeMode??'tokenbox',idempotencyKey:key!,requestId});status=201}
-      else if(tail[0]==='tasks'&&tail.length===3&&['revise','validate'].includes(tail[2]!)&&method==='POST'){
+      else if(tail[0]==='tasks'&&tail.length===3&&tail[2]==='invocations'&&method==='GET'){recordRoute("/api/v1/projects/:projectId/tasks/:taskId/invocations");await read('agent.read','tasks',tail[1]);result={invocations:relatedProjection(await svc.invocations(projectId,tail[1]!),readRole)}}
+      else if(tail[0]==='tasks'&&tail.length===1&&method==='POST'){recordRoute("/api/v1/projects/:projectId/tasks");if(!agentRuntime)throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true);result=await agentRuntime.createTask({projectId,actorId:actor.userId,session,intent:body.intent,assetVersionIds:body.assetVersionIds,idempotencyKey:key!,requestId});status=201}
+      else if(tail[0]==='tasks'&&tail.length===3&&tail[2]==='plan'&&method==='POST'){recordRoute("/api/v1/projects/:projectId/tasks/:taskId/plan");if(!agentRuntime)throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true);result=await agentRuntime.plan({projectId,taskId:tail[1]!,actorId:actor.userId,session,runtimeMode:body.runtimeMode??'tokenbox',idempotencyKey:key!,requestId});status=201}
+      else if(tail[0]==='tasks'&&tail.length===3&&['revise','validate'].includes(tail[2]!)&&method==='POST'){recordRoute(tail[2]==='revise'?"/api/v1/projects/:projectId/tasks/:taskId/revise":"/api/v1/projects/:projectId/tasks/:taskId/validate");
         if(!agentRuntime)throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true)
         result=await agentRuntime.reviewPlan({projectId,taskId:tail[1]!,actorId:actor.userId,session,expectedRevision:body.expectedRevision,
           idempotencyKey:key!,requestId,edit:tail[2]==='revise'?{goal:body.goal,steps:body.steps}:undefined})
       }
-      else if(tail[0]==='tasks'&&tail.length===3&&tail[2]==='confirm'&&method==='POST'){if(!agentRuntime)throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true);result=await agentRuntime.confirmAndQueue({projectId,taskId:tail[1]!,actorId:actor.userId,session,expectedRevision:body.expectedRevision,idempotencyKey:key!,requestId});status=202}
-      else if(tail[0]==='runs'&&tail.length===2&&method==='GET'){await read('agent.read','task_runs',tail[1]);result=relatedProjection(await svc.run(projectId,tail[1]!),readRole)}
-      else if(tail[0]==='runs'&&tail.length===3&&tail[2]==='control'&&method==='POST'){
+      else if(tail[0]==='tasks'&&tail.length===3&&tail[2]==='confirm'&&method==='POST'){recordRoute("/api/v1/projects/:projectId/tasks/:taskId/confirm");if(!agentRuntime)throw new BusinessApiError(503,'AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable.',true);result=await agentRuntime.confirmAndQueue({projectId,taskId:tail[1]!,actorId:actor.userId,session,expectedRevision:body.expectedRevision,idempotencyKey:key!,requestId});status=202}
+      else if(tail[0]==='runs'&&tail.length===2&&method==='GET'){recordRoute("/api/v1/projects/:projectId/runs/:runId");await read('agent.read','task_runs',tail[1]);result=relatedProjection(await svc.run(projectId,tail[1]!),readRole)}
+      else if(tail[0]==='runs'&&tail.length===3&&tail[2]==='control'&&method==='POST'){recordRoute("/api/v1/projects/:projectId/runs/:runId/control");
         const action=body.action;if(!['pause','resume','cancel'].includes(String(action)))throw new BusinessApiError(422,'VALIDATION','Control action must be pause, resume, or cancel.')
         result=await write('agent.execute','agent-run-control',tail[1]!,async(_service,_repositories,_audit,client)=>{
           const found=await client.query<{id:string}>('SELECT id FROM server_agent_jobs WHERE project_id=$1 AND task_run_id=$2',[projectId,tail[1]!]);if(!found.rowCount)throw new BusinessApiError(404,'NOT_FOUND','Agent execution not found.')
           return new AgentJobQueue(pool).setControl(projectId,found.rows[0]!.id,actor.userId,action as 'pause'|'resume'|'cancel')
         });status=202
       }
-      else if(tail[0]==='workflows'&&tail[1]==='node-manifests'&&tail.length===2&&method==='GET'){
+      else if(tail[0]==='workflows'&&tail[1]==='node-manifests'&&tail.length===2&&method==='GET'){recordRoute("/api/v1/projects/:projectId/workflows/node-manifests");
         await read('workflow.read')
         const integration=textForProject(projectId)
         result={manifests:registry.manifests,maxPromptBytes:integration?.maxPromptBytes,models:{
@@ -1011,11 +1028,11 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           image:integration?.imageModel?[integration.imageModel]:[],
         }}
       }
-      else if(tail[0]==='workflows'&&tail[1]==='catalog'&&tail.length===2&&method==='GET'){
+      else if(tail[0]==='workflows'&&tail[1]==='catalog'&&tail.length===2&&method==='GET'){recordRoute("/api/v1/projects/:projectId/workflows/catalog");
         const role=await read('workflow.read')
         result=await listManagedWorkflows(authorizationDb,projectId,role==='owner'||role==='editor',new URL(request.url||path,'http://localhost').searchParams)
       }
-      else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===4&&method==='GET'&&['revisions','canvas-locations'].includes(tail[3]!)){
+      else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===4&&method==='GET'&&['revisions','canvas-locations'].includes(tail[3]!)){recordRoute(tail[3]==='revisions'?"/api/v1/projects/:projectId/workflows/definitions/:definitionId/revisions":"/api/v1/projects/:projectId/workflows/definitions/:definitionId/canvas-locations");
         const role=await read('workflow.read','workflow_definitions',tail[2])
         const query=new URL(request.url||path,'http://localhost').searchParams
         if(tail[3]==='revisions')result=await listManagedRevisions(authorizationDb,projectId,tail[2]!,query)
@@ -1024,7 +1041,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           result=role==='owner'||role==='editor'?await managedCanvasLocations(authorizationDb,projectId,tail[2]!,query):{items:[]}
         }
       }
-      else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===4&&method==='POST'&&['copy','archive'].includes(tail[3]!)){
+      else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===4&&method==='POST'&&['copy','archive'].includes(tail[3]!)){recordRoute(tail[3]==='copy'?"/api/v1/projects/:projectId/workflows/definitions/:definitionId/copy":"/api/v1/projects/:projectId/workflows/definitions/:definitionId/archive");
         const definitionId=tail[2]!,copy=tail[3]==='copy',name=typeof body.name==='string'?body.name.trim():''
         if(!Number.isSafeInteger(body.expectedRevision)||Number(body.expectedRevision)<1||
           Object.keys(body).some(field=>field!=='expectedRevision'&&!(copy&&field==='name'))||
@@ -1058,15 +1075,15 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         })
         if(copy)status=201
       }
-      else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===2&&method==='GET'){await read('workflow.read');result={definitions:(await svc.listWorkflowDefinitions(projectId)).map(value=>definitionProjection(value,readRole))}}
-      else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===3&&method==='GET'){
+      else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===2&&method==='GET'){recordRoute("/api/v1/projects/:projectId/workflows/definitions");await read('workflow.read');result={definitions:(await svc.listWorkflowDefinitions(projectId)).map(value=>definitionProjection(value,readRole))}}
+      else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===3&&method==='GET'){recordRoute("/api/v1/projects/:projectId/workflows/definitions/:definitionId");
         await read('workflow.read','workflow_definitions',tail[2])
         const query=new URL(request.url||path,'http://localhost').searchParams,rawRevision=query.get('revision')
         if(rawRevision!==null&&(!/^[1-9]\d*$/.test(rawRevision)||!Number.isSafeInteger(Number(rawRevision))))throw new BusinessApiError(400,'INVALID_REVISION','Revision must be a positive integer.')
         const definition=await svc.workflowDefinition(projectId,tail[2]!,rawRevision===null?undefined:Number(rawRevision))
         result=definitionProjection(definition,readRole)
       }
-      else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===2&&method==='POST'){
+      else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===2&&method==='POST'){recordRoute("/api/v1/projects/:projectId/workflows/definitions");
         const inputHash=JSON.stringify(body)
         result=await write('workflow.write','workflow-definition',null,async(service,repositories,_audit,client)=>{
           await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[JSON.stringify([projectId,'workflow.create',key])])
@@ -1087,7 +1104,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           return saved
         });status=201
       }
-      else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===3&&method==='PATCH'){
+      else if(tail[0]==='workflows'&&tail[1]==='definitions'&&tail.length===3&&method==='PATCH'){recordRoute("/api/v1/projects/:projectId/workflows/definitions/:definitionId");
         result=await write('workflow.write','workflow-definition',tail[2]!,async(service,repositories,_audit,client)=>{
           const operationName='workflow.update',payloadHash=hash(JSON.stringify({projectId,actorId:actor.userId,definitionId:tail[2],body}))
           await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[JSON.stringify([projectId,operationName,key])])
@@ -1128,7 +1145,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           return saved
         })
       }
-      else if(tail[0]==='workflows'&&tail[1]==='text-runs'&&tail.length===2&&method==='GET'){
+      else if(tail[0]==='workflows'&&tail[1]==='text-runs'&&tail.length===2&&method==='GET'){recordRoute("/api/v1/projects/:projectId/workflows/text-runs");
         const role=await read('workflow.read')
         const integration=textForProject(projectId)
         const enabled=Boolean(integration&&(role==='owner'||role==='editor'))
@@ -1138,7 +1155,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           ...(imageModelFor(integration)?[{id:workflowImageTemplateId,maxPromptBytes:integration.maxPromptBytes,model:integration.imageModel}]:[]),
         ]:[]}
       }
-      else if(tail[0]==='workflows'&&tail[1]==='text-runs'&&tail.length===2&&method==='POST'){
+      else if(tail[0]==='workflows'&&tail[1]==='text-runs'&&tail.length===2&&method==='POST'){recordRoute("/api/v1/projects/:projectId/workflows/text-runs");
         await authorization.authorizeProject(pool,actor.userId,projectId,'workflow.execute')
         const integration=textForProject(projectId)
         if(!workflowRuntime||!integration)throw new BusinessApiError(503,'CAPABILITY_UNAVAILABLE','Text generation is unavailable for this project.')
@@ -1165,19 +1182,19 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         result={templateId:input.templateId,...prepared,executionId:execution.id,taskRunId:execution.taskRunId,outputNodeId:'generate',pollUrl:`/api/v1/projects/${projectId}/workflows/executions/${execution.id}`,replayed:created.result.replayed}
         status=created.status
       }
-      else if(tail[0]==='workflows'&&tail[1]==='execution-capabilities'&&tail.length===2&&method==='GET'){if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow Runtime is unavailable.',true);result=await workflowRuntime.capabilities(projectId,actor.userId)}
-      else if(tail[0]==='canvases'&&tail[2]==='workflow-input-options'&&tail.length===3&&method==='GET'){
+      else if(tail[0]==='workflows'&&tail[1]==='execution-capabilities'&&tail.length===2&&method==='GET'){recordRoute("/api/v1/projects/:projectId/workflows/execution-capabilities");if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow Runtime is unavailable.',true);result=await workflowRuntime.capabilities(projectId,actor.userId)}
+      else if(tail[0]==='canvases'&&tail[2]==='workflow-input-options'&&tail.length===3&&method==='GET'){recordRoute("/api/v1/projects/:projectId/canvases/:canvasId/workflow-input-options");
         const role=await read('canvas.read','canvases',tail[1])
         await read('workflow.read')
         if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','Workflow input options not found.')
         result={images:await eligibleWorkflowImages(authorizationDb,projectId,tail[1]!)}
       }
-      else if(tail[0]==='canvases'&&tail[2]==='workflow-authoring'&&tail[3]==='text'&&tail.length===4&&method==='GET'){
+      else if(tail[0]==='canvases'&&tail[2]==='workflow-authoring'&&tail[3]==='text'&&tail.length===4&&method==='GET'){recordRoute("/api/v1/projects/:projectId/canvases/:canvasId/workflow-authoring/text");
         const role=await read('canvas.read','canvases',tail[1])
         const integration=textForProject(projectId)
         result=canvasWorkflowCapability(role==='owner'||role==='editor'?integration:undefined)
       }
-      else if(tail[0]==='canvases'&&tail[2]==='workflow-authoring'&&tail[3]==='text'&&tail.length===4&&method==='POST'){
+      else if(tail[0]==='canvases'&&tail[2]==='workflow-authoring'&&tail[3]==='text'&&tail.length===4&&method==='POST'){recordRoute("/api/v1/projects/:projectId/canvases/:canvasId/workflow-authoring/text");
         result=await write('canvas.write','canvas-text-workflow',tail[1]!,async(service,repos,_audit,client)=>{
           await authorization.authorizeProject(client,actor.userId,projectId,'workflow.write',true)
           const integration=textForProject(projectId)
@@ -1187,7 +1204,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         })
         status=201
       }
-      else if(tail[0]==='canvases'&&tail[2]==='workflow-authoring'&&tail.length===3&&method==='GET'){
+      else if(tail[0]==='canvases'&&tail[2]==='workflow-authoring'&&tail.length===3&&method==='GET'){recordRoute("/api/v1/projects/:projectId/canvases/:canvasId/workflow-authoring");
         const role=await read('canvas.read','canvases',tail[1])
         const model=textForProject(projectId)?.imageModel
         const manifests=registry.manifests.filter(manifest=>manifest.registryVersion===canvasImageSource.registryVersion||manifest.registryVersion===fixtureMultiReference.registryVersion||
@@ -1195,7 +1212,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         result={enabled:Boolean(d2?.multiImageFixture&&model&&manifests.length>=4&&(role==='owner'||role==='editor')),model,manifests,
           maxCanvasOutputs,maxGenerators:workflowGenerationLimit(),maxReferenceImages:manifests.some(manifest=>manifest.registryVersion===fixtureMultiReference.registryVersion)?fixtureMultiReference.maxImages:1}
       }
-      else if(tail[0]==='canvases'&&tail[2]==='workflow-authoring'&&tail.length===3&&method==='POST'){
+      else if(tail[0]==='canvases'&&tail[2]==='workflow-authoring'&&tail.length===3&&method==='POST'){recordRoute("/api/v1/projects/:projectId/canvases/:canvasId/workflow-authoring");
         result=await write('canvas.write','canvas',tail[1]!,async(service,repos,_audit,client)=>{
           await authorization.authorizeProject(client,actor.userId,projectId,'workflow.write',true)
           if(!d2?.multiImageFixture||!textForProject(projectId)?.imageModel||!registry.resolve(canvasImageSource.type,2,canvasImageSource.registryVersion))
@@ -1205,49 +1222,50 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         })
       }
       else if(tail[0]==='canvases'&&tail[2]==='workflow-outputs'){
+        recordRoute('canvas-output-match')
         const handled=await handleCanvasOutputs(method,tail,body,request.url,path,projectId,actor.userId,session,key,requestId,
           workflowRuntime,readTransaction,read,write,
           client=>authorization.authorizeProject(client,actor.userId,projectId,'workflow.write',true),
-          ()=>Boolean(d2&&!textForProject(projectId)))
+          ()=>Boolean(d2&&!textForProject(projectId)),recordRoute)
         status=handled.status
         result=handled.data
       }
-      else if(tail[0]==='canvases'&&tail[2]==='workflow-executions'&&tail[4]==='projection'&&tail.length===5&&method==='GET'){
+      else if(tail[0]==='canvases'&&tail[2]==='workflow-executions'&&tail[4]==='projection'&&tail.length===5&&method==='GET'){recordRoute("/api/v1/projects/:projectId/canvases/:canvasId/workflow-executions/:executionId/projection");
         await read('canvas.read','canvases',tail[1])
         await read('workflow.read')
         result=await canvasProjectionStatus(authorizationDb,projectId,tail[1]!,tail[3]!)
       }
-      else if(tail[0]==='canvases'&&tail[2]==='workflow-executions'&&tail[4]==='projection'&&tail.length===5&&method==='POST'){
+      else if(tail[0]==='canvases'&&tail[2]==='workflow-executions'&&tail[4]==='projection'&&tail.length===5&&method==='POST'){recordRoute("/api/v1/projects/:projectId/canvases/:canvasId/workflow-executions/:executionId/projection");
         if(Object.keys(body).some(key=>key!=='sinkNodeId')||
           body.sinkNodeId!==undefined&&(typeof body.sinkNodeId!=='string'||!body.sinkNodeId))
           throw new BusinessApiError(400,'INVALID_REQUEST','Canvas projection only accepts a sink node ID.')
         result=await write('canvas.write','canvas',tail[1]!,async(_service,_repos,_audit,client)=>
           projectCanvasOutput(pool,client,projectId,tail[3]!,actor.userId,tail[1]!,body.sinkNodeId as string|undefined))
       }
-      else if(tail[0]==='canvases'&&tail[2]==='workflow-executions'&&(tail.length===3||tail.length===4&&tail[3]==='preflight')&&method==='POST'){
+      else if(tail[0]==='canvases'&&tail[2]==='workflow-executions'&&(tail.length===3||tail.length===4&&tail[3]==='preflight')&&method==='POST'){recordRoute(tail.length===4?"/api/v1/projects/:projectId/canvases/:canvasId/workflow-executions/preflight":"/api/v1/projects/:projectId/canvases/:canvasId/workflow-executions");
         if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow Runtime is unavailable.',true)
         const {expectedCanvasRevision,...command}=body,canvas={canvasId:tail[1]!,expectedCanvasRevision:Number(expectedCanvasRevision)}
         if(typeof expectedCanvasRevision!=='number')throw new BusinessApiError(400,'INVALID_REQUEST','expectedCanvasRevision is required.')
         if(tail[3]==='preflight')result=await workflowRuntime.preflight(projectId,actor.userId,command,canvas)
         else {const created=await workflowRuntime.create(projectId,actor.userId,session,key!,command,requestId,canvas);result={executionId:created.result.execution.id,replayed:created.result.replayed};status=created.status}
       }
-      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===2&&method==='GET'){if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);result=await workflowRuntime.list(projectId,actor.userId,new URL(request.url||path,'http://localhost').searchParams)}
-      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===3&&tail[2]==='preflight'&&method==='POST'){
+      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===2&&method==='GET'){recordRoute("/api/v1/projects/:projectId/workflows/executions");if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);result=await workflowRuntime.list(projectId,actor.userId,new URL(request.url||path,'http://localhost').searchParams)}
+      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===3&&tail[2]==='preflight'&&method==='POST'){recordRoute("/api/v1/projects/:projectId/workflows/executions/preflight");
         if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true)
         result=await workflowRuntime.preflight(projectId,actor.userId,body)
       }
-      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===2&&method==='POST'){if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);const created=await workflowRuntime.create(projectId,actor.userId,session,key!,body,requestId);result={executionId:created.result.execution.id,jobId:created.result.job.id,taskRunId:created.result.execution.taskRunId,workflowId:created.result.execution.workflowDefinitionId,definitionRevision:created.result.execution.workflowRevision,status:created.result.execution.status,revision:1,selectedNodeIds:created.result.execution.nodeRuns.map(node=>node.nodeId),createdAt:created.result.execution.createdAt,pollUrl:`/api/v1/projects/${projectId}/workflows/executions/${created.result.execution.id}`,replayed:created.result.replayed};status=created.status}
-      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===3&&method==='GET'){if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);result=await workflowRuntime.detail(projectId,tail[2]!,actor.userId)}
-      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===4&&tail[3]==='nodes'&&method==='GET'){if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);result=await workflowRuntime.nodes(projectId,tail[2]!,actor.userId,new URL(request.url||path,'http://localhost').searchParams)}
-      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===4&&tail[3]==='logs'&&method==='GET'){if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);result=await workflowRuntime.events(projectId,tail[2]!,actor.userId,new URL(request.url||path,'http://localhost').searchParams)}
-      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===4&&tail[3]==='cancel'&&method==='POST'){if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);if(Object.keys(body).some(name=>name!=='expectedRevision')||!Object.hasOwn(body,'expectedRevision'))throw new BusinessApiError(400,'INVALID_REQUEST','Cancel request only accepts expectedRevision.');result=await workflowRuntime.cancel(projectId,tail[2]!,actor.userId,session,body.expectedRevision,requestId);status=result&&typeof result==='object'&&'cancelRequested'in result&&(result as {cancelRequested:boolean}).cancelRequested?202:200}
-      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===4&&tail[3]==='retry'&&method==='POST'){if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);if(Object.keys(body).some(name=>!['expectedRevision','reuseSuccessfulOutputs'].includes(name))||!Object.hasOwn(body,'expectedRevision')||typeof body.reuseSuccessfulOutputs!=='boolean')throw new BusinessApiError(400,'INVALID_REQUEST','Retry request is invalid.');result=await workflowRuntime.retry(projectId,tail[2]!,actor.userId,body.expectedRevision)}
-      else if(tail[0]==='reviews'&&tail.length===1&&method==='GET'){await read('review.read');result={reviews:await svc.listReviews(projectId)}}
-      else if(tail[0]==='reviews'&&tail.length===2&&method==='GET'){await read('review.read','reviews',tail[1]);result=await svc.review(projectId,tail[1]!)}
-      else if(tail[0]==='reviews'&&tail.length===3&&tail[2]==='decision'&&method==='POST')return unavailable('review.decide','review-decision')
-      else if(tail[0]==='reviews'&&method==='POST')return unavailable('review.create','review')
-      else if(tail[0]==='exports'&&tail.length===1&&method==='GET'){await read('export.read');result={exports:await svc.listExports(projectId)}}
-      else if(tail[0]==='exports'&&tail.length===1&&method==='POST'){
+      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===2&&method==='POST'){recordRoute("/api/v1/projects/:projectId/workflows/executions");if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);const created=await workflowRuntime.create(projectId,actor.userId,session,key!,body,requestId);result={executionId:created.result.execution.id,jobId:created.result.job.id,taskRunId:created.result.execution.taskRunId,workflowId:created.result.execution.workflowDefinitionId,definitionRevision:created.result.execution.workflowRevision,status:created.result.execution.status,revision:1,selectedNodeIds:created.result.execution.nodeRuns.map(node=>node.nodeId),createdAt:created.result.execution.createdAt,pollUrl:`/api/v1/projects/${projectId}/workflows/executions/${created.result.execution.id}`,replayed:created.result.replayed};status=created.status}
+      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===3&&method==='GET'){recordRoute("/api/v1/projects/:projectId/workflows/executions/:executionId");if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);result=await workflowRuntime.detail(projectId,tail[2]!,actor.userId)}
+      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===4&&tail[3]==='nodes'&&method==='GET'){recordRoute("/api/v1/projects/:projectId/workflows/executions/:executionId/nodes");if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);result=await workflowRuntime.nodes(projectId,tail[2]!,actor.userId,new URL(request.url||path,'http://localhost').searchParams)}
+      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===4&&tail[3]==='logs'&&method==='GET'){recordRoute("/api/v1/projects/:projectId/workflows/executions/:executionId/logs");if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);result=await workflowRuntime.events(projectId,tail[2]!,actor.userId,new URL(request.url||path,'http://localhost').searchParams)}
+      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===4&&tail[3]==='cancel'&&method==='POST'){recordRoute("/api/v1/projects/:projectId/workflows/executions/:executionId/cancel");if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);if(Object.keys(body).some(name=>name!=='expectedRevision')||!Object.hasOwn(body,'expectedRevision'))throw new BusinessApiError(400,'INVALID_REQUEST','Cancel request only accepts expectedRevision.');result=await workflowRuntime.cancel(projectId,tail[2]!,actor.userId,session,body.expectedRevision,requestId);status=result&&typeof result==='object'&&'cancelRequested'in result&&(result as {cancelRequested:boolean}).cancelRequested?202:200}
+      else if(tail[0]==='workflows'&&tail[1]==='executions'&&tail.length===4&&tail[3]==='retry'&&method==='POST'){recordRoute("/api/v1/projects/:projectId/workflows/executions/:executionId/retry");if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow execution API is unavailable.',true);if(Object.keys(body).some(name=>!['expectedRevision','reuseSuccessfulOutputs'].includes(name))||!Object.hasOwn(body,'expectedRevision')||typeof body.reuseSuccessfulOutputs!=='boolean')throw new BusinessApiError(400,'INVALID_REQUEST','Retry request is invalid.');result=await workflowRuntime.retry(projectId,tail[2]!,actor.userId,body.expectedRevision)}
+      else if(tail[0]==='reviews'&&tail.length===1&&method==='GET'){recordRoute("/api/v1/projects/:projectId/reviews");await read('review.read');result={reviews:await svc.listReviews(projectId)}}
+      else if(tail[0]==='reviews'&&tail.length===2&&method==='GET'){recordRoute("/api/v1/projects/:projectId/reviews/:reviewId");await read('review.read','reviews',tail[1]);result=await svc.review(projectId,tail[1]!)}
+      else if(tail[0]==='reviews'&&tail.length===3&&tail[2]==='decision'&&method==='POST'){recordRoute("/api/v1/projects/:projectId/reviews/:reviewId/decision");return unavailable('review.decide','review-decision')}
+      else if(tail[0]==='reviews'&&method==='POST'){recordRoute("/api/v1/projects/:projectId/reviews");return unavailable('review.create','review')}
+      else if(tail[0]==='exports'&&tail.length===1&&method==='GET'){recordRoute("/api/v1/projects/:projectId/exports");await read('export.read');result={exports:await svc.listExports(projectId)}}
+      else if(tail[0]==='exports'&&tail.length===1&&method==='POST'){recordRoute("/api/v1/projects/:projectId/exports");
         const inputHash=JSON.stringify({format:body.format,sources:body.sources})
         result=await write('export.create','export',null,async(service,repositories,_audit,client)=>{
           await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`${projectId}:export.create:${key}`])
@@ -1258,8 +1276,8 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           return record
         });status=202
       }
-      else if(tail[0]==='exports'&&tail.length===2&&method==='GET'){await read('export.read','exports',tail[1]);result=await svc.export(projectId,tail[1]!)}
-      else if(tail[0]==='exports'&&tail.length===3&&tail[2]==='download'&&method==='GET'){
+      else if(tail[0]==='exports'&&tail.length===2&&method==='GET'){recordRoute("/api/v1/projects/:projectId/exports/:exportId");await read('export.read','exports',tail[1]);result=await svc.export(projectId,tail[1]!)}
+      else if(tail[0]==='exports'&&tail.length===3&&tail[2]==='download'&&method==='GET'){recordRoute("/api/v1/projects/:projectId/exports/:exportId/download");
         await read('export.download','exports',tail[1])
         const {record}=await svc.export(projectId,tail[1]!)
         if(record.status!=='ready'||!record.file)throw new BusinessApiError(409,'EXPORT_NOT_READY','导出尚未就绪，请先生成文件。')
@@ -1277,7 +1295,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         await finishRead(true)
         return {status:200,file:{bytes:text.bytes,headers:{'content-type':'text/plain; charset=utf-8','content-disposition':`attachment; filename="text-${record.id}.txt"; filename*=UTF-8''${encoded}`,'content-length':String(text.bytes.byteLength),'x-forge-sha256':text.sha256,'x-forge-simulation':String(text.simulation),'x-forge-asset-version':text.versionId,'x-forge-output-id':String(text.sourceOutput.outputId),'x-forge-promotion-id':text.promotionId}}}
       }
-      else if(tail[0]==='exports'&&tail.length===3&&tail[2]==='generate'&&method==='POST'){
+      else if(tail[0]==='exports'&&tail.length===3&&tail[2]==='generate'&&method==='POST'){recordRoute("/api/v1/projects/:projectId/exports/:exportId/generate");
         if(Object.keys(body).length)throw new BusinessApiError(400,'INVALID_REQUEST','Text export generation does not accept file or source overrides.')
         result=await write('export.create','export-generation',tail[1]!,async(_service,repositories,_audit,client)=>{
           if(!await authorization.authorizeResource(client,projectId,'exports',tail[1]!))throw new BusinessApiError(404,'NOT_FOUND','Export not found in this project.')
@@ -1285,7 +1303,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           return record?.format==='zip' ? generateZipExport(client,repositories,projectId,tail[1]!,storageProvider) : generateTextExport(client,repositories,projectId,tail[1]!)
         })
       }
-      else throw new BusinessApiError(404,'NOT_FOUND','API route not found.')
+      else {recordRoute('unmatched');throw new BusinessApiError(404,'NOT_FOUND','API route not found.')}
       if(method!=='GET'&&tail[0]==='workflows'&&tail[1]==='definitions'){
         const projected=definitionProjection(result,'owner')
         const canvasId=(result as {canvasId?:unknown}|null)?.canvasId

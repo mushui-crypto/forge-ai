@@ -1,3 +1,4 @@
+import type { RecordRequestRoute } from './request-route.ts'
 import type { PoolClient } from 'pg'
 import { IdentityError } from '../modules/identity/service.ts'
 import { isAgentTraceEnabled } from '../config/env.ts'
@@ -7,8 +8,9 @@ import { BusinessApiError } from './business-error.ts'
 // Authentication, client lifetime and denial audit remain owned by the router.
 export async function handleProjectAgentTrace(
   {method,route,path,url,projectId,storageAvailable}:{method:string;route:string[];path:string;url:string|undefined;projectId:string;storageAvailable:boolean},
-  db:PoolClient, authorize:()=>Promise<unknown>, finishRead:()=>Promise<void>,
+  db:PoolClient, authorize:()=>Promise<unknown>, finishRead:()=>Promise<void>,recordRoute:RecordRequestRoute=()=>{},
 ) {
+  recordRoute('/api/v1/projects/:projectId/agent-traces')
   let result:unknown
   if(method!=='GET'||!isAgentTraceEnabled())
     throw new BusinessApiError(404,'NOT_FOUND','执行追踪不可用。')
