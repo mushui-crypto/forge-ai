@@ -2,9 +2,50 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      release_docker:
+        description: Run the costly isolated release Docker regressions
+        required: true
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
+  release-workflow-fast:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Required release syntax and safety regressions (no Docker)
+        run: bash scripts/release/workflow/ci-fast.sh
+  release-workflow-docker:
+    # Deliberately opt-in, not evidence of Docker validation on ordinary PR runs.
+    if: github.event_name == 'workflow_dispatch' && inputs.release_docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Isolated release BuildKit, Caddy and PostgreSQL regressions
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          docker info >/dev/null
+          node_image=node@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee
+          caddy_image=caddy@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+          pg_image=postgres@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac
+          docker pull "$node_image"
+          docker pull "$caddy_image"
+          docker pull "$pg_image"
+          bash scripts/release/workflow/ci-docker.sh \
+            "$(docker image inspect "$node_image" -f '{{.Id}}')" \
+            "$(docker image inspect "$caddy_image" -f '{{.Id}}')" \
+            "$(docker image inspect "$pg_image" -f '{{.Id}}')"
   checks:
     runs-on: ubuntu-latest
     services:
