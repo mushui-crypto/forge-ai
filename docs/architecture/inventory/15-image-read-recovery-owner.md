@@ -21,3 +21,13 @@ scripts/item35-image-recovery-browser.test.mjs 使用实际 Chrome、实际 Reac
 该 fixture 不连接 PostgreSQL 或 RustFS，不声称验证数据库授权事务、真实存储签名到期或生产故障频率；HTTP 403 是受控对象 fixture。没有付费模型、schema、保留策略或存储配置变更。测试 finally 关闭独占服务器、Chrome 和临时 profile；未创建数据库/bucket/容器。原工作区 lockfile 修改保留；隔离工作区未修改 lockfile。
 
 回滚为整体 revert 本批，无持久化迁移。独立任务池：画布资源 DTO 缓存的账户 scope 与普通画布长期 URL 恢复仍需专门真实页面证据，不由此批扩大。
+
+## 独立复审修订
+
+首次实现漏查了 MaterialThumbnail 的父级交互：AgentComposer 参考图选择 Button 与 ProductionBoard 任务主 Button 中都可能出现嵌套重试 button，原先两类卡片测试通过不足以排除这一 P1。修订后 renderAction 只把非交互缩略图交给原主按钮，重试由 MaterialThumbnail 渲染为主按钮的兄弟控件，不以 stopPropagation 掩盖非法 DOM。任务主按钮的 data-task、阶段点击排除按钮、参考图选择/弹层关闭与焦点返回逻辑继续保留。
+
+全部消费者复核：ServerModeWorkspace 的 article 素材行、PlanTaskAgent 的成果 div、AgentComposer 当前参考图 div 允许独立重试；AgentComposer 选择器和 ProductionBoard 卡片使用兄弟控件接线。Composer 只读/提交/上传锁定同时禁用选择与重试。手动重试控件在恢复后保留，加载期间 disabled/aria-busy，恢复焦点时不抢占用户已移往其他控件的焦点。
+
+scripts/item35-thumbnail-consumers-browser.test.mjs 挂载真实 AgentComposer、ProductionBoard 与 GlobalAssetLibrary，加载 main 的全局 token/button/home/glass CSS，以及 server-mode/canvas/production CSS，以独占 HTTP 坏对象验证终态与实际签名计数。覆盖指针、Enter、Space、任务/参考图动作不误触、锁定、延迟签名加载态、焦点恢复、1280/390px 几何及截图；原并发/scope/TTL 回归继续运行。截图写入 /tmp/item35-consumers-evidence。资产名称按钮补透明无边框与 focus-visible 样式，首页名称按压反馈恢复。真实 CSS 下给弹层 28px、任务 40px 图片槽固定尺寸，避免图片替换图标后零尺寸；图片签名仍以 IntersectionObserver 可见性门控，去除其后的第二重 img lazy 门控。
+
+这些是组件级真实 DOM/CSS/Chrome 与受控 HTTP 证据，不是完整 Workspace、所有辅助技术、PG/RustFS 到期签名或生产验证；未更改失败预算、上传保留策略、模型调用或 lockfile。

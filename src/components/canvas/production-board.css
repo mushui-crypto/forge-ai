@@ -29,6 +29,9 @@
 
 .pp-task-card{position:relative;display:flex;flex-direction:column;min-width:0;overflow:hidden;background:var(--raised,#282e34);border:1px solid var(--line);border-radius:6px}
 .pp-task-card>button[data-task]{width:100%;flex:1;border:0;border-radius:0;min-height:0;justify-content:stretch}
+.pp-task-card>.material-thumbnail-retry{align-self:flex-start;margin:0 9px 6px}
+.pp-task-card .server-material-thumbnail{width:40px;height:40px}
+.pp-tasks[data-rows] .pp-task-card>.material-thumbnail-retry{position:absolute;top:36px;right:8px;width:40px;height:40px;margin:0}
 .pp-task-action{align-self:start;margin:0 8px 5px}
 .pp-agent-task{display:grid;gap:var(--space-3);min-width:0;padding-block:var(--space-2)}
 .pp-agent-controls,.pp-agent-output-actions{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2) var(--space-3)}

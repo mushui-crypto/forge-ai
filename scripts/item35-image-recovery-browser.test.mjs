@@ -17,7 +17,7 @@ test('mounted MaterialThumbnail bounds bad-object signing and manual retry recov
  await vite.listen();browser=await openChrome();await browser.navigate(vite.resolvedUrls.local[0]+'item35')
  await browser.evaluate(`(async()=>{const refresh=await import("/@react-refresh");refresh.default.injectIntoGlobalHook(window);window.$RefreshReg$=()=>{};window.$RefreshSig$=()=>type=>type;window.__vite_plugin_react_preamble_installed__=true;const React=await import('/node_modules/.vite/deps/react.js');const {default:{createRoot}}=await import('/node_modules/.vite/deps/react-dom_client.js');const {MaterialThumbnail}=await import('/src/server-mode/MaterialThumbnail.tsx');(window.firstRoot=createRoot(document.getElementById('root'))).render(React.default.createElement(MaterialThumbnail,{projectId:'p',materialId:'m'}));return true})()`)
  if(process.env.ITEM35_BASELINE){await browser.wait('document.querySelector("img")!==null','mounted image');await new Promise(r=>setTimeout(r,1200));assert.ok(signs>=3);console.log(JSON.stringify({baseline:true,signs,objects}));return}
- await browser.wait('Boolean(document.querySelector("button[data-image-retry]"))','bounded failure')
+ await browser.wait('Boolean(document.querySelector("button[data-image-retry][data-image-failed]"))','bounded failure')
  assert.equal(signs,2);assert.equal(objects,2)
  good=true;await browser.clickSelector('button[aria-label="重新加载图片"]')
  await browser.wait('document.querySelector("img")?.naturalWidth===1','manual recovery')
@@ -25,7 +25,7 @@ test('mounted MaterialThumbnail bounds bad-object signing and manual retry recov
  await new Promise(resolve=>setTimeout(resolve,100))
  good=false
  await browser.evaluate(`document.querySelector('img').src='/bad-object?forced'`)
- await browser.wait('Boolean(document.querySelector("button[data-image-retry]"))','successful recovery clears budget')
+ await browser.wait('Boolean(document.querySelector("button[data-image-retry][data-image-failed]"))','successful recovery clears budget')
  assert.equal(signs,4)
  await new Promise(resolve=>setTimeout(resolve,300));assert.equal(signs,4)
  await browser.evaluate(`(async()=>{
@@ -45,11 +45,11 @@ test('mounted MaterialThumbnail bounds bad-object signing and manual retry recov
  let generation=0
  window.probeMount=(materialId,variant)=>root.render(React.createElement(Probe,{projectId:'probe-project',materialId,variant,key:++generation}))
  })()`)
- await browser.wait('window.host.querySelectorAll("button[data-image-retry]").length===2','concurrent failures')
+ await browser.wait('window.host.querySelectorAll("button[data-image-retry][data-image-failed]").length===2','concurrent failures')
  assert.equal(signs,6)
  stable=true
  await browser.evaluate(`window.mount('different-project',2)`)
- await browser.wait('window.host.querySelectorAll("button[data-image-retry]").length===2','stable signed URL project reset')
+ await browser.wait('window.host.querySelectorAll("button[data-image-retry][data-image-failed]").length===2','stable signed URL project reset')
  // Wait for the new project effect before inspecting the result.
  await new Promise(resolve=>setTimeout(resolve,300));assert.equal(signs,8)
  good=true;pending=true

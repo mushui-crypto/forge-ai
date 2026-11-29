@@ -122,7 +122,7 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
     {(tool||pendingOptions?.generationType)&&<span>{tool?.label??(generationType==='image'?'创建图片':'文本创作')}{!locked&&<Button type="button" size="icon-xs" variant="ghost" aria-label="移除创作工具" onClick={()=>{clearTool();textarea.current?.focus()}}><X size={14}/></Button>}</span>}
     {modelSettings&&<span>{modelSettings.label}{!locked&&<Button type="button" size="icon-xs" variant="ghost" aria-label="关闭模型设置" onClick={()=>{setModelSettings(null);if(!image)setModelChoice('auto');textarea.current?.focus()}}><X size={14}/></Button>}</span>}
    </div>}
-   {referencedObject&&<div className="canvas-agent-reference">{referencedObject.kind==='text'?<Type size={18}/>:referencedObject.previewUrl?<img src={referencedObject.previewUrl} alt=""/>:projectId&&referencedObject.materialId?<MaterialThumbnail projectId={projectId} materialId={referencedObject.materialId}/>:null}{referencedObject.kind==='image'&&<small>以图生图</small>}<span>{referencedObject.name}</span><Button type="button" size="icon-xs" variant="ghost" disabled={locked} aria-label={referencedObject.kind==='image'?'移除参考图':'移除参考文本'} onClick={onClearReference}><X size={14}/></Button></div>}
+   {referencedObject&&<div className="canvas-agent-reference">{referencedObject.kind==='text'?<Type size={18}/>:referencedObject.previewUrl?<img src={referencedObject.previewUrl} alt=""/>:projectId&&referencedObject.materialId?<MaterialThumbnail projectId={projectId} materialId={referencedObject.materialId} disabled={locked}/>:null}{referencedObject.kind==='image'&&<small>以图生图</small>}<span>{referencedObject.name}</span><Button type="button" size="icon-xs" variant="ghost" disabled={locked} aria-label={referencedObject.kind==='image'?'移除参考图':'移除参考文本'} onClick={onClearReference}><X size={14}/></Button></div>}
    <textarea ref={textarea} aria-label={label} placeholder={enabled?'描述你想完成的任务，输入 / 调用工具…':'描述你想做的修改…'} rows={2} maxLength={12000}
     aria-autocomplete={enabled?'list':undefined} aria-controls={menuOpen?listId:undefined} aria-activedescendant={menuOpen?`${listId}-${active}`:undefined}
     value={value} readOnly={locked} onChange={event=>{onChange(event.target.value);updateQuery(event.target)}}
@@ -164,8 +164,10 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
        {onUploadReferenceImage&&<Button type="button" size="sm" variant="outline" onClick={()=>{setReferenceOpen(false);imageInput.current?.click()}}>上传本地图片</Button>}
        <strong>选择画布图片</strong>
        {canvasImages.length===0&&<small>当前画布暂无可选图片</small>}
-       {canvasImages.map(img=><Button key={img.id} type="button" variant="ghost" onClick={()=>{setImportError('');onReference(img);setReferenceOpen(false)}}>
-        {projectId&&img.materialId&&<MaterialThumbnail projectId={projectId} materialId={img.materialId}/>}<span>{img.name}</span></Button>)}
+       {canvasImages.map(img=>{
+        const action=(thumbnail?:ReactNode)=><Button type="button" variant="ghost" disabled={locked} onClick={()=>{setImportError('');onReference(img);setReferenceOpen(false)}}>{thumbnail}<span>{img.name}</span></Button>
+        return <div className="director-image-choice" key={img.id}>{projectId&&img.materialId?<MaterialThumbnail projectId={projectId} materialId={img.materialId} disabled={locked} renderAction={action}/>:action()}</div>
+       })}
       </Popover.Content></Popover.Portal>
      </Popover.Root>
      {onUploadReferenceImage&&<input hidden ref={imageInput} type="file" accept=".png,.jpg,.jpeg,.webp" onChange={async event=>{

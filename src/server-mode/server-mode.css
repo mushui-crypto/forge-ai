@@ -322,7 +322,11 @@
 .director-image-picker{display:grid;gap:6px;width:min(272px,90vw);max-height:min(340px,var(--radix-popover-content-available-height));overflow:auto;padding:10px;background:var(--director-agent-bubble-bg,#22272c);color:var(--director-heading-color,#eef2f6);border:1px solid #737b825e;border-radius:10px;z-index:60}
 .director-image-picker button{justify-content:flex-start;min-width:0}
 .director-image-picker button span{overflow:hidden;text-overflow:ellipsis}
-.director-image-picker .server-material-thumbnail{width:28px;height:28px;flex:none}
+.director-image-picker .server-material-thumbnail{display:grid;place-items:center;width:28px;height:28px;flex:none}
+.director-image-picker .server-material-thumbnail img{width:28px;height:28px;object-fit:cover}
+.director-image-choice{display:flex;align-items:center;gap:6px;min-width:0}
+.director-image-choice>button:first-child{flex:1;min-width:0}
+.director-image-choice>.material-thumbnail-retry{flex:none}
 [data-theme="light"]{--director-agent-bubble-bg:#f7f9fa;--director-agent-bubble-border:#cbd1d6;--director-user-bg:#eae6e2;--director-chip-bg:#fffaf6}
 [data-theme="light"] :is(.director-reply-bubble,.director-image-picker,.server-director-messages .is-user){--director-body-color:#20272b;--director-heading-color:#172028;--director-secondary-color:#48535d;--director-status-color:#505d68}
 [data-theme="light"] .director-reply-actions .director-action-icon{color:var(--director-body-color)}
