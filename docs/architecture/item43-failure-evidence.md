@@ -11,3 +11,5 @@
 这些事件通过CDP Runtime binding送到Node环形记录，失败时不依赖新的Runtime.evaluate来抢救日志。页面被卡住时未送达的binding仍可能丢失；记录是收到时间而非跨进程精确同步。捕获阶段prevented=false不能证明后续冒泡阶段没有阻断，有限环也可能淘汰早期事件。几何读取与binding增加少量观测开销，不能从单次时长推导故障概率。
 
 验证入口：`node --test scripts/browser-failure-evidence.test.mjs` 检查容量、脱敏、成功不写出、失败保留错误身份与受控子进程断言退出1；`node --test scripts/item35-thumbnail-consumers-browser.test.mjs` 保留真实CSS/native键鼠与原断言。受控负例的子进程记录是人工构造的point，不声称它证明真实handler；真实consumer失败附件中的handler/effect标记才构成该链证据。原生调试器能力不是pointer事件链取证的前置。
+
+CI仅在失败时上传上述目录中interaction-*.json，保留7天；不上传原日志、截图或整个证据目录。该上传路径尚需实际可运行Actions验收，付款未启动时不视作通过。
