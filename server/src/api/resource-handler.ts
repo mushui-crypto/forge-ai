@@ -1,3 +1,4 @@
+import type { RecordRequestRoute } from './request-route.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { PoolClient } from 'pg'
@@ -48,7 +49,9 @@ export async function handleWorkspaceAssets(
   {request,path,method,parts,userId}: {request:IncomingMessage;path:string;method:string;parts:string[];userId:string},
   svc:Pick<ServerModeService,'listRecentWorkspaceAssets'|'listWorkspaceAssetPage'>,
   authorizeProject:(projectId:string)=>Promise<ProjectRole>,
+  recordRoute:RecordRequestRoute=()=>{},
 ):Promise<{matched:true;status:number;data:unknown}> {
+  recordRoute(parts[4]==='recent'?'/api/v1/library/assets/recent':'/api/v1/library/assets')
   if(method!=='GET')throw new BusinessApiError(404,'NOT_FOUND','Resource not found.')
   const params=new URL(request.url||path,'http://localhost').searchParams
   const scopedProject=params.get('projectId')
@@ -62,19 +65,20 @@ export async function handleWorkspaceAssets(
 export async function handleProjectResources(
   {request,path,method,tail,body,projectId,actor,key}:ResourceRequest,
   {svc,read,write,readClient,requireStorage,storageProvider,authorizeResource,authorizeCanvasWrite}:ResourceCapabilities,
+  recordRoute:RecordRequestRoute=()=>{},
 ):Promise<ResourceResult> {
   let result:unknown,status=200
-  if(tail[0]==='assets'&&tail[1]==='summary'&&tail.length===2&&method==='GET'){
+  if(tail[0]==='assets'&&tail[1]==='summary'&&tail.length===2&&method==='GET'){recordRoute('/api/v1/projects/:projectId/assets/summary');
     await read('asset.read')
     result=await svc.projectAssetSummary(projectId,4)
   }
-  else if(tail[0]==='assets'&&tail.length===1&&method==='GET'){
+  else if(tail[0]==='assets'&&tail.length===1&&method==='GET'){recordRoute('/api/v1/projects/:projectId/assets');
     await read('asset.read')
     const params=new URL(request.url||path,'http://localhost').searchParams
     const page=await svc.listActiveAssetPage(projectId,pageCursor(params),pageLimit(params),assetQuery(params))
     result=params.has('paged')||!params.has('limit')&&!params.has('cursor')?{...page,assets:page.items}:page
   }
-  else if(tail[0]==='assets'&&tail.length===1&&method==='POST'){
+  else if(tail[0]==='assets'&&tail.length===1&&method==='POST'){recordRoute('/api/v1/projects/:projectId/assets');
     const source=body.source&&typeof body.source==='object'&&!Array.isArray(body.source)?body.source as Record<string,unknown>:{kind:'manual'}
     const specification=body.specification&&typeof body.specification==='object'&&!Array.isArray(body.specification)?body.specification as Record<string,unknown>:{}
     const requestInput={name:body.name,type:body.type??'generated',description:body.description,tags:body.tags,materialId:body.materialId,source,specification,changeNote:body.changeNote??'Asset created'}
@@ -103,8 +107,8 @@ export async function handleProjectResources(
       return output
     });status=201
   }
-  else if(tail[0]==='assets'&&tail.length===2&&method==='GET'){await read('asset.read','assets',tail[1]);result=await svc.asset(projectId,tail[1]!)}
-  else if(tail[0]==='assets'&&tail[2]==='versions'&&method==='POST'&&(tail.length===3||tail.length===4&&tail[3]==='material-set')){
+  else if(tail[0]==='assets'&&tail.length===2&&method==='GET'){recordRoute('/api/v1/projects/:projectId/assets/:assetId');await read('asset.read','assets',tail[1]);result=await svc.asset(projectId,tail[1]!)}
+  else if(tail[0]==='assets'&&tail[2]==='versions'&&method==='POST'&&(tail.length===3||tail.length===4&&tail[3]==='material-set')){recordRoute(tail.length===4?'/api/v1/projects/:projectId/assets/:assetId/versions/material-set':'/api/v1/projects/:projectId/assets/:assetId/versions');
     const replaceMaterials=tail[3]==='material-set'
     const source=body.source&&typeof body.source==='object'&&!Array.isArray(body.source)?body.source as Record<string,unknown>:{kind:'manual'}
     const requestInput={expectedRevision:body.expectedRevision,materialId:body.materialId,source,changeNote:body.changeNote,...(replaceMaterials?{materialIds:body.materialIds}:{})}
@@ -131,8 +135,8 @@ export async function handleProjectResources(
       return output
     });status=201
   }
-  else if(tail[0]==='assets'&&tail.length===3&&tail[2]==='versions'&&method==='GET'){await read('asset.read','assets',tail[1]);result={versions:(await svc.asset(projectId,tail[1]!)).versions}}
-  else if(tail[0]==='assets'&&tail.length===5&&tail[2]==='versions'&&tail[4]==='select'&&method==='POST'){
+  else if(tail[0]==='assets'&&tail.length===3&&tail[2]==='versions'&&method==='GET'){recordRoute('/api/v1/projects/:projectId/assets/:assetId/versions');await read('asset.read','assets',tail[1]);result={versions:(await svc.asset(projectId,tail[1]!)).versions}}
+  else if(tail[0]==='assets'&&tail.length===5&&tail[2]==='versions'&&tail[4]==='select'&&method==='POST'){recordRoute('/api/v1/projects/:projectId/assets/:assetId/versions/:versionId/select');
     const requestInput={expectedRevision:Number(body.expectedRevision),canvasId:String(body.canvasId??''),groupId:String(body.groupId??''),direction:String(body.direction??'')}
     result=await write('asset.write','asset-version-select',tail[1]!,async(service,_repositories,_audit,client)=>{
       if(!await authorizeCanvasWrite(client))throw new BusinessApiError(404,'NOT_FOUND','Canvas not found.')
@@ -166,32 +170,32 @@ export async function handleProjectResources(
       return{assetId:tail[1],versionId:tail[3],direction:requestInput.direction,canvasRevision:saved.document.revision}
     })
   }
-  else if(tail[0]==='assets'&&tail.length===3&&tail[2]==='history'&&method==='GET'){await read('asset.read','assets',tail[1]);result={asset:(await svc.asset(projectId,tail[1]!)).asset,versions:(await svc.asset(projectId,tail[1]!)).versions}}
-  else if(tail[0]==='assets'&&tail.length===4&&tail[2]==='versions'&&method==='GET'){await read('asset.read','assets',tail[1]);if(!await authorizeResource(readClient!,'asset_versions',tail[3]!,tail[1]!))throw new BusinessApiError(404,'NOT_FOUND','AssetVersion not found in this project.');result={version:await svc.assetVersion(projectId,tail[1]!,tail[3]!)} }
-  else if(tail[0]==='assets'&&tail.length===2&&method==='PATCH')result=await write('asset.write','asset',tail[1]!,service=>service.updateAssetMetadata(projectId,tail[1]!,Number(body.expectedRevision),body))
-  else if(tail[0]==='assets'&&tail.length===2&&method==='DELETE')result=await write('asset.delete','asset',tail[1]!,service=>service.setAssetDeleted(projectId,tail[1]!,Number(body.expectedRevision),true))
-  else if(tail[0]==='assets'&&tail.length===3&&tail[2]==='restore'&&method==='POST')result=await write('asset.write','asset',tail[1]!,service=>service.setAssetDeleted(projectId,tail[1]!,Number(body.expectedRevision),false))
-  else if(tail[0]==='assets'&&tail.length===5&&tail[2]==='versions'&&tail[4]==='materials'&&method==='GET'){
+  else if(tail[0]==='assets'&&tail.length===3&&tail[2]==='history'&&method==='GET'){recordRoute('/api/v1/projects/:projectId/assets/:assetId/history');await read('asset.read','assets',tail[1]);result={asset:(await svc.asset(projectId,tail[1]!)).asset,versions:(await svc.asset(projectId,tail[1]!)).versions}}
+  else if(tail[0]==='assets'&&tail.length===4&&tail[2]==='versions'&&method==='GET'){recordRoute('/api/v1/projects/:projectId/assets/:assetId/versions/:versionId');await read('asset.read','assets',tail[1]);if(!await authorizeResource(readClient!,'asset_versions',tail[3]!,tail[1]!))throw new BusinessApiError(404,'NOT_FOUND','AssetVersion not found in this project.');result={version:await svc.assetVersion(projectId,tail[1]!,tail[3]!)} }
+  else if(tail[0]==='assets'&&tail.length===2&&method==='PATCH'){recordRoute('/api/v1/projects/:projectId/assets/:assetId');result=await write('asset.write','asset',tail[1]!,service=>service.updateAssetMetadata(projectId,tail[1]!,Number(body.expectedRevision),body))}
+  else if(tail[0]==='assets'&&tail.length===2&&method==='DELETE'){recordRoute('/api/v1/projects/:projectId/assets/:assetId');result=await write('asset.delete','asset',tail[1]!,service=>service.setAssetDeleted(projectId,tail[1]!,Number(body.expectedRevision),true))}
+  else if(tail[0]==='assets'&&tail.length===3&&tail[2]==='restore'&&method==='POST'){recordRoute('/api/v1/projects/:projectId/assets/:assetId/restore');result=await write('asset.write','asset',tail[1]!,service=>service.setAssetDeleted(projectId,tail[1]!,Number(body.expectedRevision),false))}
+  else if(tail[0]==='assets'&&tail.length===5&&tail[2]==='versions'&&tail[4]==='materials'&&method==='GET'){recordRoute('/api/v1/projects/:projectId/assets/:assetId/versions/:versionId/materials');
     await read('asset.read','assets',tail[1]);if(!await authorizeResource(readClient!,'asset_versions',tail[3]!,tail[1]!))throw new BusinessApiError(404,'NOT_FOUND','AssetVersion not found in this project.')
     result={materials:await StorageService.versionMaterials(readClient!,projectId,tail[3]!)}
   }
-  else if(tail[0]==='assets'&&tail.length===5&&tail[2]==='versions'&&tail[4]==='materials'&&method==='POST'){
+  else if(tail[0]==='assets'&&tail.length===5&&tail[2]==='versions'&&tail[4]==='materials'&&method==='POST'){recordRoute('/api/v1/projects/:projectId/assets/:assetId/versions/:versionId/materials');
     result=await write('asset.write','asset-version-material',tail[3]!,async(_service,_repositories,_audit,client)=>{
       if(!await authorizeResource(client,'assets',tail[1]!)||!await authorizeResource(client,'asset_versions',tail[3]!,tail[1]!))throw new BusinessApiError(404,'NOT_FOUND','AssetVersion not found in this project.')
       return requireStorage().linkVersion(client,projectId,tail[1]!,tail[3]!,String(body.materialId??''))
     });status=201
   }
-  else if(tail[0]==='storage'&&tail[1]==='uploads'&&tail.length===2&&method==='POST'){
+  else if(tail[0]==='storage'&&tail[1]==='uploads'&&tail.length===2&&method==='POST'){recordRoute('/api/v1/projects/:projectId/storage/uploads');
     const upload=await write('asset.write','storage-upload',null,async(_service,_repositories,_audit,client)=>requireStorage().createUpload(client,{fileName:body.fileName,mediaType:body.mediaType,sizeBytes:body.sizeBytes},projectId,actor.userId,key!))
     result={uploadId:upload.session.id,expiresAt:upload.session.expires_at,...(upload.material?{}:{uploadUrl:await requireStorage().createUploadUrl(upload.session)}),headers:{'Content-Type':upload.session.declared_media_type,'If-None-Match':'*'},material:upload.material};status=upload.material?200:201
   }
-  else if(tail[0]==='storage'&&tail[1]==='uploads'&&tail.length===2&&method==='GET'){
+  else if(tail[0]==='storage'&&tail[1]==='uploads'&&tail.length===2&&method==='GET'){recordRoute('/api/v1/projects/:projectId/storage/uploads');
     await read('asset.write');result={uploads:await requireStorage().listUploads(readClient!,projectId,actor.userId)}
   }
-  else if(tail[0]==='storage'&&tail[1]==='uploads'&&tail.length===4&&tail[3]==='retry'&&method==='POST'){
+  else if(tail[0]==='storage'&&tail[1]==='uploads'&&tail.length===4&&tail[3]==='retry'&&method==='POST'){recordRoute('/api/v1/projects/:projectId/storage/uploads/:uploadId/retry');
     result=await write('asset.write','storage-upload-retry',tail[2]!,async(_service,_repositories,_audit,client)=>requireStorage().retryUploadUrl(client,projectId,tail[2]!,actor.userId))
   }
-  else if(tail[0]==='storage'&&tail[1]==='uploads'&&tail.length===4&&tail[3]==='complete'&&method==='POST'){
+  else if(tail[0]==='storage'&&tail[1]==='uploads'&&tail.length===4&&tail[3]==='complete'&&method==='POST'){recordRoute('/api/v1/projects/:projectId/storage/uploads/:uploadId/complete');
     const begin=await write('asset.write','storage-upload-complete',tail[2]!,async(_service,_repositories,_audit,client)=>requireStorage().beginComplete(client,projectId,tail[2]!))
     if(begin.existing){result={material:begin.existing};status=200}
     else {
@@ -212,28 +216,28 @@ export async function handleProjectResources(
       }
     }
   }
-  else if(tail[0]==='storage'&&tail[1]==='uploads'&&tail.length===3&&method==='DELETE'){
+  else if(tail[0]==='storage'&&tail[1]==='uploads'&&tail.length===3&&method==='DELETE'){recordRoute('/api/v1/projects/:projectId/storage/uploads/:uploadId');
     const keys=await write('asset.write','storage-upload-cancel',tail[2]!,async(_service,_repositories,_audit,client)=>requireStorage().cancelUpload(client,projectId,tail[2]!,actor.userId))
     for(const storageKey of keys.split('\n'))if(storageKey)await storageProvider!.delete(storageKey)
     await write('asset.write','storage-upload-cleanup',tail[2]!,async(_service,_repositories,_audit,client)=>requireStorage().finishCleanup(client,projectId,tail[2]!,actor.userId))
     result={cancelled:true}
   }
-  else if(tail[0]==='storage'&&tail[1]==='uploads'&&tail.length===4&&tail[3]==='cleanup'&&method==='POST'){
+  else if(tail[0]==='storage'&&tail[1]==='uploads'&&tail.length===4&&tail[3]==='cleanup'&&method==='POST'){recordRoute('/api/v1/projects/:projectId/storage/uploads/:uploadId/cleanup');
     const cleanup=await write('asset.write','storage-upload-cleanup',tail[2]!,async(_service,_repositories,_audit,client)=>requireStorage().beginCleanup(client,projectId,tail[2]!,actor.userId))
     for(const storageKey of cleanup.keys)await storageProvider!.delete(storageKey)
     await write('asset.write','storage-upload-cleanup',tail[2]!,async(_service,_repositories,_audit,client)=>requireStorage().finishCleanup(client,projectId,tail[2]!,actor.userId))
     result={cleaned:true}
   }
-  else if(tail[0]==='storage'&&tail[1]==='materials'&&tail.length===2&&method==='GET'){
+  else if(tail[0]==='storage'&&tail[1]==='materials'&&tail.length===2&&method==='GET'){recordRoute('/api/v1/projects/:projectId/storage/materials');
     await read('asset.read')
     const params=new URL(request.url||path,'http://localhost').searchParams
     const page=await requireStorage().listMaterialsPage(readClient!,projectId,pageCursor(params),pageLimit(params))
     result=params.has('limit')||params.has('cursor')?page:{...page,materials:page.items}
   }
-  else if(tail[0]==='storage'&&tail[1]==='materials'&&tail.length===3&&method==='GET'){
+  else if(tail[0]==='storage'&&tail[1]==='materials'&&tail.length===3&&method==='GET'){recordRoute('/api/v1/projects/:projectId/storage/materials/:materialId');
     await read('asset.read');result={material:(await requireStorage().get(readClient!,projectId,tail[2]!)).material}
   }
-  else if(tail[0]==='storage'&&tail[1]==='materials'&&tail.length===4&&['download','preview'].includes(tail[3]!)&&method==='GET'){
+  else if(tail[0]==='storage'&&tail[1]==='materials'&&tail.length===4&&['download','preview'].includes(tail[3]!)&&method==='GET'){recordRoute(tail[3]==='download'?'/api/v1/projects/:projectId/storage/materials/:materialId/download':'/api/v1/projects/:projectId/storage/materials/:materialId/preview');
     await read('asset.read')
     const params=new URL(request.url||path,'http://localhost').searchParams,requested=params.get('variant')
     if(tail[3]==='preview'&&requested!==null){
@@ -244,11 +248,11 @@ export async function handleProjectResources(
       result={...link,expiresAt:new Date(Date.now()+link.expiresIn*1000).toISOString()}
     }
   }
-  else if(tail[0]==='storage'&&tail[1]==='materials'&&tail.length===3&&method==='DELETE'){
+  else if(tail[0]==='storage'&&tail[1]==='materials'&&tail.length===3&&method==='DELETE'){recordRoute('/api/v1/projects/:projectId/storage/materials/:materialId');
     const job=await write('asset.delete','storage-material-delete',tail[2]!,async(_service,_repositories,_audit,client)=>requireStorage().beginDelete(client,projectId,tail[2]!))
     try{await storageProvider!.delete(job.storageKey);for(const key of job.derivativeStorageKeys)await storageProvider!.delete(key);await write('asset.delete','storage-material-delete',tail[2]!,async(_service,_repositories,_audit,client)=>requireStorage().finishDelete(client,projectId,tail[2]!,job.jobId));result={deleted:true}}
     catch{try{await write('asset.delete','storage-material-delete',tail[2]!,async(_service,_repositories,_audit,client)=>requireStorage().failDelete(client,projectId,tail[2]!,job.jobId))}catch{/* pending job remains recoverable */}throw new BusinessApiError(503,'DELETE_PENDING','Object deletion is pending and can be retried.',true)}
   }
-  else return {matched:false}
+  else {recordRoute('unmatched');return {matched:false}}
   return {matched:true,status,data:result}
 }

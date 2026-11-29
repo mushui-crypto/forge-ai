@@ -1,3 +1,4 @@
+import type { RecordRequestRoute } from './request-route.ts'
 import {createHash,randomUUID} from "node:crypto"
 import type {PoolClient} from "pg"
 import type {ProjectAction,ProjectRole} from "../modules/authorization/policy.ts"
@@ -18,12 +19,15 @@ export async function handleCanvasOutputs(
  key:string|undefined,requestId:string,workflowRuntime:WorkflowExecutionApi|undefined,
  readTransaction:PoolClient|undefined,read:(action:ProjectAction)=>Promise<ProjectRole>,write:Write,
  authorizeWrite:(client:PoolClient)=>Promise<unknown>,generationUnavailable:()=>boolean,
+ recordRoute:RecordRequestRoute=()=>{},
 ){
  const actor={userId:actorId},request={url},authorizationDb=readTransaction!
  let result:unknown,status=200
+        recordRoute('canvas-output-runtime')
         if(!workflowRuntime)throw new BusinessApiError(503,'SERVICE_UNAVAILABLE','Workflow Runtime is unavailable.',true)
         const canvasId=tail[1]!,instanceId=tail[3],section=tail[4]
         if(method==='GET'&&tail.length<=5&&(!section||section==='history')){
+          recordRoute(!instanceId?'/api/v1/projects/:projectId/canvases/:canvasId/workflow-outputs':section==='history'?'/api/v1/projects/:projectId/canvases/:canvasId/workflow-outputs/:outputId/history':'/api/v1/projects/:projectId/canvases/:canvasId/workflow-outputs/:outputId')
           await read('canvas.read')
           const role=await read('workflow.read')
           if(role!=='owner'&&role!=='editor')throw new BusinessApiError(404,'NOT_FOUND','Output is not available in this project.')
@@ -42,12 +46,14 @@ export async function handleCanvasOutputs(
             result=await outputs.describe(output)
           }
         }else if(method==='POST'&&tail.length===5&&instanceId&&section==='executions'){
+          recordRoute('/api/v1/projects/:projectId/canvases/:canvasId/workflow-outputs/:outputId/executions')
           const command=parseCanvasOutputCommand(body)
           const created=await workflowRuntime.createCanvasOutputExecution(projectId,canvasId,instanceId,actor.userId,session,key!,command,requestId)
           status=created.status
           result=created.data
         }else if(method==='POST'&&(tail.length===3||tail.length===5&&instanceId&&section==='regeneration-draft')||
           method==='PATCH'&&instanceId&&(tail.length===4||tail.length===5&&section==='selection')){
+          recordRoute(section==='regeneration-draft'?'/api/v1/projects/:projectId/canvases/:canvasId/workflow-outputs/:outputId/regeneration-draft':section==='selection'?'/api/v1/projects/:projectId/canvases/:canvasId/workflow-outputs/:outputId/selection':method==='POST'?'/api/v1/projects/:projectId/canvases/:canvasId/workflow-outputs':'/api/v1/projects/:projectId/canvases/:canvasId/workflow-outputs/:outputId')
           const operation=section==='regeneration-draft'?'canvas-output.regeneration-draft':
             method==='POST'?'canvas-output.create':section==='selection'?'canvas-output.select':'canvas-output.type'
           result=await write('canvas.write','workflow-output',instanceId??canvasId,async(_service,repositories,_audit,client)=>{
@@ -84,7 +90,7 @@ export async function handleCanvasOutputs(
             return value
           })
           if(method==='POST')status=201
-        }else throw new BusinessApiError(404,'NOT_FOUND','Workflow Output route not found.')
+        }else {recordRoute('unmatched');throw new BusinessApiError(404,'NOT_FOUND','Workflow Output route not found.')}
  return {status,data:result}
 }
 function requireOutputFields(body:Record<string,unknown>,fields:readonly string[]) {

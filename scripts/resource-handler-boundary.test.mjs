@@ -15,10 +15,10 @@ const parse=(source,file)=>ts.createSourceFile(file,source,ts.ScriptTarget.Lates
 test('resource handler has no monolith import or duplicate transaction/security owner',async()=>{
   const source=await readFile(handlerFile,'utf8'),ast=parse(source,handlerFile)
   assert.deepEqual(guard(source,handlerFile),[])
-  const allowed=new Set(['node:crypto','node:http','pg','../modules/authorization/policy.ts','../modules/authorization/security-audit.ts','../modules/server-mode/service.ts','../persistence/postgres.ts','../modules/storage/provider.ts','../modules/storage/service.ts','../shared/keyset-cursor.ts','./business-error.ts'])
+  const allowed=new Set(['./request-route.ts','node:crypto','node:http','pg','../modules/authorization/policy.ts','../modules/authorization/security-audit.ts','../modules/server-mode/service.ts','../persistence/postgres.ts','../modules/storage/provider.ts','../modules/storage/service.ts','../shared/keyset-cursor.ts','./business-error.ts'])
   for(const node of ast.statements)if(ts.isImportDeclaration(node)){
     assert.ok(allowed.has(node.moduleSpecifier.text),node.moduleSpecifier.text)
-    if(['pg','../modules/authorization/security-audit.ts','../modules/server-mode/service.ts','../persistence/postgres.ts','../modules/storage/provider.ts'].includes(node.moduleSpecifier.text))assert.equal(node.importClause.isTypeOnly,true)
+    if(['./request-route.ts','pg','../modules/authorization/security-audit.ts','../modules/server-mode/service.ts','../persistence/postgres.ts','../modules/storage/provider.ts'].includes(node.moduleSpecifier.text))assert.equal(node.importClause.isTypeOnly,true)
   }
   const forbidden=new Set(['withTransaction','IdentityService','AuthorizationService','SecurityAuditService','createPostgresRepositories','finishRead','authenticate','verifyCsrf','lockActiveSession','idempotency'])
   let resourceBranches=0
