@@ -194,3 +194,7 @@ CI 当前使用 Node 22，执行选择性契约、浏览器、PostgreSQL/RustFS 
 ## Item24：项目素材上传恢复 owner（2026-11-29）
 
 上传、取消与检查完成共享同步互斥 owner，删除 Workspace 的执行体和 JSX 恢复旁路；文件/列表/路由状态仍由 Workspace 持有。[ADR、冻结合同与实际验证](./10-upload-recovery-owner.md)。Canvas 保存/文本资产 attempt、Workflow runtime 完整依赖和状态裁决、全局 library、上传离开/超时策略留待独立批次；本批不代表完整 Workspace 或 Workflow 治理完成。
+
+## Item25：项目 Agent Trace HTTP（2026-11-29）
+
+项目执行追踪独立 HTTP handler 完整接管功能开关、查询与路由分派，删除中央旧正文；身份、单连接读取、事务和 denial audit 继续由中央负责。全局 Trace 与 Canvas/Workflow 状态不合并。[ADR、冻结差分与证据限制](./11-project-agent-trace-http.md)。
