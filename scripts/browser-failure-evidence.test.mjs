@@ -4,7 +4,8 @@ import {mkdtemp,readdir,readFile,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {spawnSync} from 'node:child_process'
-import {createBrowserEvidence,withBrowserFailureEvidence} from './lib/browser-failure-evidence.mjs'
+import {runInNewContext} from 'node:vm'
+import {createBrowserEvidence,withBrowserFailureEvidence,browserEvidenceScript} from './lib/browser-failure-evidence.mjs'
 
 test('bounded evidence excludes payloads and unknown strings, saves only on failure and preserves error identity',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'evidence-contract-'))
@@ -36,4 +37,16 @@ test('controlled assertion in a child process stays nonzero and writes a failure
   const {records}=JSON.parse(await readFile(join(directory,files[0]),'utf8'))
   assert.equal(records[0].kind,'point')
  }finally{await rm(directory,{recursive:true,force:true})}
+})
+
+test('image observation preserves the exact naturalWidth predicate and emits only changed boolean states',()=>{
+ const rows=[]
+ const context={document:{visibilityState:'visible',hasFocus:()=>true,addEventListener(){},activeElement:null},window:{addEventListener(){}},performance:{timeOrigin:100,now:()=>1,getEntriesByType:()=>[{type:'navigate'}]},__forgeEvidence:payload=>rows.push(JSON.parse(payload))}
+ runInNewContext(browserEvidenceScript,context)
+ for(const image of [undefined,{naturalWidth:0,complete:true},{naturalWidth:1,complete:false},{naturalWidth:2,complete:true}])assert.equal(context.__forgeImagePredicate('composer',image,null),image?.naturalWidth===1)
+ const count=rows.length
+ context.__forgeImagePredicate('composer',{naturalWidth:2,complete:true},null)
+ assert.equal(rows.length,count)
+ assert.equal(rows[0].data.documentEpoch,100)
+ assert.ok(rows.filter(row=>row.kind==='image-state').every(row=>typeof row.data.present==='boolean'&&typeof row.data.widthOne==='boolean'))
 })

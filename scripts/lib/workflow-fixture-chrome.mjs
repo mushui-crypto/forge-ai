@@ -83,6 +83,7 @@ export async function openChrome({headed=false,evidence}={}){
     const pending=new Map(),listeners=new Map(),requests=[],errors=[]
     let sequence=0
     const inputCalls=new Set()
+    let documentCount=0
     socket.addEventListener('message',event=>{
       const message=JSON.parse(event.data),reply=pending.get(message.id)
       if(inputCalls.delete(message.id))evidence?.record('cdp',{id:message.id,phase:message.error?'error':'reply'})
@@ -94,6 +95,7 @@ export async function openChrome({headed=false,evidence}={}){
         const category=url.pathname.includes('/storage/materials/')?'signing':url.pathname.startsWith('/object/')?'object':null
         if(category)evidence.record('network',{phase:response?'response':'request',category,...(response?{status:payload.status}:{})})
       }
+      if(message.method==='Page.frameNavigated'&&!message.params.frame.parentId)evidence?.record('navigation',{phase:'commit',count:++documentCount})
       if(reply){
         pending.delete(message.id)
         if(message.error)reply.reject(Error(message.error.message))
@@ -113,6 +115,7 @@ export async function openChrome({headed=false,evidence}={}){
     }
     function call(method,params={}){
       const id=++sequence
+      if(['Page.navigate','Page.reload'].includes(method))evidence?.record('navigation',{phase:method==='Page.reload'?'reload':'navigate'})
       if(evidence&&method.startsWith('Input.')){inputCalls.add(id);evidence.record('cdp',{id,method,phase:'send'})}
       return new Promise((resolve,reject)=>{
         const timer=setTimeout(()=>{pending.delete(id);inputCalls.delete(id);evidence?.record('cdp',{id,phase:'timeout'});reject(Error(`CDP timeout: ${method}`))},10000)

@@ -13,3 +13,9 @@
 验证入口：`node --test scripts/browser-failure-evidence.test.mjs` 检查容量、脱敏、成功不写出、失败保留错误身份与受控子进程断言退出1；`node --test scripts/item35-thumbnail-consumers-browser.test.mjs` 保留真实CSS/native键鼠与原断言。受控负例的子进程记录是人工构造的point，不声称它证明真实handler；真实consumer失败附件中的handler/effect标记才构成该链证据。原生调试器能力不是pointer事件链取证的前置。
 
 CI仅在失败时上传上述目录中interaction-*.json，保留7天；不上传原日志、截图或整个证据目录。该上传路径尚需实际可运行Actions验收，付款未启动时不视作通过。
+
+后续补充：每个页面事件携带 `performance.timeOrigin` 作为document epoch，记录document-start导航类型、主frame commit、显式navigate/reload、pageshow/pagehide。独立计数summary不受环淘汰影响，正常结束只打印这个计数摘要；失败JSON同时保留摘要。导航数据不包含URL、frame/loader原始ID。epoch是时间身份标记，不能证明没有同document HMR更新；验收应使用冻结归档并停止文件编辑。
+
+图片恢复等待将原表达式的同一个 `image?.naturalWidth===1` 返回值透传，不增加成功条件或等待时间；仅在布尔状态变化时记录image存在/complete/widthOne/heightPositive、重试控件存在/busy/disabled/focused。load/error capture额外记录这些无URL图片边界；consumer固定区分composer/board/cover。HTTP200不等同图片load或谓词成功。`browser-document-evidence.test.mjs` 使用自有HTTP页面验证一次受控reload确实得到新epoch及reload类型。
+
+旧70条Space超时附件存在busy与release之间的Vite helper reload混杂，因此仅作为诊断写出案例，不再作为干净产品故障因果样本；原始失败与日志继续保留，不因撤回解释而删除。
