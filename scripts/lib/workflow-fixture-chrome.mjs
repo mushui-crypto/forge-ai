@@ -1,3 +1,4 @@
+import {fixtureKeyParams} from './fixture-keyboard.mjs'
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {existsSync} from 'node:fs'
@@ -165,7 +166,7 @@ export async function openChrome({headed=false}={}){
         return document.activeElement===button
       })()`, 'focus enabled control: '+label)
       assert.ok(focused)
-      const enter={key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13}
+      const enter=fixtureKeyParams('Enter')
       await call('Input.dispatchKeyEvent',{type:'keyDown',...enter,text:'\r'})
       await call('Input.dispatchKeyEvent',{type:'keyUp',...enter})
     }
