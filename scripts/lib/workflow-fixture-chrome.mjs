@@ -1,3 +1,4 @@
+import {browserEvidenceScript} from './browser-failure-evidence.mjs'
 import {fixtureKeyParams} from './fixture-keyboard.mjs'
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
@@ -46,7 +47,7 @@ export async function saveTextWorkflowEditor(browser,prompt,name='未命名 Work
 
 }
 
-export async function openChrome({headed=false}={}){
+export async function openChrome({headed=false,evidence}={}){
   const chrome=[process.env.CHROME_BIN,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome'].find(file=>file&&existsSync(file))
   assert.ok(chrome,'Chrome executable required')
   const profile=await mkdtemp(join(tmpdir(),'forge-fixture-chrome-'))
@@ -81,8 +82,18 @@ export async function openChrome({headed=false}={}){
     await once(socket,'open')
     const pending=new Map(),listeners=new Map(),requests=[],errors=[]
     let sequence=0
+    const inputCalls=new Set()
     socket.addEventListener('message',event=>{
       const message=JSON.parse(event.data),reply=pending.get(message.id)
+      if(inputCalls.delete(message.id))evidence?.record('cdp',{id:message.id,phase:message.error?'error':'reply'})
+      if(message.method==='Runtime.bindingCalled'&&message.params.name==='__forgeEvidence'){try{const {kind,data}=JSON.parse(message.params.payload);evidence?.record(kind,data)}catch{}}
+      if(evidence&&['Network.requestWillBeSent','Network.responseReceived'].includes(message.method)){
+        const response=message.method==='Network.responseReceived'
+        const payload=response?message.params.response:message.params.request
+        const url=new URL(payload.url)
+        const category=url.pathname.includes('/storage/materials/')?'signing':url.pathname.startsWith('/object/')?'object':null
+        if(category)evidence.record('network',{phase:response?'response':'request',category,...(response?{status:payload.status}:{})})
+      }
       if(reply){
         pending.delete(message.id)
         if(message.error)reply.reject(Error(message.error.message))
@@ -102,8 +113,9 @@ export async function openChrome({headed=false}={}){
     }
     function call(method,params={}){
       const id=++sequence
+      if(evidence&&method.startsWith('Input.')){inputCalls.add(id);evidence.record('cdp',{id,method,phase:'send'})}
       return new Promise((resolve,reject)=>{
-        const timer=setTimeout(()=>{pending.delete(id);reject(Error(`CDP timeout: ${method}`))},10000)
+        const timer=setTimeout(()=>{pending.delete(id);inputCalls.delete(id);evidence?.record('cdp',{id,phase:'timeout'});reject(Error(`CDP timeout: ${method}`))},10000)
         pending.set(id,{resolve:value=>{clearTimeout(timer);resolve(value)},reject:error=>{clearTimeout(timer);reject(error)}})
         socket.send(JSON.stringify({id,method,params}))
       })
@@ -149,6 +161,7 @@ export async function openChrome({headed=false}={}){
     })()`,'visible enabled control: '+expression)
     async function press(expression){
       const coordinates=await point(expression)
+      evidence?.record('point',coordinates)
       await call('Input.dispatchMouseEvent',{type:'mousePressed',...coordinates,button:'left',clickCount:1})
       await call('Input.dispatchMouseEvent',{type:'mouseReleased',...coordinates,button:'left',clickCount:1})
     }
@@ -183,6 +196,7 @@ export async function openChrome({headed=false}={}){
     }
     for(const domain of ['Page','Runtime','Network'])await call(domain+'.enable')
     await call('Page.setLifecycleEventsEnabled',{enabled:true})
+    if(evidence){await call('Runtime.addBinding',{name:'__forgeEvidence'});await call('Page.addScriptToEvaluateOnNewDocument',{source:browserEvidenceScript})}
     return {call,onEvent,evaluate,wait,navigate,reload,click,clickSelector,activate,type,capture,requests,errors,close}
   }catch(error){
     await close()
