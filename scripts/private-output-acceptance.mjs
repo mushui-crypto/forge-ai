@@ -6,6 +6,7 @@ const database=process.env.DATABASE_URL_TEST
 if(!database)throw Error('DATABASE_URL_TEST is required')
 if(new URL(database).hostname!=='127.0.0.1')throw Error('Only loopback test PostgreSQL is allowed')
 const cases={
+  upgrade:['forge_private_upgrade_','FORGE_PRIVATE_OUTPUT_UPGRADE_FIXTURE_DATABASE','private-output-upgrade'],
   private:['forge_output_b_fixture_','FORGE_OUTPUT_PHASE_B_FIXTURE_DATABASE','workflow-canvas-output-b'],
   output:['forge_output_b_fixture_','FORGE_OUTPUT_PHASE_B_FIXTURE_DATABASE','workflow-canvas-output-b'],
   w01:['forge_w01_fixture_','FORGE_W01_FIXTURE_DATABASE','w01-canvas-text'],

@@ -1,3 +1,4 @@
+import {TokenBoxAdapter} from '../server/src/modules/agent-runtime/tokenbox-adapter.ts'
 import assert from 'node:assert/strict'
 import {createHash,randomUUID} from 'node:crypto'
 import {once} from 'node:events'
@@ -39,6 +40,7 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
   assert.ok(!process.env.TOKENBOX_LLM_API_KEY&&!process.env.TOKENBOX_IMAGE_API_KEY)
   if(process.env.FORGE_S3_ENDPOINT)assert.equal(new URL(process.env.FORGE_S3_ENDPOINT).hostname,'127.0.0.1')
   const pool=createPostgresPool(database,{max:20}),calls=[]
+  let imageCalls=0
   // Storage initializes before the random HTTP port; RustFS rejects an empty CORS rule.
   const origins=new Set(['http://127.0.0.1'])
   let server
@@ -52,10 +54,10 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
   process.env.FORGE_AGENT_RUNTIME_ENABLED='false'
   server=createForgeServer({environment:'test',corsOrigins:origins,maxBodyBytes:262144,apiOnly:false,
     sessionTtlSeconds:3600,sessionIdleSeconds:1800,registrationEnabled:true,loginFailureLimit:5,loginFailureWindowSeconds:60},
-  pool,{projectId:null,provider:{async generateText(input){
+  pool,{projectId:null,image:{model:'gpt-image-2.6',dispatchLimit:1,referenceImages:true,resolutionSelection:true,async generate(){imageCalls++;assert.fail('Model-setting inspection must not generate an image')}},provider:{async generateText(input){
     calls.push(input.prompt)
     return {text:'草稿正式结果\n合成 UTF-8 Café',requestId:'w02-fixture',usage:{inputTokens:1,outputTokens:5,totalTokens:6}}
-  }}})
+  }}},new TokenBoxAdapter({TOKENBOX_BASE_URL:'https://fixture.invalid',FORGE_AI_ENABLED:'true',FORGE_AI_MAX_CONCURRENT:'2',TOKENBOX_LLM_API_KEY:'fixture-text-only',TOKENBOX_LLM_MODEL_ID:'gpt-6.1-sol',TOKENBOX_IMAGE_API_KEY:'fixture-image-only',TOKENBOX_IMAGE_MODEL_ID:'gpt-image-2.6'},async()=>assert.fail('No external model request is allowed')))
   server.listen(0,'127.0.0.1')
   await once(server,'listening')
   const origin=`http://127.0.0.1:${server.address().port}`
@@ -282,7 +284,7 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
       await reopen()
       await wait('document.querySelectorAll("[data-canvas-object-id]").length===3','saved nodes restored')
       await openWorkflow()
-      const result=`(()=>{document.querySelector('.canvas-managed-output .output-card-preview')?.scrollIntoView({block:'nearest'});return document.querySelector('.canvas-managed-output .output-card-excerpt')?.textContent===${JSON.stringify('草稿正式结果\n合成 UTF-8 Café')}})()`
+      const result=`document.querySelector('.canvas-managed-output .output-card-excerpt')?.textContent===${JSON.stringify('草稿正式结果\n合成 UTF-8 Café')}`
       await openTextWorkflowEditor(browser)
       await saveTextWorkflowEditor(browser,'桌面草稿中的文本 Workflow')
       assert.deepEqual(calls,[])
@@ -373,6 +375,7 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
       assert.equal(calls.length,2)
       await reopen()
       await openWorkflow()
+      await clickSelector('button[aria-label="定位 Workflow"]')
       await wait(result,'formal Text Output after refresh')
       assert.equal(calls.length,2)
       assert.ok(await evaluate('document.documentElement.scrollWidth<=390'))
@@ -393,6 +396,35 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
       // Current composer reveals model settings only after choosing a creation tool.
       const generationControls=`['textarea[aria-label="新对话需求"]','button[aria-label="发送"]','button[aria-label="导入策划文本"]'].every(selector=>document.querySelector(selector))`
       await wait(generationControls,'project-style Agent composer options')
+      await type('textarea[aria-label="新对话需求"]','/image')
+      await click('创建图片','[role=option]',true)
+      await wait('document.querySelector(".canvas-agent-options")?.querySelectorAll("button").length===4','four usable image model settings')
+      async function chooseSetting(label,value){
+        const trigger=`button[aria-label^="${label}："]`
+        await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')
+        await clickSelector(trigger)
+        console.log('W02 setting open',label,await evaluate(`({expanded:document.querySelector(${JSON.stringify(trigger)})?.getAttribute('aria-expanded'),popovers:[...document.querySelectorAll('.canvas-agent-option-popover')].map(e=>({label:e.getAttribute('aria-label'),text:e.textContent}))})`))
+        const popover=`.canvas-agent-option-popover[aria-label="${label}"]`
+        await wait(`document.querySelectorAll(${JSON.stringify(popover+' button:not(:disabled)')}).length>=2`,'usable '+label)
+        await click(value,popover+' button')
+        await wait(`document.querySelector(${JSON.stringify(trigger)})?.textContent.includes(${JSON.stringify(value)})`,'selected '+label)
+        await wait(`document.activeElement===document.querySelector(${JSON.stringify(trigger)})`,'settings focus returns to trigger')
+      }
+      await chooseSetting('Agent 模型','gpt-image-2.6')
+      await chooseSetting('生成图片数量','2 张')
+      await chooseSetting('图片分辨率','2K')
+      await chooseSetting('图片比例','16:9')
+      assert.equal(imageCalls,0)
+      await clickSelector('button[aria-label="移除创作工具"]')
+      await type('textarea[aria-label="新对话需求"]','/model')
+      await click('模型设置','[role=option]',true)
+      const {text:configuredText}=(await request(prefix+'/'+new URL(await evaluate('location.href')).searchParams.get('draft')+'/agent-models',{actor:mobile})).data
+      assert.ok(configuredText)
+      await chooseSetting('Agent 模型',configuredText)
+      await chooseSetting('Agent 模型','自动')
+      await clickSelector('button[aria-label="关闭模型设置"]')
+      console.log('W02 model settings: four real image selectors and explicit/auto text model selection, zero image dispatch')
+
       const message='只保存在这份草稿的对话'
       await type('textarea[aria-label="新对话需求"]',message)
       await clickSelector('button[aria-label="发送"]')
@@ -464,6 +496,7 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
       assert.deepEqual(errors,[])
       console.log('W02 Chrome verified: real chooser event, cancelled selection, multiselect PNG/JPEG/WebP, 2 MiB limit, private references, 390px, and draft Text recovery')
     }catch(error){
+      console.error(error.stack)
       console.error('Chrome state:',await browser.evaluate('document.body.innerText.slice(0,2500)').catch(()=>'(unavailable)'))
       throw error
     }finally{await browser.close()}

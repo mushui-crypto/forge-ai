@@ -1,3 +1,5 @@
+import {hashWorkflowValue as sha,workflowSnapshotHash as snapshotHash,verifyWorkflowExecutionSnapshot} from './snapshot-integrity.ts'
+export {verifyWorkflowExecutionSnapshot} from './snapshot-integrity.ts'
 import {authorizeWorkflowActor} from '../authorization/policy.ts'
 import { freezeBoundImages, type BoundImageTarget } from './bound-images.ts'
 import {isMultiReferenceGenerator,validateMultiReferenceSources} from './multi-reference.ts'
@@ -9,7 +11,7 @@ import { CanvasExecutionGuardError, checkCanvasExecution, type CanvasExecutionGu
 import { recoverWorkflowCheckpoint } from './state.ts'
 import type { NodeRegistry } from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
 import type { ExecutorBinding } from './executor.ts'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import type { WorkflowExecution, WorkflowDefinition } from '../../../../src/infrastructure/repository/domain.ts'
 import { readWorkflowDefinition } from '../../../../src/infrastructure/repository/workflow-graph.ts'
@@ -28,8 +30,6 @@ type JobIntent = {
 }
 
 export type CreatedWorkflowJob={job:WorkflowJob;execution:WorkflowExecution;executionSnapshot:WorkflowExecutionSnapshot;replayed:boolean}
-function canonical(value:unknown):string {if(Array.isArray(value))return `[${value.map(canonical).join(',')}]`;if(value&&typeof value==='object')return `{${Object.entries(value).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>`${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;return JSON.stringify(value)??'null'}
-function sha(value:unknown):string{return createHash('sha256').update(canonical(value)).digest('hex')}
 function safePayload(value:unknown,depth=0):boolean {if(depth>64)return false;if(value===null||typeof value==='boolean')return true;if(typeof value==='number')return Number.isFinite(value);if(typeof value==='string')return !/^(data:|blob:|javascript:)|\bBearer\s+|\bsk-[a-z0-9]{8,}/i.test(value);if(Array.isArray(value))return value.every(item=>safePayload(item,depth+1));if(!value||typeof value!=='object'||Object.getPrototypeOf(value)!==Object.prototype)return false;return Object.entries(value).every(([key,item])=>!/(apikey|accesstoken|authorization|providersecret|password|credential|privatekey)/i.test(key.replace(/[^a-z]/gi,''))&&safePayload(item,depth+1))}
 function safeReason(reason:string|null|undefined):string|null {if(!reason)return null;return /bearer\s+|sk-[a-z0-9]{8,}|api[_ -]?key|access[_ -]?token|authorization/i.test(reason)?'Workflow execution requires operator review.':reason.slice(0,240)}
 function assert(condition:boolean,message:string):asserts condition {if(!condition)throw new PersistenceError('VALIDATION',message)}
@@ -42,8 +42,6 @@ function validateJobInput(input: CreateWorkflowJobInput) {
 }
 function safeSnapshot(execution:WorkflowExecution,inputBindings:WorkflowExecutionSnapshot['inputBindings']=[],registry?:NodeRegistry,scope?:unknown):WorkflowExecutionSnapshot {const parsed=readWorkflowDefinition(execution.definitionSnapshot,registry);if(!parsed.ok)throw new PersistenceError(parsed.error.code==='UNSUPPORTED_SCHEMA'?'UNSUPPORTED_SCHEMA':'VALIDATION','Workflow definition snapshot is invalid.');assert(execution.workflowDefinitionId===execution.definitionSnapshot.id&&execution.workflowRevision===execution.definitionSnapshot.revision,'Execution and Definition snapshot identity mismatch.');assert(execution.contextSnapshot.projectId===execution.projectId&&safePayload(execution.definitionSnapshot)&&safePayload(execution.contextSnapshot),'Execution snapshot contains invalid or sensitive data.');const graph=parsed.value.definition;return {schemaVersion:1,workflowId:execution.workflowDefinitionId,projectId:execution.projectId,definitionRevision:execution.workflowRevision,definitionSchemaVersion:parsed.value.sourceSchemaVersion,registryManifestVersions:[...new Set(graph.nodes.map(node=>node.registryVersion))].sort(),normalizedGraph:graph,inputAssetVersionRefs:execution.contextSnapshot.assets.map(({asset,version})=>({assetId:asset.id,versionId:version.id})).sort((a,b)=>a.assetId.localeCompare(b.assetId)||a.versionId.localeCompare(b.versionId)),inputBindings:[...inputBindings].sort((a,b)=>a.nodeId.localeCompare(b.nodeId)||a.portId.localeCompare(b.portId)),createdAt:execution.createdAt,...(registry?{executionPlan:{scope:scope??null,selectedNodeIds:execution.nodeRuns.map(n=>n.nodeId),bindings:graph.nodes.filter(n=>execution.nodeRuns.some(r=>r.nodeId===n.id)).map(n=>{const m=registry.resolve(n.type,n.nodeSchemaVersion,n.registryVersion);assert(!!m?.executorId&&!!m.adapterVersion,'Executor binding missing.');return {nodeId:n.id,type:n.type,nodeSchemaVersion:n.nodeSchemaVersion,registryVersion:n.registryVersion,executorId:m!.executorId!,executorVersion:m!.adapterVersion!,manifest:m!}})}}:{})}}
 function requestHash(input:CreateWorkflowJobInput):string {const e=input.execution;if(input.requestFingerprint!==undefined)return sha({projectId:e.projectId,actorId:input.actorId,fingerprint:input.requestFingerprint});return sha({projectId:e.projectId,actorId:input.actorId,workflowId:e.workflowDefinitionId,definitionRevision:e.workflowRevision,taskRunId:e.taskRunId,definitionSnapshot:e.definitionSnapshot,contextSnapshot:e.contextSnapshot,nodeRuns:e.nodeRuns.map(n=>({nodeId:n.nodeId,status:n.status,attempts:n.attempts,inputRefs:n.inputRefs,outputRefs:n.outputRefs,error:n.error})).sort((a,b)=>a.nodeId.localeCompare(b.nodeId))})}
-function snapshotHash(execution:Pick<WorkflowExecution,'id'|'projectId'|'definitionSnapshot'|'contextSnapshot'>,snapshot:WorkflowExecutionSnapshot):string{return sha({executionId:execution.id,projectId:execution.projectId,definitionSnapshot:execution.definitionSnapshot,contextSnapshot:execution.contextSnapshot,executionSnapshot:snapshot})}
-export function verifyWorkflowExecutionSnapshot(execution:Pick<WorkflowExecution,'id'|'projectId'|'definitionSnapshot'|'contextSnapshot'>,snapshot:WorkflowExecutionSnapshot,expectedHash:string):boolean {try{return snapshotHash(execution,snapshot)===expectedHash}catch{return false}}
 async function addEvent(tx:DbExecutor,projectId:string,jobId:string,event:string,actorId:string|null,payload:unknown):Promise<void>{await tx.query('INSERT INTO server_workflow_job_events(id,project_id,job_id,event_type,actor_id,payload) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),projectId,jobId,event,actorId,payload])}
 
 /** Workflow-specific durable rows with PostgreSQL transactions and the same fenced lease coordinator used by Agent jobs. */

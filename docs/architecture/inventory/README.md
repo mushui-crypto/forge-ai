@@ -220,4 +220,4 @@ CORS 配置收敛本地实施与独立日志任务池：[14-storage-cors-owner.m
 
 Item35 图片读取失败有界恢复与验证边界见 [图片读取恢复 owner](./15-image-read-recovery-owner.md)。
 
-Item40 / Issue80 私有草稿 Output：Owner 已批准本人访问合同，采用同一授权规则接通保存、Worker 和既有控件；候选及验收边界见 [ADR16](./16-private-canvas-output.md)，仍需独立复审，不自动合并或关闭 Issue。
+Item40 / Issue80 私有草稿 Output：Owner 已批准本人访问合同，采用同一授权规则接通保存、Worker 和既有控件；本次补旧普通任务有证据的兼容、可取消取景与原模型/pointer验收；候选及验收边界见 [ADR16](./16-private-canvas-output.md)，仍需独立复审，不自动合并或关闭 Issue。

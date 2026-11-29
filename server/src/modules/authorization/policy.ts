@@ -69,13 +69,13 @@ export async function authorizeCanvasObjectUpsert(pool: Pick<Pool, 'query'>, pro
 
 /** Workflow jobs inherit the authenticated actor; private drafts also retain their originating session.
  * Formal-project jobs keep their existing session-independent lifetime. */
-export async function authorizeWorkflowActor(db: Pick<Pool, "query">, projectId: string, actorId: string, sessionId?: string): Promise<void> {
+export async function authorizeWorkflowActor(db: Pick<Pool, "query">, projectId: string, actorId: string, sessionId?: string, legacyPrivateAdmission=false): Promise<void> {
   await authorizeProject(db, actorId, projectId, "workflow.execute", true)
   const active = await db.query<{private_draft:boolean}>(`SELECT p.payload ? 'canvasDraftOwnerId' AS private_draft
     FROM identity_users u JOIN projects p ON p.id=$1 WHERE u.id=$2 AND u.status='active'
     FOR SHARE OF u,p`, [projectId, actorId])
   if (!active.rowCount) throw new IdentityError("NOT_FOUND", "Workflow actor is no longer active.", 404)
-  if(active.rows[0]!.private_draft){
+  if(active.rows[0]!.private_draft&&!legacyPrivateAdmission){
     const session=await db.query(`SELECT id FROM identity_sessions WHERE id=$1 AND user_id=$2
       AND revoked_at IS NULL AND expires_at>now() AND idle_expires_at>now() FOR SHARE`,[sessionId??null,actorId])
     if(!session.rowCount)throw new IdentityError("NOT_FOUND", "Workflow actor is no longer active.", 404)

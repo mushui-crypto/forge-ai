@@ -1,3 +1,5 @@
+import {isLegacyPrivateAdmission} from './legacy-private-admission.ts'
+import type {WorkflowExecutionSnapshot} from './persistence.ts'
 import {IdentityError} from '../identity/service.ts'
 import {authorizeWorkflowActor} from '../authorization/policy.ts'
 import {productionDispatchAllowed,reserveBatchDispatch} from '../production-plans/batch-budget.ts'
@@ -296,9 +298,11 @@ export class WorkflowStateRepository {
 }
 
 async function authorizeJobActor(db:DbExecutor,job:WorkflowJob) {
-  const {rows:[snapshot]}=await db.query<{session_id?:string}>(
-    "SELECT payload->>'actorSessionId' AS session_id FROM workflow_execution_snapshots WHERE project_id=$1 AND execution_id=$2",
+  const {rows:[row]}=await db.query<{execution:WorkflowExecution;snapshot:WorkflowExecutionSnapshot;content_hash:string}>(
+    "SELECT e.payload AS execution,s.payload AS snapshot,s.content_hash FROM workflow_executions e JOIN workflow_execution_snapshots s ON s.project_id=e.project_id AND s.execution_id=e.id WHERE e.project_id=$1 AND e.id=$2",
     [job.project_id,job.execution_id])
-  try { await authorizeWorkflowActor(db,job.project_id,job.actor_id,snapshot?.session_id) }
+  if(!row)throw new NodeExecutionError('authorization')
+  const legacy=isLegacyPrivateAdmission(row.execution,row.snapshot,row.content_hash)
+  try { await authorizeWorkflowActor(db,job.project_id,job.actor_id,row.snapshot.actorSessionId,legacy) }
   catch(error) { if(error instanceof IdentityError)throw new NodeExecutionError('authorization');throw error }
 }

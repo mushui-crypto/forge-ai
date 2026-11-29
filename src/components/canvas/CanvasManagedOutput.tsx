@@ -45,7 +45,7 @@ type Props = {
   inputRevision: number
   attestCanvas: () => Promise<number>
   onChanged: (mutation?: CanvasOutputMutation) => Promise<void> | void
-  onBranch?: (outputInstanceId: string) => void
+  onBranch?: (outputInstanceId: string,sourceId:string) => void
   onOpenAsset?: (target: PromotedAsset) => void
 }
 
@@ -337,7 +337,7 @@ export function CanvasManagedOutput({
       } else setContinueOpen(false)
       const newNode = command.input.action === 'branch' || command.input.action === 'regenerate'
       await refresh(newNode ? receipt : undefined)
-      if (newNode) onBranch?.(receipt.outputInstanceId)
+      if (newNode) onBranch?.(receipt.outputInstanceId,output.id)
     }, '提交生成失败。请检查输入后重试。')
   }
 
@@ -346,7 +346,7 @@ export function CanvasManagedOutput({
     void act(async()=>{
       const receipt=await createCanvasOutputRegenerationDraft(projectId,canvasId,output.id,await attestCanvas())
       await refresh(receipt)
-      onBranch?.(receipt.outputInstanceId)
+      onBranch?.(receipt.outputInstanceId,output.id)
     },'创建新 Output 失败。')
   }
 

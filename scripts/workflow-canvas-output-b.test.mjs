@@ -1317,4 +1317,34 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
     }
   })
 
+  if(process.env.FORGE_OUTPUT_PHASE_B_PRIVATE_DRAFT === 'true') await t.test('revoked private session cannot publish history when its slot committed before terminal interruption',async()=>{
+    const fixture=await setup('private committed-slot authorization')
+    const output=await fixture.attach(fixture.target,'text')
+    const run=await fixture.submit(output.id,await fixture.commandBody('generate'))
+    const interrupted=worker(),callsBefore=textCalls.length
+    const finalize=interrupted.state.finalize.bind(interrupted.state)
+    interrupted.state.finalize=async(job,workerId,status)=>{
+      if(job.execution_id===run.executionId&&status==='succeeded')throw Error('Private terminal interruption')
+      return finalize(job,workerId,status)
+    }
+    await assert.rejects(interrupted.runOnce(fixture.projectId),error=>error.cause?.message==='Private terminal interruption')
+    const slotsBefore=(await pool.query('SELECT * FROM workflow_output_slots WHERE project_id=$1 AND execution_id=$2 ORDER BY output_id',[fixture.projectId,run.executionId])).rows
+    assert.equal(slotsBefore.length,1)
+    assert.deepEqual(await fixture.history(output.id),[])
+    const sessions=(await pool.query('SELECT id,revoked_at FROM identity_sessions WHERE user_id=$1',[actor.user.id])).rows
+    await pool.query('UPDATE identity_sessions SET revoked_at=now() WHERE user_id=$1',[actor.user.id])
+    await pool.query("UPDATE server_workflow_jobs SET lease_expires_at=now()-interval '1 second' WHERE execution_id=$1",[run.executionId])
+    try{await worker().runOnce(fixture.projectId)}catch(error){
+      let cause=error;while(cause&&cause.classification!=='authorization')cause=cause.cause
+      assert.equal(cause?.classification,'authorization')
+    }finally{
+      for(const session of sessions)await pool.query('UPDATE identity_sessions SET revoked_at=$2 WHERE id=$1',[session.id,session.revoked_at])
+    }
+    assert.equal(textCalls.length,callsBefore+1)
+    assert.deepEqual((await pool.query('SELECT * FROM workflow_output_slots WHERE project_id=$1 AND execution_id=$2 ORDER BY output_id',[fixture.projectId,run.executionId])).rows,slotsBefore)
+    assert.deepEqual(await fixture.history(output.id),[])
+    assert.notEqual((await fixture.detail(run.executionId)).execution.status,'succeeded')
+    console.log('PRIVATE_SLOT_REVOKED_RECOVERY','slot retained byte-for-byte; no terminal success/history; no redispatch')
+  })
+
 })
