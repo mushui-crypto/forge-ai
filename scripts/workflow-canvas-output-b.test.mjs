@@ -96,6 +96,7 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
   await migratePostgres(pool)
 
   const objects = await startStorage(t)
+  let beforeTextReturn
   const textCalls = []
   const imageCalls = []
   const pngs = await Promise.all(['#246385','#a9376b','#338f48'].map(background =>
@@ -105,6 +106,7 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
     textCalls.push({prompt: input.prompt, image: input.image, text})
     if (input.prompt.includes('Reject fixture dispatch.')) throw new ModelProviderError('rejected')
     if (input.prompt.includes('Uncertain fixture dispatch.')) throw new ModelProviderError('unavailable')
+    await beforeTextReturn?.()
     return {text, requestId: `fixture-text-${textCalls.length}`, usage}
   }}
   let rejectImage = false
@@ -169,11 +171,16 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
   const outsider = await register()
   const worker = () => new WorkflowScheduler(pool, {executors, heartbeatMs: 30})
 
-  async function setup(name, kind = 'text', prompt = sourceText, declaredOutput = false) {
+  async function setup(name, kind = 'text', prompt = sourceText, declaredOutput = false, formalProject = false) {
     const createKey=randomUUID()
-    const {project} = await expect('/api/v1/projects', 201, {actor, body: {name},key:createKey})
+    const privateDraft = !formalProject && process.env.FORGE_OUTPUT_PHASE_B_PRIVATE_DRAFT === 'true'
+    const draftId = randomUUID()
+    const draft = privateDraft ? await expect('/api/v1/canvas-drafts/' + draftId, 201,
+      {actor, body: {expectedRevision: 0, objects: [{id: randomUUID(), kind: 'text',
+        position: {x: 0, y: 0}, size: {width: 100, height: 60}, content: {text: name}, references: []}]}, key: createKey}) : null
+    const {project} = privateDraft ? {project: {id: draftId}} : await expect('/api/v1/projects', 201, {actor, body: {name},key:createKey})
     const projectPath = `/api/v1/projects/${project.id}`
-    const canvas = await expect(projectPath + '/canvases', 201, {actor, body: {}})
+    const canvas = draft ? draft.canvas.document : await expect(projectPath + '/canvases', 201, {actor, body: {}})
     const canvasPath = `${projectPath}/canvases/${canvas.id}`
     const outputPath = canvasPath + '/workflow-outputs'
     const workflowsPath = projectPath + '/workflows/definitions'
@@ -1052,7 +1059,7 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
   })
   await t.test('project deletion waits for active Workflows, rejects writes and retries a database failure',async()=>{
     const {MembershipService}=await import('../server/src/modules/membership/service.ts')
-    const fixture=await setup('Concurrent project deletion')
+    const fixture=await setup('Concurrent project deletion', 'text', sourceText, false, true)
     const output=await fixture.attach(fixture.target,'text')
     const body=await fixture.commandBody('generate')
     const run=await fixture.submit(output.id,body)
@@ -1107,7 +1114,7 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
   await t.test('a derivative Worker claimed before deletion cannot publish a late result',async()=>{
     const {MembershipService}=await import('../server/src/modules/membership/service.ts')
     const {MaterialDerivativeRunner}=await import('../server/src/modules/storage/derivative-runner.ts')
-    const fixture=await setup('Late derivative Worker result')
+    const fixture=await setup('Late derivative Worker result', 'text', sourceText, false, true)
     const materialId=randomUUID(), image=pngs[0]
     await pool.query(`INSERT INTO material_metadata(id,project_id,material_id,uri,storage_key,sha256,size_bytes,payload)
       VALUES($1,$2,$1,$3,$4,$5,$6,$7)`,[materialId,fixture.projectId,`forge-material://test/${materialId}`,'late-fixture-original',
@@ -1135,7 +1142,7 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
 
   await t.test('project deletion waits until a previously signed upload can no longer write',async()=>{
     const {MembershipService}=await import('../server/src/modules/membership/service.ts')
-    const fixture=await setup('Project with a signed upload')
+    const fixture=await setup('Project with a signed upload', 'text', sourceText, false, true)
     const upload=await expect(fixture.projectPath+'/storage/uploads',201,{actor,body:{fileName:'fixture.txt',mediaType:'text/plain',sizeBytes:3}})
     const retry=await expect(fixture.projectPath+'/storage/uploads/'+upload.uploadId+'/retry',200,{actor,body:{}})
     const signedExpiry=url=>Number(new URL(url).searchParams.get('X-Amz-Expires'))
@@ -1158,13 +1165,13 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
   await t.test('project purge retains shared objects and retries partial storage cleanup', async () => {
     const {MembershipService}=await import('../server/src/modules/membership/service.ts')
     const memberships=new MembershipService(pool)
-    const fixture=await setup('Project pending deletion')
+    const fixture=await setup('Project pending deletion', 'text', sourceText, false, true)
     const output=await fixture.attach(fixture.target,'text')
     const run=await fixture.submit(output.id,await fixture.commandBody('generate'))
     await fixture.finish(run.executionId)
     const published=await fixture.output(output.id)
     assert.ok(published.currentOutputId)
-    const survivor=await setup('Project not being deleted')
+    const survivor=await setup('Project not being deleted', 'text', sourceText, false, true)
     const prefix=`projects/${fixture.projectId}/objects/`
     const [first,second,shared]=['a-project','b-project','shared'].map(name=>prefix+name)
     for(const key of [first,second,shared]){
@@ -1262,6 +1269,52 @@ test('Canvas Workflow Output phase B uses the normal API, Scheduler and committe
       'SELECT result FROM security_audit_events WHERE project_id=$1 AND action LIKE $2 ORDER BY id',
       [fixture.projectId,'project.delete.%'])).rows.map(row=>row.result)
     assert.deepEqual(audit,['allowed','failure','failure','failure','allowed','success'])
+  })
+
+  if(process.env.FORGE_OUTPUT_PHASE_B_PRIVATE_DRAFT === 'true') await t.test('private scope rejects forged membership and revoked worker actors without publishing', async()=>{
+    const fixture=await setup('Private authorization')
+    const output=await fixture.attach(fixture.target,'text')
+    const initial=await fixture.submit(output.id,await fixture.commandBody('generate'))
+    await fixture.finish(initial.executionId)
+    const selected=await fixture.output(output.id)
+    const count=async()=> (await pool.query(`SELECT
+      (SELECT count(*) FROM workflow_executions WHERE project_id=$1)::int executions,
+      (SELECT count(*) FROM command_receipts WHERE project_id=$1)::int receipts,
+      (SELECT count(*) FROM workflow_canvas_output_results WHERE project_id=$1)::int results`,[fixture.projectId])).rows[0]
+    await pool.query("INSERT INTO project_memberships(id,project_id,user_id,role,status) VALUES($1,$2,$3,'editor','active')",[randomUUID(),fixture.projectId,outsider.user.id])
+    const previousAdmin=process.env.FORGE_SITE_ADMIN_USER_IDS
+    process.env.FORGE_SITE_ADMIN_USER_IDS=outsider.user.id
+    const before=await count()
+    try{
+      for(const path of [fixture.outputPath,fixture.outputPath+'/'+output.id,fixture.outputPath+'/'+output.id+'/history'])await expect(path,404,{actor:outsider})
+      await expect(fixture.outputPath,404,{actor:outsider,body:{version:1,definitionId:fixture.original.id,definitionRevision:1,nodeId:fixture.target.id,generationType:'text',expectedCanvasRevision:await fixture.canvasRevision()}})
+      await expect(fixture.outputPath+'/'+output.id,404,{actor:outsider,method:'PATCH',body:{version:1,generationType:'text',expectedCanvasRevision:await fixture.canvasRevision()}})
+      await expect(fixture.outputPath+'/'+output.id+'/selection',404,{actor:outsider,method:'PATCH',body:{version:1,expectedSelectionRevision:selected.selectionRevision,...reference(selected)}})
+      await expect(fixture.outputPath+'/'+output.id+'/regeneration-draft',404,{actor:outsider,body:{version:1,expectedCanvasRevision:await fixture.canvasRevision()}})
+      await expect(fixture.outputPath+'/'+output.id+'/executions',404,{actor:outsider,body:await fixture.commandBody('generate')})
+      assert.deepEqual(await count(),before)
+    }finally{if(previousAdmin===undefined)delete process.env.FORGE_SITE_ADMIN_USER_IDS;else process.env.FORGE_SITE_ADMIN_USER_IDS=previousAdmin}
+    for(const revoke of ['session','membership','owner','during-provider']){
+      const target=await fixture.submit(output.id,await fixture.commandBody('regenerate'))
+      const calls=textCalls.length
+      const sessions=(await pool.query("SELECT id,revoked_at FROM identity_sessions WHERE user_id=$1",[actor.user.id])).rows
+      const invalidate=async()=>{
+        if(revoke==='membership')await pool.query("UPDATE project_memberships SET role='viewer' WHERE project_id=$1 AND user_id=$2",[fixture.projectId,actor.user.id])
+        else if(revoke==='owner')await pool.query("UPDATE projects SET payload=jsonb_set(payload,'{canvasDraftOwnerId}',to_jsonb($2::text)) WHERE id=$1",[fixture.projectId,outsider.user.id])
+        else await pool.query("UPDATE identity_sessions SET revoked_at=now() WHERE user_id=$1",[actor.user.id])
+      }
+      if(revoke==='during-provider')beforeTextReturn=invalidate;else await invalidate()
+      try{assert.equal(await worker().runOnce(fixture.projectId),true)}finally{
+        beforeTextReturn=undefined
+        await pool.query("UPDATE project_memberships SET role='owner' WHERE project_id=$1 AND user_id=$2",[fixture.projectId,actor.user.id])
+        await pool.query("UPDATE projects SET payload=jsonb_set(payload,'{canvasDraftOwnerId}',to_jsonb($2::text)) WHERE id=$1",[fixture.projectId,actor.user.id])
+        for(const session of sessions)await pool.query("UPDATE identity_sessions SET revoked_at=$2 WHERE id=$1",[session.id,session.revoked_at])
+      }
+      assert.equal(textCalls.length,calls+(revoke==='during-provider'?1:0))
+      assert.equal((await fixture.detail(target.executionId)).execution.status,revoke==='during-provider'?'paused':'failed')
+      assert.deepEqual(await fixture.history(target.outputInstanceId),[])
+      assert.equal((await pool.query("SELECT count(*)::int n FROM workflow_output_slots WHERE project_id=$1 AND execution_id=$2",[fixture.projectId,target.executionId])).rows[0].n,0)
+    }
   })
 
 })

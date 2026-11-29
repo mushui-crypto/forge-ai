@@ -1,3 +1,4 @@
+import {useProjectWorkflowNodes} from './useProjectWorkflowNodes'
 import {directorCanvasImages,uploadDirectorReference} from './director-reference-images'
 import {DangerConfirmation, type DangerAction} from '@/components/ui/danger-confirmation'
 import type {PromotedAsset} from './promotion-intent'
@@ -26,8 +27,29 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
     await onSaved(next??await apiClient.get<ConnectionCanvas>(draftPath))
   },direct:true})
   const {directSave}=canvas
+  const workflowLocationRef=useRef<((ids:string[])=>void)|null>(null)
+  const initiallyLocated=useRef(false)
+  const revealedOutputs=useRef(new Set<string>())
+  const [branchOutputId,setBranchOutputId]=useState<string>()
+  const [locateDefinition,setLocateDefinition]=useState<string>()
   const [definitionId,setDefinitionId]=useState<string>()
   const refreshCanvas=useCallback(()=>canvas.refreshConnections(),[canvas.refreshConnections])
+  async function prepareWorkflowEdit(){
+    if(canvas.isSavePending())throw Error('请先等待画布保存。')
+    return data.document.revision
+  }
+  async function workflowSaved(){await canvas.refreshConnections();canvas.retryWorkflowBindings()}
+  const nodes=useProjectWorkflowNodes({data,port:saved?canvas.connectionPort:null,canEdit:saved,authEpoch,prepare:prepareWorkflowEdit,refreshCanvas:workflowSaved})
+  useEffect(()=>{
+    const revealed=nodes.outputs.find(item=>item.currentOutputId&&!revealedOutputs.current.has(item.id))
+    const output=nodes.outputs.find(item=>item.id===branchOutputId||Boolean(locateDefinition)&&item.definitionId===locateDefinition)??revealed??(!initiallyLocated.current?nodes.outputs[0]:undefined)
+    if(!output||!canvas.objects.some(object=>object.id===output.objectId))return
+    initiallyLocated.current=true
+    if(output.currentOutputId)revealedOutputs.current.add(output.id)
+    // Result cards expand after publication. Frame their measured bounds once, including narrow-screen actions.
+    requestAnimationFrame(()=>requestAnimationFrame(()=>workflowLocationRef.current?.([output.objectId])))
+    setBranchOutputId(undefined);setLocateDefinition(undefined)
+  },[branchOutputId,locateDefinition,nodes.outputs,canvas.objects])
   const [projection,setProjection]=useState<RunDetail|null>(null)
   const scope=`draft-${id}`
   const pending=readDirectorSubmission(actorId,scope)
@@ -135,7 +157,9 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
   const saveLabels={Unsaved:'尚未保存',Creating:'正在创建草稿',Pending:'等待保存',Saving:'正在保存',Saved:'已保存',Error:'保存未确认',Conflict:'版本冲突'}
   return <>{confirmation&&<DangerConfirmation action={confirmation} onClose={()=>setConfirmation(null)}/>}<CanvasWorkspaceView project={{id,name,genre:'',style:''}} onNavigate={()=>leave(onBack)}
     canvas={{...canvas,importImage,connectionPort:saved?canvas.connectionPort:null}}
-    server={{onAgentObjectSelect,directorCanvasActions,directDraft:true,canEdit:true,onGeneratedCanvasSaved:onSaved,
+    server={{workflowLocationRef,error:nodes.error,workflowNodes:saved?{actorId,outputs:nodes.outputs,saving:nodes.saving,prepare:nodes.prepareExecution,refresh:nodes.refresh,
+      inputTypes:nodes.inputTypes,outputTypes:nodes.outputTypes,addConnectedOutput:nodes.addConnectedOutput,changeInput:nodes.changeInput,changeOutput:nodes.changeOutput,register:nodes.register,
+      textDrafts:nodes.textDrafts,inputErrors:nodes.inputErrors,inputTaskStates:nodes.inputTaskStates,setTextDraft:nodes.setTextDraft,trackInputTask:nodes.trackInputTask,catalog:nodes.catalog,onBranch:setBranchOutputId,onOpenAsset}:undefined,onAgentObjectSelect,directorCanvasActions,directDraft:true,canEdit:true,onGeneratedCanvasSaved:onSaved,
       onTextToImage:(objectId,revision)=>requestCanvasTextImage(id,id,objectId,revision),onGenerateImage:unavailable,onRemoveBackground:unavailable,onImageAction:unavailable,
       imageModelControl:null,director,directorHistory:history,openDirector:directorOpen,onDirectorToggle:setDirectorOpen,projection,
       draftStatus:<div className="canvas-direct-status"><span role="status">{saveLabels[canvas.saveState]}</span></div>,
@@ -154,8 +178,8 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
             const result=await directSave.command(()=>apiClient.post(draftPath,{expectedRevision:0,forAgent:true}))
             return result.canvas.document.revision
           }} onSaved={async workflowId=>{
-            await canvas.refreshConnections()
-            setDefinitionId(workflowId)
+            await workflowSaved()
+            setDefinitionId(workflowId);setLocateDefinition(workflowId)
           }}/>
         {saved&&<CanvasExecutionPanel showRunHistory projectId={id} canvasId={id} actorId={actorId} authEpoch={authEpoch}
           revision={data.document.revision} canvasSaved={canvas.saveState==='Saved'} onProjection={setProjection}
@@ -166,8 +190,8 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
               if(canvas.isSavePending())throw Error('请先等待画布保存。')
               return data.document.revision
             }} onSaved={async workflowId=>{
-              await canvas.refreshConnections()
-              setDefinitionId(workflowId)
+              await workflowSaved()
+              setDefinitionId(workflowId);setLocateDefinition(workflowId)
             }}/>:null}
           onCanvasProjected={refreshCanvas} onOpenAsset={target=>leave(()=>onOpenAsset(target))}/>}
       </>,

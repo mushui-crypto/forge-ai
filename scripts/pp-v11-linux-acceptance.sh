@@ -132,6 +132,7 @@ run_suite() {
   local suite="$1" database="$2" variable="$3" test_file="$4"
   docker exec "$pg_container" createdb -U forge_ai "$database"
   docker exec -e "DATABASE_URL_TEST=postgresql://forge_ai@127.0.0.1:54330/forge_ai_test" \
+    -e "FORGE_OUTPUT_PHASE_B_PRIVATE_DRAFT=${5:-false}" \
     -e "${variable}=postgresql://forge_ai@127.0.0.1:54330/${database}" \
     "$test_container" sh -ec "cd /workspace && node --test --test-reporter=tap scripts/${test_file}" \
     2>&1 | tee "$evidence_dir/${suite}.log" | tail -n 16
@@ -141,6 +142,7 @@ run_suite() {
 run_suite p09-d "forge_p09d_fixture_${fixture_suffix}" FORGE_P09D_FIXTURE_DATABASE p09-d-model-safety.test.mjs
 run_suite p003a forge_p003a_test FORGE_P003A_FIXTURE_DATABASE p003a-image-generation.test.mjs
 run_suite workflow-output-b "forge_output_b_fixture_${fixture_suffix}" FORGE_OUTPUT_PHASE_B_FIXTURE_DATABASE workflow-canvas-output-b.test.mjs
+run_suite private-workflow-output-b "forge_output_b_fixture_$(openssl rand -hex 8)" FORGE_OUTPUT_PHASE_B_FIXTURE_DATABASE workflow-canvas-output-b.test.mjs true
 
 docker exec -e DATABASE_URL_TEST=postgresql://forge_ai@127.0.0.1:54330/forge_ai_test \
   -e FORGE_AI_ENABLED=false "$test_container" sh -ec \

@@ -179,16 +179,36 @@ test('W03 promotes the selected committed Text Output through the normal Server'
       await evaluate('document.querySelector(".workflow-canvas-editor .workflow-create-save input").select()')
       await call('Input.insertText',{text:'文本生成'})
       await saveTextWorkflowEditor(browser,'W03 浏览器合成提示','文本生成')
+      if(width===390&&await evaluate(`!!document.querySelector(${JSON.stringify('button[title="收起属性"]')})`))await clickSelector('button[title="收起属性"]')
       const [{id:projectId}]=await until(async()=>{
         const {drafts}=(await request('/api/v1/canvas-drafts',{actor})).data
         return drafts.length&&drafts
       },'saved private project scope')
+      async function pointerOutput(label,selector){
+        // The narrow inspector overlays the canvas; close it through its visible control before pointer work.
+        if(width===390&&await evaluate(`!!document.querySelector(${JSON.stringify('button[title="收起属性"]')})`))await clickSelector('button[title="收起属性"]')
+        if(selector)await clickSelector(selector)
+        else await click(label,'.canvas-managed-output button')
+        const probe=await evaluate('window.__fixturePointMiss')
+        assert.equal(probe.ok,true,JSON.stringify(probe))
+        assert.ok(probe.rect.x>=-0.5&&probe.rect.y>=-0.5&&probe.rect.x+probe.rect.width<=width+0.5,JSON.stringify(probe))
+        assert.ok(probe.rect.y+probe.rect.height<=(width===390?844:1000)+0.5,JSON.stringify(probe))
+        console.log('W03 real pointer',width,label,JSON.stringify(probe.rect))
+      }
       const run=async()=>{
         const expected=bodyText(calls+1)
-        if(await evaluate('!!document.querySelector(".canvas-managed-output button[aria-label=\"重新生成\"]")'))
-          await activate('重新生成','.canvas-managed-output button[aria-label="重新生成"]')
-        await activate('生成','.canvas-managed-output button[aria-label="生成"]')
-        await wait(`[...document.querySelectorAll('.canvas-managed-output .output-card-excerpt')].some(preview=>preview.textContent===${JSON.stringify(expected)})`,'committed Text')
+        const continuing=await evaluate(`!!document.querySelector(${JSON.stringify('.canvas-managed-output button[aria-label="重新生成"]')})`)
+        if(continuing){
+          await pointerOutput('迭代版本')
+          await browser.type('.canvas-output-continue-dialog textarea','生成第二个合成版本')
+          await activate('生成迭代版本','.canvas-output-continue-dialog button[aria-label="生成迭代版本"]')
+        }else await activate('生成','.canvas-managed-output button[aria-label="生成"]')
+        if(continuing){
+          await wait(`[...document.querySelectorAll('.canvas-output-continue-dialog .output-card-excerpt')].some(e=>e.textContent===${JSON.stringify(expected)})`,'second committed Run')
+          await click('采用此版本 · v2','.canvas-output-continue-dialog button')
+          await wait(`!document.querySelector('.canvas-output-continue-dialog')`,'adopted second Run')
+        }
+        await wait(`(()=>{document.querySelector('.canvas-managed-output .output-card-preview')?.scrollIntoView({block:'nearest'});return [...document.querySelectorAll('.canvas-managed-output .output-card-excerpt')].some(preview=>preview.textContent===${JSON.stringify(expected)})})()`,'committed Text')
         const route=requests.filter(request=>/\/workflow-outputs\/[^/]+\/executions$/.test(request.path)).at(-1).path
         const collection=route.split('/').slice(0,-2).join('/')
         return evaluate(`fetch(${JSON.stringify(collection)}).then(response=>response.json()).then(value=>value.data.items.find(item=>item.id===${JSON.stringify(route.split('/').at(-2))}).lastExecutionId)`)
@@ -198,11 +218,13 @@ test('W03 promotes the selected committed Text Output through the normal Server'
       assert.notEqual(firstId,secondId)
       assert.deepEqual((await request(root(projectId)+'/assets',{actor})).data.assets,[])
       const first=await readOutput(projectId,firstId,actor)
-      await wait('document.querySelectorAll(".execution-history button").length===2','both Runs')
-      await clickSelector('.execution-history li:last-child button')
+      await pointerOutput('查看结果历史','.canvas-managed-output button[aria-label="查看结果历史"]')
+      await wait('document.querySelectorAll(".canvas-output-history-dialog .canvas-output-history-entry").length===2','both Runs')
+      await click('采用此版本','.canvas-output-history-dialog button')
+      await clickSelector('.canvas-output-history-dialog button[aria-label="关闭"]')
       await wait(`document.querySelector('.canvas-managed-output .output-card-excerpt')?.textContent===${JSON.stringify(first.value)}`,'historical result')
-      await click('保存为资产')
-      await wait('Boolean(document.querySelector(".canvas-text-promotion-dialog"))','asset save dialog')
+      await pointerOutput('保存为资产','.canvas-managed-output button[aria-label="保存为资产"]')
+      await wait(`document.querySelector('.canvas-text-promotion-dialog')?.textContent.includes('文本生成')`,'asset save source metadata')
       const source=await evaluate(`(() => {
         const dialog=document.querySelector('.canvas-text-promotion-dialog')
         const time=dialog.querySelector('time')
@@ -231,7 +253,7 @@ test('W03 promotes the selected committed Text Output through the normal Server'
       assert.equal(attempts().length,2)
       assert.ok(attempts()[0].key)
       assert.equal(attempts()[0].key,attempts()[1].key)
-      await click('查看资产')
+      await pointerOutput('查看资产','.canvas-managed-output button[aria-label="查看资产"]')
       await wait(`document.querySelector('.server-asset-detail')?.textContent.includes('历史资产 ${width}')`,'asset management detail')
       const target=await evaluate(`(() => {
         const q=new URLSearchParams(location.search)
@@ -245,9 +267,13 @@ test('W03 promotes the selected committed Text Output through the normal Server'
       await wait(`performance.getEntriesByType('navigation')[0]?.type==='reload'&&
         document.querySelector('.server-asset-detail')?.textContent.includes('历史资产 ${width}')`,'fixed asset after refresh')
       assert.equal(await evaluate('new URLSearchParams(location.search).get("assetVersion")'),target.versionId)
-      const materialDialog='[role="dialog"].server-material-preview'
+      const materialDialog='[role="dialog"].artifact-reader'
       await clickSelector('.server-linked-preview')
-      await wait(`document.querySelector(${JSON.stringify(materialDialog+' pre')})?.textContent===${JSON.stringify(first.value)}`,'asset Material exact text')
+      await wait(`document.querySelector(${JSON.stringify(materialDialog)})?.textContent.includes('复制完整内容')`,'asset Material reader')
+      await call('Browser.grantPermissions',{origin,permissions:['clipboardReadWrite','clipboardSanitizedWrite']})
+      await click('复制完整内容',materialDialog+' button')
+      await wait(`document.querySelector(${JSON.stringify(materialDialog)})?.textContent.includes('已复制完整内容')`,'copied exact Material')
+      assert.equal(await evaluate('navigator.clipboard.readText()'),first.value)
       assert.ok(await evaluate('document.documentElement.scrollWidth<=innerWidth'))
       await browser.capture(width+'-asset-version',evidence,materialDialog)
       await clickSelector(materialDialog+' button[aria-label="关闭"]')
@@ -255,10 +281,11 @@ test('W03 promotes the selected committed Text Output through the normal Server'
       await click('返回画布')
       await openWorkflow()
       await wait(`document.querySelector('.canvas-managed-output .output-card-excerpt')?.textContent===${JSON.stringify(first.value)}`,'historic Output preserved')
-      await wait('document.querySelector(".canvas-execution .canvas-workflow-outputs")?.textContent.includes("资产保存成功")','confirmed version restored on Canvas')
+      await wait('document.querySelector(".canvas-managed-output")?.textContent.includes("资产保存成功")','confirmed version restored on Canvas')
       console.log(`W03 Chrome ${width}: historical Output, original-key ACK recovery, fixed asset and Canvas return`)
       assert.deepEqual(errors,[])
     }catch(error){
+      console.error(error.stack)
       console.error(`Chrome W03 ${width}px state:`,await browser.evaluate('document.body.innerText.slice(-2500)').catch(error=>String(error)))
       throw error
     }finally{await browser.close()}

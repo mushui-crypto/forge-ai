@@ -39,7 +39,8 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
   assert.ok(!process.env.TOKENBOX_LLM_API_KEY&&!process.env.TOKENBOX_IMAGE_API_KEY)
   if(process.env.FORGE_S3_ENDPOINT)assert.equal(new URL(process.env.FORGE_S3_ENDPOINT).hostname,'127.0.0.1')
   const pool=createPostgresPool(database,{max:20}),calls=[]
-  const origins=new Set()
+  // Storage initializes before the random HTTP port; RustFS rejects an empty CORS rule.
+  const origins=new Set(['http://127.0.0.1'])
   let server
   t.after(async()=>{
     if(server)await new Promise(resolve=>{server.close(resolve);server.closeAllConnections()})
@@ -281,7 +282,7 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
       await reopen()
       await wait('document.querySelectorAll("[data-canvas-object-id]").length===3','saved nodes restored')
       await openWorkflow()
-      const result=`document.querySelector('.canvas-managed-output .output-card-excerpt')?.textContent===${JSON.stringify('草稿正式结果\n合成 UTF-8 Café')}`
+      const result=`(()=>{document.querySelector('.canvas-managed-output .output-card-preview')?.scrollIntoView({block:'nearest'});return document.querySelector('.canvas-managed-output .output-card-excerpt')?.textContent===${JSON.stringify('草稿正式结果\n合成 UTF-8 Café')}})()`
       await openTextWorkflowEditor(browser)
       await saveTextWorkflowEditor(browser,'桌面草稿中的文本 Workflow')
       assert.deepEqual(calls,[])
@@ -361,6 +362,7 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
       await status('已保存')
       await opened
       await saveTextWorkflowEditor(browser,'先创建文本 Workflow')
+      if(await evaluate(`!!document.querySelector(${JSON.stringify('button[title="收起属性"]')})`))await clickSelector('button[title="收起属性"]')
       assert.deepEqual(calls,['桌面草稿中的文本 Workflow'])
       const [workflowDraft]=await list(mobile)
       const binding=(await request(canvasPath(workflowDraft.id)+'/workflow-bindings',{actor:mobile})).data.bindings
@@ -388,13 +390,14 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
       if(!await evaluate('Boolean(document.querySelector(".canvas-inspector-tabs")?.getClientRects().length)'))
         await clickSelector('button[title="展开属性"]')
       await click('Agent 对话','.canvas-inspector-tabs button')
-      const generationControls='document.querySelector(".canvas-agent-options")?.querySelectorAll("button").length===4'
+      // Current composer reveals model settings only after choosing a creation tool.
+      const generationControls=`['textarea[aria-label="新对话需求"]','button[aria-label="发送"]','button[aria-label="导入策划文本"]'].every(selector=>document.querySelector(selector))`
       await wait(generationControls,'project-style Agent composer options')
       const message='只保存在这份草稿的对话'
       await type('textarea[aria-label="新对话需求"]',message)
       await clickSelector('button[aria-label="发送"]')
       await status('已保存')
-      const visibleMessage='document.querySelector("[role=log]")?.textContent.includes('+JSON.stringify(message)+')'
+      const visibleMessage=`[...document.querySelectorAll('.server-director-messages[aria-label="对话消息"]')].some(log=>log.textContent.includes(${JSON.stringify(message)}))`
       await wait(visibleMessage,'private draft Agent message')
       const chatDraft=(await list(mobile)).find(draft=>draft.id!==workflowDraft.id)
       assert.ok(chatDraft)
@@ -407,7 +410,7 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
       assert.deepEqual((await request(projectPath(workflowDraft.id)+'/conversations',{actor:mobile})).data.conversations,[])
       await reopen()
       await wait(visibleMessage,'private draft Agent message after reload')
-      await wait(generationControls,'project-style Agent options in reopened conversation')
+      await wait(`!!document.querySelector('textarea[aria-label="继续对话"]')`,'project-style Agent composer in reopened conversation')
 
       await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false})
       await signOut()
