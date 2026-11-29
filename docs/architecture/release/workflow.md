@@ -30,17 +30,17 @@ RELEASE_APPROVED_SHA必须精确等于审核目标，仅是防误执行闸门，
 4. 停app（45s）后第二次zero，覆盖跨reload已受理请求和内存Worker竞态；不能只凭第一次零或503跳过。
 5. 停机pg_dump，使用源PG不可变镜像、network none空白临时容器完整pg_restore，逐行比较恢复账本；EXIT清理自建容器及匿名卷。失败保持停机与门禁，禁止把目录可读当可恢复。
 6. 再核候选内容，用同一不可变候选运行迁移器（--rm），不down migration、不覆盖业务库；启动同ID后检查实际运行身份。
-7. 仓库版ready最多10次、每次curl最多2s及9次1s等待；只重试连接失败/502/503，容器退出、身份变化、其他HTTP或200错误JSON立即失败。不会扩大原900s Docker CLI上限，ready不自动回退或开放。
+7. 仓库版ready最多10次，curl与sleep的合计预算为10×2s+9×1s=29s；这不是整个函数的硬截止时间，每轮最多两次Docker inspect仍分别受900s CLI超时约束，最多20次共18000s，因此配置的命令/等待预算合计最多18029s，另加Python、本地执行和调度开销；只重试连接失败/502/503，容器退出、身份变化、其他HTTP或200错误JSON立即失败。不会扩大原900s Docker CLI上限，ready不自动回退或开放。
 8. 在门禁保持时，提取该不可变镜像dist，执行probe.py PUBLIC_ROOT EXTRACTED_DIST INTERNAL_WORKER_URL；仅GET，匿名Worker health须401、Bearer须200并与私有RELEASE_WORKER_EXPECTED完整JSON精确一致。签核者须确认其中configured及三Skill符合真实Worker合同；token仅环境传入不输出。核所有根页引用JS/CSS逐字hash。历史资源/私有隔离只用既有合法会话，未验项明确记录，不能以mock替代。
 9. RELEASE_READ_ONLY_SIGNOFF=yes reopen.sh RECOVERY_DIR核恢复摘要、当前已知身份及expected.id、真实门禁、zero及health，再恢复原site/reload，检查GET200、原安全POST405。恢复后探测失败可能入口已开放，应如实记录。
 10. rollback.sh RECOVERY_DIR也必须真实门禁、完整zero、停机后二次zero，才允许旧Worker启动；零/未知不能交给旧Worker消费，保留兼容Worker和维护。仅应用回退，不整库还原Receipt/AssetVersion/业务对象；再次只读签核后单独reopen。
 
-恢复目录0700，文件0600；保留原镜像、失败stage/日志与必要备份，不全局prune。recovery.sha256用于意外损坏检查，不是抗恶意篡改签名。expected.id是本机可信操作者签核记录，当前身份仍须属于记录的旧/候选集合。
+恢复目录由mktemp及umask077创建为0700；umask077使新建普通文件通常为0600，但cp -p明确保留来源权限，不承诺恢复目录内每个文件都是0600。0700目录是阻止其他用户读取复制配置的现有边界，需保持其所有权及祖先目录可信；不自动扩大权限，也不为统一文案修改原站点权限；保留原镜像、失败stage/日志与必要备份，不全局prune。recovery.sha256用于意外损坏检查，不是抗恶意篡改签名。expected.id是本机可信操作者签核记录，当前身份仍须属于记录的旧/候选集合。
 
 ## 回归与交付状态
 
-运行 python3 scripts/release/workflow/regression_test.py；覆盖真实变换执行、旧COPY/AppleDouble严格拒绝、固定删除范围、未知user、启动502→200、401立即失败与连续502有界结束。bash -n检查全部shell，Python compileall检查脚本。
+每次push/PR由实际ci.yml中独立且无条件的release-workflow-fast job运行 bash scripts/release/workflow/ci-fast.sh，包含所有Shell逐个bash -n、Python编译及快速安全回归；不依赖npm或Docker，缺Python/语法错误/测试失败均非零阻止此检查。分支保护是否将该job设为required由仓库管理员设置，本改动不冒称更改了保护规则。其回归底层为 python3 scripts/release/workflow/regression_test.py；覆盖真实变换执行、旧COPY/AppleDouble严格拒绝、固定删除范围、未知user、启动502→200、401立即失败与连续502有界结束。bash -n检查全部shell，Python compileall检查脚本。
 
-具备Docker时使用 python3 scripts/release/workflow/docker_regression.py BASE_ID CADDY_ID PG_ID，三个参数必须是**本地已有**不可变镜像ID，BASE为含sh/mkdir/touch的基础镜像（例如Node），Caddy含BusyBox nc。脚本仅本地合成fixture：容器network none，真实BuildKit带陈旧/AppleDouble基础替换并保留依赖哨兵、完整内容清单与错误层负例、同版本Caddy正常/维护/恢复普通与storage四写方法及对照站点矩阵、R5语法合法但路由失效负例；实际调用backup.sh完成空白PG整库dump/restore及账本比较，坏dump拒绝且EXIT清理；实际ready.sh用宿主loopback合成HTTP和真实容器inspect验证初始502/503后成功、401/坏200立即失败、持续502十次耗尽、错误身份及退出容器在HTTP前拒绝；finally清理自身容器/卷/tag，保留原镜像和build cache。不读生产Compose，不连接生产或付费模型。真实跨reload旧连接关闭/重连与迁移051旧runner兼容仍沿历史限定证据，不冒称本地新增证明。
+真实Docker组成本更高：本地使用 bash scripts/release/workflow/ci-docker.sh BASE_ID CADDY_ID PG_ID（底层docker_regression.py），或明确workflow_dispatch且release_docker=true运行独立release-workflow-docker job，按已核multiarch digest拉取三枚镜像；普通push/PR不运行Docker组，因此其未选择不是Docker PASS。显式选择后，缺daemon/镜像/Python或注册表失败必须失败，不得转换为skip或冒绿。镜像更新需重新核上游manifest架构及机制验证，不能改成可变tag。具备Docker时底层使用 python3 scripts/release/workflow/docker_regression.py BASE_ID CADDY_ID PG_ID，三个参数必须是**本地已有**不可变镜像ID，BASE为含sh/mkdir/touch的基础镜像（例如Node），Caddy含BusyBox nc。脚本仅本地合成fixture：容器network none，真实BuildKit带陈旧/AppleDouble基础替换并保留依赖哨兵、完整内容清单与错误层负例、同版本Caddy正常/维护/恢复普通与storage四写方法及对照站点矩阵、R5语法合法但路由失效负例；实际调用backup.sh完成空白PG整库dump/restore及账本比较，坏dump拒绝且EXIT清理；实际ready.sh用宿主loopback合成HTTP和真实容器inspect验证初始502/503后成功、401/坏200立即失败、持续502十次耗尽、错误身份及退出容器在HTTP前拒绝；finally清理自身容器/卷/tag，保留原镜像和build cache。不读生产Compose，不连接生产或付费模型。真实跨reload旧连接关闭/重连与迁移051旧runner兼容仍沿历史限定证据，不冒称本地新增证明。
 
 初次交付时Docker daemon不可达；后续经授权诊断为Docker Desktop未运行，通过后台正常启动恢复，本地真实容器回归已通过，详见 [本地验证记录](item50-local-validation.md)。无需刷billing CI重跑。脚本回归不替代每次发布真实Caddy实际503及私有备份恢复。

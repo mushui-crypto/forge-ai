@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# At most ten probes, each <=2s plus nine <=1s delays; no widened CLI timeout.
+# HTTP/sleep budget: 10*2s + 9*1s. This is NOT a whole-function deadline:
+# up to 20 Docker inspections each retain the common.sh 900s CLI timeout.
+# Python/local scheduling and cleanup add overhead; no timeout was widened.
 ready(){
  local attempt code body expected
  expected=${CANDIDATE:-$OLD}

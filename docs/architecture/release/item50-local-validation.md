@@ -31,3 +31,9 @@
 持久本机证据目录 `/Users/dq/item50-release-validation/`：docker-first.log（失败）、docker-second.log（初版通过）、docker-final.log（直接backup/ready通过）、docker-reviewed.log（最终含排序负例通过）、docker-version.json、local-images.txt、unit.log、remaining-containers.txt、remaining-tags.txt及SHA256SUMS。日志是合成数据，无凭据。此处不提交大型日志。
 
 本轮是arm64本地机制验证，不能冒称已验证生产amd64镜像/站点或重新发布。跨reload既有连接、051旧runner账本兼容仍沿Item48历史限定证据；独立复审、Item43、GitHub billing、生产交互未验边界保持。不得合并部署或刷CI重跑。
+
+## 独立复审后定向补齐
+
+独立复审对e2cee484机制限定PASS，并独立重跑完整真实Docker组通过；指出快速Shell/Python回归无CI消费者。本轮在ci.yml新增无条件release-workflow-fast job消费ci-fast.sh，并增加显式workflow_dispatch输入选择的Docker组及ci-docker.sh；Docker组普通PR不运行，不能算其通过，显式选择后缺环境/镜像/注册表必须失败。三枚固定multiarch digest已只读核上游manifest，均含linux/amd64及arm64，没有更换为当前可变tag。
+
+本轮快速入口正例、注入坏Shell/坏Python负例、缺Python/缺daemon/缺参数非零失败、YAML语法和无条件快速job/显式Dockerjob合同检查通过；证据ci-targeted.log。仅修改ready注释及权限/预算文案，不改函数、发布审批、门禁、排空、备份或迁移约束，因此未重复独立审已通过的真实Docker全组。新CI触发是否实际运行仍以GitHub状态为准，不因本地通过声称Actions绿。
