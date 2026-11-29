@@ -20,7 +20,7 @@ function ResourceThumbnail({item,projectId}:{item:CanvasResource;projectId?:stri
   observer.observe(container.current)
   return ()=>observer.disconnect()
  },[projectId,item.versionId])
- return <span ref={container} className="canvas-resource-preview">{preview.url?<img src={preview.url} alt="" draggable={false} loading="lazy" decoding="async" onError={preview.retry}/>:<Layers3 size={24}/>}</span>
+ return <span ref={container} className="canvas-resource-preview">{preview.imageFailed?<button type="button" data-image-retry aria-label="重新加载图片" onClick={event=>{event.stopPropagation();preview.retry()}}>重试</button>:preview.url?<img src={preview.url} alt="" draggable={false} loading="lazy" decoding="async" onError={preview.reportImageError} onLoad={preview.reportImageLoad}/>:<Layers3 size={24}/>}</span>
 }
 
 export function CanvasResourceLibrary({projectId,items,selected,query,onQuery,onToggle,onAdd,onClose,onDragStart,onDragEnd,loading,error,disabled,onDelete,hasMore,loadingMore,onLoadMore}:{
@@ -38,13 +38,13 @@ export function CanvasResourceLibrary({projectId,items,selected,query,onQuery,on
    {!loading&&!error&&!visible.length&&<EmptyState compact title={query.trim()?'没有匹配的资源':'暂无可用资源'}/>}
    {visible.map(item=>{
     const checked=selected.includes(item.assetId)
-    return <div className={`canvas-resource-card${checked?' is-selected':''}`} key={item.assetId} data-canvas-resource-id={item.assetId}><button type="button" className={`canvas-resource-item${checked?' active':''}`} aria-pressed={checked}
+    return <div className={`canvas-resource-card${checked?' is-selected':''}`} key={item.assetId} data-canvas-resource-id={item.assetId}><div className={`canvas-resource-item${checked?' active':''}`}
      title={item.assetName} aria-disabled={disabled} draggable={!disabled}
      onClick={()=>{if(!disabled)onToggle(item.assetId)}} onDragStart={event=>onDragStart(event,item.assetId)} onDragEnd={onDragEnd}>
      <ResourceThumbnail key={item.versionId} item={item} projectId={projectId}/>
-     <span className="canvas-resource-name">{item.assetName}</span>
+     <button type="button" aria-pressed={checked} className="canvas-resource-name" disabled={disabled} onClick={event=>{event.stopPropagation();onToggle(item.assetId)}}>{item.assetName}</button>
      {checked&&<Check className="canvas-resource-check" size={15} aria-hidden="true"/>}
-    </button>
+    </div>
     {onDelete&&<button className="canvas-icon canvas-resource-delete" type="button" disabled={disabled}
      aria-label={`删除资源 ${item.assetName}`} title="删除资源" onClick={()=>onDelete(item.assetId)}><Trash2 size={14}/></button>}
     </div>

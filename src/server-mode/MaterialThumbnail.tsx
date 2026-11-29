@@ -17,7 +17,7 @@ export function MaterialThumbnail({projectId,materialId}:{projectId:string;mater
   observer.observe(element)
   return ()=>observer.disconnect()
  },[projectId,materialId])
- return <span ref={thumbnail} className="server-material-thumbnail" aria-hidden="true">
-  {preview.url?<img src={preview.url} alt="" loading="lazy" decoding="async" onError={preview.retry}/>:<File size={24}/>}
+ return <span ref={thumbnail} className="server-material-thumbnail" >
+  {preview.imageFailed?<button type="button" data-image-retry aria-label="重新加载图片" onClick={event=>{event.stopPropagation();preview.retry()}}>重试</button>:preview.url?<img src={preview.url} alt="" loading="lazy" decoding="async" onError={preview.reportImageError} onLoad={preview.reportImageLoad}/>:<File size={24}/>}
  </span>
 }
