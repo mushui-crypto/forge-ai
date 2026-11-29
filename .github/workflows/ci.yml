@@ -25,6 +25,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
+      - name: Item29 dependency classification and direct boundaries
+        run: |
+          node --test scripts/item29-dependency-snapshot.test.mjs
+          node scripts/item29-dependency-snapshot.mjs /tmp/item29-snapshot.json --check
       - name: Script syntax and phase-09 regression contracts
         run: node --test scripts/check-script-syntax.test.mjs scripts/phase09-regression.test.mjs
       - name: Shared export bytes and import boundaries
