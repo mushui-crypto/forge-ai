@@ -75,9 +75,9 @@ export class ServerAgentRunner {
   private readonly environment:string
   private stopped=false
   private readonly activeRuns=new Set<Promise<boolean>>()
-  constructor(pool:Pool,identity:IdentityService,options:{workerId?:string;provider?:TokenBoxAdapter;tools?:ServerToolRegistry;knowledge?:KnowledgeAdapter;environment?:string}={}){
+  constructor(pool:Pool,identity:IdentityService,options:{workerId?:string;provider?:TokenBoxAdapter;tools?:ServerToolRegistry;knowledge?:KnowledgeAdapter;environment?:string;allowedOrigins?:ReadonlySet<string>}={}){
     this.pool=pool;this.identity=identity;this.workerId=options.workerId??`forge-${process.pid}-${randomUUID()}`;this.provider=options.provider??new TokenBoxAdapter();this.queue=new AgentJobQueue(pool);this.environment=options.environment??process.env.NODE_ENV??'development'
-    const provider=createStorageProviderFromEnvironment(),storage=provider?new StorageService(provider):undefined
+    const provider=createStorageProviderFromEnvironment(options.allowedOrigins),storage=provider?new StorageService(provider):undefined
     this.tools=options.tools??new ServerToolRegistry(new AuthorizationService(),storage?new StorageService(provider!,pool):undefined)
     const enabled=process.env.FORGE_KNOWLEDGE_ENABLED==='true'
     const allowedActor=process.env.FORGE_KNOWLEDGE_ALLOWED_ACTOR_ID

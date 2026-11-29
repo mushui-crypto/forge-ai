@@ -97,7 +97,7 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
     generate:input=>adapter.image({...input,source:'workflow.image',invocationId:input.taskId})}:undefined)):undefined
   const ownsPool = !injectedPool
   const pool: Pool | undefined = injectedPool || (config.databaseUrl ? createPostgresPool(config.databaseUrl) : undefined)
-  const derivativeProvider=ownsPool&&pool&&config.environment!=='test'?createStorageProviderFromEnvironment():null
+  const derivativeProvider=ownsPool&&pool&&config.environment!=='test'?createStorageProviderFromEnvironment(config.corsOrigins):null
   const productionBatchEnabled=process.env.FORGE_PRODUCTION_BATCH_ENABLED==='true'
   const identity=pool?new IdentityService(pool,config):undefined
   const integration=d2?{registry:d2.registry,projectId,model:textModel,imageModel:testImage?.model??imageModel?.modelId,
@@ -108,7 +108,7 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
     simulation:integration.simulation,multiImageFixture:integration.multiImageFixture}:undefined
   const api=createForgeApi(config,pool,undefined,integration,adapter,Boolean(testAdapter),derivativeProvider??undefined,productionBatchEnabled)
   const runtimeEnabled = Boolean(pool)&&workerEnabled&&(ownsPool||Boolean(productionBatchEnabled&&testAdapter&&config.environment==='test'))
-  const runner = runtimeEnabled && pool&&identity ? new ServerAgentRunner(pool, identity,{provider:adapter,environment:config.environment}) : undefined
+  const runner = runtimeEnabled && pool&&identity ? new ServerAgentRunner(pool, identity,{provider:adapter,environment:config.environment,allowedOrigins:config.corsOrigins}) : undefined
   if(productionBatchEnabled&&(!runtimeEnabled||!pool||!identity))throw new Error('Production Batch requires the server Agent worker and database.')
   const batchRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,workflowOptions):undefined
   const batchCoordinator=productionBatchEnabled&&pool&&identity&&batchRuntime?new ProductionBatchCoordinator(pool,batchRuntime,{productionEnabled:true,
@@ -116,7 +116,7 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
       prompt:'执行当前选中的制作任务。',productionTask:{planId:input.scope.planId,taskId:input.scope.taskId,revision:input.scope.planRevision},
       productionBatch:{batchId:input.batchId,taskId:input.scope.taskId},actorId:input.actorId,session:input.session,key:input.key,requestId:input.requestId})}):undefined
   const batchLoop=batchCoordinator?startWorkerLoop(batchCoordinator,{intervalMs:400,onError:error=>console.error(JSON.stringify({event:'production.batch.worker.error',errorType:error instanceof Error?error.name:'UnknownError'}))}):undefined
-  const workflowRunner = (runtimeEnabled||Boolean(d2&&testText)) && pool ? new WorkflowScheduler(pool,{executors:d2?.executors,concurrency:Number(process.env.FORGE_WORKFLOW_CONCURRENCY??4)}) : undefined
+  const workflowRunner = (runtimeEnabled||Boolean(d2&&testText)) && pool ? new WorkflowScheduler(pool,{executors:d2?.executors,allowedOrigins:config.corsOrigins,concurrency:Number(process.env.FORGE_WORKFLOW_CONCURRENCY??4)}) : undefined
   const derivativeRunner=derivativeProvider&&pool?new MaterialDerivativeRunner(pool,derivativeProvider):undefined
   let workerTimer: ReturnType<typeof setTimeout> | undefined
   const pump = () => {
@@ -128,7 +128,7 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
   const workflowLoop = workflowRunner ? startWorkerLoop(workflowRunner, { onError: error => console.error(JSON.stringify({ event: 'workflow.worker.error', errorType: error instanceof Error ? error.name : 'UnknownError' })) }) : undefined
   const derivativeLoop=derivativeRunner?startWorkerLoop(derivativeRunner,{onError:error=>console.error(JSON.stringify({event:'storage.derivative-worker.error',errorType:error instanceof Error?error.name:'UnknownError'}))}):undefined
   const projectDeletion = pool ? new MembershipService(pool) : undefined
-  const deletionStorage = projectDeletion ? createStorageProviderFromEnvironment() : undefined
+  const deletionStorage = projectDeletion ? createStorageProviderFromEnvironment(config.corsOrigins) : undefined
   let deletingProject: Promise<boolean> | undefined
   let deletionStopped = false
   const deletionLoop = projectDeletion ? startWorkerLoop({

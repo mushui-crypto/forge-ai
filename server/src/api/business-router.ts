@@ -108,7 +108,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
   const agentRuntime=pool&&identity?new ServerAgentOrchestrator(pool,identity,adapter):undefined
   const textForProject=(projectId:string)=>d2&&(d2.projectId===null||d2.projectId===projectId)?d2:undefined
   const workflowRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,d2?{registry:d2.registry,d2ProjectId:d2.projectId,d2ImageModel:d2.imageModel,d2TextModel:d2.model,maxPromptBytes:d2.maxPromptBytes,dispatchLimits:d2.dispatchLimits,simulation:d2.simulation,multiImageFixture:d2.multiImageFixture}:workflowOptions):undefined
-  const storageProvider=providedStorageProvider??createStorageProviderFromEnvironment()
+  const storageProvider=providedStorageProvider??createStorageProviderFromEnvironment(config.corsOrigins)
   const storage=storageProvider?new StorageService(storageProvider,pool):undefined
   const agentModels=()=>{
     const {text,image}=adapter.availableModels

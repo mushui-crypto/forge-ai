@@ -37,8 +37,8 @@ export class WorkflowScheduler {
   private nextProjectionRecovery=0
   private readonly active=new Set<Promise<boolean>>()
   private readonly controllers=new Set<AbortController>()
-  constructor(pool:Pool,options:{workerId?:string;executors?:NodeExecutorRegistry;concurrency?:number;leaseSeconds?:number;heartbeatMs?:number;outputStorage?:ObjectStorageProvider}={}) {
-    this.pool=pool;this.outputStorage=options.outputStorage??createStorageProviderFromEnvironment()??undefined
+  constructor(pool:Pool,options:{workerId?:string;executors?:NodeExecutorRegistry;concurrency?:number;leaseSeconds?:number;heartbeatMs?:number;outputStorage?:ObjectStorageProvider;allowedOrigins?:ReadonlySet<string>}={}) {
+    this.pool=pool;this.outputStorage=options.outputStorage??createStorageProviderFromEnvironment(options.allowedOrigins)??undefined
     this.workerId=options.workerId??`workflow-${process.pid}-${randomUUID()}`
     this.concurrency=options.concurrency??4
     const lease=options.leaseSeconds??30
