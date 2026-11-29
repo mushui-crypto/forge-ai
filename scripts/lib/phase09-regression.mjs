@@ -1,6 +1,7 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { mkdtemp, writeFile, readFile, mkdir } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
+import { parseEnv } from 'node:util'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -23,6 +24,31 @@ export function phase09Steps(stage) {
   ]
 }
 
+// Match the existing PG suites: explicit env wins over the repository fixture file.
+export async function preflightPhase09Postgres({ env = process.env,
+  readFixture = () => readFile(new URL('../../.env.postgres', import.meta.url), 'utf8'),
+  createClient = async connectionString => {
+    const { Client } = await import('pg')
+    return new Client({ connectionString, connectionTimeoutMillis: 5000, query_timeout: 5000 })
+  },
+} = {}) {
+  let connectionString = env.DATABASE_URL_TEST
+  if (connectionString === undefined) {
+    try { connectionString = parseEnv(await readFixture()).DATABASE_URL_TEST } catch { /* missing or unreadable fixture */ }
+  }
+  const fail = code => Object.assign(new Error(code), { code })
+  if (!connectionString?.trim()) throw fail('PG_ENV_MISSING')
+  let client
+  try {
+    client = await createClient(connectionString)
+    try {
+      await client.connect()
+      await client.query('SELECT 1')
+    } finally { await client.end() }
+  } catch { throw fail('PG_UNREACHABLE') }
+  return connectionString
+}
+
 async function codeFingerprint() {
   const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { encoding: 'utf8' })
     .split('\0').filter(p => /^(src\/|server\/|scripts\/|package.*\.json$|(?:vite|tsconfig).*\.(?:ts|json)$)/.test(p)).sort()
@@ -33,6 +59,9 @@ async function codeFingerprint() {
 
 export async function runPhase09Regression(stage, { resume = process.argv.includes('--resume') } = {}) {
   const steps = phase09Steps(stage)
+  let database
+  try { database = await preflightPhase09Postgres() }
+  catch (error) { console.error(error.code); return 1 }
   const checkpoint = stage !== 'c02-02'
   const output = `docs/architecture/phase-09/${stage}-evidence/regression-results.json`
   const prefix = stage === 'c02-03' ? 'c0203' : stage
@@ -52,7 +81,7 @@ export async function runPhase09Regression(stage, { resume = process.argv.includ
     for (const [name, command, args] of steps) {
       if (checkpoint && current.entries.some(entry => entry.name === name && entry.exitCode === 0)) continue
       const started = Date.now()
-      const child = spawn(command, args, { env: process.env, stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn(command, args, { env: { ...process.env, DATABASE_URL_TEST: database }, stdio: ['ignore', 'pipe', 'pipe'] })
       let log = ''
       for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { log += chunk })
       const exitCode = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve) })
