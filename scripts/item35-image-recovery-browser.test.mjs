@@ -83,5 +83,23 @@ test('mounted MaterialThumbnail bounds bad-object signing and manual retry recov
  await browser.evaluate(`window.probeMount('denied','thumbnail')`)
  await browser.wait('Boolean(window.probe?.error)','API 403 remains an API failure')
  await new Promise(resolve=>setTimeout(resolve,300));assert.equal(signs,beforeDenied+1)
+ apiDenied=false
+ await browser.evaluate(`(async()=>{
+ const React=(await import('/node_modules/.vite/deps/react.js')).default
+ const {createRoot}=(await import('/node_modules/.vite/deps/react-dom_client.js')).default
+ const {CanvasResourceLibrary}=await import('/src/components/canvas/CanvasResourceLibrary.tsx')
+ const {GlobalAssetLibrary}=await import('/src/server-mode/CreationHome.tsx')
+ const container=document.createElement('div');document.body.append(container)
+ window.cardActions=0
+ createRoot(container).render(React.createElement(React.Fragment,null,
+ React.createElement(CanvasResourceLibrary,{projectId:'cards',items:[{assetId:'a',assetName:'Fixture asset',versionId:'v',materialId:'card-material'}],selected:[],query:'',onQuery:()=>{},onToggle:()=>window.cardActions++,onAdd:()=>{},onClose:()=>{},onDragStart:()=>{},onDragEnd:()=>{},loading:false,error:'',disabled:false}),
+ React.createElement(GlobalAssetLibrary,{assets:[{id:'a',projectId:'cards',name:'Fixture asset',type:'concept',updatedAt:new Date().toISOString(),currentMaterial:{id:'cover-material',mediaType:'image/png',mock:false}}],projects:[],loaded:true,hasMore:false,loadingMore:false,onLoadMore:()=>{},onAsset:()=>window.cardActions++})))
+ })()`)
+ await browser.wait('Boolean(document.querySelector(".canvas-resource-card [data-image-retry]") && document.querySelector(".server-library-cover button"))','real card failures')
+ assert.equal(await browser.evaluate('document.querySelectorAll("button button").length'),0)
+ await browser.clickSelector('.canvas-resource-card [data-image-retry]')
+ assert.equal(await browser.evaluate('window.cardActions'),0)
+ await browser.activate('resource selection','.canvas-resource-item')
+ assert.equal(await browser.evaluate('window.cardActions'),1)
  console.log(JSON.stringify({signs,objects}))
 })

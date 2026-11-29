@@ -918,6 +918,8 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 .canvas-tool-menu-hint{padding:6px 9px 3px;color:#acb4bc;font-size:11px;line-height:1.4}
 
 .canvas-resource-card{position:relative;min-width:0}
+.canvas-resource-card>.canvas-resource-preview{position:absolute;top:6px;left:6px;right:6px;pointer-events:none}
+.canvas-resource-card>.canvas-resource-preview button{pointer-events:auto}
 .canvas-resource-card .canvas-resource-delete{
  position:absolute;top:8px;left:8px;z-index:1;padding:5px;
  opacity:0;pointer-events:none;color:#ff9299;background:#271b20;
