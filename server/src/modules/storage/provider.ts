@@ -1,3 +1,4 @@
+import { parseOrigins } from "../../config/env.ts"
 import { CreateBucketCommand, DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, PutBucketCorsCommand, PutObjectCommand, PutPublicAccessBlockCommand, S3Client, CopyObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { createHash, randomUUID } from 'node:crypto'
@@ -79,13 +80,13 @@ export class S3StorageAdapter implements ObjectStorageProvider {
   close(): void { this.client.destroy() }
 }
 
-export function createStorageProviderFromEnvironment(): S3StorageAdapter | null {
+export function createStorageProviderFromEnvironment(allowedOrigins?: ReadonlySet<string>): S3StorageAdapter | null {
   const endpoint=process.env.FORGE_S3_ENDPOINT, bucket=process.env.FORGE_S3_BUCKET, accessKeyId=process.env.FORGE_S3_ACCESS_KEY_ID, secretAccessKey=process.env.FORGE_S3_SECRET_ACCESS_KEY
   if (!endpoint || !bucket || !accessKeyId || !secretAccessKey) return null
   let parsed: URL
   try { parsed=new URL(endpoint) } catch { return null }
   if (!['http:','https:'].includes(parsed.protocol)) return null
-  return new S3StorageAdapter({ endpoint:parsed.toString().replace(/\/$/,''), bucket, accessKeyId, secretAccessKey, region:process.env.FORGE_S3_REGION||'us-east-1', forcePathStyle:process.env.FORGE_S3_FORCE_PATH_STYLE!=='false', allowedOrigins:(process.env.CORS_ORIGINS||'http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173').split(',').map(x=>x.trim()).filter(Boolean) })
+  return new S3StorageAdapter({ endpoint:parsed.toString().replace(/\/$/,''), bucket, accessKeyId, secretAccessKey, region:process.env.FORGE_S3_REGION||'us-east-1', forcePathStyle:process.env.FORGE_S3_FORCE_PATH_STYLE!=='false', allowedOrigins:[...(allowedOrigins ?? parseOrigins(process.env.CORS_ORIGINS, process.env.NODE_ENV === 'production' ? 'production' : 'development'))] })
 }
 
 export const randomObjectKey=(projectId:string)=>`projects/${projectId}/objects/${randomUUID()}`

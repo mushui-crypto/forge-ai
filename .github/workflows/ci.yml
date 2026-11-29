@@ -29,6 +29,8 @@ jobs:
         run: |
           node --test scripts/item29-dependency-snapshot.test.mjs
           node scripts/item29-dependency-snapshot.mjs /tmp/item29-snapshot.json --check
+      - name: API and object storage CORS contract
+        run: node --experimental-strip-types --test scripts/storage-cors-contract.test.mjs
       - name: Script syntax and phase-09 regression contracts
         run: node --test scripts/phase09-preflight.test.mjs scripts/check-script-syntax.test.mjs scripts/phase09-regression.test.mjs scripts/d1-cleanup-exit.test.mjs
       - name: Shared export bytes and import boundaries

@@ -19,7 +19,7 @@ export function isAgentTraceEnabled(env: NodeJS.ProcessEnv = process.env): boole
 
 const DEVELOPMENT_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost:4173', 'http://127.0.0.1:4173']
 
-function parseOrigins(value: string | undefined, environment: ServerConfig['environment']): ReadonlySet<string> {
+export function parseOrigins(value: string | undefined, environment: ServerConfig['environment']): ReadonlySet<string> {
   const entries = value?.split(',').map(item => item.trim()).filter(Boolean)
   if (!entries?.length) {
     if (environment === 'production') throw new Error('CORS_ORIGINS must list allowed browser origins in production.')
