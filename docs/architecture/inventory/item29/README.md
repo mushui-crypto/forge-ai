@@ -2,6 +2,8 @@
 
 ## 提交前核查（当前权威范围）
 
+独立复审97f45bc退回的loader漏扫已修复：直接require的局部别名、named/default/namespace模块导入、require('node:module')、createRequire属性调用及对象解构、返回loader和局部别名链均按checker绑定跟踪。参数/局部同名require与普通对象createRequire不误认；loader/factory/module对象逃逸或动态属性使用产生computed loader-escape/factory-escape，生产范围失败。持久fixture包括复审两条最小复现、解构、未知目标、逃逸、合法shadow/type/资产；这取代下文历史的非named createRequire未覆盖描述。仍不追踪跨模块函数参数、第三方loader封装、eval或任意可变对象数据流，不宣称沙箱或传递边闭合。
+
 仓库代码 `rg -n createRequire --glob '*.{ts,tsx,mjs,cjs,js}'` 无现有调用；生成器新增 named import alias→createRequire返回值→局部alias链的绑定解析与负向fixture。针对性负向覆盖 dynamic literal、new URL、混合import/export、@ alias、require/createRequire alias；未知 computed 在 src/server/src 值范围失败，不声明安全。checker 现在启用 allowJs，确保JS绑定遮蔽真实生效。
 
 执行wrapper搜索发现71个候选文件，完整来源清单见 [execution-wrapper-files.txt](./execution-wrapper-files.txt)，复现 `rg -l 'Runtime.evaluate|\.evaluate\(|\.evaluateHandle\(|addInitScript' scripts --glob '*.{mjs,ts,tsx,cjs,js}'`。其中CDP两个run helper明确把函数转字符串交Runtime.evaluate；h1/i1 scenarios明确在浏览器运行，已采用四个精确文件上下文声明。其余 evaluate 字符串/模板插值及自定义wrapper仍是分析限制，不声称其字符串内部import已穷尽；这些属于测试scripts范围，不豁免生产src/server。HTML/CSS、shell/Python、eval、createRequire namespace/property/destructuring/逃逸与可变alias赋值仍未建完整数据流；生产中新加这些表达式可能绕过当前直接语法门禁，需独立复审与后续加强，不能按全仓闭合验收。

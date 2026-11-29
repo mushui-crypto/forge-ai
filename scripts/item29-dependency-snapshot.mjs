@@ -15,14 +15,37 @@ for(const file of files){
  const host=ts.createCompilerHost({noResolve:true,noLib:true,allowJs:true});host.getSourceFile=name=>name===file?ast:undefined
  const checker=ts.createProgram([file],{noResolve:true,noLib:true,allowJs:true},host).getTypeChecker()
  const bound=n=>!!checker.getSymbolAtLocation(n)?.declarations?.length
- function factory(n){
-  if(!ts.isIdentifier(n))return false
-  return checker.getSymbolAtLocation(n)?.declarations?.some(d=>ts.isImportSpecifier(d)&&(d.propertyName??d.name).text==='createRequire'&&['node:module','module'].includes(d.parent.parent.parent.moduleSpecifier.text))??false
- }
- function loader(n,seen=new Set()){
-  if(!ts.isIdentifier(n)||seen.has(n.text))return false
-  seen.add(n.text)
-  return checker.getSymbolAtLocation(n)?.declarations?.some(d=>ts.isVariableDeclaration(d)&&d.initializer&&((ts.isCallExpression(d.initializer)&&factory(d.initializer.expression))||loader(d.initializer,seen)))??false
+ const moduleName=s=>s==='node:module'||s==='module'
+ function provenance(n,seen=new Set()){
+  if(!n)return undefined
+  if(ts.isParenthesizedExpression(n)||ts.isAsExpression(n)||ts.isNonNullExpression(n)||ts.isAwaitExpression(n))return provenance(n.expression,seen)
+  if(ts.isPropertyAccessExpression(n)||ts.isElementAccessExpression(n)){
+   const key=ts.isPropertyAccessExpression(n)?n.name.text:value(n.argumentExpression)
+   if(provenance(n.expression,seen)==='module'&&key==='createRequire')return 'factory'
+   return undefined
+  }
+  if(ts.isCallExpression(n)){
+   if(n.expression.kind===ts.SyntaxKind.ImportKeyword&&moduleName(value(n.arguments[0])))return 'module'
+   const p=provenance(n.expression,seen)
+   if(p==='factory')return 'loader'
+   if(p==='loader'&&moduleName(value(n.arguments[0])))return 'module'
+   return undefined
+  }
+  if(!ts.isIdentifier(n))return undefined
+  const symbol=checker.getSymbolAtLocation(n)
+  if(!symbol?.declarations?.length)return n.text==='require'?'loader':undefined
+  if(seen.has(symbol))return undefined
+  const next=new Set([...seen,symbol])
+  for(const d of symbol.declarations??[]){
+   if(ts.isImportSpecifier(d)&&moduleName(d.parent.parent.parent.moduleSpecifier.text)&&(d.propertyName??d.name).text==='createRequire')return 'factory'
+   if(ts.isNamespaceImport(d)&&moduleName(d.parent.parent.moduleSpecifier.text))return 'module'
+   if(ts.isImportClause(d)&&moduleName(d.parent.moduleSpecifier.text))return 'module'
+   if(ts.isVariableDeclaration(d)&&d.initializer)return provenance(d.initializer,next)
+   if(ts.isBindingElement(d)&&ts.isObjectBindingPattern(d.parent)&&ts.isVariableDeclaration(d.parent.parent)){
+    const key=d.propertyName&&ts.isComputedPropertyName(d.propertyName)?value(d.propertyName.expression):(d.propertyName??d.name).text
+    if(key==='createRequire'&&provenance(d.parent.parent.initializer,next)==='module')return 'factory'
+   }
+  }
  }
  function context(n){
   if(['scripts/h1-browser-scenarios.mjs','scripts/i1-production-scenarios.mjs'].includes(file))return 'browser'
@@ -61,7 +84,27 @@ for(const file of files){
    if(!only&&b&&ts.isNamedExports(b)&&b.elements.some(e=>e.isTypeOnly))edge(n,n.moduleSpecifier.text,'type','mixed-export')
   }else if(ts.isImportTypeNode(n))edge(n,ts.isLiteralTypeNode(n.argument)?n.argument.literal.text:undefined,'type','import-type')
   else if(ts.isExternalModuleReference(n))edge(n,n.expression?.text,n.parent.isTypeOnly?'type':'runtime','import-equals')
-  else if(ts.isCallExpression(n)&&(n.expression.kind===ts.SyntaxKind.ImportKeyword||loader(n.expression)||ts.isIdentifier(n.expression)&&n.expression.text==='require'&&!bound(n.expression)))edge(n,value(n.arguments[0]),'runtime',n.expression.kind===ts.SyntaxKind.ImportKeyword?'dynamic':loader(n.expression)?'createRequire-alias':'require')
+  else if(ts.isCallExpression(n)&&(n.expression.kind===ts.SyntaxKind.ImportKeyword||provenance(n.expression)==='loader'))edge(n,value(n.arguments[0]),'runtime',n.expression.kind===ts.SyntaxKind.ImportKeyword?'dynamic':'loader-call')
+  // Escaping loaders/factories cannot be trusted through arbitrary dataflow.
+  if(ts.isIdentifier(n)&&['loader','factory','module'].includes(provenance(n))){
+   const p=n.parent
+   const declaration=(ts.isVariableDeclaration(p)||ts.isBindingElement(p)||ts.isImportSpecifier(p)||ts.isNamespaceImport(p)||ts.isImportClause(p))&&p.name===n
+   const propertyName=ts.isPropertyAccessExpression(p)&&p.name===n
+   const moduleAccess=provenance(n)==='module'&&(ts.isPropertyAccessExpression(p)||ts.isElementAccessExpression(p))&&p.expression===n&&(ts.isPropertyAccessExpression(p)||typeof value(p.argumentExpression)==='string')
+   const dynamicBinding=ts.isVariableDeclaration(p)&&ts.isObjectBindingPattern(p.name)&&p.name.elements.some(d=>d.dotDotDotToken||d.propertyName&&ts.isComputedPropertyName(d.propertyName)&&typeof value(d.propertyName.expression)!=='string')
+   const safeUse=ts.isCallExpression(p)&&p.expression===n||ts.isVariableDeclaration(p)&&p.initializer===n&&!dynamicBinding||ts.isImportSpecifier(p)||propertyName||moduleAccess
+   if(!declaration&&!safeUse)edge(n,undefined,'runtime','loader-escape')
+  }
+  if((ts.isPropertyAccessExpression(n)||ts.isElementAccessExpression(n))&&provenance(n)==='factory'){
+   const p=n.parent
+   if(!(ts.isCallExpression(p)&&p.expression===n||ts.isVariableDeclaration(p)&&p.initializer===n))edge(n,undefined,'runtime','factory-escape')
+  }
+  if(ts.isCallExpression(n)&&['loader','module'].includes(provenance(n))){
+   let outer=n
+   while(ts.isAwaitExpression(outer.parent)||ts.isParenthesizedExpression(outer.parent))outer=outer.parent
+   const p=outer.parent
+   if(!(ts.isVariableDeclaration(p)&&p.initializer===outer||ts.isCallExpression(p)&&p.expression===outer||ts.isPropertyAccessExpression(p)&&p.expression===outer))edge(n,undefined,'runtime','loader-result-escape')
+  }
   ts.forEachChild(n,visit)
  }visit(ast)
 }
