@@ -1,6 +1,25 @@
 # 当前治理证据与剩余价值
 
-2026-11-29，源码基准 main `fc2185470d22d73dff1bf8e001ec3503b7f383d1`，本轮 fetch 与 GitHub PR 查询核实。职责 owner 指模块而非未经确认的个人。已核验只表示指定合同有证据，局部不代表整个领域完成，未证明不自动生成重构任务。未部署、合并或调用付费模型。
+## 最新校准：main 8e88a9a（2026-11-29）
+
+本次实际 fetch 核对 `8e88a9ae99c2a974b078e15347a59b9974b97431`；下文 fc218547 与“Item40实施中”仅为历史状态，由本节覆盖。读取 Items35/40/43/44/45/46 及其验收、独立复审附件；附件由 Items 承接，不把临时文件或机器矩阵作为仓库依赖。
+
+- [PR112](https://github.com/mushui-crypto/forge-ai/pull/112) 已合并（6788c92）：本人私有 Output 保存与旧任务兼容已交付，本地限定验收完成；Issue80仍开放，不把交付等同已关闭或生产发布。普通项目、本人隔离、固定历史引用与旧任务继续执行合同保持；不放宽跨账号授权。
+- [PR113](https://github.com/mushui-crypto/forge-ai/pull/113) 已合并（95ad030）：fixture缓存隔离及 optimizer 生命周期修复。[PR114](https://github.com/mushui-crypto/forge-ai/pull/114) 已合并（a63c69a）：键码及局部测试输入 owner 收敛。它们没有解释或关闭全部交互失败。
+- [PR115](https://github.com/mushui-crypto/forge-ai/pull/115) 已合并（8e88a9a）：真实 PG/API/SigV4/私有 RustFS、派生与 MaterialThumbnail 的 Linux Chromium 局部实证；作者及独立各一次真实生命周期通过。默认180秒自然TTL旧链接403、新链接200；坏对象有界自动重签与 pointer 手动恢复有证。终态仅额外1300ms无请求，不能称整180秒终态零请求；retry也清预算，不能归因于 onLoad 单一因素。未覆盖生产S3、全部消费者/TTL、多实例或Mac/Windows真实链。
+- Item35按缓存生命周期有限收口；Item43仍 Planned/OPEN：Mac hidden/focusout、Space keyUp/CDP与GET迟到、原board pointer超时未证明同因。保留原失败，Linux通过和正确键码不关闭这些风险。
+- 精确main [Actions run 46260178014](https://github.com/mushui-crypto/forge-ai/actions/runs/46260178014) 因付款/额度未启动（runner_id=0、steps=[]），不是测试通过或代码失败；未重跑、改计费或部署。Item6原Done定义含上线，PR82合并不足以证明上线验收，不能误关。
+
+### 兼容与剩余价值边界（Items44–46）
+
+AssetVersion轻引用、完整历史快照与多素材关联各有消费者。上传 linkVersion 与 Output promotion 在 simulation、引用元数据和状态上不同，Item45否决强合 owner/抽 INSERT；保留原字节、固定版本、跨项目授权及幂等收据，不制造迁移任务。该结论来自静态读取，未新增动态 PG/存储验证。
+
+Item46顶端R2及独立复审覆盖撤回R1原285行S：executePlan/startConfirmed包含既有Run恢复，原211行相关候选撤回；剩余Agent方法仍有消费者，prototype叶集需要空壳或扩大共享画布修改面，收益不足。本轮可实施删除集为空，保留全部当前pending、Run恢复及数据；测试自引用不是永久产品需求，也不是删除许可。该否决不等于全部Local治理完成。
+
+Item44其余未调查任务继续按下表保留，不自动划为无价值，不虚构完成率、整个goal完成或唯一剩余。688节点/4628边仅是指定解析器直接边快照；runtime SCC0不证明传递依赖、动态执行或安全。新增静态核查不能称动态全过。本次只更新文档，验证相对链接与 diff；未跑昂贵产品整套，不升级任何历史结果为新head通过。
+
+
+历史校准（以下保留原时点）：2026-11-29，源码基准 main `fc2185470d22d73dff1bf8e001ec3503b7f383d1`，本轮 fetch 与 GitHub PR 查询核实。职责 owner 指模块而非未经确认的个人。已核验只表示指定合同有证据，局部不代表整个领域完成，未证明不自动生成重构任务。未部署、合并或调用付费模型。
 
 ## 实际交付
 
