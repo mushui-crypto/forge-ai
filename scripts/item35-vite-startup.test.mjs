@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtemp,rm,access} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
+import {setImmediate as nextTurn} from 'node:timers/promises'
 import {createServer,optimizeDeps,resolveConfig} from 'vite'
 import {createMaterialFixture,materialFixtureRuntime} from './lib/item35-browser-fixture.mjs'
 
@@ -56,4 +57,46 @@ test('material fixtures own caches and normal runtime graph is ready before navi
   for(const dep of deps)assert.equal((await fetch(new URL(dep,server.resolvedUrls.local[0]))).status,200)
  }
  console.log(JSON.stringify({newFixture:{independentCaches:true,readyVersionedDependencies:true}}))
+})
+
+test('failed runtime waits for scan and optimizer shutdown before removing its cache',{timeout:60000},async t=>{
+ const entered=Promise.withResolvers(),release=Promise.withResolvers(),failed=Promise.withResolvers(),stopped=Promise.withResolvers()
+ let scanEnded=false
+ const closeObservations=[]
+ const server=await createMaterialFixture({server:{host:'127.0.0.1',port:0},optimizeDeps:{include:['react'],esbuildOptions:{plugins:[{
+  name:'controlled-scan-lifecycle',setup(build){
+   if(build.initialOptions.write===false){
+    build.onStart(()=>{entered.resolve();return release.promise})
+    build.onEnd(()=>{scanEnded=true})
+   }
+  },
+ }]}},plugins:[{
+  name:'runtime-fails-while-scanning',enforce:'pre',
+  async load(id){if(id.includes('item35-runtime')){await entered.promise;failed.resolve();throw Error('controlled-runtime-failure')}},
+  configureServer(vite){
+   const optimizer=vite.environments.client.depsOptimizer,close=optimizer.close.bind(optimizer)
+   optimizer.close=async()=>{closeObservations.push(scanEnded);try{await close()}finally{stopped.resolve()}}
+  },
+ }]})
+ t.after(async()=>{release.resolve();await server.close()})
+ const startup=server.listen()
+ // Observe rejection immediately, without changing which error the test asserts.
+ const rejected=assert.rejects(startup,/controlled-runtime-failure/)
+ await entered.promise;await failed.promise;await nextTurn()
+ assert.deepEqual(closeObservations,[],'scan must settle before optimizer cancellation snapshots its result')
+ release.resolve();await rejected;await stopped.promise
+ assert.ok(closeObservations.length>0&&closeObservations.every(Boolean))
+ await assert.rejects(access(server.config.cacheDir))
+ await nextTurn() // lifecycle barrier + a later I/O turn, not an arbitrary sleep window
+ await assert.rejects(access(server.config.cacheDir))
+})
+
+test('shutdown reports optimizer errors instead of swallowing them',async()=>{
+ const expected=Error('controlled-close-failure')
+ const server=await createMaterialFixture({plugins:[{name:'close-failure-observer',configureServer(vite){
+  const optimizer=vite.environments.client.depsOptimizer,close=optimizer.close.bind(optimizer)
+  optimizer.close=async()=>{await close();throw expected}
+ }}]})
+ await assert.rejects(server.close(),error=>error instanceof AggregateError&&error.errors.includes(expected))
+ await assert.rejects(access(server.config.cacheDir))
 })

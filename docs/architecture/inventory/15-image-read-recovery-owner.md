@@ -39,3 +39,7 @@ scripts/item35-thumbnail-consumers-browser.test.mjs 挂载真实 AgentComposer�
 两fixture现只通过scripts/lib/item35-browser-fixture.mjs拥有独立临时cacheRoot，使用普通bare React/ReactDOM导入的版本化模块入口，并在浏览器导航前transform静态真实消费者图及waitForRequestsIdle。close或启动失败均删除自己cacheRoot。不是产品缓存层、不改产品Vite配置或依赖。新startup回归分别验证旧受控失败路径、新独占缓存和已就绪版本化依赖，并接现有CI测试步骤。
 
 原pointer/helper、严格签名计数、交互超时与所有断言保留；只有失败时附加DOM/hit/disabled/focus、HTTP请求计数及截图后重新抛出原错误。一次完整原七文件组合通过不能关闭原pointer稳定性风险，也不替代远程required checks。临时Linux Node22/Chrome wrapper差异与先前诊断限制仍有效。
+
+失败关闭需先等待Vite扫描结束再关闭optimizer：Vite6.4.5并行关闭扫描与当时已有优化结果，扫描稍后登记的结果可能在root删除后继续写入。helper现等待scanProcessing及optimizer.close完成，然后关闭server，finally删除root，并传播关闭错误。受控扫描屏障回归验证扫描未完成时不提前关闭，完成关闭后及后续I/O回合缓存仍不存在；另验证关闭错误不被吞。没有用固定sleep窗口猜测停止时间。
+
+签名诊断改用真正的GET Network.requestWillBeSent集合；旧Chrome helper的requests只收POST，不能充当签名GET证据。Mac Node24/Chrome158新增一次完整八文件验证为35/36：具体卡在第一个Composer Space的keyUp CDP响应，keyDown已ack；10秒CDP超时和15秒held HTTP观察超时时，服务端held=0、composer签名仍2。原生keyup/click约在发keyUp后7.19秒记录；错误路径释放hold后，约18.05秒才记录到第三次GET并计数3，不能认定点击永久丢失，也不能定为已有held响应的等待闭环。后续延迟根因未证。诊断逐阶段记录并在错误路径释放held fixture且保留早期CDP rejection；未增加超时、重试/跳过断言或修改产品事件。本修订不关闭键盘或旧pointer风险。

@@ -30,14 +30,29 @@ export async function createMaterialFixture(options){
   }]})
  }catch(error){await rm(cacheRoot,{recursive:true,force:true});throw error}
  const close=server.close.bind(server),listen=server.listen.bind(server)
- server.close=async()=>{try{await close()}finally{await rm(cacheRoot,{recursive:true,force:true})}}
+ let closing
+ server.close=()=>closing??=(async()=>{
+  // Vite 6 closes scanProcessing and the *current* optimizationResult in parallel.
+  // A still-running scan can publish a new result after that cancellation snapshot.
+  const stopped=await Promise.allSettled(Object.values(server.environments).map(async environment=>{
+   const optimizer=environment.depsOptimizer
+   if(optimizer){try{await optimizer.scanProcessing}finally{await optimizer.close()}}
+  }))
+  const errors=stopped.filter(result=>result.status==='rejected').map(result=>result.reason)
+  try{await close()}catch(error){errors.push(error)}
+  finally{try{await rm(cacheRoot,{recursive:true,force:true})}catch(error){errors.push(error)}}
+  if(errors.length)throw new AggregateError(errors,'Material fixture shutdown failed')
+ })()
  server.listen=async(...args)=>{
   try{
    await listen(...args)
    await server.transformRequest(materialFixtureRuntime)
    await server.waitForRequestsIdle()
    return server
-  }catch(error){await server.close();throw error}
+  }catch(error){
+   try{await server.close()}catch(closeError){throw new AggregateError([error,closeError],'Material fixture startup and shutdown failed')}
+   throw error
+  }
  }
  return server
 }
