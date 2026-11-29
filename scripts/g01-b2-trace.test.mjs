@@ -13,7 +13,7 @@ test('Trace HTTP projects scoped evidence and rejects unauthorized access', {ski
   const info=console.info
   console.info=(value,...args)=>{requestLogs.push(String(value));info(value,...args)}
   t.after(()=>{console.info=info})
-  const pool=createPostgresPool(process.env.DATABASE_URL_TEST)
+  const pool=createPostgresPool(process.env.DATABASE_URL_TEST,{max:1,connectionTimeoutMillis:1000})
   const server=createForgeServer(config,pool)
   t.after(async()=>{await new Promise(resolve=>server.close(resolve));await pool.end();delete process.env.FORGE_AGENT_TRACE_ENABLED})
   await migratePostgres(pool)
@@ -104,4 +104,7 @@ test('Trace HTTP projects scoped evidence and rejects unauthorized access', {ski
   assert.equal((await request(path+'/runs/'+forgedId,owner.cookie)).status,404)
   assert.ok(requestLogs.some(line=>line.includes('/api/v1/projects/:projectId/agent-traces')))
   assert.ok(requestLogs.every(line=>!line.includes(forgedId)&&!line.includes('private.example')))
+  // SET LOCAL must leave no timeout behind when the router returns its sole client.
+  assert.equal((await pool.query('SHOW statement_timeout')).rows[0].statement_timeout,'0')
+  assert.equal(pool.waitingCount,0)
 })

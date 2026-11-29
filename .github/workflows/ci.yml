@@ -32,7 +32,7 @@ jobs:
       - name: Frozen Agent tool inputs and pure import boundaries
         run: node --experimental-strip-types --test scripts/agent-tool-input.test.mjs scripts/agent-tool-import-boundary.test.mjs scripts/p08-agent-runtime.test.mjs scripts/p085-d-server-tool-contract.test.mjs scripts/p085-d-next-step.test.mjs
       - name: Frozen resource HTTP behavior and ownership boundaries
-        run: node --experimental-strip-types --test scripts/resource-handler.test.mjs scripts/resource-handler-boundary.test.mjs
+        run: node --experimental-strip-types --test scripts/resource-handler.test.mjs scripts/resource-handler-boundary.test.mjs scripts/project-agent-trace-handler.test.mjs
       - name: Server Agent plan and recovery integration
         env:
           DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test

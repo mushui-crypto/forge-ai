@@ -2,10 +2,9 @@ import {stable} from '../../../src/infrastructure/repository/shared.ts'
 import {canvasPlans,boardCommand,editCanvasPlans} from '../modules/production-plans/board.ts'
 import { readArtifactMessageReference } from '../../../src/agent/artifact.ts'
 import { recoveryForRun } from '../modules/agent-runtime/recovery-policy.ts'
-import { isAgentTraceEnabled } from '../config/env.ts'
 import { currentReviewValidation, isTaskCreator } from '../modules/agent-runtime/plan-review.ts'
 import type { ServerPlanDetail } from '../modules/agent-runtime/server-tool-contract.ts'
-import { listTraces, readTrace, traceFilters } from '../modules/agent-runtime/trace-read.ts'
+import { handleProjectAgentTrace } from './project-agent-trace.ts'
 import { parseCanvasRatio } from '../../../src/infrastructure/repository/canvas-generation.ts'
 import { parseProjectContextProposal, parseProjectContextProposalResolution, serializeProjectContextProposalResolution } from '../../../src/agent/project-context-proposal.ts'
 import { isWorkflowImageSize } from '../../../src/infrastructure/repository/workflow-image-sizes.ts'
@@ -222,31 +221,10 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       }
       let result:unknown, status=200
       const route=parts.slice(4)
-      if(route[0]==='agent-traces'){
-        if(method!=='GET'||!isAgentTraceEnabled())
-          throw new BusinessApiError(404,'NOT_FOUND','执行追踪不可用。')
-        try { await read('agent.trace.read') }
-        catch (error) {
-          if(error instanceof IdentityError&&error.status===404)throw new BusinessApiError(404,'NOT_FOUND','执行追踪不可用。')
-          throw error
-        }
-        const db=readTransaction!
-        await db.query("SET LOCAL statement_timeout = '3s'")
-        const params=new URL(request.url||path,'http://localhost').searchParams
-        if(route.length>1&&params.size)throw new BusinessApiError(422,'VALIDATION','该接口不接受查询参数。')
-        if(route.length===2&&route[1]==='access'){
-          result={enabled:true}
-        }else if(route.length===1){
-          const filters=traceFilters(params)
-          if(!filters)throw new BusinessApiError(422,'VALIDATION','筛选条件或分页游标无效。')
-          result=await listTraces(db,projectId,filters)
-        }else if(route.length===3&&(route[1]==='runs'||route[1]==='tasks')){
-          result=await readTrace(db,projectId,route[1],route[2]!,Boolean(storage))
-        }
-        if(!result)throw new BusinessApiError(404,'NOT_FOUND','执行追踪不可用。')
-        await finishRead(true)
-        return {status:200,data:result}
-      }
+      if(route[0]==='agent-traces')return await handleProjectAgentTrace(
+        {method,route,path,url:request.url,projectId,storageAvailable:Boolean(storage)},
+        readTransaction!,()=>read('agent.trace.read'),()=>finishRead(true),
+      )
       const scopedWorkflow=route[0]==='canvases'&&route[2]==='workflows'&&
         (method==='POST'&&route.length===3||method==='PATCH'&&route.length===4)
       const workflowCanvasId=scopedWorkflow?route[1]:undefined
