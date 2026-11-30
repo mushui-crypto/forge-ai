@@ -57,6 +57,17 @@ async function codeFingerprint() {
   return hash.digest('hex')
 }
 
+// Hash options rather than storing them: preload paths/arguments may contain secrets.
+function executionFingerprint() {
+  return createHash('sha256').update(JSON.stringify({
+    version: 1, node: process.version, platform: process.platform, arch: process.arch,
+    executable: process.execPath, arguments: process.execArgv,
+    nodeOptions: process.env.NODE_OPTIONS ?? null,
+    npmNodeOptions: process.env.npm_config_node_options ?? null,
+    npmNodeOptionsUppercase: process.env.NPM_CONFIG_NODE_OPTIONS ?? null,
+  })).digest('hex')
+}
+
 export async function runPhase09Regression(stage, { resume = process.argv.includes('--resume') } = {}) {
   const steps = phase09Steps(stage)
   let database
@@ -67,12 +78,14 @@ export async function runPhase09Regression(stage, { resume = process.argv.includ
   const prefix = stage === 'c02-03' ? 'c0203' : stage
   if (checkpoint) await mkdir(path.dirname(output), { recursive: true })
   const codeHash = checkpoint ? await codeFingerprint() : undefined
+  const executionHash = checkpoint ? executionFingerprint() : undefined
   let report
   if (checkpoint && resume) {
     report = JSON.parse(await readFile(output, 'utf8'))
     if (report.codeHash !== codeHash) throw Error('Code changed since checkpoint. Start a new two-round acceptance run.')
+    if (report.executionHash !== executionHash) throw Error('Node execution context changed or is missing from checkpoint. Start a new two-round acceptance run.')
   } else {
-    report = { startedAt: new Date().toISOString(), ...(checkpoint ? { codeHash } : {}), logDirectory: await mkdtemp(path.join(os.tmpdir(), `forge-${prefix}-regression-`)), rounds: [] }
+    report = { startedAt: new Date().toISOString(), ...(checkpoint ? { codeHash, executionHash } : {}), logDirectory: await mkdtemp(path.join(os.tmpdir(), `forge-${prefix}-regression-`)), rounds: [] }
   }
   if (!checkpoint) await mkdir(path.dirname(output), { recursive: true })
   for (let round = 1; round <= 2; round++) {

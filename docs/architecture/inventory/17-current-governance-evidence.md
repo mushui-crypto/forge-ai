@@ -1,8 +1,14 @@
 # 当前治理证据与剩余价值
 
+PR122 复审修复：显式纳入 PR121 `85e95d0` 的完整 checkpoint 防护作为祖先，两个批次与 CI gate 同时保留；组合验证46通过/零skip、typecheck/lint/build通过，待独立复审，未合并部署。
+
 ## Item56 Workflow 字节身份依赖闭环（基线 main fc7bc02）
 
 [ADR、真实调用链、两方案与 Deletion Test](21-workflow-byte-identity.md)：三个 capture/read/export 消费者不再为原始字节摘要加载 staging 写模块，纯 owner 统一全部旧 mediaSha 调用方及 Workflow 两处同语义内联体，旧导出删除。Card capture 内部 runtime 闭包19→6，export20→13，content reader22→21；它们的配额/事务/媒体语义未合并。字面向量、真实旧/新PG/HTTP和图/真实loader守卫已验证，本分支独立待复审，不是main合并或发布。P1-2仅此切口增量，完整血缘未完成；P1-5 Agent固定轮询与共享退避合同不同，暂缓统一。Item43 OPEN并暂停重复实验、Local退休否决、Item36边界保留。
+
+## Item53 checkpoint Node 上下文（基线 main fc7bc02）
+
+[实证、两方案、所有调用方与限制](20-phase09-checkpoint-context.md)：真实 D1 在无匹配 NODE_OPTIONS 下无回调仍 exit0，改选项恢复时旧版误复用；两个 checkpoint 入口增加 Node 运行时/启动选项摘要，拒绝缺失或不同摘要。P0-3 仅此子项，不重做 Item36，不新增全局零skip政策；PG preflight、业务与 suite skip 语义保留，C02-02 无 checkpoint。PR119 已合并；独立 PR120 的值比较迁移等待复审，本分支不重复其实现。Item43 开放并暂停重复实验、Local 退休否决保留。
 
 ## Item51 增量候选（基线 main 1416a401）
 

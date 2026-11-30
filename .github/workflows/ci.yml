@@ -74,6 +74,8 @@ jobs:
         run: node --experimental-strip-types --test scripts/storage-cors-contract.test.mjs
       - name: Script syntax and phase-09 regression contracts
         run: node --test scripts/phase09-preflight.test.mjs scripts/check-script-syntax.test.mjs scripts/phase09-regression.test.mjs scripts/d1-cleanup-exit.test.mjs
+      - name: Phase-09 checkpoint Node context and independent pre-fix baseline
+        run: node --test scripts/phase09-execution-context.test.mjs
       - name: Shared export bytes and import boundaries
         run: node --experimental-strip-types --test scripts/export-file-builder.test.mjs scripts/export-import-boundary.test.mjs scripts/h1-export.test.mjs
       - name: Workflow byte identity and read dependency boundaries

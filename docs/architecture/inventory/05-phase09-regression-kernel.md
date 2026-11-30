@@ -1,5 +1,7 @@
 # Item19：phase-09 回归执行收敛
 
+2026-11-30 增量：[Item53 checkpoint Node 上下文](20-phase09-checkpoint-context.md)在真实 D1 发现不同测试选项复用旧成功，现恢复增加执行摘要验证；下文 codeHash-only 合同是此前历史，不代表该修复后的全部复用条件。PG preflight 与 suite skip 语义保留，完整环境指纹仍未完成。
+
 日期：2026-11-29。状态：实现及本地行为验证，待最终 head 的 CI 与独立定向复审。对应 Orca 调度 Item19，以及已合入任务池 P0-3 的重复执行治理子项；没有完成 CI 测试矩阵、fixture preflight 或必需级别决策。基线为 `6122348`，本批在 PR #95 的初批语法门禁 `22a201a` 后继续，保留其独立提交；CLI symlink 复审修复也单独提交。
 
 ## 原事实与入口合同

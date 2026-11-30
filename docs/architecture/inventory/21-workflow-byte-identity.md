@@ -1,6 +1,6 @@
 # ADR Item56：Workflow 字节身份与 staging 写入依赖分离
 
-基线 main `fc7bc02be9141159220e432dff9d6952d4d8902f`，2026-11-30。接续 PR121 后的剩余范围筛查；这是独立于 PR120/121 的源码批次，未合并、未部署。Item43 OPEN/暂停重复浏览器实验、Local 退休否决、Item36 边界保留。
+基线 main `fc7bc02be9141159220e432dff9d6952d4d8902f`，2026-11-30。接续 PR121 后的剩余范围筛查；本批初始与 PR121 同基线并列；复审后显式合入 PR121 `85e95d0b99c55bdc61ab30c61e25882723e546da` 作为祖先，完整保留 executionFingerprint、两个 resume 入口、冻结 fixture、回归、CI gate 与 ADR20。PR122 依赖该修复，独立于 PR120；未合并 main、未部署。Item43 OPEN/暂停重复浏览器实验、Local 退休否决、Item36 边界保留。
 
 ## 问题与真实调用链
 
@@ -54,3 +54,9 @@ B：建立只依赖 `node:crypto` 的 `byteSha256(Uint8Array)`，迁移全部原
 ## 任务池校准
 
 P1-2仅本字节身份/依赖切口交付，AssetVersion/Material全血缘和所有跨域写方未全调查。P1-5本轮核对 index→poll-loop：Agent pump立即首轮/固定500ms，四类共享loop延迟首轮/错误退避，直接统一会改语义，暂缓；不是日志关联链全面验收。P0-4最新main692节点4658边、直接门禁0违规，执行字符串/第三方传递边仍是明确限制，不因未知制造新分析器。此前 Conversation/Agent recovery 的 Deletion Test否决、错误文案7项差异与Production admission/display不同合同保留；未调查项不标无价值。
+
+## PR122 复审修复：显式保留 PR121
+
+两个 PR 原为 main fc7bc02 的并列分支，PR121 尚未合并；旧 PR122 相对 main 未删除其文件，但未提供组合版本保证。现将 PR121 原提交作为合并父提交纳入 PR122，避免按错误顺序落地丢失 checkpoint 防护；两个 CI gate、ADR20/21 与任务记录全部保留。checkpoint 实现/测试/冻结 fixture/ADR20 与原提交逐文件一致，全部 mediaSha 调用方迁移与删除仍完整。
+
+组合版本重新验证：checkpoint 黑盒8项与既有 CLI 合同3项、Workflow 相关28项、Promotion真实PG/HTTP7项，共46通过、0失败、0skip。typecheck、lint（320脚本语法及ESLint）、build、Item29 check和diff check通过。执行环境及未覆盖边界沿用上节；远端新head检查另见PR，未用本地结果替代CI。
