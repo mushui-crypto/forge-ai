@@ -1,5 +1,7 @@
 # FORGE AI 架构审查与演进方案
 
+2026-11-30 工具治理增量：[checkpoint 执行上下文](inventory/20-phase09-checkpoint-context.md)修复同源码、不同 Node 测试选项仍复用旧成功的实证路径；不改变业务恢复、suite skip 或发布政策，等待独立复审。
+
 应用发布、门禁、停机备份恢复与兼容回退见 [发布流程](release/workflow.md)，包含 Item48 R6 历史证据边界及仓库版验证限制。
 
 ## Production Plan V1.2（2026-11-27）

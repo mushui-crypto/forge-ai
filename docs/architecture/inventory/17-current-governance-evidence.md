@@ -1,5 +1,9 @@
 # 当前治理证据与剩余价值
 
+## Item53 checkpoint Node 上下文（基线 main fc7bc02）
+
+[实证、两方案、所有调用方与限制](20-phase09-checkpoint-context.md)：真实 D1 在无匹配 NODE_OPTIONS 下无回调仍 exit0，改选项恢复时旧版误复用；两个 checkpoint 入口增加 Node 运行时/启动选项摘要，拒绝缺失或不同摘要。P0-3 仅此子项，不重做 Item36，不新增全局零skip政策；PG preflight、业务与 suite skip 语义保留，C02-02 无 checkpoint。PR119 已合并；独立 PR120 的值比较迁移等待复审，本分支不重复其实现。Item43 开放并暂停重复实验、Local 退休否决保留。
+
 ## Item51 增量候选（基线 main 1416a401）
 
 [多图部分结果持久化 ADR](18-agent-image-checkpoint.md)：取消/租约恢复候选51项PG实证未发现重放；继续多图交错发现首张candidate已提交后503/lease失效丢失已知requestId/usage，沿用现有Invocation输出格式与候选同事务修复。新增正向/cancel/expire/503/pause恢复防回归，unknown与收费政策不变；这是本分支待复审实现，不代表已合并或生产发布。P1-3恢复投影与P1-5关联链仅此切口增量，完整Provider/存储/计费链仍开放。
