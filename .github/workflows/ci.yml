@@ -76,6 +76,12 @@ jobs:
         run: node --test scripts/phase09-preflight.test.mjs scripts/check-script-syntax.test.mjs scripts/phase09-regression.test.mjs scripts/d1-cleanup-exit.test.mjs
       - name: Shared export bytes and import boundaries
         run: node --experimental-strip-types --test scripts/export-file-builder.test.mjs scripts/export-import-boundary.test.mjs scripts/h1-export.test.mjs
+      - name: Shared value identity, Local receipts and canvas dependency closure
+        run: node --experimental-strip-types --test scripts/value-identity.test.mjs scripts/value-identity-boundary.test.mjs scripts/instant-canvas-history.test.mjs scripts/infrastructure-b03.test.mjs scripts/canvas-c3.test.mjs
+      - name: Canvas value identity PostgreSQL receipt compatibility
+        env:
+          DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
+        run: node --experimental-strip-types --test scripts/value-identity-receipts.integration.mjs
       - name: Frozen Agent tool inputs and pure import boundaries
         run: node --experimental-strip-types --test scripts/agent-tool-input.test.mjs scripts/agent-tool-import-boundary.test.mjs scripts/p08-agent-runtime.test.mjs scripts/p085-d-server-tool-contract.test.mjs scripts/p085-d-next-step.test.mjs
       - name: Frozen resource HTTP behavior and ownership boundaries

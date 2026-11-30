@@ -1,6 +1,6 @@
 import type {CanvasSaveState} from '../../app/providers/useCanvasController.ts'
 import {canvasObjectInput,resolveSnapshotIds, type CanvasObjectView as CanvasObject} from '../../presentation/canvas-mapper.ts'
-import {isObject,same,stable} from '../../infrastructure/repository/shared.ts'
+import {isObject,same,stable} from '../../shared/value-identity.ts'
 
 type CanvasEdit={before:CanvasObject[];after:CanvasObject[];planInverse?:string}
 export type CanvasHistory=CanvasEdit|{connection:true}

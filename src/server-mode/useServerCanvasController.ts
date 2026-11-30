@@ -1,4 +1,4 @@
-import {same} from '@/infrastructure/repository/shared'
+import {same} from '../shared/value-identity.ts'
 import {useDirectCanvasSave} from './useDirectCanvasSave'
 import {canvasChanges,publishedGeometryRebase} from './canvas-save-changes'
 import { readWorkflowBinding,withWorkflowBinding } from '@/infrastructure/repository/workflow-binding'

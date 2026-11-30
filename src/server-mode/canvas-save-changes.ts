@@ -1,4 +1,4 @@
-import {same} from '../infrastructure/repository/shared.ts'
+import {same} from '../shared/value-identity.ts'
 import {canvasNodeLifetime,isCanvasGenerationNode} from '../infrastructure/repository/canvas-generation.ts'
 import {canvasObjectInput,canvasObjectView,type CanvasObjectView} from '../presentation/canvas-mapper.ts'
 import type {ConnectionCanvas} from '../services/workflow/canvas-connections.ts'

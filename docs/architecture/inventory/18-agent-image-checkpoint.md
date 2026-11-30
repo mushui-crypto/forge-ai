@@ -1,5 +1,7 @@
 # ADR Item51：多图候选与已知 Provider 事实同事务保存
 
+2026-11-30校准：PR119已合并为fc7bc02be9141159220e432dff9d6952d4d8902f；不再是待实施候选。精确merge CI run46286694194因付款/额度未启动，不记为通过，也不重跑。以下保留原实施合同与当时验证范围，不等同本批新验证或生产发布。
+
 基线 main 1416a401；范围是 ServerAgentRunner 的 canvas_object.generate_image 多图路径，不是新的用量账本或结算规则。
 
 ## 风险与现有消费者

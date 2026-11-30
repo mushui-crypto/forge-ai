@@ -1,5 +1,7 @@
 # FORGE AI 架构审查与演进方案
 
+2026-11-30治理增量：main fc7bc02已包含Item47/PR116与Item51/PR119。[Item52值比较解耦](inventory/19-value-identity.md)迁移14个实际消费模块、删除重复body及画布/Server的Local helper依赖，完成限定本地验证，等待独立复审；[任务池与当前证据](inventory/17-current-governance-evidence.md)保留Item43开放及暂停重复实验、Local退休否决和CI账务限制。本批不代表生产发布或全仓治理完成。
+
 应用发布、门禁、停机备份恢复与兼容回退见 [发布流程](release/workflow.md)，包含 Item48 R6 历史证据边界及仓库版验证限制。
 
 ## Production Plan V1.2（2026-11-27）

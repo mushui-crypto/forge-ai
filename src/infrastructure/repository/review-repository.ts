@@ -1,7 +1,8 @@
 import {contractError,fail,ok,type AsyncResult} from '../result/result.ts'
 import type {Page,WriteBatch} from './contract.ts'
 import type {ApprovalAction,Asset,AssetVersion,ReviewOpenOperation,ReviewOperation,ReviewRecord,TaskRun,WorkflowExecution,WorkflowStartOperation,WorkflowTransitionOperation} from './domain.ts'
-import {allStores,boundary,createRow,err,isDate,isString,lookupReceipt,lookupRevision,projectScope,replay,requireAllocated,requireJournal,requireProject,same,type AggregateRow,type RepositoryConfig} from './shared.ts'
+import {allStores,boundary,createRow,err,isDate,isString,lookupReceipt,lookupRevision,projectScope,replay,requireAllocated,requireJournal,requireProject,type AggregateRow,type RepositoryConfig} from './shared.ts'
+import {same} from '../../shared/value-identity.ts'
 
 type ReviewOperationRecord=ReviewOpenOperation|ReviewOperation
 type ReviewData={review:ReviewRecord|null;actions:ApprovalAction[];operations?:ReviewOperationRecord[]}

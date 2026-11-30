@@ -4,7 +4,8 @@ import {contractError,fail,ok,type AsyncResult} from '../result/result.ts'
 import {assetDeletionReceiptKey,type MaterialStorage} from '../material/material-storage.ts'
 import type {Page,WriteBatch} from './contract.ts'
 import type {Asset,AssetOperationReceipt,AssetSpecification,AssetVersion,CanvasDocument,CanvasObject,TaskRun,WorkflowExecution} from './domain.ts'
-import {allStores,boundary,createRow,err,isDate,isString,lookupReceipt,lookupRevision,projectScope,replay,requireAllocated,requireJournal,requireProject,same,type AggregateRow,type RepositoryConfig} from './shared.ts'
+import {allStores,boundary,createRow,err,isDate,isString,lookupReceipt,lookupRevision,projectScope,replay,requireAllocated,requireJournal,requireProject,type AggregateRow,type RepositoryConfig} from './shared.ts'
+import {same} from '../../shared/value-identity.ts'
 import {validateAssetOperationReceipt} from '../validation/scope-validator.ts'
 type AssetData={asset:Asset;specification:AssetSpecification;versions:AssetVersion[];assetReceipts:AssetOperationReceipt[]}
 type CanvasData={document:CanvasDocument;objects:CanvasObject[]}

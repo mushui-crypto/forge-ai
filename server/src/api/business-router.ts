@@ -1,6 +1,6 @@
 import type { RecordRequestRoute } from './request-route.ts'
 import {handleCanvasOutputs} from './canvas-output-handler.ts'
-import {stable} from '../../../src/infrastructure/repository/shared.ts'
+import {stable} from '../../../src/shared/value-identity.ts'
 import {canvasPlans,boardCommand,editCanvasPlans} from '../modules/production-plans/board.ts'
 import { readArtifactMessageReference } from '../../../src/agent/artifact.ts'
 import { recoveryForRun } from '../modules/agent-runtime/recovery-policy.ts'

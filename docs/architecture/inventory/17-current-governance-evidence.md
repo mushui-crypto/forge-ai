@@ -1,8 +1,16 @@
 # 当前治理证据与剩余价值
 
-## Item51 增量候选（基线 main 1416a401）
+## Item52 值比较解耦（基线 main fc7bc02，2026-11-30）
 
-[多图部分结果持久化 ADR](18-agent-image-checkpoint.md)：取消/租约恢复候选51项PG实证未发现重放；继续多图交错发现首张candidate已提交后503/lease失效丢失已知requestId/usage，沿用现有Invocation输出格式与候选同事务修复。新增正向/cancel/expire/503/pause恢复防回归，unknown与收费政策不变；这是本分支待复审实现，不代表已合并或生产发布。P1-3恢复投影与P1-5关联链仅此切口增量，完整Provider/存储/计费链仍开放。
+[ADR、十二领域增量筛选、Deletion Test与验证](19-value-identity.md)：repository identity与journal重复算法收敛为无IO叶子，14个消费模块全部直接迁移，删除旧定义/导出及五条Server/画布→Local helper直接边；其他serializer因字节/错误合同不同不强合。history实际已解析runtime闭包10→4，包含数据库与ID模块的间接边已去除，有传递闭包负例守卫；不外推整张画布或整个产品不依赖Local。
+
+本地29项行为/Local/边界、1项新PG收据、4项既有PG/C4回归均零skip，typecheck/lint/build通过；viewer写入404曾被新测试误预期403，同一库/身份/资源/请求的原main与候选对照均404、画布不变、收据0，已修正测试而非产品。限定PG16/Mac，无浏览器、RustFS、Linux、生产或付费调用验收；等待独立复审。Item43仍OPEN并暂停重复实验，Local退休否决保留。
+
+实际fetch main为fc7bc02be9141159220e432dff9d6952d4d8902f；Item47/PR116已合并2c3477f，Item51/PR119已合并fc7bc02，不重做。PR119精确merge run46286694194两个失败job均runner_id=0/steps=[]，annotation为付款/额度未启动，非CI绿；本批不rerun或改计费。Notion当前状态页可只读访问，但页首main1416a401与Item51待做落后于Git，读取身份/时间及限制见ADR。
+
+## Item51 已合并（原实施基线 main 1416a401）
+
+[多图部分结果持久化 ADR](18-agent-image-checkpoint.md)：取消/租约恢复候选51项PG实证未发现重放；继续多图交错发现首张candidate已提交后503/lease失效丢失已知requestId/usage，沿用现有Invocation输出格式与候选同事务修复。新增正向/cancel/expire/503/pause恢复防回归，unknown与收费政策不变；PR119已合并，不代表本批生产发布。P1-3恢复投影与P1-5关联链仅此切口增量，完整Provider/存储/计费链仍开放。
 
 ## 最新校准：main 8e88a9a（2026-11-29）
 
