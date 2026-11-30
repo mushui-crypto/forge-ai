@@ -20,7 +20,7 @@ import {WorkflowExecutionApi} from '../server/src/modules/workflow-runtime/api.t
 import {createNodeRegistry} from '../src/infrastructure/repository/workflow-node-registry.ts'
 import {createFakeExecutor,NodeExecutorRegistry} from '../server/src/modules/workflow-runtime/executor.ts'
 import {createOutputManifest} from '../server/src/modules/workflow-runtime/outputs.ts'
-import {mediaSha} from '../server/src/modules/workflow-runtime/output-staging.ts'
+import {byteSha256} from '../server/src/shared/byte-sha256.ts'
 import {cleanupRetainedOutput} from '../server/src/modules/workflow-runtime/output-cleanup.ts'
 
 for(const count of [3,10])test(`FIX-02 ${count} admissions queue without invalidating content`,async()=>{
@@ -194,7 +194,7 @@ test('D1 fixes real PostgreSQL, HTTP and private object-store evidence',{timeout
 
    const m={...f.manifest,typeId:'test.d1.frozen-image@1',outputs:[{id:'image',name:'image',direction:'output',dataType:'material.image@1',required:true}]},c=await custom([m]),job=await worker.queue.claim('fix-old',projectId),node=c.created.result.execution.nodeRuns[0],binding=(await worker.queue.getSnapshot(projectId,job.execution_id)).snapshot.executionPlan.bindings[0]
    await worker.state.begin(job,'fix-old',node.id,binding,{})
-   const sharp=(await import('sharp')).default,bytes=await sharp({create:{width:2,height:3,channels:3,background:'red'}}).png().toBuffer(),materialId=randomUUID(),key=`projects/${projectId}/${materialId}`,outputs={image:{kind:'material',materialId,sha256:mediaSha(bytes)}},manifest=createOutputManifest(m.outputs,outputs)
+   const sharp=(await import('sharp')).default,bytes=await sharp({create:{width:2,height:3,channels:3,background:'red'}}).png().toBuffer(),materialId=randomUUID(),key=`projects/${projectId}/${materialId}`,outputs={image:{kind:'material',materialId,sha256:byteSha256(bytes)}},manifest=createOutputManifest(m.outputs,outputs)
    const provider=new S3StorageAdapter({endpoint,region:'us-east-1',bucket,...credentials,forcePathStyle:true,allowedOrigins:['http://localhost']})
    const s3=new S3Client({endpoint,region:'us-east-1',credentials,forcePathStyle:true})
    t.after(async()=>{
@@ -205,7 +205,7 @@ test('D1 fixes real PostgreSQL, HTTP and private object-store evidence',{timeout
      finally{provider.close();s3.destroy()}
    })
    await provider.putObject(key,bytes,'image/png')
-   await pool.query("UPDATE workflow_output_operations SET state='frozen',manifest_state='frozen',manifest=$2,manifest_digest=$3,staging_payload=$4 WHERE node_run_id=$1",[node.id,manifest,outputDigest(manifest),{outputs,media:[{materialId,key,sha256:mediaSha(bytes),byteLength:bytes.length,mediaType:'image/png',portId:'image',itemIndex:0,width:0,height:0}]}])
+   await pool.query("UPDATE workflow_output_operations SET state='frozen',manifest_state='frozen',manifest=$2,manifest_digest=$3,staging_payload=$4 WHERE node_run_id=$1",[node.id,manifest,outputDigest(manifest),{outputs,media:[{materialId,key,sha256:byteSha256(bytes),byteLength:bytes.length,mediaType:'image/png',portId:'image',itemIndex:0,width:0,height:0}]}])
    let invoked=0;const injected={...createFakeExecutor(m).executor,execute:async()=>{invoked++;throw Error('Executor replay is forbidden')}}
    await expire(job)
    const recovery=new WorkflowScheduler(pool,{executors:new NodeExecutorRegistry(c.registry,[injected]),outputStorage:{readObject:async()=>{throw Error('Injected GET timeout; object store itself remains real')}}})

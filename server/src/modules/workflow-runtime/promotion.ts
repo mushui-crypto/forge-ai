@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { ServerModeService } from '../server-mode/service.ts'
 import { MediaAdmission } from './media-admission.ts'
-import { mediaPolicy, mediaSha } from './output-staging.ts'
+import { mediaPolicy } from './output-staging.ts'
+import {byteSha256} from '../../shared/byte-sha256.ts'
 import { reserveOutputQuota } from './output-quota.ts'
 import { committedInlineText, outputDigest } from './outputs.ts'
 import { PROMOTION_MEDIA_MAX_BYTES, verifyPromotionMedia } from './promotion-worker.ts'
@@ -46,7 +47,7 @@ export async function promoteOutput(input:PromotionInput,transaction:PromotionTr
   const release=await admission.acquire().catch(()=>{throw new StorageError(503,'MEDIA_WORKER_BUSY','Media verification admission is full.')})
   try{
     const bytes=await storage.readObject(source.key,PROMOTION_MEDIA_MAX_BYTES).catch(()=>{throw invalidMedia()})
-    if(bytes.byteLength!==source.byteLength||mediaSha(bytes)!==source.sha256)throw invalidMedia()
+    if(bytes.byteLength!==source.byteLength||byteSha256(bytes)!==source.sha256)throw invalidMedia()
     const taskId=randomUUID()
     const correlation={requestId:input.requestId,taskId}
     console.info(JSON.stringify({event:'media.promotion.worker.dispatch',...correlation,
@@ -176,7 +177,7 @@ async function commitPromotion(client:PoolClient,input:PromotionInput,service:Se
     if(row.data_type!=='text@1')throw new StorageError(422,'UNSUPPORTED_TYPE','Only Text and PNG/JPEG Outputs can be promoted.')
     const value=committedInlineText(row)
     if(value===undefined)throw new StorageError(422,'INVALID_OUTPUT','Text Output content is unavailable.')
-    const bytes=Buffer.from(value,'utf8'),materialId=randomUUID(),sha256=createHash('sha256').update(bytes).digest('hex')
+    const bytes=Buffer.from(value,'utf8'),materialId=randomUUID(),sha256=byteSha256(bytes)
     material={projectId:input.projectId,materialId,uri:`forge-material:///p/${Buffer.from(input.projectId).toString('base64url')}/${materialId}`,originalFileName:`${input.name.trim().replace(/[^\p{L}\p{N}_-]+/gu,'-').slice(0,80)||'material'}.txt`,mediaType:'text/plain',sizeBytes:bytes.byteLength,sha256,actual:{width:null,height:null,format:'txt',sizeBytes:bytes.byteLength},mock:row.simulation,state:'pinned',storageState:'referenced',createdAt:at,content:value}
     await client.query('INSERT INTO material_metadata(id,project_id,material_id,uri,sha256,size_bytes,payload) VALUES($1,$2,$1,$3,$4,$5,$6)',[materialId,input.projectId,material.uri,sha256,bytes.byteLength,material])
   }

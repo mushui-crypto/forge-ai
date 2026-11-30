@@ -236,10 +236,11 @@ test('decoder exit checks accept a vanished Linux process but reject unreadable 
 })
 
 test('durable output retries decoder availability on the same bytes and rejects invalid output',async()=>{
-  const {verifyStoredOutput,mediaSha}=await import('../server/src/modules/workflow-runtime/output-staging.ts')
+  const {verifyStoredOutput}=await import('../server/src/modules/workflow-runtime/output-staging.ts')
+  const {byteSha256}=await import('../server/src/shared/byte-sha256.ts')
   const {NodeExecutionError}=await import('../server/src/modules/workflow-runtime/executor.ts')
   const bytes=Buffer.from([137,80,78,71])
-  const entry={key:'private/frozen-result',byteLength:bytes.byteLength,sha256:mediaSha(bytes),mediaType:'image/png',width:0,height:0}
+  const entry={key:'private/frozen-result',byteLength:bytes.byteLength,sha256:byteSha256(bytes),mediaType:'image/png',width:0,height:0}
   let reads=0,attempts=0
   const storage={readObject:async()=>{reads++;return bytes}}
   await verifyStoredOutput(storage,entry,undefined,async data=>{

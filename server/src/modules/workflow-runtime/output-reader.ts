@@ -3,7 +3,7 @@ import {StorageError} from '../storage/service.ts'
 import type {Pool} from 'pg'
 import {AuthorizationService} from '../authorization/service.ts'
 import {createStorageProviderFromEnvironment} from '../storage/provider.ts'
-import {mediaSha} from './output-staging.ts'
+import {byteSha256} from '../../shared/byte-sha256.ts'
 import {decodeOutputImage} from './media.ts'
 
 export async function readOutputContent(db:Pick<Pool,'query'>,projectId:string,executionId:string,outputId:string,actorId:string,authorized?:()=>Promise<void>,preview=false){
@@ -24,7 +24,7 @@ export async function readOutputContent(db:Pick<Pool,'query'>,projectId:string,e
   try{
     if(!provider||!row.storage_key||!['verified','referenced'].includes(row.material?.storageState))throw Error()
     const bytes=await provider.readObject(row.storage_key,50*1024*1024)
-    if(bytes.byteLength!==Number(row.byte_length)||mediaSha(bytes)!==row.sha256)throw Error()
+    if(bytes.byteLength!==Number(row.byte_length)||byteSha256(bytes)!==row.sha256)throw Error()
     const decoded=await decodeOutputImage(bytes,undefined,preview)
     if(preview)return {outputId,mediaType:'image/webp',encoding:'base64',content:decoded.thumbnail}
     return{outputId,mediaType:row.media_type,encoding:'base64',content:Buffer.from(bytes).toString('base64')}

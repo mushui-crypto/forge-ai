@@ -1,5 +1,9 @@
 # 当前治理证据与剩余价值
 
+## Item56 Workflow 字节身份依赖闭环（基线 main fc7bc02）
+
+[ADR、真实调用链、两方案与 Deletion Test](21-workflow-byte-identity.md)：三个 capture/read/export 消费者不再为原始字节摘要加载 staging 写模块，纯 owner 统一全部旧 mediaSha 调用方及 Workflow 两处同语义内联体，旧导出删除。Card capture 内部 runtime 闭包19→6，export20→13，content reader22→21；它们的配额/事务/媒体语义未合并。字面向量、真实旧/新PG/HTTP和图/真实loader守卫已验证，本分支独立待复审，不是main合并或发布。P1-2仅此切口增量，完整血缘未完成；P1-5 Agent固定轮询与共享退避合同不同，暂缓统一。Item43 OPEN并暂停重复实验、Local退休否决、Item36边界保留。
+
 ## Item51 增量候选（基线 main 1416a401）
 
 [多图部分结果持久化 ADR](18-agent-image-checkpoint.md)：取消/租约恢复候选51项PG实证未发现重放；继续多图交错发现首张candidate已提交后503/lease失效丢失已知requestId/usage，沿用现有Invocation输出格式与候选同事务修复。新增正向/cancel/expire/503/pause恢复防回归，unknown与收费政策不变；这是本分支待复审实现，不代表已合并或生产发布。P1-3恢复投影与P1-5关联链仅此切口增量，完整Provider/存储/计费链仍开放。
