@@ -18,7 +18,8 @@ const ARGON_OPTIONS = { type: argon2.argon2id, memoryCost: 19_456, timeCost: 2, 
 const DUMMY_PASSWORD_HASH = '$argon2id$v=19$m=19456,t=2,p=1$8Ln/88O3uFLYJFoBBU1X6A$1A0qH3lE1xvWQJrb7Ab2pSovVmfNX6By34u24OJH/A8'
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const PASSWORD_MAX_BYTES = 1024
-const toPublicUser = (row: { id: string; email: string; display_name: string; status: string; created_at: Date | string; last_login_at: Date | string | null }): PublicUser => ({
+type PublicUserRow = { id: string; email: string; display_name: string; status: string; created_at: Date; last_login_at: Date | null }
+const toPublicUser = (row: PublicUserRow): PublicUser => ({
   id: row.id, email: row.email, displayName: row.display_name, status: row.status,
   createdAt: new Date(row.created_at).toISOString(), lastLoginAt: row.last_login_at ? new Date(row.last_login_at).toISOString() : null,
 })
@@ -47,7 +48,7 @@ export class IdentityService {
     const email = String(emailValue).trim().normalize('NFKC')
     try {
       return await withTransaction(this.pool, async ({ client }) => {
-        const inserted = await client.query<{ id: string; email: string; display_name: string; status: string; created_at: Date; last_login_at: Date | null }>(
+        const inserted = await client.query<PublicUserRow>(
           'INSERT INTO identity_users(id,email,email_normalized,password_hash,display_name,status) VALUES($1,$2,$3,$4,$5,\'active\') RETURNING id,email,display_name,status,created_at,last_login_at',
           [userId, email, input.email, passwordHash, input.displayName])
         const user = toPublicUser(inserted.rows[0]!)
@@ -71,7 +72,7 @@ export class IdentityService {
       for (const lockKey of lockKeys) await client.query('SELECT pg_advisory_xact_lock($1::bigint)', [lockKey])
       const blockedFor = await this.getBlockSeconds(keys, client)
       if (blockedFor > 0) return { blockedFor } as const
-      const result = await client.query<{ id: string; email: string; display_name: string; status: string; created_at: Date; last_login_at: Date | null; password_hash: string }>('SELECT id,email,display_name,status,created_at,last_login_at,password_hash FROM identity_users WHERE email_normalized=$1', [normalizedEmail(emailValue)])
+      const result = await client.query<PublicUserRow & { password_hash: string }>('SELECT id,email,display_name,status,created_at,last_login_at,password_hash FROM identity_users WHERE email_normalized=$1', [normalizedEmail(emailValue)])
       const row = result.rows[0]
       const validHash = row?.password_hash || DUMMY_PASSWORD_HASH
       let validPassword: boolean
@@ -93,14 +94,14 @@ export class IdentityService {
   async authenticate(token: string | undefined): Promise<AuthenticatedSession | null> {
     if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null
     const tokenHash = sha256(token)
-    const result = await this.pool.query<{ id: string; identity_user_id: string; user_id: string; token_hash: string; csrf_token: string; expires_at: Date; revoked_at: Date | null; email: string; display_name: string; status: string; created_at: Date; last_login_at: Date | null }>(
-      `SELECT s.id,u.id AS identity_user_id,s.user_id,s.token_hash,s.csrf_token,s.expires_at,s.revoked_at,u.email,u.display_name,u.status,u.created_at,u.last_login_at
+    const result = await this.pool.query<PublicUserRow & { session_id: string; csrf_token: string; expires_at: Date }>(
+      `SELECT s.id AS session_id,u.id,s.csrf_token,s.expires_at,u.email,u.display_name,u.status,u.created_at,u.last_login_at
        FROM identity_sessions s JOIN identity_users u ON u.id=s.user_id
        WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.idle_expires_at>now() AND s.expires_at>now() AND u.status='active'`, [tokenHash])
     const row = result.rows[0]
     if (!row) return null
-    await this.pool.query('UPDATE identity_sessions SET last_seen_at=now(), idle_expires_at=LEAST(now()+($2::int * interval \'1 second\'),expires_at) WHERE id=$1', [row.id, this.options.sessionIdleSeconds])
-    return { id: row.id, userId: row.user_id, tokenHash: row.token_hash, csrfToken: row.csrf_token, expiresAt: new Date(row.expires_at).toISOString(), user: toPublicUser({ ...row, id: row.identity_user_id }) }
+    await this.pool.query('UPDATE identity_sessions SET last_seen_at=now(), idle_expires_at=LEAST(now()+($2::int * interval \'1 second\'),expires_at) WHERE id=$1', [row.session_id, this.options.sessionIdleSeconds])
+    return { id: row.session_id, userId: row.id, tokenHash, csrfToken: row.csrf_token, expiresAt: new Date(row.expires_at).toISOString(), user: toPublicUser(row) }
   }
 
   /** Hold the active session row until the caller's business transaction commits.
