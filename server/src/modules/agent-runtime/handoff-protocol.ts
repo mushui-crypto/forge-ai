@@ -1,22 +1,23 @@
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import type { FrozenOutputInput } from '../workflow-runtime/canvas-output-inputs.ts'
+import { getGenrePack } from './genre-pack-registry.ts'
 
 export type HandoffRole = 'warrior' | 'qa_reviewer' | 'patch_applier'
 export type HandoffRequest = {
   kind: 'handoff_request'
   project_id: string; task_id: string; parent_run_id: string; root_run_id: string
   handoff_id: string; parent_handoff_id?: string | null; snapshot_id: string
-  from_role: HandoffRole; to_role: HandoffRole; intent: 'create' | 'edit' | 'review'
+  from_role: HandoffRole; to_role: HandoffRole; intent: 'create' | 'edit' | 'produce' | 'revise' | 'review'
   genre_pack_id: string; genre_pack_version: string
-  target_artifact: string; resolved_target_payload: Record<string, unknown>
+  target_artifact: string; expected_artifact_type?: string; commit_key?: string; resolved_target_payload: Record<string, unknown>
   acceptance_ruleset: readonly string[]
   frozen_inputs?: readonly FrozenOutputInput[]
   knowledge_slices?: readonly string[]
   idempotency_key: string
 }
 export type HandoffResult =
-  | { kind: 'handoff_result'; status: 'succeeded'; project_id: string; task_id: string; root_run_id: string; parent_run_id: string; handoff_id: string; parent_handoff_id?: string | null; snapshot_id: string; role: HandoffRole; target_artifact: string; resolved_target_payload: Record<string, unknown>; verdict?: 'passed' }
+  | { kind: 'handoff_result'; status: 'succeeded'|'completed'; project_id: string; task_id: string; root_run_id: string; parent_run_id: string; handoff_id: string; parent_handoff_id?: string | null; snapshot_id: string; role: HandoffRole; target_artifact: string; resolved_target_payload: Record<string, unknown>; commit_key?: string; verdict?: 'passed' }
   | { kind: 'handoff_result'; status: 'needs_human'; project_id: string; task_id: string; root_run_id: string; parent_run_id: string; handoff_id: string; parent_handoff_id?: string | null; snapshot_id: string; role: HandoffRole; reason: 'non_patchable_structural_defect' }
   | { kind: 'handoff_result'; status: 'failed'; project_id: string; task_id: string; root_run_id: string; parent_run_id: string; handoff_id: string; parent_handoff_id?: string | null; snapshot_id: string; role: HandoffRole; error_code: 'pre_enqueue_validation' | 'output_contract_violation' | 'unsupported_knowledge_snapshot_replay' }
 
@@ -30,17 +31,21 @@ export function validateHandoffRequest(request: unknown, phase: 'enqueue' | 'res
   const r = request as Partial<HandoffRequest>
   const required = ['project_id','task_id','parent_run_id','root_run_id','handoff_id','snapshot_id','from_role','to_role','intent','genre_pack_id','genre_pack_version','target_artifact','resolved_target_payload','acceptance_ruleset','idempotency_key']
   if (required.filter(key => key !== 'resolved_target_payload' && key !== 'acceptance_ruleset').some(key => typeof (r as Record<string, unknown>)[key] !== 'string' || !String((r as Record<string, unknown>)[key]).trim()) || !isRecord(r.resolved_target_payload) || !Array.isArray(r.acceptance_ruleset) || r.acceptance_ruleset.some(v => typeof v !== 'string' && !isRecord(v))) throw protocolError(phase === 'enqueue' ? 'pre_enqueue_validation' : 'output_contract_violation', 'Handoff request contract is invalid.')
-  if (!ROLE_INTENT_MATRIX[r.from_role as HandoffRole]?.includes(r.to_role as HandoffRole) || !['create','edit','review'].includes(r.intent as string)) throw protocolError('pre_enqueue_validation', 'Role and intent are not permitted.')
+  if (!ROLE_INTENT_MATRIX[r.from_role as HandoffRole]?.includes(r.to_role as HandoffRole) || !['create','edit','produce','revise','review'].includes(r.intent as string)) throw protocolError('pre_enqueue_validation', 'Role and intent are not permitted.')
+  const pack = getGenrePack(String(r.genre_pack_id), String(r.genre_pack_version))
+  if (!pack || !pack.intents.includes(String(r.intent))) throw protocolError('pre_enqueue_validation', 'Genre pack or intent is not registered.')
+  if (r.expected_artifact_type && r.from_role === 'warrior' && r.expected_artifact_type !== 'art_prompt_brief') throw protocolError('pre_enqueue_validation', 'Warrior handoff artifact type is invalid.')
   if (r.knowledge_slices !== undefined && (!Array.isArray(r.knowledge_slices) || r.knowledge_slices.length > 0)) throw protocolError('unsupported_knowledge_snapshot_replay', 'Knowledge snapshot replay is unsupported.')
   return r as HandoffRequest
 }
 export function validateHandoffResult(result: unknown, request: HandoffRequest): HandoffResult {
   if (!isRecord(result) || result.kind !== 'handoff_result' || result.project_id !== request.project_id || result.task_id !== request.task_id || result.root_run_id !== request.root_run_id || result.parent_run_id !== request.parent_run_id || result.handoff_id !== request.handoff_id || result.snapshot_id !== request.snapshot_id) throw protocolError('output_contract_violation', 'Handoff result does not match its request trace.')
-  if (result.status === 'succeeded' && (!isRecord(result.resolved_target_payload) || result.target_artifact !== request.target_artifact)) throw protocolError('output_contract_violation', 'Handoff output contract is invalid.')
+  if ((result.status === 'succeeded' || result.status === 'completed') && (!isRecord(result.resolved_target_payload) || result.target_artifact !== request.target_artifact || request.commit_key !== undefined && result.commit_key !== request.commit_key)) throw protocolError('output_contract_violation', 'Handoff output contract is invalid.')
   return result as HandoffResult
 }
 
 export type HandoffPersistence = { taskRunId: string; jobId: string; handoffId: string }
+export function deriveHandoffId(request: Pick<HandoffRequest, 'root_run_id'|'parent_run_id'|'parent_handoff_id'|'handoff_id'|'to_role'|'intent'|'snapshot_id'>): string { return `${request.root_run_id}:${request.parent_run_id}:${request.parent_handoff_id ?? 'root'}:${request.handoff_id}:${request.to_role}:${request.intent}:${request.snapshot_id}` }
 export async function deriveHandoffRun(client: PoolClient, request: HandoffRequest, actorId: string, sessionId: string): Promise<HandoffPersistence> {
   validateHandoffRequest(request)
   const existing = await client.query<{id:string;task_run_id:string;task_id:string;payload_hash:string}>(`SELECT id,task_run_id,task_id,payload_hash FROM server_agent_jobs WHERE project_id=$1 AND idempotency_key=$2 FOR UPDATE`, [request.project_id, request.idempotency_key])
