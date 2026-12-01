@@ -59,7 +59,14 @@ export function requestCanvasTextImage(projectId:string,canvasId:string,objectId
 
 export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=false}:{
   data:ConnectionCanvas;actorId:string;canEdit:boolean;direct?:boolean;onSaved:(data?:ConnectionCanvas)=>Promise<void>
-}): Controller & {isSavePending:()=>boolean;retrySave?:()=>void;discardChanges?:()=>Promise<boolean>;directSave:ReturnType<typeof useDirectCanvasSave>} {
+}): Controller & {
+  prepareWorkflowEdit:()=>Promise<number>
+  refreshAfterWorkflowSave:()=>Promise<void>
+  isSavePending:()=>boolean
+  retrySave?:()=>void
+  discardChanges?:()=>Promise<boolean>
+  directSave:ReturnType<typeof useDirectCanvasSave>
+} {
   const {projectId,id}=data.document
   const path=`/api/v1/projects/${encodeURIComponent(projectId)}` as const
   const route=`${path}/canvases/${encodeURIComponent(id)}` as const
@@ -203,6 +210,15 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
     }
   }),[runCommand,direct,route,onSaved])
   const load=useCallback(async()=>{await readCanvas(false)},[readCanvas])
+
+  async function prepareWorkflowEdit(){
+    if(isSavePending())throw Error('请先等待画布保存。')
+    return data.document.revision
+  }
+  function retryWorkflowBindings(){setBindingRefresh(value=>value+1)}
+  async function refreshAfterWorkflowSave(){
+    if(await readCanvas(false)&&active.current)retryWorkflowBindings()
+  }
 
   async function patchWithRetry(request:PendingPatch){
     const send=()=>apiClient.patch<ConnectionCanvas>(route,request.changes,request.key)
@@ -382,7 +398,7 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
   })
   return {
     document:data.document,isSavePending,retrySave:!direct&&retryable?retrySave:undefined,discardChanges:direct?undefined:()=>readCanvas(true),directSave,objects,status:'ready',error:direct?directSave.error:error,saveState:direct?directSave.status:saveState,load,persist,readyProjectId:projectId,
-    connectionPort:port,refreshConnections:load,workflowDefinitions,workflowBindings,workflowBindingError,retryWorkflowBindings:()=>setBindingRefresh(value=>value+1),objectIdMap:objectIdMap.current,
+    prepareWorkflowEdit,refreshAfterWorkflowSave,connectionPort:port,refreshConnections:load,workflowDefinitions,workflowBindings,workflowBindingError,retryWorkflowBindings,objectIdMap:objectIdMap.current,
     bindWorkflowNode:({objectId,...input})=>binding(objectId,input),unbindWorkflowNode:objectId=>binding(objectId),
     async trashResource(assetId){
       if(!canEdit)throw new Error('当前账号无法删除资源。')

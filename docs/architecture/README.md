@@ -1,5 +1,7 @@
 # FORGE AI 架构审查与演进方案
 
+2026-12-01，两个画布入口已接入 Workflow 编辑准入与保存后刷新。两个入口的 Chrome 差分、调用方与独立复审范围见 [架构决策](inventory/workflow-canvas-refresh.md)。
+
 2026-11-30治理增量：main fc7bc02已包含Item47/PR116与Item51/PR119。[Item52值比较解耦](inventory/19-value-identity.md)迁移14个实际消费模块、删除重复body及画布/Server的Local helper依赖，完成限定本地验证，等待独立复审；[任务池与当前证据](inventory/17-current-governance-evidence.md)保留Item43开放及暂停重复实验、Local退休否决和CI账务限制。本批不代表生产发布或全仓治理完成。
 2026-11-30 工具治理增量：[checkpoint 执行上下文](inventory/20-phase09-checkpoint-context.md)修复同源码、不同 Node 测试选项仍复用旧成功的实证路径；不改变业务恢复、suite skip 或发布政策，等待独立复审。
 
