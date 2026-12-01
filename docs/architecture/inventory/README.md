@@ -1,6 +1,7 @@
 会话恢复基线增量：[PG证据与删除裁决](25-conversation-recovery-baseline.md)。24 pass/0 fail/0 skip，新增单调性及历史歧义断言；保留必要兼容层，待独立复审。
 
 Post130 离线筛查：[候选裁决、未调查范围与验证](24-post130-screen.md)。基线 13d1d2b，文档交付；未完成运行期迁移，会话恢复基线继续开放。
+[旧回复归属与 Reader 进程合同](26-reader-process-and-legacy-identity.md)记录反向歧义的历史写入边界、两个真实调用方迁移和前后各15项测试。
 
 2026-12-01 Item55 / P1-5 本地增量：[六条 Worker 错误输出 owner / ADR-023](./23-worker-error-contract.md)。基线 main fc7bc02；删除六份同合同实现，调度不变，待独立复审；仅此切口收口，以下历史进度不代表其他 PR 已合并。
 

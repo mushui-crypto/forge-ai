@@ -1,6 +1,7 @@
 会话恢复后续：[25号PG基线](25-conversation-recovery-baseline.md)补齐24号未执行的三组测试与历史匹配/单调性缺口，24 pass/0 fail/0 skip；未迁移运行期或关闭其他未调查范围。
 
 Post130 筛查增量见 [24-post130-screen](24-post130-screen.md)：orphan marker helper 无充分删除收益；会话 preview/历史关联仍待 PG 基线，其他未调查项继续开放。离线依赖恢复后 Worker 合同 8 pass/0 fail/0 skip，不代表全库验收。
+[旧回复归属与 Reader 进程合同](26-reader-process-and-legacy-identity.md)记录反向歧义的历史写入边界、两个真实调用方迁移和前后各15项测试。
 
 # 当前治理证据与剩余价值
 
