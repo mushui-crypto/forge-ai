@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {createServer} from 'node:http'
+import {once} from 'node:events'
+import {createApiHandler} from '../server/src/api/router.ts'
 import {randomUUID} from 'node:crypto'
 import {createPostgresPool,migratePostgres,createPostgresRepositories} from '../server/src/persistence/postgres.ts'
 import {IdentityService} from '../server/src/modules/identity/service.ts'
@@ -113,6 +116,24 @@ const call=(handler,path,{method='GET',actor,body={},key=randomUUID()}={})=>hand
   await t.test('Retry request schema requires the explicit output reuse choice',()=>{assert.equal(badRetry.status,400);assert.equal(badRetry.error.code,'INVALID_REQUEST')})
   const eventAfterCancel=await call(handler,`/api/v1/projects/${projectId}/workflows/executions/${executionId}/logs?limit=100`,{actor:viewer})
   await t.test('Cancellation history is append only and visible as safe metadata',()=>{assert.equal(eventAfterCancel.status,200);assert.ok(eventAfterCancel.data.items.some(item=>item.type==='cancelled'))})
-  const limitedHandler=createBusinessApiHandler(pool,identity,config,{registry:fake,maxStarts:1}),limitKey=`rate:${randomUUID()}`,firstLimited=await call(limitedHandler,`/api/v1/projects/${projectId}/workflows/executions`,{method:'POST',actor:owner,body:createBody,key:limitKey}),limited=await call(limitedHandler,`/api/v1/projects/${projectId}/workflows/executions`,{method:'POST',actor:owner,body:createBody,key:`rate:${randomUUID()}`})
-  await t.test('Creation rate limit returns a retryable 429 before queueing the next request',()=>{assert.equal(firstLimited.status,202);assert.equal(limited.status,429);assert.equal(limited.error.code,'RATE_LIMITED');assert.equal(limited.error.retryable,true)})
+  await t.test('Workflow start limit sends the remaining delay and queues only the accepted request',async()=>{
+    const windowMs=31_000,path=`/api/v1/projects/${projectId}/workflows/executions`
+    const server=createServer(createApiHandler({...config,maxBodyBytes:65536},pool,{registry:fake,maxStarts:1,windowMs}))
+    server.listen(0,'127.0.0.1')
+    try{
+      await once(server,'listening')
+      const submit=()=>fetch(`http://127.0.0.1:${server.address().port}${path}`,{method:'POST',
+        headers:{origin,cookie:cookieFor(owner),'x-csrf-token':owner.csrfToken,'content-type':'application/json','idempotency-key':randomUUID()},
+        body:JSON.stringify(createBody)})
+      const countJobs=async()=>(await pool.query('SELECT count(*)::int n FROM server_workflow_jobs WHERE project_id=$1',[projectId])).rows[0].n
+      const before=await countJobs(),start=Date.now(),accepted=await submit()
+      assert.equal(accepted.status,202);assert.equal(accepted.headers.get('retry-after'),null)
+      const limited=await submit(),body=await limited.json()
+      assert.equal(limited.status,429);assert.equal(body.error.code,'RATE_LIMITED');assert.equal(body.error.retryable,true)
+      assert.equal(await countJobs(),before+1)
+      const delay=limited.headers.get('retry-after')
+      assert.match(delay??'',/^[1-9]\d*$/)
+      assert.ok(Number(delay)>=Math.max(1,Math.ceil((windowMs-(Date.now()-start))/1000))&&Number(delay)<=Math.ceil(windowMs/1000))
+    }finally{await new Promise(resolve=>server.close(resolve))}
+  })
  })

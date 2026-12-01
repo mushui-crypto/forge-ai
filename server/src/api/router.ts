@@ -96,11 +96,16 @@ function safeUserAgent(request: IncomingMessage): string | undefined { return ty
 function csrfHeader(request: IncomingMessage): string | undefined { const value = request.headers['x-csrf-token']; return typeof value === 'string' ? value : undefined }
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) }
 
+function sendApiError(response: ServerResponse, error: IdentityError | BusinessApiError, requestId: string): void {
+  if (error.retryAfterSeconds) response.setHeader('retry-after', String(error.retryAfterSeconds))
+  const retryable = error instanceof IdentityError ? error.status >= 500 : error.retryable
+  send(response, error.status, apiFailure(error.code, error.message, requestId, retryable), requestId)
+}
+
 function writeIdentityError(response: ServerResponse, error: unknown, requestId: string): void {
   if (error instanceof IdentityError) {
-    if (error.retryAfterSeconds) response.setHeader('retry-after', String(error.retryAfterSeconds))
     if (error.code === 'LOGIN_REJECTED' || error.code === 'RATE_LIMITED') console.warn(JSON.stringify({ event: 'auth.login.rejected', requestId, reason: error.code }))
-    send(response, error.status, apiFailure(error.code, error.message, requestId, error.status >= 500), requestId)
+    sendApiError(response, error, requestId)
     return
   }
   console.error(JSON.stringify({ event: 'auth.operation.failed', requestId, errorType: error instanceof Error ? error.name : 'UnknownError' }))
@@ -291,7 +296,7 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
         }
         const result = await businessApi(request, requestUrl.pathname, body, requestId, recordRoute)
         if (result) {
-          if (result.error) send(response, result.status, apiFailure(result.error.code, result.error.message, requestId, result.error.retryable), requestId)
+          if (result.error) sendApiError(response, result.error, requestId)
           else if(result.file){
             response.writeHead(result.status,{'cache-control':'no-store','x-content-type-options':'nosniff','x-frame-options':'DENY','content-security-policy':"sandbox; default-src 'none'",'referrer-policy':'no-referrer','x-request-id':requestId,...result.file.headers})
             response.end(result.file.bytes)
@@ -299,8 +304,9 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
           else send(response, result.status, apiSuccess(result.data, requestId), requestId)
         }
       } catch (error) {
-        if (error instanceof IdentityError) send(response, error.status, apiFailure(error.code, error.message, requestId, error.status >= 500), requestId)
-        else { const businessError = error instanceof BusinessApiError ? error : new BusinessApiError(503, 'SERVICE_UNAVAILABLE', 'The project service is temporarily unavailable.', true); send(response, businessError.status, apiFailure(businessError.code, businessError.message, requestId, businessError.retryable), requestId) }
+        const failure = error instanceof IdentityError || error instanceof BusinessApiError
+          ? error : new BusinessApiError(503, 'SERVICE_UNAVAILABLE', 'The project service is temporarily unavailable.', true)
+        sendApiError(response, failure, requestId)
       }
       logRequest(request, response, requestId, startedAt, route)
       return true
