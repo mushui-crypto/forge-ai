@@ -2956,6 +2956,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    {resourcesOpen?<CanvasResourceLibrary projectId={server?project.id:undefined} items={resourceItems} selected={resourceSelection} query={resourceQuery}
     onQuery={setResourceQuery} onToggle={id=>setResourceSelection(values=>values.includes(id)?values.filter(value=>value!==id):[...values,id])}
     onAdd={()=>void addResources(resourceSelection)} onClose={()=>setResourcesOpen(false)} onDragStart={dragResource} onDragEnd={()=>{resourceDrag.current=[]}}
+    hasMore={Boolean(server&&serverResources?.nextCursor)} loadingMore={serverResources?.loadingMore} onLoadMore={serverResources?.loadMore}
     loading={canLoadServerResources&&!serverResources} error={resourceError||serverResources?.error||''} disabled={resourceDisabled} onDelete={canEdit?requestResourceDelete:undefined}/>
    :layersOpen&&<aside id="canvas-layers" className="canvas-layers" aria-label="图层">
     <header className="canvas-layers-header">
@@ -3340,7 +3341,9 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
         <label>项目图片<Select label="选择替换图片" value={imageChoice} onValueChange={setImageChoice} options={replaceOptions.map(item=>({value:item.assetId,label:item.assetName}))}/></label>
         <Button className="ui-button primary" disabled={!imageChoice||imageUploading||!canReplace} onClick={()=>void replaceFromResource()}>替换</Button>
       </>}
-      {server&&!replaceOptions.length&&<p role="status">{serverResources?.error||(!serverResources?'正在读取项目资产…':'项目中暂无可替换的图片。')}</p>}
+      {server&&serverResources?.nextCursor&&<Button variant="outline" disabled={serverResources.loadingMore} onClick={serverResources.loadMore}>加载更多资源</Button>}
+      {server&&serverResources?.error&&<p role="alert">{serverResources.error}</p>}
+      {server&&!replaceOptions.length&&!serverResources?.nextCursor&&!serverResources?.error&&<p role="status">{!serverResources?'正在读取项目资产…':'项目中暂无可替换的图片。'}</p>}
       {imageUploading&&<p role="status">正在保存图片并关联画布…</p>}
       {imageUploadError&&<p role="alert">{imageUploadError}</p>}
       {canvas.recoveryWarning&&<div role="alert"><p>{canvas.recoveryWarning}</p><Button className="ui-button" onClick={()=>{setReplaceImageOpen(false);canvas.recovery.retry()}}>恢复导入</Button></div>}
