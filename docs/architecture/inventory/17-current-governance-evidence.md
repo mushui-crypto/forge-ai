@@ -115,7 +115,7 @@ Item44其余未调查任务继续按下表保留，不自动划为无价值，�
 |原任务|当前处置与依据|仍开放的具体范围|
 |---|---|---|
 |P0-1 Execution ownership|局部交付PR93 read-model；Item31取消helper证据否决|跨域恢复与所有旧reader尚未全查；本轮不追加删除|
-|P0-2 Local封口|产品Server-only已存在；迁移/保留期限属政策|Local全部写调用方与封存条件未调查，不标关闭|
+|P0-2 Local封口|[产品入口守卫与兼容契约](product-entry-local-boundary.md)：Item29 检查产品入口至已知 Local 写入模块的整条引用链，构建产物验证旧模式参数|显式测试与迁移能力保留；其他写入口和封存期限仍开放|
 |P0-3 测试矩阵|PR95/103/105局部交付；Item36仅选定preflight新增summary否决|其他入口、环境fingerprint、exit0+skip历史resume责任仍开放，适用必验层级属政策|
 |P0-4 导入边界|PR96/97/104局部交付，直接边check通过|执行字符串/传递图未证明；纯搬目录否决不覆盖这些限制|
 |P1-1 schema/error|Item32显示HTTP envelope与provider error刻意不同|全API字段重复映射未调查；不等于全部否决|

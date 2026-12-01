@@ -117,7 +117,38 @@ function scc(kind){
 const cross=edges.filter(e=>e.status==='internal'&&((e.from.startsWith('server/')&&e.to.startsWith('src/'))||(e.from.startsWith('src/')&&e.to.startsWith('server/'))))
 return {typescript:ts.version,nodes:files,edges,diagnostics,scc:{runtime:scc('runtime'),type:scc('type'),combined:scc('all')},cross}
 }
-export function violations(g){return [...g.diagnostics,...g.edges.filter(e=>{
+export const productEntry='src/main.tsx'
+const localWriteModules=new Set([
+ 'src/app/bootstrap/runtime.ts',
+ 'src/app/service-access/facades.ts',
+ 'src/app/dev-tools/legacy-reset.ts',
+ 'src/assets/legacy-ui-store.ts',
+ 'src/assets/repository.ts',
+ 'src/infrastructure/database/database.ts',
+ 'src/services/index.ts',
+])
+
+function productEntryViolations(graph){
+ if(!graph.nodes.includes(productEntry))return [{file:productEntry,message:'Product entry missing from dependency inventory'}]
+ const imports=new Map()
+ for(const edge of graph.edges){
+  if(edge.kind!=='runtime'||edge.status!=='internal')continue
+  if(!imports.has(edge.from))imports.set(edge.from,[])
+  imports.get(edge.from).push(edge)
+ }
+ const paths=new Map([[productEntry,[productEntry]]]),errors=[]
+ for(const [file,chain] of paths){
+  for(const edge of imports.get(file)??[]){
+   if(paths.has(edge.to))continue
+   const route=[...chain,edge.to]
+   paths.set(edge.to,route)
+   if(localWriteModules.has(edge.to))errors.push({...edge,message:'Product entry reaches a retired Local write module',route})
+  }
+ }
+ return errors
+}
+
+export function violations(g){return [...g.diagnostics,...productEntryViolations(g),...g.edges.filter(e=>{
  if(e.kind!=='runtime')return false
  const browser=e.from.startsWith('src/'),server=e.from.startsWith('server/src/')
  if(!browser&&!server)return false
