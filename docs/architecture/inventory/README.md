@@ -240,3 +240,4 @@ Item40 / Issue80 私有草稿 Output：Owner 已批准本人访问合同，采�
 Item55：[配置读取生命周期与同一Runner运行期撤权回归](./22-configuration-ownership-screen.md)。定向调查不等于全配置治理；保留逐任务授权，不新增启动缓存或浅配置抽象。
 
 身份 API 的字段需求、历史契约与验证见[登录会话读取的字段归属](./29-authenticated-session-fields.md)。
+Workflow 提交与重放的事务授权、锁与兼容边界见[任务重放与创建](./30-workflow-job-admission.md)。
