@@ -1313,7 +1313,7 @@ export default function ServerModeWorkspace() {
             <div className="canvas-agent-new">
               {!canDirect&&<p>当前项目为只读。</p>}
               {canDirect?<AgentComposer key={`${projectId}:${canvas.document.id}`} {...composerOptions} pendingOptions={retryCanvasChat?pendingHome:null}
-                label="新对话需求" value={retryCanvasChat?submissionText(pendingHome):homePrompt} onChange={setHomePrompt} readOnly={retryCanvasChat}
+                label="新对话需求" value={retryCanvasChat?submissionText(pendingHome):homePrompt} onChange={setHomePrompt} readOnly={retryCanvasChat} generating={sending}
                 onSend={options=>sendDirectorPrompt(retryCanvasChat?submissionText(pendingHome):homePrompt,canvas.document.id,options)} disabled={sending||(!retryCanvasChat&&!homePrompt.trim())}
                 sendLabel={sending?'发送中…':retryCanvasChat?'重试发送':'发送'}/>:null}
             </div></>}

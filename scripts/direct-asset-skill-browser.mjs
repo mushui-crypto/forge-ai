@@ -45,8 +45,10 @@ try{
         assert.deepEqual(request,{canvasId:'canvas',directSkill:{skill,source_canvas_object_id:'generated-image',canvas_id:'canvas',sourceName:'横版场景'}})
         assert.equal(await browser.evaluate('document.querySelectorAll('+JSON.stringify(panel+' .is-user')+').length'),1)
         assert.equal(await browser.evaluate(q(card+' .director-progress')+'.open'),false)
+        const controls='.canvas-agent-composer .director-run-controls'
+        assert.equal(await browser.evaluate(q(card+' .director-run-controls')+'===null'),true)
         for(const action of ['pause','cancel']){
-          const button=q(card+' button[data-action="'+action+'"]')
+          const button=q(controls+' button[data-action="'+action+'"]')
           assert.ok(await browser.evaluate(button+'?.getClientRects().length && !'+button+'.disabled'))
         }
         assert.ok(await browser.evaluate(q(card+' .director-elapsed')+'?.textContent'))
@@ -56,7 +58,7 @@ try{
         if(cancelOutcome){
           if(cancelOutcome==='expired')await browser.evaluate('directorFixture.skillTurn.expireOnCancel=true')
           const controlStart=await browser.evaluate('directorFixture.skillControls?.length??0')
-          const pause=card+' button[data-action="pause"]',cancel=card+' button[data-action="cancel"]'
+          const pause=controls+' button[data-action="pause"]',cancel=controls+' button[data-action="cancel"]'
           await browser.clickSelector(pause)
           await browser.wait(q(card+' [role=status]')+'?.textContent==='+JSON.stringify(label+' · 等待当前步骤完成后暂停'),'pause pending')
           assert.equal(await browser.evaluate(q(pause)+'.disabled'),true)
@@ -64,7 +66,7 @@ try{
           await browser.clickSelector(cancel)
           const expected=label+(cancelOutcome==='expired'?' · 执行中断':' · 已取消')
           await browser.wait(q(card+' [role=status]')+'?.textContent==='+JSON.stringify(expected),'settled control result')
-          assert.equal(await browser.evaluate(q(card+' .director-run-controls')+'===null'),true)
+          assert.equal(await browser.evaluate(q(controls)+'===null'),true)
           assert.deepEqual(await browser.evaluate('directorFixture.skillControls.slice('+controlStart+')'),['pause','cancel'].map(action=>({
             path:'/api/v1/projects/project/runs/new-run/control',body:{action},
           })))
