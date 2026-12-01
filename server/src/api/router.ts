@@ -94,6 +94,17 @@ function requestIp(request: IncomingMessage, environment: ServerConfig['environm
 }
 function safeUserAgent(request: IncomingMessage): string | undefined { return typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : undefined }
 function csrfHeader(request: IncomingMessage): string | undefined { const value = request.headers['x-csrf-token']; return typeof value === 'string' ? value : undefined }
+function parseJsonObject(text: string, contentType: string | undefined): Record<string, unknown> {
+  if (!text.trim()) return {}
+  if (!contentType?.toLowerCase().startsWith('application/json')) {
+    throw new IdentityError('VALIDATION', 'A JSON request body is required.', 415)
+  }
+  let parsed: unknown
+  try { parsed = JSON.parse(text) } catch { /* Invalid JSON and non-objects share the same public error. */ }
+  if (!isRecord(parsed)) throw new IdentityError('VALIDATION', 'Request body must be a valid JSON object.', 400)
+  return parsed
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) }
 
 function sendApiError(response: ServerResponse, error: IdentityError | BusinessApiError, requestId: string): void {
@@ -198,13 +209,8 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
         return true
       }
       try {
-        let body: Record<string, unknown> = {}
         recordRoute("body-parse")
-        if (bodyText.trim()) {
-          if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) throw new IdentityError('VALIDATION', 'A JSON request body is required.', 415)
-          try { const parsed: unknown = JSON.parse(bodyText); if (!isRecord(parsed)) throw new Error('Expected object'); body = parsed }
-          catch { throw new IdentityError('VALIDATION', 'Request body must be a valid JSON object.', 400) }
-        }
+        const body = parseJsonObject(bodyText, request.headers['content-type'])
         const method = request.method || 'GET'
         const pathname = requestUrl.pathname
         const cookies = parseCookies(request)
@@ -287,13 +293,8 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
     const businessPath = isBusinessPath(requestUrl.pathname)&&(!rootProjectPath||['GET','PATCH'].includes(request.method||'GET'))
     if (businessPath||requestUrl.pathname==='/api/v1/canvas-drafts'||requestUrl.pathname.startsWith('/api/v1/canvas-drafts/')) {
       try {
-        let body: Record<string, unknown> = {}
         recordRoute("body-parse")
-        if (bodyText.trim()) {
-          if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) throw new IdentityError('VALIDATION', 'A JSON request body is required.', 415)
-          try { const parsed: unknown = JSON.parse(bodyText); if (!isRecord(parsed)) throw new Error(); body = parsed }
-          catch { throw new IdentityError('VALIDATION', 'Request body must be a valid JSON object.', 400) }
-        }
+        const body = parseJsonObject(bodyText, request.headers['content-type'])
         const result = await businessApi(request, requestUrl.pathname, body, requestId, recordRoute)
         if (result) {
           if (result.error) sendApiError(response, result.error, requestId)
@@ -320,12 +321,8 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
       }
       try {
         const method=request.method||'GET', pathname=requestUrl.pathname
-        let body:Record<string,unknown>={}
         recordRoute('body-parse')
-        if(bodyText.trim()){
-          if(!String(request.headers['content-type']||'').toLowerCase().startsWith('application/json'))throw new IdentityError('VALIDATION','A JSON request body is required.',415)
-          try{const value:unknown=JSON.parse(bodyText);if(!isRecord(value))throw new Error();body=value}catch{throw new IdentityError('VALIDATION','Request body must be a valid JSON object.',400)}
-        }
+        const body = parseJsonObject(bodyText, request.headers['content-type'])
         recordRoute('membership-auth')
         const cookies=parseCookies(request), session=await identity.authenticate(cookies.get(cookieName(config.environment))), auth=resolveAuthContext(session)
         if(!session||!auth)throw new IdentityError('UNAUTHENTICATED','Sign in is required.',401)

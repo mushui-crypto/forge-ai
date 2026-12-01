@@ -243,3 +243,4 @@ Item55：[配置读取生命周期与同一Runner运行期撤权回归](./22-con
 
 身份 API 的字段需求、历史契约与验证见[登录会话读取的字段归属](./29-authenticated-session-fields.md)。
 Workflow 提交与重放的事务授权、锁与兼容边界见[任务重放与创建](./30-workflow-job-admission.md)。
+[ADR-032：三条 HTTP 分支的 JSON 对象解析、基线与剩余范围](32-request-body-parsing.md)（待独立复审）。

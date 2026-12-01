@@ -173,3 +173,4 @@ usage ledger在Item32中明确权威待决策，本轮未追踪所有读写；co
 
 非缓存 API：登录会话读取已完成一批，见[字段与回归证据](./29-authenticated-session-fields.md)。下一候选为 Workflow 的事务内会话校验；须先区分是否锁住用户行及挂起用户的行为。
 Workflow 的两处幂等查找已收敛到持久层同一事务步骤，保留两次实际复核；[调用方、删除检验及 PG 反例](./30-workflow-job-admission.md)。取消任务及通用身份锁不具备相同合同，本批保留独立实现。
+[ADR-032：三条 HTTP 分支的 JSON 对象解析、基线与剩余范围](32-request-body-parsing.md)（待独立复审）。
