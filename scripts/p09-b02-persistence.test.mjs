@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {randomUUID} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
 import {resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {readWorkflowDefinition,guardWorkflowWriterVersion} from '../src/infrastructure/repository/workflow-graph.ts'
@@ -44,6 +44,21 @@ test('Workflow snapshot, queue, idempotency, leases, fencing, and recovery in Po
  const input={jobId:randomUUID(),actorId,idempotencyKey:'b02-once',execution}
  const [first,replay]=await Promise.all([runtime.createExecutionJob(input),runtime.createExecutionJob({...input,jobId:randomUUID()})])
  assert.equal(first.replayed,false);assert.equal(replay.replayed,true);assert.equal(first.job.id,replay.job.id);assert.equal(first.execution.id,replay.execution.id)
+ await t.test('Workflow creation locks the admitted session and user; revoked sessions cannot replay a job',async()=>{
+  const session={id:randomUUID(),userId:actorId,tokenHash:createHash('sha256').update(randomUUID()).digest('hex')}
+  await pool.query("INSERT INTO identity_sessions(id,user_id,token_hash,csrf_token,idle_expires_at,expires_at) VALUES($1,$2,$3,$4,now()+interval '1 hour',now()+interval '2 hours')",[session.id,actorId,session.tokenHash,randomUUID()])
+  const probe=new Error('end lock probe before writing')
+  await assert.rejects(runtime.createExecutionJob({...input,session,idempotencyKey:'lock-probe'},undefined,async()=>{
+   for(const [sql,id] of [['SELECT id FROM identity_sessions WHERE id=$1 FOR UPDATE NOWAIT',session.id],['SELECT id FROM identity_users WHERE id=$1 FOR UPDATE NOWAIT',actorId]]){
+    await assert.rejects(pool.query(sql,[id]),error=>error.code==='55P03')
+   }
+   throw probe
+  }),error=>error===probe||error.cause===probe)
+  await pool.query('UPDATE identity_sessions SET revoked_at=now() WHERE id=$1',[session.id])
+  const inactive=error=>error instanceof PersistenceError&&error.code==='VALIDATION'&&error.message==='The authenticated session is no longer active.'
+  await assert.rejects(runtime.findExisting(projectId,actorId,input.idempotencyKey,{},session),inactive)
+  await assert.rejects(runtime.createExecutionJob({...input,session}),inactive)
+ })
  const initialSnapshot=await runtime.getSnapshot(projectId,execution.id)
  const revisedDefinition={...definition,revision:2,name:'edited after run'};await repos.workflows.saveDefinition(projectId,revisedDefinition,1)
  const stableSnapshot=await runtime.getSnapshot(projectId,execution.id);assert.equal(stableSnapshot.snapshot.definitionRevision,1);assert.equal(stableSnapshot.contentHash,initialSnapshot.contentHash)

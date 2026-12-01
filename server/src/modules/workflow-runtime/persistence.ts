@@ -44,26 +44,35 @@ function safeSnapshot(execution:WorkflowExecution,inputBindings:WorkflowExecutio
 function requestHash(input:CreateWorkflowJobInput):string {const e=input.execution;if(input.requestFingerprint!==undefined)return sha({projectId:e.projectId,actorId:input.actorId,fingerprint:input.requestFingerprint});return sha({projectId:e.projectId,actorId:input.actorId,workflowId:e.workflowDefinitionId,definitionRevision:e.workflowRevision,taskRunId:e.taskRunId,definitionSnapshot:e.definitionSnapshot,contextSnapshot:e.contextSnapshot,nodeRuns:e.nodeRuns.map(n=>({nodeId:n.nodeId,status:n.status,attempts:n.attempts,inputRefs:n.inputRefs,outputRefs:n.outputRefs,error:n.error})).sort((a,b)=>a.nodeId.localeCompare(b.nodeId))})}
 async function addEvent(tx:DbExecutor,projectId:string,jobId:string,event:string,actorId:string|null,payload:unknown):Promise<void>{await tx.query('INSERT INTO server_workflow_job_events(id,project_id,job_id,event_type,actor_id,payload) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),projectId,jobId,event,actorId,payload])}
 
+// Both the replay lookup and the eventual insert recheck admission in their own transaction.
+async function lockAndFindWorkflowJob(client: PoolClient, { projectId, actorId, idempotencyKey, session }: JobIntent): Promise<WorkflowJob | undefined> {
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))', [projectId, `${actorId}:${idempotencyKey}`])
+  if (session) {
+    assert(session.userId === actorId, 'Workflow actor and session must match.')
+    const active = await client.query(`SELECT s.id FROM identity_sessions s
+      JOIN identity_users u ON u.id=s.user_id AND u.status='active'
+      WHERE s.id=$1 AND s.user_id=$2 AND s.token_hash=$3 AND s.revoked_at IS NULL
+      AND s.idle_expires_at>now() AND s.expires_at>now() FOR SHARE OF s,u`, [session.id, session.userId, session.tokenHash])
+    if (!active.rowCount) throw new PersistenceError('VALIDATION', 'The authenticated session is no longer active.')
+  }
+  await authorizeWorkflowActor(client, projectId, actorId, session?.id)
+  const prior = await client.query<WorkflowJob>('SELECT * FROM server_workflow_jobs WHERE project_id=$1 AND actor_id=$2 AND idempotency_key=$3', [projectId, actorId, idempotencyKey])
+  return prior.rows[0]
+}
+
 /** Workflow-specific durable rows with PostgreSQL transactions and the same fenced lease coordinator used by Agent jobs. */
 export class WorkflowPersistence {
   private readonly pool:Pool
   private readonly leaseSeconds:number
   constructor(pool:Pool,leaseSeconds=30){this.pool=pool;this.leaseSeconds=leaseSeconds}
-  async findExisting(projectId:string,actorId:string,idempotencyKey:string,fingerprint:unknown,session?:{id:string;userId:string;tokenHash:string}):Promise<CreatedWorkflowJob|null>{
+  async findExisting(projectId:string,actorId:string,idempotencyKey:string,fingerprint:unknown,session?: JobIntent['session']):Promise<CreatedWorkflowJob|null>{
     assert(safePayload(fingerprint),'Workflow idempotency fingerprint contains unsupported or sensitive values.')
     return withTransaction(this.pool,async({client})=>{
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[projectId,`${actorId}:${idempotencyKey}`])
-      if(session){
-        assert(session.userId===actorId,'Workflow actor and session must match.')
-        const active=await client.query(`SELECT s.id FROM identity_sessions s JOIN identity_users u ON u.id=s.user_id AND u.status='active' WHERE s.id=$1 AND s.user_id=$2 AND s.token_hash=$3 AND s.revoked_at IS NULL AND s.idle_expires_at>now() AND s.expires_at>now() FOR SHARE OF s,u`,[session.id,session.userId,session.tokenHash])
-        if(!active.rowCount)throw new PersistenceError('VALIDATION','The authenticated session is no longer active.')
-      }
-      await authorizeWorkflowActor(client,projectId,actorId,session?.id)
-      const prior=await client.query<WorkflowJob>('SELECT * FROM server_workflow_jobs WHERE project_id=$1 AND actor_id=$2 AND idempotency_key=$3',[projectId,actorId,idempotencyKey])
-      if(!prior.rowCount)return null
+      const prior=await lockAndFindWorkflowJob(client,{projectId,actorId,idempotencyKey,session})
+      if(!prior)return null
       const expected=sha({projectId,actorId,fingerprint})
-      if(prior.rows[0]!.request_hash!==expected)throw new PersistenceError('CONFLICT','Workflow idempotency key conflicts with a different request.')
-      return this.loadCreated(client,prior.rows[0]!,true)
+      if(prior.request_hash!==expected)throw new PersistenceError('CONFLICT','Workflow idempotency key conflicts with a different request.')
+      return this.loadCreated(client,prior,true)
     })
   }
   async createExecutionJob(
@@ -95,20 +104,10 @@ export class WorkflowPersistence {
   ): Promise<CreatedWorkflowJob> {
     return withTransaction(this.pool, async ({client}) => {
       const {projectId,actorId,idempotencyKey,session}=intent
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[projectId,`${actorId}:${idempotencyKey}`])
-      if(session){
-        assert(session.userId===actorId,'Workflow actor and session must match.')
-        const active=await client.query(`SELECT s.id FROM identity_sessions s
-          JOIN identity_users u ON u.id=s.user_id AND u.status='active'
-          WHERE s.id=$1 AND s.user_id=$2 AND s.token_hash=$3 AND s.revoked_at IS NULL
-          AND s.idle_expires_at>now() AND s.expires_at>now() FOR SHARE OF s,u`,[session.id,session.userId,session.tokenHash])
-        if(!active.rowCount)throw new PersistenceError('VALIDATION','The authenticated session is no longer active.')
-      }
-      await authorizeWorkflowActor(client,projectId,actorId,session?.id)
-      const prior=await client.query<WorkflowJob>('SELECT * FROM server_workflow_jobs WHERE project_id=$1 AND actor_id=$2 AND idempotency_key=$3',[projectId,actorId,idempotencyKey])
-      if(prior.rows[0]){
-        if(prior.rows[0].request_hash!==hash)throw new PersistenceError('CONFLICT','Idempotency key conflicts with a different request.')
-        return this.loadCreated(client,prior.rows[0],true)
+      const prior=await lockAndFindWorkflowJob(client,intent)
+      if(prior){
+        if(prior.request_hash!==hash)throw new PersistenceError('CONFLICT','Idempotency key conflicts with a different request.')
+        return this.loadCreated(client,prior,true)
       }
 
       const input=await prepare(client),execution=input.execution
