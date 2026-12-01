@@ -16,7 +16,7 @@ import { DangerConfirmation, type DangerAction } from '@/components/ui/danger-co
 import { canvasObjectView } from '@/presentation/canvas-mapper'
 import { workflowOutputKind } from './workflow-output-kind'
 import { declaredWorkflowOutputs, workflowOutputStatus } from '@/presentation/workflow-outputs'
-import { getMaterialPreview, getMaterialResource, invalidateMaterialPreview, setMaterialPreviewAccessScope } from '@/app/service-access/material-preview'
+import { getMaterialDisplayUrl, invalidateMaterialPreview, setMaterialPreviewAccessScope } from '@/app/service-access/material-preview'
 import { invalidateCanvasResourceCache } from '@/app/service-access/canvas-resources'
 import { AgentOptionButton } from '@/components/canvas/AgentOptionButton'
 import { AgentComposer, type AgentTaskOptions, type ReferencedObject } from '@/components/canvas/AgentComposer'
@@ -1054,11 +1054,7 @@ export default function ServerModeWorkspace() {
   const cancelUpload=(id:string)=>uploadController.current.cancel(uploadOptions(),id)
   const cleanupUpload=(id:string)=>void mutate(()=>apiClient.post(`${path}/storage/uploads/${encodeURIComponent(id)}/cleanup` as `/api/v1/${string}`,{}))
   const openMaterial=(material:ServerMaterial)=>{void (async()=>{setError('');try{
-    let url:string
-    if(material.mediaType.startsWith('image/')&&material.mediaType!=='image/svg+xml'){
-      const display=await getMaterialResource(material.projectId,material.materialId,'preview')
-      url=display.state==='ready'&&display.url?display.url:(await getMaterialPreview(material.projectId,material.materialId)).url
-    }else url=(await getMaterialPreview(material.projectId,material.materialId)).url
+    const url=await getMaterialDisplayUrl(material)
     setPreview({url,material})
   }catch(reason){setError(reason instanceof Error?reason.message:'无法预览此文件。')}})()}
   const downloadMaterial=(material:ServerMaterial)=>{void (async()=>{setError('');try{const result=await apiClient.get<{url:string}>(`${path}/storage/materials/${encodeURIComponent(material.materialId)}/download` as `/api/v1/${string}`);window.open(result.url,'_blank','noopener,noreferrer')}catch(reason){setError(reason instanceof Error?reason.message:'下载链接获取失败。')}})()}
@@ -1176,11 +1172,7 @@ export default function ServerModeWorkspace() {
     }
     setLinkedPreview(pending)
     try{
-      let url:string
-      if(material.mediaType.startsWith('image/')&&material.mediaType!=='image/svg+xml'){
-        const display=await getMaterialResource(material.projectId,material.materialId,'preview')
-        url=display.state==='ready'&&display.url?display.url:(await getMaterialPreview(material.projectId,material.materialId)).url
-      }else url=(await getMaterialPreview(material.projectId,material.materialId)).url
+      const url=await getMaterialDisplayUrl(material)
       let text:string|undefined
       if(['text/plain','text/markdown'].includes(material.mediaType)){
         const response=await fetch(url)

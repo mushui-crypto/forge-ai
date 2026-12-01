@@ -142,6 +142,12 @@ usage ledger在Item32中明确权威待决策，本轮未追踪所有读写；co
 
 本批常规merge保留main所有产品、脚本和CI增量，冲突只涉及inventory README，未自行编辑产品或CI。旧完整本地CI证据冻结于a4fccc0，其基础产品树来自627d456；它不能证明新增PR109 hook、消费者、样式及两个浏览器测试已经通过。旧证据仍可作为未变测试/源码的历史基线，不能转记新head完整通过。新head仅运行文档链接/diff及依赖门禁；PR109产品新增浏览器合同本轮未跑，具体退出码与冻结head见本批报告。Actions仍为账户额度阻塞，不刷远程重跑、不改计费或分支保护。
 
+## 素材展示链接的读取策略
+
+素材列表打开文件与资产版本打开关联文件现在使用 `material-preview.getMaterialDisplayUrl`。两个入口原先各自选择相同的请求顺序。将选择放回现有签名链接读取模块即可移除两份分支；在 UI 中继续分别选择 variant 会使两处都需要了解衍生图状态。画布仍通过原图接口读取。关联文件的内联文本、远端文本读取和关闭弹窗后的结果丢弃由该入口负责。
+
+定向回归 `node --test scripts/material-display-url.test.mjs` 覆盖衍生图状态、请求异常、原图读取、签名缓存和会话切换。以两个入口的实际回调在相同 fixture 下执行，改动前后 24 组请求顺序和结果一致。此项收口于展示链接选择，跨标签页恢复仍保留在缓存任务池。
+
 ## 证据来源与验证范围
 
 核读 /tmp/item28-audit.md、item31-state-owner-audit.md、item31-cancellation-baseline.md、item34-ui-browser-baseline.md、item35-resource-cache-audit.md、item36-test-responsibility-manifest.md、item37-review-production-owners.md、item38-auth-boundary-map.md最终追加段；临时报告不是长期仓库依赖。本页保存其关键裁决：Item31最终132/132；Item37原缺URL失败及后续隔离Linux E04/batch 3/3、无skip（PR110固化fixture）；Item34仅真实组件+API fixture，不是生产登录；Item36负向不是PG正向重测。历史D1/Linux与生产记录各自按原环境/跳过限制，不升级为本轮通过。

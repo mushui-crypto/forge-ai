@@ -77,6 +77,15 @@ export async function getMaterialPreview(projectId:string,materialId:string,sign
   return {url:result.url,expiresAt:result.expiresAtMs}
 }
 
+export async function getMaterialDisplayUrl(material: { projectId: string; materialId: string; mediaType: string }): Promise<string> {
+  const { projectId, materialId, mediaType } = material
+  if (mediaType.startsWith('image/') && mediaType !== 'image/svg+xml') {
+    const preview = await getMaterialResource(projectId, materialId, 'preview')
+    if (preview.state === 'ready' && preview.url) return preview.url
+  }
+  return (await getMaterialPreview(projectId, materialId)).url
+}
+
 export function useMaterialResource(projectId:string|undefined,materialId:string|undefined,variant:MaterialImageVariant,enabled=true){
   const [state,setState]=useState<{key?:string;url?:string;status?:MaterialResourceState;expiresAt?:number;resourceVersion?:string;resource?:CachedResource;error?:unknown;loading:boolean}>({loading:false})
   const scope=useSyncExternalStore(subscribeScope,()=>accessScope)
