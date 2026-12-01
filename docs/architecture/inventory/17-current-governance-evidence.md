@@ -1,3 +1,5 @@
+Post130 筛查增量见 [24-post130-screen](24-post130-screen.md)：orphan marker helper 无充分删除收益；会话 preview/历史关联仍待 PG 基线，其他未调查项继续开放。离线依赖恢复后 Worker 合同 8 pass/0 fail/0 skip，不代表全库验收。
+
 # 当前治理证据与剩余价值
 
 ## Workflow 文件大小显示（2026-12-01，基线 fc7bc02）
