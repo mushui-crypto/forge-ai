@@ -176,7 +176,7 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
   const discardFallbackFocus=()=>listHeading.current
   const renderLayout=(draft?:{cancel:ReactNode;graph:ReactNode;inspector:ReactNode})=><div className="workflow-management" aria-label="Workflow 管理中心">
     {deleteAction&&<DangerConfirmation action={deleteAction} onClose={()=>setDeleteAction(null)} fallbackFocus={()=>listHeading.current}/>}
-    {notice&&<p role="status">{notice}</p>}
+    {notice&&<div role="status" className="workflow-notice"><span>{notice}</span><Button type="button" variant="ghost" size="icon-xs" aria-label="关闭提示" onClick={()=>setNotice('')}><X size={14}/></Button></div>}
     {error&&<p role="alert" className="server-error">{error}</p>}
     <div className="d02-columns">
       <section className="server-card d02-list" aria-label="已保存 Workflow">
@@ -190,7 +190,9 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
           <SearchField className="d02-search" label="搜索 Workflow 名称" placeholder="搜索名称" maxLength={160} value={selection.q} onChange={event=>filter({q:event.target.value})}/>
         </div>
         <ReadStatus {...catalog}/>
-        {catalog.data&&!visibleItems.length&&<EmptyState title={selection.q?'没有匹配的 Workflow':'暂无 Workflow'}/>}
+        {catalog.data&&!visibleItems.length&&<EmptyState title={selection.q?'没有匹配的 Workflow':'暂无 Workflow'}>
+          {!selection.q&&canEdit&&<Button type="button" variant="brand" size="sm" disabled={busy} onClick={()=>setMode('create')}>新建 Workflow</Button>}
+        </EmptyState>}
         {!!visibleItems.length&&<ul className="d02-index">{visibleItems.map(item=>{
           const editing=mode==='rename'&&renameSide==='list'&&selection.id===item.id
           const content=<>
@@ -225,7 +227,10 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
       </section>
       <div className="d02-detail">
         {draft?<section className="server-card workflow-detail-card" aria-label="节点编辑">{draft.inspector}</section>:<>
-        {!selection.id&&<section className="server-card workflow-detail-card workflow-detail-empty"><EmptyState title="选择一个 Workflow"/></section>}
+        {!selection.id&&<section className="server-card workflow-detail-card workflow-detail-empty"><EmptyState title="选择一个 Workflow">
+          <p className="d02-meta">从左侧选择流程查看节点结构、版本历史与运行记录{canEdit?'，或新建一个流程。':'。'}</p>
+          {canEdit&&<Button type="button" variant="outline" size="sm" disabled={busy} onClick={()=>setMode('create')}>新建 Workflow</Button>}
+        </EmptyState></section>}
         {selection.id&&<ReadStatus {...definition}/>}
         {info&&<section className="server-card workflow-detail-card workflow-summary-card" aria-label="Workflow 详情">
           <header className="workflow-detail-heading">
@@ -269,18 +274,20 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
           </div>
           {mode==='variant'&&v2&&variantCanvasId&&<WorkflowDefinitionEditor key={v2.id} root={root} definition={v2} boundCanvasId={variantCanvasId} discardFallbackFocus={discardFallbackFocus}
             onSaved={value=>{finish(value,'Workflow 已保存。');if(value.canvasId)onCanvas(value.canvasId)}} onCancel={()=>{setMode(null);definition.retry();versions.retry();locations.retry()}}/>}
-          {runCheck&&!mode&&<div className="d02-section">
-            <p>将运行 Revision v{runCheck.definitionRevision}，包含 {runCheck.selectedNodeIds.length} 个节点，最多派发 {runCheck.dispatch?.maximum??0} 次模型调用。</p>
-            {runCheck.dispatch?.mayPartiallyComplete&&<p role="status">项目剩余派发额度可能不足以完成全部节点。</p>}
-            <Button size="sm" disabled={busy} onClick={()=>void run(true)}>确认运行</Button>
-            <Button variant="ghost" size="sm" disabled={busy} onClick={()=>setChecked(null)}>取消运行</Button>
+          {runCheck&&!mode&&<div className="d02-section workflow-run-check">
+            <p>即将运行 v{runCheck.definitionRevision}（共 {runCheck.selectedNodeIds.length} 个步骤），最多调用 {runCheck.dispatch?.maximum??0} 次模型。</p>
+            {runCheck.dispatch?.mayPartiallyComplete&&<p role="status">项目剩余调用额度可能不足以完成全部步骤。</p>}
+            <div className="d02-actions">
+              <Button variant="brand" size="sm" disabled={busy} onClick={()=>void run(true)}>确认运行</Button>
+              <Button variant="outline" size="sm" disabled={busy} onClick={()=>setChecked(null)}>取消运行</Button>
+            </div>
           </div>}
           <>
             {info.kind==='detail'&&<ModalDialog key={info.id+':canvas'} open={canvasPicker} onOpenChange={setCanvasPicker} size="md" contentClassName="workflow-manager-dialog">
               <ModalHeader title="关联画布" description={info.name} closeLabel="关闭关联画布"/>
               <ModalBody className="workflow-manager-dialog-body">
                 <ReadStatus {...locations}/>
-                {locations.data?.items.length===0&&<p className="muted">无关联 Canvas</p>}
+                {locations.data?.items.length===0&&<p className="muted">暂无关联画布</p>}
                 <ul className="d02-rows">{locations.data?.items.map((location,index)=><li key={location.id}>
                   <span>{location.name===location.id?'项目画布'+(locations.data!.items.length>1?' '+(index+1):''):location.name} · {location.exact?'绑定最新版本':'绑定其他版本'}</span>
                   <Button variant="outline" size="sm" disabled={Boolean(mode)||busy} onClick={()=>onCanvas(location.id)}>打开 Canvas</Button>
@@ -305,7 +312,7 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
                 {versions.data?.nextBefore&&<Button variant="outline" size="sm" onClick={()=>setBefore(versions.data!.nextBefore)}>更早版本</Button>}
                 {before&&<Button variant="ghost" size="sm" onClick={()=>setBefore(null)}>返回最新版本列表</Button>}
                 {preview&&<section className="d02-section" aria-label="历史版本详情">
-                  <h4>Revision v{preview}</h4><ReadStatus {...historical}/>
+                  <h4>v{preview} 版本预览</h4><ReadStatus {...historical}/>
                   {historical.data?.kind==='detail'&&<><p>{historical.data.name}</p>
                     {'schemaVersion' in historical.data&&historical.data.schemaVersion===2?
                       <WorkflowEditorGraphPreview definition={historical.data}/>:<WorkflowTopologyPreview definition={historical.data}/>}</>}
@@ -336,7 +343,7 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
               </time></td><td className="workflow-record-version">v{item.definitionRevision}</td><td><span className={'run-status run-'+item.status}>{statusText(item.status)}</span></td>
               <td>{info.kind==='detail'?<RunThumbnails root={root} executionId={item.id}/>:'—'}</td>
               <td><ModalDialog onOpenChange={open=>{if(open)onSelection({...selection,runId:item.id})}} size="xl" contentClassName="workflow-manager-dialog workflow-run-dialog" trigger={<Button className="workflow-record-open" size="sm" variant="ghost" title="查看执行详情" aria-label={'查看 '+dateText(item.createdAt)+' 的运行'}>查看详情</Button>}>
-                <ModalHeader title={info.name} description={<>开始于 {dateText(item.createdAt)} · 流程版本 {item.definitionRevision}</>} closeLabel="关闭执行详情"/>
+                <ModalHeader title={info.name} description={<>开始于 {dateText(item.createdAt)} · v{item.definitionRevision}</>} closeLabel="关闭执行详情"/>
                 <ModalBody className="workflow-manager-dialog-body workflow-management">
                   <Suspense fallback={<p className="server-note" role="status">正在读取…</p>}>
                     <ManagedRun root={root} workflowId={info.id} id={item.id} canReadContent={info.kind==='detail'} onCanvas={onCanvas} renderRunOutputs={renderRunOutputs}/>
@@ -413,7 +420,7 @@ function ManagedRun({root,workflowId,id,canReadContent,onCanvas,renderRunOutputs
   }
   return <section className="d02-section" aria-label="Run 只读详情">
     <div className="d02-heading"><h4>执行状态</h4><Button variant="ghost" size="icon-sm" aria-label="刷新状态和内容" title="刷新状态和内容" disabled={run.loading||outputs.loading} onClick={()=>{run.retry();outputs.retry()}}><RefreshCw size={16} aria-hidden="true"/></Button></div><ReadStatus {...run}/>
-    {run.data&&!valid&&<p role="alert">该 Run 不属于当前 Workflow。</p>}
+    {run.data&&!valid&&<p role="alert">这条运行记录不属于当前流程。</p>}
     {execution&&valid&&<>
       <div className="d02-heading workflow-run-summary"><p><span className={'run-status run-'+execution.status}>{statusText(execution.status)}</span> · 共 {execution.nodeCount} 个步骤，已完成 {nodes.filter(node=>node.status==='succeeded').length} 个。{execution.status==='failed'?'可在下方步骤中查看失败原因。':''}</p>
         {typeof canvasId==='string'&&<Button size="sm" variant="outline" onClick={()=>onCanvas(canvasId)}>回到画布</Button>}</div>

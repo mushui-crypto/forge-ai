@@ -88,6 +88,28 @@
   :root { --duration-instant: 0ms; --duration-fast: 0ms; --duration-base: 0ms; --duration-normal: 0ms; --duration-slow: 0ms; }
 }
 
+[data-theme="light"] {
+  --color-background: #f4f6f9;
+  --color-surface: #ffffff;
+  --color-surface-elevated: #edf1f6;
+  --color-surface-overlay: rgb(255 255 255 / 96%);
+  --color-border: #cfd8e3;
+  --color-border-subtle: #e2e8f0;
+  --color-text-primary: #111827;
+  --color-text-secondary: #475569;
+  --color-text-muted: #64748b;
+  --color-danger: #c83e46;
+  --color-success: #1f8a5b;
+  --color-warning: #b7791f;
+  --color-info: #1d74a8;
+  --control-fill: #ffffff;
+  --control-fill-inactive: #eef2f7;
+  --shadow-sm: 0 1px 2px rgb(15 23 42 / 8%);
+  --shadow-md: 0 8px 24px rgb(15 23 42 / 10%);
+  --shadow-lg: 0 18px 48px rgb(15 23 42 / 14%);
+  --shadow-overlay: 0 24px 72px rgb(15 23 42 / 18%);
+}
+
 .forge-status-badge {
   display: inline-flex;
   min-height: 24px;

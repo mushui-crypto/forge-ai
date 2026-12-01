@@ -51,7 +51,8 @@
 .server-creation-item strong{overflow-wrap:anywhere}
 .server-creation-item small,.server-creation-item time{font-size:12px;color:#b6bbc3}
 .server-creation-item svg{color:#e8a174}
-.server-creation-item:focus-visible,.server-context-popover :focus-visible,.server-project-dialog :focus-visible,.server-composer :focus-visible{outline:2px solid #f08a3c;outline-offset:-2px}
+.server-creation-item:focus-visible,.server-context-popover :focus-visible,.server-composer :focus-visible{outline:2px solid #f08a3c;outline-offset:-2px}
+.server-project-dialog :focus-visible{outline:2px solid var(--color-accent-cyan);outline-offset:-2px}
 .server-director-view{display:grid;gap:16px;justify-items:start}
 .server-director-view .server-agent-tasks{width:100%}
 .server-sidebar button.server-brand{padding:0;background:none;border:0;align-self:start}

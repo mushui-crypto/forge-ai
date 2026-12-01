@@ -42,7 +42,7 @@ export function ProductionFixtureDialog({path,taskTitle,options,opener,onClose,o
     finally{setPending(false)}
   }
 
-  return <ModalDialog open onOpenChange={open=>{if(!open&&!pending)onClose()}} size="md" busy={pending} contentClassName="server-card server-project-dialog production-run-dialog" onCloseAutoFocus={event=>restoreDialogFocus(event,opener)}>
+  return <ModalDialog open onOpenChange={open=>{if(!open&&!pending)onClose()}} size="md" busy={pending} contentClassName="server-project-dialog production-run-dialog" onCloseAutoFocus={event=>restoreDialogFocus(event,opener)}>
     <ModalHeader title="确认 Fixture 执行" description={<>{taskTitle} · Workflow v{options.definitionRevision} · 零费用</>}/>
     <form className="server-form" onSubmit={event=>{event.preventDefault();void submit()}}>
       <ModalBody className="server-form">

@@ -421,7 +421,7 @@ export function CanvasManagedOutput({
       {headerStops ? <Square size={12} fill="currentColor" aria-hidden="true"/> :
         useStartIcon ? <Play size={12} fill="currentColor" aria-hidden="true"/> : headerLabel}
     </Button>
-  const iterationDialog = <ModalDialog open={continueOpen} onOpenChange={open=>{if(!busy)setContinueOpen(open)}} size="xl" busy={busy} contentClassName="server-card server-project-dialog output-card-dialog output-card-scroll-dialog canvas-output-continue-dialog"
+  const iterationDialog = <ModalDialog open={continueOpen} onOpenChange={open=>{if(!busy)setContinueOpen(open)}} size="xl" busy={busy} contentClassName="server-project-dialog output-card-dialog output-card-scroll-dialog canvas-output-continue-dialog"
     onCloseAutoFocus={event=>{const target=historyOpen?iterationOpener.current:iterateButton.current;if(target){event.preventDefault();target.focus()}}}>
     <ModalHeader title={<><History size={20} aria-hidden="true"/>迭代版本</>} className="output-card-dialog-header" closeLabel="关闭"/>
     <ModalBody className="canvas-iteration-layout">
@@ -504,7 +504,7 @@ export function CanvasManagedOutput({
       {(output.lastExecutionId||current)&&<span>{typeLabels[output.generationType]}</span>}
       <div className="canvas-managed-output-header-actions">
         {current && <span className="canvas-managed-output-version" aria-label={`当前采用版本 ${current.version}`}>v{current.version}</span>}
-      {current && <ModalDialog open={historyOpen} onOpenChange={open => { setHistoryOpen(open); if (open) { setError(''); setHistoryRetry(value => value + 1) } }} size="lg" contentClassName="server-card server-project-dialog output-card-dialog output-card-scroll-dialog canvas-output-history-dialog" trigger={<Button type="button" size="icon-sm" variant="ghost" aria-label="查看结果历史" title="结果历史" disabled={!current}><History size={14} aria-hidden="true"/></Button>}>
+      {current && <ModalDialog open={historyOpen} onOpenChange={open => { setHistoryOpen(open); if (open) { setError(''); setHistoryRetry(value => value + 1) } }} size="lg" contentClassName="server-project-dialog output-card-dialog output-card-scroll-dialog canvas-output-history-dialog" trigger={<Button type="button" size="icon-sm" variant="ghost" aria-label="查看结果历史" title="结果历史" disabled={!current}><History size={14} aria-hidden="true"/></Button>}>
         <ModalHeader title={<>{name} · 结果历史</>} className="output-card-dialog-header" closeLabel="关闭"/>
         <ModalBody className="output-card-dialog-body">
           {!historyView && <p role="status">正在读取历史…</p>}

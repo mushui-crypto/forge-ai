@@ -56,7 +56,7 @@ export function CanvasOutputCardDialog({projectId,source,onClose,onAdded,opener,
     void load()
     return ()=>controller.abort()
   },[root,retry])
-  return <ModalDialog open onOpenChange={open=>{if(!open&&!busy)onClose()}} size="md" busy={busy} contentClassName="server-card server-project-dialog output-card-dialog"
+  return <ModalDialog open onOpenChange={open=>{if(!open&&!busy)onClose()}} size="md" busy={busy} contentClassName="server-project-dialog output-card-dialog"
     onCloseAutoFocus={event=>restoreDialogFocus(event,opener,fallbackFocus?.())}>
     <ModalHeader title="添加到 Output Card" description={<>已选 {count} 项</>}/>
     <form className="output-card-asset-form" onSubmit={async event=>{
@@ -85,9 +85,9 @@ export function CanvasOutputCardDialog({projectId,source,onClose,onAdded,opener,
         {(loadError||error)&&<p role="alert">{loadError||error}</p>}
       </ModalBody>
       <ModalFooter>
-        {loadError&&<Button type="button" className="ui-button" onClick={()=>{setLoadError('');setLoading(true);setRetry(value=>value+1)}}>重新读取</Button>}
-        <Dialog.Close asChild><Button type="button" className="ui-button" disabled={busy}>取消</Button></Dialog.Close>
-        <Button className="ui-button primary" type="submit" disabled={submitDisabled}>{busy?'正在添加…':'添加到草稿'}</Button>
+        {loadError&&<Button type="button" variant="outline" onClick={()=>{setLoadError('');setLoading(true);setRetry(value=>value+1)}}>重新读取</Button>}
+        <Dialog.Close asChild><Button type="button" variant="outline" disabled={busy}>取消</Button></Dialog.Close>
+        <Button variant="brand" type="submit" disabled={submitDisabled}>{busy?'正在添加…':'添加到草稿'}</Button>
       </ModalFooter>
     </form>
   </ModalDialog>

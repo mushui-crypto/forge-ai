@@ -97,7 +97,11 @@
 .workflow-manager-dialog button:focus-visible{outline:2px solid var(--color-accent-cyan,#39c6d6);outline-offset:-2px}
 @media(max-width:600px){.workflow-manager-dialog .d02-rows li{flex-wrap:wrap}}
 
-.workflow-canvas-editor{width:min(1200px,calc(100vw - 32px));height:800px}
+.workflow-canvas-editor{width:min(1200px,calc(100vw - 32px));height:min(800px,calc(100dvh - 24px))}
+.workflow-notice{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border:1px solid color-mix(in srgb,var(--color-accent-cyan) 42%,transparent);border-radius:var(--radius-md);background:color-mix(in srgb,var(--color-accent-cyan) 10%,var(--color-surface));color:var(--color-text-primary);font-size:var(--font-size-xs)}
+.workflow-run-check{display:grid;gap:10px;padding:14px;border:1px solid var(--workspace-glass-border,var(--color-border));border-radius:var(--radius-md);background:color-mix(in srgb,var(--color-surface-elevated) 70%,transparent)}
+.workflow-run-check p{margin:0;font-size:var(--font-size-xs);color:var(--color-text-secondary)}
+.workflow-topology-label{fill:var(--color-text-secondary);font-size:11px;font-weight:500}
 .workflow-canvas-editor>header{flex:none}
 .workflow-canvas-editor>.workflow-manager-dialog-body{
   flex:1;
@@ -172,10 +176,10 @@
 .server-project-content .workflow-management .d02-index{flex:1;min-height:0;max-height:none;overflow:auto;overscroll-behavior:contain;margin:0}
 .workflow-management .d02-filters{gap:8px}
 .workflow-management .d02-detail{display:flex;flex-direction:column;min-height:0;overflow:hidden}
-.workflow-management .workflow-detail-card{flex:1 1 0;min-height:0;max-height:none;overflow:auto;overscroll-behavior:contain}
+.workflow-management .workflow-detail-card{flex:1 1 auto;min-height:min(360px,48dvh);max-height:none;overflow:auto;overscroll-behavior:contain}
 .workflow-management .workflow-detail-empty{display:flex;flex-direction:column}
 .workflow-management :is(.d02-list,.workflow-detail-empty)>.workspace-empty-state{min-block-size:min-content}
-.workflow-management .workflow-executions-card{display:flex;flex-direction:column;flex:0 1 auto;max-height:60%;min-height:0;overflow:auto;overscroll-behavior:contain}
+.workflow-management .workflow-executions-card{display:flex;flex-direction:column;flex:0 1 auto;max-height:46%;min-height:0;overflow:auto;overscroll-behavior:contain}
 .workflow-records-body{--record-row-height:72px;height:calc(40px + 3 * var(--record-row-height));min-height:0;overflow:auto;background:rgb(255 255 255 / 4%);border-radius:var(--radius-md)}
 .workflow-run-table th{height:40px}
 .workflow-record-pages{display:flex;align-items:center;justify-content:flex-end;gap:var(--space-2);padding-top:var(--space-2);font-size:var(--font-size-xs);color:var(--color-text-secondary)}

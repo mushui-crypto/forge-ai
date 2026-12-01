@@ -80,7 +80,7 @@ export function OutputCardAssetDialog({ path, projectPath, userId, image, disabl
       setAssets(null)
       setError('')
     }
-  }} size="md" busy={busy} contentClassName="server-card server-project-dialog output-card-dialog output-card-scroll-dialog output-card-promotion-dialog" trigger={iconOnly
+  }} size="md" busy={busy} contentClassName="server-project-dialog output-card-dialog output-card-scroll-dialog output-card-promotion-dialog" trigger={iconOnly
     ? <Button type="button" variant="outline" size="icon-sm" disabled={disabled} aria-label={dialogTitle} title={dialogTitle}
       data-canvas-asset-action><PackagePlus aria-hidden="true"/></Button>
     : <Button className="ui-button" disabled={disabled}>{dialogTitle}</Button>}>

@@ -349,7 +349,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
   canvasTarget?:{id:string;revision:number}
   boundCanvasId?:string;onSaved:(value:WorkflowDefinitionV2 & {canvasId?:string})=>void;onCancel:()=>void
   discardFallbackFocus?:()=>HTMLElement|null
-  renderCreation?:(slots:{cancel:ReactNode;graph:ReactNode;inspector:ReactNode})=>ReactNode
+  renderCreation?:(slots:{cancel:ReactNode;requestCancel:(opener:HTMLElement)=>void;graph:ReactNode;inspector:ReactNode})=>ReactNode
 }){
   const depth = useModalDepth()
   const manifests=useWorkflowRead<{manifests:NodeManifest[];models?:{text:string[];image:string[];vision:string[]}}>(`${root}/node-manifests`)
@@ -423,8 +423,8 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
   const creating=!definition
   const visualEditor=Boolean(renderCreation&&!boundCanvasId)
   const incompatibleEdges=incompatibleInputConnections(nodes,edges)
-  const inputIssue=nodes.some(node=>node.previewInputMode)?'Video 和 File 暂不可用于保存，请切换为 Text 或 Image。':
-    incompatibleEdges.size?`${incompatibleEdges.size} 条连线类型不匹配。请切回原输入类型或调整连线。`:''
+  const inputIssue=nodes.some(node=>node.previewInputMode)?'视频和文件输入暂不支持保存，请切换为文本或图片。':
+    incompatibleEdges.size?`${incompatibleEdges.size} 条连线类型不匹配，请调整输入类型或重新连线。`:''
   const outputIssue=workflowOutputs.some(output=>!output.name.trim())?'请输入流程结果名称。':''
   useLayoutEffect(()=>{
     if(!visualEditor)return
@@ -672,7 +672,9 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
     {manifests.loading&&<p role="status">正在读取节点目录…</p>}
     {manifests.error&&<p role="alert">{manifests.error} <Button variant="outline" onClick={manifests.retry}>重试</Button></p>}
   </>
-  const nameField=!boundCanvasId&&<label>Workflow 名称<input className="workspace-field" autoFocus={creating} value={name} maxLength={160} onChange={event=>setName(event.target.value)}/></label>
+  const nameField=!boundCanvasId&&<label>Workflow 名称<input className="workspace-field" autoFocus={creating} placeholder="输入流程名称" value={name} maxLength={160}
+    onFocus={event=>{if(creating&&event.currentTarget.value==='未命名 Workflow')event.currentTarget.select()}}
+    onChange={event=>setName(event.target.value)}/></label>
   const addNodeMenu=(label:string,level:number,after?:string,{generationOnly=false,withLabel=false}={})=>{
     const anchor=nodes.find(node=>node.id===after)
     const anchorManifest=anchor&&registry.find(item=>keyFor(item)===nodeKey(anchor))
@@ -811,7 +813,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
             onChange={event=>{const name=event.target.value;setNodes(current=>current.map(item=>item.id===node.id?{...item,name}:item))}}/></label>}
           {visualEditor&&<>
             {managed?<div className="workflow-inspector-field"><span>生成类型</span>
-              <span className="workspace-field-display">{imageGenerator?'Image':'Text'}{instance?.typeLocked?' · 已锁定':''}</span>
+              <span className="workspace-field-display">{imageGenerator?'图片':'文本'}{instance?.typeLocked?' · 已锁定':''}</span>
               {bindingIssue?<small role={canvasOutputs.loading?'status':'alert'}>{bindingIssue}</small>:
                 instance&&!instance.typeLocked?<small className="d02-meta">首次成功前，可在画布 Output 中切换类型。</small>:null}
               {requiresBinding&&canvasOutputs.error&&<Button type="button" size="sm" variant="outline" onClick={canvasOutputs.retry}>重新读取 Output</Button>}
@@ -848,7 +850,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
                       {input?'来自':'连接到'} <span className="workflow-node-number">{nodeNumber(peerIndex)}</span> {displayNodeTitle(peerNode)} · {peer.portId}
                     </small>
                   })}
-                </div>}):<span className="workflow-inspector-port-empty workspace-field-display">—</span>}
+                </div>}):<span className="workflow-inspector-port-empty workspace-field-display">暂无端口</span>}
                 </div>
               </section>)}
           </>}
@@ -896,8 +898,10 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
             </div>:<label key={key}
             className={visualEditor&&['text','instruction'].includes(key)?'workflow-inspector-field workflow-inspector-prompt':undefined}>
             <span>{({text:visualEditor?'提示词':'文本 / 提示词',instruction:'提取要求',assetId:'图片资产 ID',versionId:'图片版本 ID'} as Record<string,string>)[key]??key}{rule.required?' *':''}</span>
-            {rule.type==='boolean'?<select value={typeof parameters[key]==='boolean'?String(parameters[key]):''} onChange={event=>setParam(key,event.target.value?event.target.value==='true':undefined)}>
-              {!rule.required&&<option value="">未设置</option>}<option value="true">是</option><option value="false">否</option></select>:
+            {rule.type==='boolean'?<Select label={key} appearance="workspace" value={typeof parameters[key]==='boolean'?String(parameters[key]):'__unset__'}
+              disabled={busy}
+              options={[...(!rule.required?[{value:'__unset__',label:'未设置'}]:[]),{value:'true',label:'是'},{value:'false',label:'否'}]}
+              onValueChange={value=>setParam(key,value==='__unset__'?undefined:value==='true')}/>:
               key==='text'||key==='instruction'?<textarea className={visualEditor?'workspace-field workflow-prompt-textarea':undefined} rows={4}
                 placeholder={key==='instruction'?'默认提取可复用的生图提示词':undefined}
                 value={String(parameters[key]??'')} onChange={event=>setParam(key,event.target.value)}/>:
@@ -911,12 +915,22 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
       {visualEditor&&addNodeMenu('添加节点',0,undefined,{withLabel:true})}
       {visualEditor&&<WorkflowPortOutputSettings outputs={outputSettings} disabled={busy} onRename={renameWorkflowOutput} onRemove={removeWorkflowOutput}/>}
       </div>
+  const saveDisabledReason=busy?'正在保存…':
+    uploads.size?'正在上传图片，请稍候…':
+    !name.trim()?'请输入 Workflow 名称':
+    !nodes.length?'请至少保留一个节点':
+    inputIssue?inputIssue:
+    outputIssue?outputIssue:
+    conflict?'服务器已有更新，请关闭后重新读取':
+    !compatible?'当前流程包含不兼容的节点版本':
+    !changed?'当前内容尚未修改':undefined
   const saveButton=<Button variant={visualEditor?'brand':'default'}
-    disabled={busy||Boolean(uploads.size)||Boolean(inputIssue)||Boolean(outputIssue)||!changed||conflict||!compatible||!name.trim()||!nodes.length} onClick={()=>void save()}>
+    disabled={Boolean(saveDisabledReason)} title={saveDisabledReason} onClick={()=>void save()}>
     {busy?'正在保存…':canvasTarget?'保存到画布':creating?'保存为 Workflow':boundCanvasId?'保存到画布':'保存 Workflow'}
   </Button>
   if(visualEditor&&renderCreation)return <>{renderCreation({
     cancel,
+    requestCancel,
     graph:<fieldset disabled={busy} className="d02-editor workflow-create-content">
       <div className="workflow-create-save">{nameField}{saveButton}</div>
       {graph}

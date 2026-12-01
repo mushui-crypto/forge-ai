@@ -106,7 +106,7 @@ export function CanvasTextPromotion({projectId,actorId,runId,outputId,workflowNa
   const triggerLabel=intent?'恢复保存':'保存为资产'
   const dialog = <ModalDialog open={open} onOpenChange={next=>{if(!submitting.current){setOpen(next);onDialogOpenChange?.(next)}}} trigger={iconOnly?<Button type="button" size="icon-sm" variant="outline"
     aria-label={triggerLabel} title={triggerLabel} data-canvas-asset-action><PackagePlus aria-hidden="true"/></Button>:
-    <Button variant="outline">{triggerLabel}</Button>} size="md" busy={busy} contentClassName="server-card server-project-dialog output-card-dialog output-card-scroll-dialog output-card-promotion-dialog canvas-text-promotion-dialog"
+    <Button variant="outline">{triggerLabel}</Button>} size="md" busy={busy} contentClassName="server-project-dialog output-card-dialog output-card-scroll-dialog output-card-promotion-dialog canvas-text-promotion-dialog"
     onEscapeKeyDown={event=>{if(submitting.current)event.preventDefault()}}
     onInteractOutside={event=>{if(submitting.current)event.preventDefault()}}>
     <ModalHeader title="保存为资产" className="output-card-dialog-header"/>
