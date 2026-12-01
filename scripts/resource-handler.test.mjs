@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {createFrozenBusinessApiHandler} from './lib/frozen-resource-router.mjs'
+import {loadFrozenBusinessApiHandler} from './lib/frozen-business-router.mjs'
 import {createBusinessApiHandler, BusinessApiError} from '../server/src/api/business-router.ts'
 import {BusinessApiError as LeafError} from '../server/src/api/business-error.ts'
 import {ServerModeService} from '../server/src/modules/server-mode/service.ts'
 import {StorageService, StorageError} from '../server/src/modules/storage/service.ts'
 import {handleProjectResources} from '../server/src/api/resource-handler.ts'
 import {encodeKeysetCursor} from '../server/src/shared/keyset-cursor.ts'
+
+const createFrozenBusinessApiHandler=await loadFrozenBusinessApiHandler('resource')
 
 const config={environment:'test',corsOrigins:new Set(['http://localhost']),sessionTtlSeconds:3600,sessionIdleSeconds:1800,registrationEnabled:true,loginFailureLimit:5,loginFailureWindowSeconds:60}
 const root='/api/v1/projects/project',page={items:[{id:'asset'}],nextCursor:null,hasMore:false}

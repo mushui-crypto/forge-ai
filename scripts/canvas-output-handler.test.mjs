@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import {handleCanvasOutputs} from '../server/src/api/canvas-output-handler.ts'
 import test from 'node:test'
-import {createFrozenBusinessApiHandler} from './lib/frozen-canvas-output-router.mjs'
+import {loadFrozenBusinessApiHandler} from './lib/frozen-business-router.mjs'
 import {createBusinessApiHandler} from '../server/src/api/business-router.ts'
 import {AuthorizationService} from '../server/src/modules/authorization/service.ts'
 import {IdentityError} from '../server/src/modules/identity/service.ts'
+
+const createFrozenBusinessApiHandler=await loadFrozenBusinessApiHandler('canvas-output')
 
 const config={environment:'test',corsOrigins:new Set(['http://localhost'])}
 test('Canvas Output unavailable runtime differential preserves central authorization and transaction lifetime',async t=>{
