@@ -41,6 +41,7 @@ const keyFor=(item:NodeManifest)=>manifestKey(item.typeId,item.nodeSchemaVersion
 const nodeLabels:Record<string,string>={'asset.text@1':'文本输入','asset.image@1':'图片输入',
   'ai.text.generate@1':'Output · 文本','ai.image.generate@1':'Output · 图片','ai.image.describe@1':'Output · 文本','output.canvas@1':'画布输出'}
 const portLabels:Record<string,string>={'text@1':'文本','material.image@1':'图片','json@1':'JSON','boolean@1':'布尔值'}
+const peerPortLabels:Record<string,string>={prompt:'提示词',reference:'参考图',text:'文本',image:'图片'}
 const isInputManifest=(item:NodeManifest)=>item.category==='asset'&&item.inputs.length===0
 const isGenerationManifest=(item:NodeManifest)=>item.category==='ai'
 const isLegacyOutput=(node:Node)=>node.type.startsWith('output.')
@@ -825,19 +826,23 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
                 ]}
                 onValueChange={value=>{const next=typeOptions.find(item=>keyFor(item)===value);if(next)changeNodeType(node,next)}}/>
             </div>}
-            {([['输入端口',node.inputs],['输出端口',node.outputs]] as const).map(([label,ports])=>
+            {([['输入端口',node.inputs],['输出端口',node.outputs]] as const)
+              .filter(([,ports])=>ports.length>0)
+              .map(([label,ports])=>
               <section className="workflow-inspector-field" key={label} aria-label={label}>
                 <span>{label}</span>
                 <div className="workflow-inspector-ports">
-                {ports.length?ports.map((port,index)=>{
+                {ports.map((port,index)=>{
                   const input=label==='输入端口'
                   const connected=portConnections(node.id,input,port.id)
                   const marked=!input&&workflowOutputs.some(output=>sameEndpoint(output,{nodeId:node.id,portId:port.id}))
+                  const portTypeLabel=!input&&previewType?'暂不可连接':portLabels[port.dataType]??port.dataType
+                  const showTypeLabel=portTypeLabel!==port.name||port.required
                   return <div className="workflow-inspector-port workspace-field-display" key={port.id}
                     onMouseEnter={()=>highlight(node.id,connected.map(({peer})=>peer.nodeId))}
                     onMouseLeave={()=>highlight('',[])}>
                   <span className="workflow-node-number">{index+1}</span><strong>{input?port.name:previewType??port.name}</strong>
-                  <small>{!input&&previewType?'暂不可连接':portLabels[port.dataType]??port.dataType}{port.required?' · 必填':''}</small>
+                  {showTypeLabel&&<small>{portTypeLabel}{port.required?' · 必填':''}</small>}
                   {!input&&!previewType&&(marked?<small className="workflow-port-output-action" data-marked="true">已作为流程结果</small>:
                     <Button type="button" size="sm" variant="outline" className="workflow-port-output-action" disabled={busy}
                       aria-label={`将 ${port.name} 作为流程结果`} onClick={()=>markWorkflowOutput(node,port)}>作为流程结果</Button>)}
@@ -847,10 +852,10 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
                     return <small className="workflow-inspector-port-link" key={edgeId}
                       onMouseEnter={()=>highlight(node.id,[peer.nodeId])}
                       onMouseLeave={()=>highlight(node.id,connected.map(({peer})=>peer.nodeId))}>
-                      {input?'来自':'连接到'} <span className="workflow-node-number">{nodeNumber(peerIndex)}</span> {displayNodeTitle(peerNode)} · {peer.portId}
+                      {input?'来自':'连接到'} <span className="workflow-node-number">{nodeNumber(peerIndex)}</span> {displayNodeTitle(peerNode)} · {peer.portId?(peerPortLabels[peer.portId]??peer.portId):'依赖'}
                     </small>
                   })}
-                </div>}):<span className="workflow-inspector-port-empty workspace-field-display">暂无端口</span>}
+                </div>})}
                 </div>
               </section>)}
           </>}
@@ -879,7 +884,9 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
                     '可以只接参考图。想指定怎么改，就再接一条文本。':hasImage?'只接图片时，默认提取生图提示词。想指定读图任务，就再接一条文本。':'接入文本后，这里会显示提示词或来源。'}</span>}
                 {promptNode&&typeof prompt==='string'&&<small>来源：{promptNode.name||nodeTitle(promptNode)}</small>}
               </label>}
-          {!fixed&&!assetImage&&!inputMode&&Object.entries(config?.configSchema.properties??{}).filter(([key])=>key!=='size').map(([key,rule])=>key==='model'?
+          {!fixed&&!assetImage&&!inputMode&&Object.entries(config?.configSchema.properties??{}).filter(([key])=>key!=='size').map(([key,rule])=>{
+            const paramLabel=({text:visualEditor?'提示词':'文本 / 提示词',instruction:'提取要求',assetId:'图片资产',versionId:'图片版本'} as Record<string,string>)[key]??key
+            return key==='model'?
             <div className={resolutionManifest?'workflow-model-resolution':undefined} key={key}>
               <div className="workflow-inspector-field"><span>模型</span>
               <Select label="模型" appearance="workspace"
@@ -897,8 +904,8 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
               </div>}
             </div>:<label key={key}
             className={visualEditor&&['text','instruction'].includes(key)?'workflow-inspector-field workflow-inspector-prompt':undefined}>
-            <span>{({text:visualEditor?'提示词':'文本 / 提示词',instruction:'提取要求',assetId:'图片资产 ID',versionId:'图片版本 ID'} as Record<string,string>)[key]??key}{rule.required?' *':''}</span>
-            {rule.type==='boolean'?<Select label={key} appearance="workspace" value={typeof parameters[key]==='boolean'?String(parameters[key]):'__unset__'}
+            <span>{paramLabel}{rule.required?' *':''}</span>
+            {rule.type==='boolean'?<Select label={paramLabel} appearance="workspace" value={typeof parameters[key]==='boolean'?String(parameters[key]):'__unset__'}
               disabled={busy}
               options={[...(!rule.required?[{value:'__unset__',label:'未设置'}]:[]),{value:'true',label:'是'},{value:'false',label:'否'}]}
               onValueChange={value=>setParam(key,value==='__unset__'?undefined:value==='true')}/>:
@@ -907,7 +914,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
                 value={String(parameters[key]??'')} onChange={event=>setParam(key,event.target.value)}/>:
               <input className={visualEditor?'workspace-field':undefined} type={rule.type==='number'?'number':'text'} step="any" value={String(parameters[key]??'')} onChange={event=>
                 setParam(key,event.target.value===''&&!rule.required?undefined:rule.type==='number'?event.target.valueAsNumber:event.target.value)}/>}
-          </label>)}
+          </label>})}
           {resolutionUnavailable&&<p className="d02-meta" role="status">当前模型或节点版本不支持修改此 Output 的分辨率。</p>}
           </div>
         </section>

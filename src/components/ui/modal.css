@@ -118,7 +118,7 @@
 .danger-confirmation [data-variant="destructive"] {
   border: 1px solid transparent;
   background: var(--color-danger);
-  color: var(--forge-on-gradient);
+  color: var(--color-danger-foreground, var(--forge-on-gradient));
 }
 
 .forge-modal :where(.field-grid) {

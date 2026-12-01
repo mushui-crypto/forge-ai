@@ -190,9 +190,7 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
           <SearchField className="d02-search" label="搜索 Workflow 名称" placeholder="搜索名称" maxLength={160} value={selection.q} onChange={event=>filter({q:event.target.value})}/>
         </div>
         <ReadStatus {...catalog}/>
-        {catalog.data&&!visibleItems.length&&<EmptyState title={selection.q?'没有匹配的 Workflow':'暂无 Workflow'}>
-          {!selection.q&&canEdit&&<Button type="button" variant="brand" size="sm" disabled={busy} onClick={()=>setMode('create')}>新建 Workflow</Button>}
-        </EmptyState>}
+        {catalog.data&&!visibleItems.length&&<EmptyState title={selection.q?'没有匹配的 Workflow':'暂无 Workflow'}/>}
         {!!visibleItems.length&&<ul className="d02-index">{visibleItems.map(item=>{
           const editing=mode==='rename'&&renameSide==='list'&&selection.id===item.id
           const content=<>
@@ -228,8 +226,8 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
       <div className="d02-detail">
         {draft?<section className="server-card workflow-detail-card" aria-label="节点编辑">{draft.inspector}</section>:<>
         {!selection.id&&<section className="server-card workflow-detail-card workflow-detail-empty"><EmptyState title="选择一个 Workflow">
-          <p className="d02-meta">从左侧选择流程查看节点结构、版本历史与运行记录{canEdit?'，或新建一个流程。':'。'}</p>
-          {canEdit&&<Button type="button" variant="outline" size="sm" disabled={busy} onClick={()=>setMode('create')}>新建 Workflow</Button>}
+          <p className="d02-meta">从左侧选择流程查看节点结构、版本历史与运行记录{canEdit?'，或点击左侧「新建」创建流程。':'。'}</p>
+          {canEdit&&visibleItems.length>0&&<Button type="button" variant="outline" size="sm" disabled={busy} onClick={()=>setMode('create')}>新建 Workflow</Button>}
         </EmptyState></section>}
         {selection.id&&<ReadStatus {...definition}/>}
         {info&&<section className="server-card workflow-detail-card workflow-summary-card" aria-label="Workflow 详情">
@@ -290,7 +288,7 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
                 {locations.data?.items.length===0&&<p className="muted">暂无关联画布</p>}
                 <ul className="d02-rows">{locations.data?.items.map((location,index)=><li key={location.id}>
                   <span>{location.name===location.id?'项目画布'+(locations.data!.items.length>1?' '+(index+1):''):location.name} · {location.exact?'绑定最新版本':'绑定其他版本'}</span>
-                  <Button variant="outline" size="sm" disabled={Boolean(mode)||busy} onClick={()=>onCanvas(location.id)}>打开 Canvas</Button>
+                  <Button variant="outline" size="sm" disabled={Boolean(mode)||busy} onClick={()=>onCanvas(location.id)}>打开画布</Button>
                 </li>)}</ul>
 
               </ModalBody>
