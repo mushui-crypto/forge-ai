@@ -371,6 +371,10 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
       assert.equal(binding.length,2)
       assert.ok(binding.every(node=>node.definitionRevision===1&&node.status==='valid'))
       await browser.activate('生成','.canvas-managed-output button[aria-label="生成"]')
+      // Bring the generated version into view so its lazy text preview can load.
+      await wait('document.querySelector(".canvas-managed-output-version")?.textContent==="v1"','first generated Output version')
+      await openWorkflow()
+      await clickSelector('button[aria-label="定位 Workflow"]')
       await wait(result,'formal Text Output')
       assert.equal(calls.length,2)
       await reopen()
