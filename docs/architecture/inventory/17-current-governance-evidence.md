@@ -1,3 +1,5 @@
+[批次派发的会话字段](27-batch-dispatch-session.md)记录 Director 实际消费字段、已删除的用户投影与隔离 PG 回归。
+
 # 当前治理证据与剩余价值
 
 ## Workflow 文件大小显示（2026-12-01，基线 fc7bc02）

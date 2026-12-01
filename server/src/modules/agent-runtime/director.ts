@@ -22,7 +22,7 @@ export class DirectorService {
   private readonly identity:IdentityService
   constructor(pool:Pool,identity:IdentityService) { this.pool=pool;this.identity=identity }
 
-  async submit(input:{projectId:string;conversationId?:string;rerunId?:string;continueFrom?:string;canvasId?:unknown;prompt?:unknown;directSkill?:unknown;productionTask?:unknown;productionBatch?:{batchId:string;taskId:string};productionSource?:unknown;imageCount?:unknown;generationType?:unknown;modelId?:unknown;referenceObjectId?:unknown;referenceMaterialId?:unknown;contextObjectId?:unknown;quotedReplyId?:unknown;aspectRatio?:unknown;imageSize?:unknown;output?:unknown;actorId:string;session:AuthenticatedSession;key:string;requestId:string}) {
+  async submit(input:{projectId:string;conversationId?:string;rerunId?:string;continueFrom?:string;canvasId?:unknown;prompt?:unknown;directSkill?:unknown;productionTask?:unknown;productionBatch?:{batchId:string;taskId:string};productionSource?:unknown;imageCount?:unknown;generationType?:unknown;modelId?:unknown;referenceObjectId?:unknown;referenceMaterialId?:unknown;contextObjectId?:unknown;quotedReplyId?:unknown;aspectRatio?:unknown;imageSize?:unknown;output?:unknown;actorId:string;session:Pick<AuthenticatedSession,'id'|'userId'|'tokenHash'>;key:string;requestId:string}) {
     const {projectId,actorId}=input
     const prompt=typeof input.prompt==='string'?input.prompt.trim():''
     const direct=input.directSkill!==undefined
