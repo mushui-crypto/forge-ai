@@ -35,6 +35,10 @@ test('conversation refresh keeps legacy worker replies and previews mutually exc
   const active=await submit(conversationRoute+'/messages','升级期间仍在执行的任务')
   const preview='## 正式'
   await conversations.saveReplyPreview(projectId,active.runId,preview)
+  // Late short or equal-length fragments cannot replace a durable prefix.
+  await conversations.saveReplyPreview(projectId,active.runId,'短')
+  await conversations.saveReplyPreview(projectId,active.runId,'X'.repeat(preview.length))
+  assert.equal((await pool.query('SELECT content FROM agent_director_reply_previews WHERE task_run_id=$1',[active.runId])).rows[0].content,preview)
   const snapshot=async()=>{
     const response=await call(owner,conversationRoute)
     assert.equal(response.status,200,JSON.stringify(response.error))
@@ -87,4 +91,18 @@ test('conversation refresh keeps legacy worker replies and previews mutually exc
   assert.equal(resumed.runs.find(run=>run.id===interrupted.runId).jobState,'outcome_unknown')
   assert.equal(resumed.progress.runs.find(run=>run.runId===interrupted.runId).preview,'中断前的公开内容')
   assert.equal(resumed.messages.some(row=>row.runId===interrupted.runId),false)
+  assert.equal(resumed.progress.runs.find(run=>run.runId===interrupted.runId).partial,'中断前的公开内容')
+
+  const ambiguous=await submit(conversationRoute+'/messages','旧版同事务有两条回复')
+  await conversations.saveReplyPreview(projectId,ambiguous.runId,'待匹配前缀')
+  const ambiguousIds=await withTransaction(pool,async({client})=>{
+    const first=await legacyAppend(client,ambiguous)
+    const second=await new ConversationRepository(client).append(projectId,ambiguous.conversationId,'assistant','reply',message)
+    return [first,second]
+  })
+  assert.equal(await queue.finishExecution(ambiguous.job,workerId,'completed'),true)
+  const ambiguousSnapshot=await snapshot()
+  for(const id of ambiguousIds)assert.equal(ambiguousSnapshot.messages.find(row=>row.id===id).runId,null,'ambiguous legacy replies must not acquire a guessed run identity')
+  assert.equal(ambiguousSnapshot.progress.runs.find(row=>row.runId===ambiguous.runId).preview,null)
+  assert.equal(ambiguousSnapshot.messages.find(row=>row.id===finalMessageId).runId,active.runId,'historical unique identity survives later ambiguous turns')
 })
