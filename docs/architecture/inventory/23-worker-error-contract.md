@@ -31,25 +31,23 @@ Deletion Test 通过：删除六份旧执行体仍能从真实服务路径得到
 
 ## 独立行为基线与机器约束
 
-长期入口为现有 `npm test` 的 `scripts/*.test.mjs` 自动发现，以及可定向运行的：
+普通用例由 npm test 自动发现，也可以定向运行。清除数据库环境后，8 项通过，零跳过。
 
 ```sh
-DATABASE_URL_TEST=<隔离本机测试集群URL> node --experimental-strip-types --test scripts/worker-error-contract.test.mjs
+env -u DATABASE_URL -u DATABASE_URL_TEST node --experimental-strip-types --test scripts/worker-error-contract.test.mjs
 ```
 
-测试不读取 `.env.postgres` 或宿主 DATABASE_URL。derivative 用例只接受显式本机 `DATABASE_URL_TEST`，沿用已有集成 fixture 的 create/migrate/drop 临时库生命周期，生成独占 UUID 库并核对 current_database；再把该库 URL 传给白名单子进程。存储仅用 `127.0.0.1:1`、测试 bucket 和假凭据，不继承宿主存储身份。没有显式测试 URL 时，这一用例明确 skip，其他四项仍可执行；不制造全局 zero-skip 政策。
+四个子进程分别只允许一个真实 Worker 方法访问抛错 pool，其余三个方法返回空结果。每个子进程核对唯一一行 stderr 的事件名、错误类型和换行。交换 Agent/Workflow 事件名造成两个 PersistenceError 用例失败，交换 Batch/Deletion 事件名造成两个 TypeError 用例失败。恢复两次变异后，生产文件与原提交逐字一致。其余用例覆盖 shutdown rejection identity、derivative 服务接线、72 行固定字节及旧内联实现删除守卫。历史旧/新 18 行字节相等；Error.name 沿用原值。
 
-五项约束：
+真实 PG 验收独立运行，1 项通过，零跳过。配置仓内测试 fixture 所需的 DATABASE_URL_TEST 或 .env.postgres 后执行：
 
-- 六事件 × 十二输入，共 72 行预期 stderr 字节；固定输入/期望值不由新实现推导。覆盖 TypeError、自定义 name、引号/换行/Unicode、空和 undefined name、null/undefined/字符串/数值/BigInt/Symbol、带恶意 getter/toJSON 的非 Error。stdout 必须为空。
-- 静态 AST 只阻止六个旧事件对象正文重新进入 index；不固定回调参数名、import 写法或回调语法。
-- 三个独立服务子进程覆盖六条真实接线；四条使用抛错 pool，derivative 使用真实临时 PG 库和替代 runner，shutdown 验证原 rejection identity 仍向 waitForWorkerShutdown 传播。stdout 为空，stderr 字段和字节精确匹配。
+```sh
+node --experimental-strip-types --test scripts/worker-error-contract.integration.mjs
+```
 
-独立旧基线来自 fc7bc02 六条回调及服务实测，旧回调只保存在私有调查证据，不进入长期仓库测试。旧/新六事件 × 三输入的 18 行逐字相等；独立复审亦核对原六回调与基线一致。消息、stack、cause 和非 Error 原始 payload 仍被省略；Error.name 按历史合同原样保留，不能声称 name 已脱敏或全局日志绝不含敏感信息。
+现有 executionFixture 校验本机 54330/forge_ai_test，创建、迁移、清理独占随机库；测试把随机库 URL 传入与普通测试共用的 derivative 场景。白名单子进程仅使用回环存储端点和假凭据。普通场景使用回环拒绝端口。共享 PG 容器继续运行。
 
-## 本地验收与限制
-
-Node 24.18.0 / macOS、PostgreSQL 16.14 专用本机集群，先单独复现 derivative 子进程，再运行上述五项：5 pass / 0 fail / 0 skip。三次负向变异均被捕获。typecheck、lint（317 个脚本语法检查及 ESLint）、生产 build 通过；Item29 分类测试 1 pass / 0 skip，直接依赖边界 check diagnostics=0（仍有已分类未解析引用，不证明完整传递图）。临时库已删除，独占集群停机。私有日志在 `/tmp/forge-worker-error-evidence`，不是仓库运行前置文件。
+原生产实现提交已通过 typecheck、lint、build 与 Item29 依赖检查。本次复审修订仅涉及测试与记录。验证日志保存在 /tmp/forge-worker-error-evidence。
 
 不新增 GitHub Actions 步骤，使用本地入口。不把历史 CI 或其他 PR 的结果提升为本 head 通过。未跑全量 npm test、浏览器、模型、RustFS 媒体、LinuxKit 或生产验收；本批没有 UI、SQL、业务写入或 Provider 变更。没有真实付费请求、部署或合并。Item43 风险与暂停实验、Local 保留及 Item36 裁决继续有效。
 

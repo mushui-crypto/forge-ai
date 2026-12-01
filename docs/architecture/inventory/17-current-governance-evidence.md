@@ -1,6 +1,6 @@
 ## Item55 / P1-5 服务 Worker 日志（2026-12-01，本地待复审）
 
-基线 main `fc7bc02`，本分支仅删除 index 的六份相同错误序列化，保留调度/领域状态，统一到有界 worker error owner；[ADR-023、真实消费者、Deletion Test 与验收边界](23-worker-error-contract.md)。五项定向测试（含隔离 PG derivative）5 pass / 0 skip；三个变异被捕获，typecheck/lint/build 通过。无新增 Actions 配置；不代表整个 P1-5 完成，也不把 PR120–123 分支视为已合并。Agent 首轮延迟 500ms，后续固定间隔，先前立即首轮说法应以此更正。Item43 风险/暂停实验、Local 保留和 Item36 裁决继续有效；未调查范围仍开放。
+基线 main `fc7bc02`，本分支仅删除 index 的六份相同错误序列化，保留调度/领域状态，统一到有界 worker error owner；[ADR-023、真实消费者、Deletion Test 与验收边界](23-worker-error-contract.md)。普通用例 8 pass / 0 skip，独立 PG derivative 集成 1 pass / 0 skip，两组同类事件互换各触发两项失败；三个变异被捕获，typecheck/lint/build 通过。无新增 Actions 配置；不代表整个 P1-5 完成，也不把 PR120–123 分支视为已合并。Agent 首轮延迟 500ms，后续固定间隔，先前立即首轮说法应以此更正。Item43 风险/暂停实验、Local 保留和 Item36 裁决继续有效；未调查范围仍开放。
 
 # 当前治理证据与剩余价值
 
