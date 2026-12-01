@@ -14,6 +14,14 @@
 - Item35按缓存生命周期有限收口；Item43仍 Planned/OPEN：Mac hidden/focusout、Space keyUp/CDP与GET迟到、原board pointer超时未证明同因。保留原失败，Linux通过和正确键码不关闭这些风险。
 - 精确main [Actions run 46260178014](https://github.com/mushui-crypto/forge-ai/actions/runs/46260178014) 因付款/额度未启动（runner_id=0、steps=[]），不是测试通过或代码失败；未重跑、改计费或部署。Item6原Done定义含上线，PR82合并不足以证明上线验收，不能误关。
 
+### Workflow 提升素材的来源字段（2026-12-01）
+
+以 `fc7bc02` 为基线。无论是文本还是图片，`commitPromotion` 都从同一个已提交输出创建资产或追加版本，再在同一事务写入素材引用和幂等回执。两处原来分别把执行、批次、输出、节点运行、尝试次数和模拟标志映射到领域字段。本次在事务内部映射一次；素材引用增加版本 ID，响应和回执增加端口与输出项下标。直接响应保留原字段顺序，两处持久化列均为 JSONB。
+
+删除任一持久化记录都会破坏实际读取路径。`readTextExport` 逐字段核对引用和回执，`readCommittedInlineOutputs` 的文本提升投影按回执中的执行与输出 ID 查询，幂等重放返回回执快照。另一方案是让素材引用保存整个回执来源，会把端口和下标加入既有引用契约。保留两种记录形状，只删除重复映射。上传引用仍由上传模块写入。
+
+原版和候选均用 PostgreSQL 17、真实 HTTP 对照首次响应、回执重放、引用精确字段及错误引用导致下载 409。Linux 上使用本地 RustFS 和测试解码协议 peer 验证输出卡的图片及文本创建、追加、重放和下载。该图片用例将已有开发隔离选项显式传给测试 API 子进程；未验证生产解码隔离。更改候选的端口字段映射会使新增的响应断言失败。
+
 ### 兼容与剩余价值边界（Items44–46）
 
 AssetVersion轻引用、完整历史快照与多素材关联各有消费者。上传 linkVersion 与 Output promotion 在 simulation、引用元数据和状态上不同，Item45否决强合 owner/抽 INSERT；保留原字节、固定版本、跨项目授权及幂等收据，不制造迁移任务。该结论来自静态读取，未新增动态 PG/存储验证。
@@ -79,7 +87,7 @@ Item44其余未调查任务继续按下表保留，不自动划为无价值，�
 |P0-3 测试矩阵|PR95/103/105局部交付；Item36仅选定preflight新增summary否决|其他入口、环境fingerprint、exit0+skip历史resume责任仍开放，适用必验层级属政策|
 |P0-4 导入边界|PR96/97/104局部交付，直接边check通过|执行字符串/传递图未证明；纯搬目录否决不覆盖这些限制|
 |P1-1 schema/error|Item32显示HTTP envelope与provider error刻意不同|全API字段重复映射未调查；不等于全部否决|
-|P1-2 lineage|Item31确认slot/Card/Canvas不同事实，不合并owner|所有AssetVersion/Material来源和重复payload删除未调查|
+|P1-2 lineage|Item31确认slot/Card/Canvas不同事实，不合并owner|Workflow 提升的引用与收据字段见上节；其余 AssetVersion/Material 来源仍待核实|
 |P1-3 recovery projection|Item31仅取消/managed output关键链局部核验|Agent与Workflow全部恢复消费者/读投影未调查，unknown不重放合同保留|
 |P1-4 Review|Item37两候选证据否决，selection已委托同owner|开放通用Review/多角色会签属未来政策，不是当前阻塞|
 |P1-5 observability|PR108日志路径安全已交付；Item32 usage SSOT属政策|Worker/迁移/storage全关联链未调查；不宣称全logger完成|
