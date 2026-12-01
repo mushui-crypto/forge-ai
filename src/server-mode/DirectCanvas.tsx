@@ -56,12 +56,20 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
     if(intent&&alive.current&&intent.scope===scopeRef.current&&intent.epoch===viewEpoch.current)setLocation(intent)
   }
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;viewEpoch.current++;locationFrames.current?.abort()}},[locationScope])
-  async function prepareWorkflowEdit(){
+  const {prepareWorkflowEdit,refreshAfterWorkflowSave}=canvas
+  const nodes=useProjectWorkflowNodes({data,port:saved?canvas.connectionPort:null,canEdit:saved,authEpoch,prepare:prepareWorkflowEdit,refreshCanvas:refreshAfterWorkflowSave})
+  async function prepareEditor(){
+    editorIntent.current=beginLocationIntent()
+    if(saved)return prepareWorkflowEdit()
     if(canvas.isSavePending())throw Error('请先等待画布保存。')
-    return data.document.revision
+    const result=await directSave.command(()=>apiClient.post(draftPath,{expectedRevision:0,forAgent:true}))
+    return result.canvas.document.revision
   }
-  async function workflowSaved(){await canvas.refreshConnections();canvas.retryWorkflowBindings()}
-  const nodes=useProjectWorkflowNodes({data,port:saved?canvas.connectionPort:null,canEdit:saved,authEpoch,prepare:prepareWorkflowEdit,refreshCanvas:workflowSaved})
+  async function editorSaved(workflowId:string){
+    const intent=editorIntent.current
+    await refreshAfterWorkflowSave()
+    setDefinitionId(workflowId);requestLocation(intent?{...intent,definitionId:workflowId}:null)
+  }
   async function prepareOutput(target?:CanvasOutput){
     if(target)executionIntents.current.set(target.id,beginLocationIntent())
     return nodes.prepareExecution(target)
@@ -202,31 +210,13 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
       execution:<>
         {saved&&nodes.outputs.length>0&&<Button type="button" variant="ghost" size="icon-sm" aria-label="定位 Workflow" title="定位 Workflow" onClick={()=>requestLocation({...beginLocationIntent(),definitionId:definitionId??nodes.outputs[0]!.definitionId})}><LocateFixed size={16} aria-hidden="true"/></Button>}
         <CanvasWorkflowEditorButton projectId={id} canvasId={id}
-          ready={canvas.saveState==='Unsaved'||canvas.saveState==='Saved'} prepare={async()=>{
-            editorIntent.current=beginLocationIntent()
-            if(canvas.isSavePending())throw Error('请先等待画布保存。')
-            if(saved)return data.document.revision
-            const result=await directSave.command(()=>apiClient.post(draftPath,{expectedRevision:0,forAgent:true}))
-            return result.canvas.document.revision
-          }} onSaved={async workflowId=>{
-            const intent=editorIntent.current
-            await workflowSaved()
-            setDefinitionId(workflowId);requestLocation(intent?{...intent,definitionId:workflowId}:null)
-          }}/>
+          ready={canvas.saveState==='Unsaved'||canvas.saveState==='Saved'} prepare={prepareEditor} onSaved={editorSaved}/>
         {saved&&<CanvasExecutionPanel showRunHistory projectId={id} canvasId={id} actorId={actorId} authEpoch={authEpoch}
           revision={data.document.revision} canvasSaved={canvas.saveState==='Saved'} onProjection={setProjection}
           preferredDefinitionId={definitionId??directSave.createdDefinition}
           workflowActions={group=>group?.valid&&!group.updateAvailable?<CanvasWorkflowEditorButton key={group.id}
             projectId={id} canvasId={id} selection={group} ready={canvas.saveState==='Saved'}
-            prepare={async()=>{
-              editorIntent.current=beginLocationIntent()
-              if(canvas.isSavePending())throw Error('请先等待画布保存。')
-              return data.document.revision
-            }} onSaved={async workflowId=>{
-              const intent=editorIntent.current
-              await workflowSaved()
-              setDefinitionId(workflowId);requestLocation(intent?{...intent,definitionId:workflowId}:null)
-            }}/>:null}
+            prepare={prepareEditor} onSaved={editorSaved}/>:null}
           onCanvasProjected={refreshCanvas} onOpenAsset={target=>leave(()=>onOpenAsset(target))}/>}
       </>,
     }}/></>

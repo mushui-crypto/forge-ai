@@ -179,3 +179,5 @@ usage ledger在Item32中明确权威待决策，本轮未追踪所有读写；co
 Workflow 的两处幂等查找已收敛到持久层同一事务步骤，保留两次实际复核；[调用方、删除检验及 PG 反例](./30-workflow-job-admission.md)。取消任务及通用身份锁不具备相同合同，本批保留独立实现。
 [ADR-032：三条 HTTP 分支的 JSON 对象解析、基线与剩余范围](32-request-body-parsing.md)（待独立复审）。
 [ADR-034：响应体中断、写入收据与本阶段暂缓依据](34-json-read-interruption.md)（本地待独立复审）。
+
+审计 75 的画布候选已完成本地实施，待独立复审。两个入口在 pending 时拒绝编辑，成功刷新各重绑一次，修正项目读取失败仍重绑的路径。[ADR 与浏览器回归边界](workflow-canvas-refresh.md)。

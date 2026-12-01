@@ -1818,15 +1818,8 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
       if(row?.getClientRects().length)row.scrollIntoView({block:'nearest',inline:'nearest'})
     })
   }
-  async function prepareWorkflowEdit(){
-    if(canvas.isSavePending())throw Error('请先等待画布保存。')
-    return data.document.revision
-  }
-  async function workflowSaved(){
-    await canvas.refreshConnections()
-    canvas.retryWorkflowBindings()
-  }
-  const nodes=useProjectWorkflowNodes({data,port:canvas.connectionPort,canEdit,authEpoch,prepare:prepareWorkflowEdit,refreshCanvas:workflowSaved})
+  const {prepareWorkflowEdit,refreshAfterWorkflowSave}=canvas
+  const nodes=useProjectWorkflowNodes({data,port:canvas.connectionPort,canEdit,authEpoch,prepare:prepareWorkflowEdit,refreshCanvas:refreshAfterWorkflowSave})
   // Canvas content and its pinned definitions are loaded separately. Do not expose
   // old instructions between the mutation response and the binding refresh.
   const workflowBindingsReady=data.objects.every(object=>{
@@ -1884,7 +1877,7 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
       await apiClient.patch(bound?`${canvasPath}/workflows/${id}`:`${workflowPath}/${id}`,
         {name,expectedRevision,...(bound?{expectedCanvasRevision}:{})})
       setRename(null)
-      await workflowSaved()
+      await refreshAfterWorkflowSave()
     }catch(cause){
       setPlacementError(cause instanceof Error?cause.message:'无法保存名称。')
     }finally{placementLock.current=false;setPlacing(false)}
@@ -1958,7 +1951,7 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
           <header>
             <h3>Workflow</h3>
             {canEdit&&<CanvasWorkflowEditorButton iconOnly projectId={project.id} canvasId={data.document.id}
-              ready={placementReady} prepare={prepareWorkflowEdit} onSaved={workflowSaved}/>}
+              ready={placementReady} prepare={prepareWorkflowEdit} onSaved={refreshAfterWorkflowSave}/>}
           </header>
           {canEdit&&<div className="canvas-workflow-node-actions">
             {(['input','output'] as const).map(role=>{
@@ -2019,7 +2012,7 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
                       selectedId={definition.id} ready={placementReady} onSaved={async updated=>{await onSaved(updated);canvas.retryWorkflowBindings()}}/>:
                       <CanvasWorkflowEditorButton iconOnly projectId={project.id} canvasId={data.document.id} selection={definition}
                         label={`编辑 ${definition.name}`} bindToCanvas={portable&&boundRevision===definition.revision}
-                        ready={placementReady&&versioned&&!fixedOutput} prepare={prepareWorkflowEdit} onSaved={workflowSaved}/>}
+                        ready={placementReady&&versioned&&!fixedOutput} prepare={prepareWorkflowEdit} onSaved={refreshAfterWorkflowSave}/>}
                     <Button type="button" variant="ghost" size="icon-sm" title={fixedOutput?'放到画布':'复制'} aria-label={`${fixedOutput?'放到画布':'复制'} ${definition.name}`}
                       disabled={!placementReady||(fixedOutput?!canPlaceWorkflow||!localOutput||boundRevision!==undefined:definition.nodes.some(node=>
                         node.type==='asset.image@1'&&'inputs' in node&&Array.isArray(node.inputs)&&node.inputs.length>0))}
