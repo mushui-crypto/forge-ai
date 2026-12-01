@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import type { FrozenOutputInput } from '../workflow-runtime/canvas-output-inputs.ts'
 import { getGenrePack } from './genre-pack-registry.ts'
@@ -46,18 +46,54 @@ export function validateHandoffResult(result: unknown, request: HandoffRequest):
 
 export type HandoffPersistence = { taskRunId: string; jobId: string; handoffId: string }
 export function deriveHandoffId(request: Pick<HandoffRequest, 'root_run_id'|'parent_run_id'|'parent_handoff_id'|'handoff_id'|'to_role'|'intent'|'snapshot_id'>): string { return `${request.root_run_id}:${request.parent_run_id}:${request.parent_handoff_id ?? 'root'}:${request.handoff_id}:${request.to_role}:${request.intent}:${request.snapshot_id}` }
+const stablePayloadHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value, Object.keys((value as Record<string, unknown>) ?? {}).sort())).digest('hex')
+const identityConflict = () => Object.assign(new Error('Handoff idempotency conflict.'), { code: 'IDEMPOTENCY_CONFLICT', status: 409 })
+
+export async function dispatchHandoffOutbox(client: PoolClient, outboxId: string, actorId: string, sessionId: string): Promise<HandoffPersistence> {
+  const outbox = await client.query<any>(`SELECT * FROM agent_handoff_outbox WHERE id=$1 FOR UPDATE`, [outboxId])
+  if (!outbox.rowCount) throw new Error('Handoff outbox intent not found.')
+  const intent = outbox.rows[0]
+  if (intent.state === 'dispatched') {
+    const job = await client.query<any>('SELECT id,task_run_id FROM server_agent_jobs WHERE project_id=$1 AND idempotency_key=$2', [intent.project_id, intent.dispatch_key])
+    if (!job.rowCount) throw new Error('Dispatched handoff is missing its job.')
+    return { taskRunId: job.rows[0].task_run_id, jobId: job.rows[0].id, handoffId: intent.handoff_id }
+  }
+  const request = intent.payload as HandoffRequest
+  const taskRunId = intent.task_run_id
+  const jobId = randomUUID()
+  const inserted = await client.query<any>(`INSERT INTO server_agent_jobs(id,project_id,task_id,task_run_id,session_id,actor_id,idempotency_key,payload_hash,state)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,'queued') ON CONFLICT(project_id,idempotency_key) DO NOTHING RETURNING id,task_run_id`,
+    [jobId, intent.project_id, intent.task_id, taskRunId, sessionId, actorId, intent.dispatch_key, stablePayloadHash(request)])
+  let job = inserted.rows[0]
+  if (!job) {
+    const prior = await client.query<any>('SELECT id,task_run_id,task_id FROM server_agent_jobs WHERE project_id=$1 AND idempotency_key=$2 FOR UPDATE', [intent.project_id, intent.dispatch_key])
+    if (!prior.rowCount || prior.rows[0].task_id !== intent.task_id || prior.rows[0].task_run_id !== taskRunId) throw identityConflict()
+    job = prior.rows[0]
+  }
+  await client.query(`UPDATE agent_handoff_outbox SET state='dispatched',dispatched_at=COALESCE(dispatched_at,now()) WHERE id=$1`, [outboxId])
+  return { taskRunId, jobId: job.id, handoffId: intent.handoff_id }
+}
+
 export async function deriveHandoffRun(client: PoolClient, request: HandoffRequest, actorId: string, sessionId: string): Promise<HandoffPersistence> {
   validateHandoffRequest(request)
-  const existing = await client.query<{id:string;task_run_id:string;task_id:string;payload_hash:string}>(`SELECT id,task_run_id,task_id,payload_hash FROM server_agent_jobs WHERE project_id=$1 AND idempotency_key=$2 FOR UPDATE`, [request.project_id, request.idempotency_key])
-  if (existing.rowCount) { const row = existing.rows[0]!; if (row.task_id !== request.task_id) throw Object.assign(new Error('Handoff idempotency conflict.'), { code: 'IDEMPOTENCY_CONFLICT', status: 409 }); return { taskRunId: row.task_run_id, jobId: row.id, handoffId: request.handoff_id } }
-  const taskRunId = randomUUID(), jobId = randomUUID()
+  const existing = await client.query<any>(`SELECT id,task_run_id,task_id,root_run_id,parent_run_id,parent_handoff_id,handoff_id,snapshot_id FROM agent_handoff_outbox WHERE project_id=$1 AND dispatch_key=$2 FOR UPDATE`, [request.project_id, request.idempotency_key])
+  if (existing.rowCount) {
+    const row = existing.rows[0]
+    if (row.task_id !== request.task_id || row.root_run_id !== request.root_run_id || row.parent_run_id !== request.parent_run_id || row.parent_handoff_id !== (request.parent_handoff_id ?? null) || row.handoff_id !== request.handoff_id || row.snapshot_id !== request.snapshot_id) throw identityConflict()
+    return dispatchHandoffOutbox(client, row.id, actorId, sessionId)
+  }
+  const taskRunId = randomUUID()
   const payload = { protocol: 'agent_handoff_v1.4', trace: projectTrace(request), role: request.to_role, intent: request.intent, targetArtifact: request.target_artifact, resolvedTargetPayload: request.resolved_target_payload }
   await client.query('SELECT id FROM tasks WHERE project_id=$1 AND id=$2 FOR UPDATE', [request.project_id, request.task_id])
   const runNumber = await client.query<{run_number:number}>(`SELECT COALESCE(MAX(run_number),0)+1 AS run_number FROM task_runs WHERE project_id=$1 AND task_id=$2`, [request.project_id, request.task_id])
   await client.query(`INSERT INTO task_runs(id,project_id,task_id,run_number,status,created_at,plan_snapshot,context_snapshot,payload) VALUES($1,$2,$3,$4,'pending',now(),$5,$6,$7)`, [taskRunId, request.project_id, request.task_id, runNumber.rows[0]!.run_number, {handoff: request}, {trace: projectTrace(request)}, payload])
   await client.query(`INSERT INTO agent_run_details(task_run_id,project_id,task_id,payload) VALUES($1,$2,$3,$4)`, [taskRunId, request.project_id, request.task_id, payload])
-  const jobInsert = await client.query<{id:string;task_run_id:string}>(`INSERT INTO server_agent_jobs(id,project_id,task_id,task_run_id,session_id,actor_id,idempotency_key,payload_hash,state) VALUES($1,$2,$3,$4,$5,$6,$7,md5($7),'queued') ON CONFLICT(project_id,idempotency_key) DO NOTHING RETURNING id,task_run_id`, [jobId, request.project_id, request.task_id, taskRunId, sessionId, actorId, request.idempotency_key])
-  if (!jobInsert.rowCount) { const prior = await client.query<{id:string;task_run_id:string;task_id:string}>(`SELECT id,task_run_id,task_id FROM server_agent_jobs WHERE project_id=$1 AND idempotency_key=$2 FOR UPDATE`, [request.project_id, request.idempotency_key]); const row = prior.rows[0]; if (!row || row.task_id !== request.task_id) throw Object.assign(new Error('Handoff idempotency conflict.'), { code: 'IDEMPOTENCY_CONFLICT', status: 409 }); return { taskRunId: row.task_run_id, jobId: row.id, handoffId: request.handoff_id } }
-  const outbox = await client.query<{id:string}>(`INSERT INTO agent_handoff_outbox(id,project_id,task_id,parent_run_id,task_run_id,handoff_id,dispatch_key,payload,state) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'dispatched') ON CONFLICT(project_id,dispatch_key) DO UPDATE SET state='dispatched' RETURNING id`, [randomUUID(), request.project_id, request.task_id, request.parent_run_id, taskRunId, request.handoff_id, request.idempotency_key, request])
-  return { taskRunId, jobId, handoffId: request.handoff_id || outbox.rows[0]!.id }
+  if (request.commit_key) {
+    const contentHash = stablePayloadHash({ target_artifact: request.target_artifact, resolved_target_payload: request.resolved_target_payload })
+    const prior = await client.query<any>('SELECT target_artifact,content_hash,id FROM agent_handoff_artifact_versions WHERE project_id=$1 AND commit_key=$2 FOR UPDATE', [request.project_id, request.commit_key])
+    if (prior.rowCount && (prior.rows[0].target_artifact !== request.target_artifact || prior.rows[0].content_hash !== contentHash)) throw identityConflict()
+    if (!prior.rowCount) await client.query('INSERT INTO agent_handoff_artifact_versions(id,project_id,commit_key,target_artifact,content_hash,payload) VALUES($1,$2,$3,$4,$5,$6)', [randomUUID(), request.project_id, request.commit_key, request.target_artifact, contentHash, request.resolved_target_payload])
+  }
+  const outbox = await client.query<{id:string}>(`INSERT INTO agent_handoff_outbox(id,project_id,task_id,root_run_id,parent_run_id,parent_handoff_id,snapshot_id,expected_artifact_type,commit_key,task_run_id,handoff_id,dispatch_key,payload,state) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'pending') RETURNING id`, [randomUUID(), request.project_id, request.task_id, request.root_run_id, request.parent_run_id, request.parent_handoff_id ?? null, request.snapshot_id, request.expected_artifact_type ?? null, request.commit_key ?? null, taskRunId, request.handoff_id, request.idempotency_key, request])
+  return dispatchHandoffOutbox(client, outbox.rows[0]!.id, actorId, sessionId)
 }
