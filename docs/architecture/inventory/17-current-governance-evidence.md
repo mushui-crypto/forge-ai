@@ -1,5 +1,9 @@
 # 当前治理证据与剩余价值
 
+## Item55 配置生命周期与长期撤权回归
+
+[配置调查与真实行为证据](22-configuration-ownership-screen.md)：AI开关/Batch装配/知识actor准入按读取时机保留，统一启动快照由反例否决，浅布尔helper无完整删除收益。新增同一Runner真实PG/HTTP运行期actor/开关撤权回归，保留知识目录/别名、动态授权与既有用例；仅测试及文档，非配置迁移。PR120–122仍OPEN且main fc7bc02，本批不重复其实现。其他配置与任务池未调查项继续开放。
+
 ## Item51 增量候选（基线 main 1416a401）
 
 [多图部分结果持久化 ADR](18-agent-image-checkpoint.md)：取消/租约恢复候选51项PG实证未发现重放；继续多图交错发现首张candidate已提交后503/lease失效丢失已知requestId/usage，沿用现有Invocation输出格式与候选同事务修复。新增正向/cancel/expire/503/pause恢复防回归，unknown与收费政策不变；这是本分支待复审实现，不代表已合并或生产发布。P1-3恢复投影与P1-5关联链仅此切口增量，完整Provider/存储/计费链仍开放。
