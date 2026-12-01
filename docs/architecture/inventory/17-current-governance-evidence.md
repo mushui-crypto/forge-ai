@@ -2,6 +2,7 @@
 
 Post130 筛查增量见 [24-post130-screen](24-post130-screen.md)：orphan marker helper 无充分删除收益；会话 preview/历史关联仍待 PG 基线，其他未调查项继续开放。离线依赖恢复后 Worker 合同 8 pass/0 fail/0 skip，不代表全库验收。
 [旧回复归属与 Reader 进程合同](26-reader-process-and-legacy-identity.md)记录反向歧义的历史写入边界、两个真实调用方迁移和前后各15项测试。
+[批次派发的会话字段](27-batch-dispatch-session.md)记录 Director 实际消费字段、已删除的用户投影与隔离 PG 回归。
 
 # 当前治理证据与剩余价值
 
