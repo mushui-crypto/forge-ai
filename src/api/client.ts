@@ -39,6 +39,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
       if (!path.startsWith('/api/v1/')) throw new TypeError('API paths must use the /api/v1 prefix.')
       const timeout = AbortSignal.timeout(requestTimeoutMs)
       const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+      function checkInterruption(error: unknown) {
+        if (signal?.aborted) throw error
+        if (timeout.aborted) throw new ApiClientError({ code: 'REQUEST_TIMEOUT', message: 'The API request timed out.', status: 0, retryable: true })
+      }
       let response: Response
       try {
         const headers: Record<string, string> = { accept: 'application/json' }
@@ -61,14 +65,17 @@ export function createApiClient(options: ApiClientOptions = {}) {
         })
       } catch (error) {
         if (error instanceof ApiClientError) throw error
-        if (signal?.aborted) throw error
-        if (timeout.aborted) throw new ApiClientError({ code: 'REQUEST_TIMEOUT', message: 'The API request timed out.', status: 0, retryable: true })
+        checkInterruption(error)
         throw new ApiClientError({ code: 'NETWORK_ERROR', message: 'The API could not be reached.', status: 0, retryable: true })
       }
 
       let envelope: ApiEnvelope<T>
       try { envelope = await response.json() as ApiEnvelope<T> }
-      catch { throw new ApiClientError({ code: 'INVALID_RESPONSE', message: 'The API returned an invalid response.', status: response.status, requestId: response.headers.get('x-request-id') }) }
+      catch (error) {
+        // A write may have committed: keep its existing invalid-receipt recovery path.
+        if (method === 'GET') checkInterruption(error)
+        throw new ApiClientError({ code: 'INVALID_RESPONSE', message: 'The API returned an invalid response.', status: response.status, requestId: response.headers.get('x-request-id') })
+      }
       if (!envelope || typeof envelope !== 'object' || !('data' in envelope) || !('error' in envelope) || !('meta' in envelope)) {
         throw new ApiClientError({ code: 'INVALID_RESPONSE', message: 'The API returned an invalid response.', status: response.status, requestId: response.headers.get('x-request-id') })
       }
