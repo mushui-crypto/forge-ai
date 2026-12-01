@@ -195,8 +195,14 @@ async function commitPromotion(client:PoolClient,input:PromotionInput,service:Se
         constraints:[],referenceAssetIds:[]}})
 
   await client.query('INSERT INTO asset_version_materials(id,project_id,version_id,material_id,snapshot,created_at) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),input.projectId,created.version.id,materialId,material,at])
-  await client.query("INSERT INTO material_references(id,project_id,material_id,owner_type,owner_id,payload) VALUES($1,$2,$3,'asset_version',$4,$5)",[randomUUID(),input.projectId,materialId,created.version.id,{versionId:created.version.id,outputId:input.outputId,batchId:row.batch_id,executionId:input.executionId,nodeRunId:row.node_run_id,attempt:row.attempt,simulation:row.simulation}])
-  const result={...created,material,sourceOutput:{executionId:input.executionId,batchId:row.batch_id,outputId:input.outputId,nodeRunId:row.node_run_id,attempt:row.attempt,portId:row.port_id,itemIndex:row.item_index,simulation:row.simulation}}
+  const origin = {
+    executionId: input.executionId, batchId: row.batch_id, outputId: input.outputId,
+    nodeRunId: row.node_run_id, attempt: row.attempt,
+  }
+  const simulation = row.simulation
+  await client.query("INSERT INTO material_references(id,project_id,material_id,owner_type,owner_id,payload) VALUES($1,$2,$3,'asset_version',$4,$5)",
+    [randomUUID(), input.projectId, materialId, created.version.id, {versionId: created.version.id, ...origin, simulation}])
+  const result = {...created, material, sourceOutput: {...origin, portId: row.port_id, itemIndex: row.item_index, simulation}}
   await client.query(`INSERT INTO command_receipts(id,project_id,scope_kind,service,operation_name,idempotency_key,payload_hash,result_snapshot,committed_at,payload) VALUES($1,$2,'project',$3,$4,$5,$6,$7,$8,$9)`,[randomUUID(),input.projectId,command.service,command.operation,command.key,command.hash,result,at,{semantic:command.semantic,actorId:input.actorId,...(verified?{sourceDigest:verified.digest}: {})}])
   await auditPromotion(client,input)
   return result

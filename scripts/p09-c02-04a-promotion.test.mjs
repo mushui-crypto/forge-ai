@@ -26,6 +26,20 @@ test('C02-04A Promotion targeted real PG/HTTP evidence',{timeout:180000},async t
   await new Promise(resolve=>proxy.listen(0,'127.0.0.1',resolve))
   try{await assert.rejects(fetch(`http://127.0.0.1:${proxy.address().port}${f.route}`,{method:'POST',body:JSON.stringify(f.promotionBody)}))}finally{await new Promise(resolve=>proxy.close(resolve))}
   assert.equal(captured.status,201);const saved=captured.body.data
+  const {rows:[slot]}=await f.pool.query('SELECT * FROM workflow_output_slots WHERE project_id=$1 AND output_id=$2',[f.projectId,f.slot.outputId])
+  const expectedSource={
+    executionId:slot.execution_id,batchId:slot.batch_id,outputId:slot.output_id,
+    nodeRunId:slot.node_run_id,attempt:slot.attempt,portId:slot.port_id,
+    itemIndex:slot.item_index,simulation:slot.simulation,
+  }
+  assert.equal(JSON.stringify(saved.sourceOutput),JSON.stringify(expectedSource))
+  const {rows:[reference]}=await f.pool.query(
+    "SELECT payload FROM material_references WHERE project_id=$1 AND owner_type='asset_version' AND owner_id=$2",
+    [f.projectId,saved.version.id])
+  assert.deepEqual(reference.payload,{
+    versionId:saved.version.id,executionId:slot.execution_id,batchId:slot.batch_id,outputId:slot.output_id,
+    nodeRunId:slot.node_run_id,attempt:slot.attempt,simulation:slot.simulation,
+  })
   const receipt=(await f.pool.query("SELECT result_snapshot FROM command_receipts WHERE service='C02-04A-Promotion' AND idempotency_key=$1",[key])).rows[0];assert.equal(receipt.result_snapshot.version.id,saved.version.id)
   const before=await f.counts();assert.deepEqual(before,Object.fromEntries(Object.keys(singleCounts).map(k=>[k,2])))
   // Replay must succeed even if any second Promotion write would fail.

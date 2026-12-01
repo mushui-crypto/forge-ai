@@ -28,6 +28,18 @@ test('E1-A real PG / Worker / HTTP Text Export',{timeout:180000},async t=>{
   assert.equal(record.sourceSnapshot[0].version.source.workflowExecutionId,f.promoted.executionId)
   assert.equal(r.headers.get('x-forge-simulation'),'true');assert.equal(r.headers.get('x-forge-asset-version'),f.promoted.version.id);assert.equal(r.headers.get('x-forge-output-id'),f.promoted.slot.outputId);assert.ok(r.headers.get('x-forge-promotion-id'));assert.equal(await r.text(),originalText)
  })
+ await t.test('a ready Text download rejects mismatched material provenance',async()=>{
+  const {rows:[reference]}=await f.pool.query(
+    "SELECT id,payload FROM material_references WHERE project_id=$1 AND owner_type='asset_version' AND owner_id=$2",
+    [f.projectId,f.promoted.version.id])
+  try{
+    await f.pool.query('UPDATE material_references SET payload=$2 WHERE id=$1',[reference.id,{...reference.payload,outputId:randomUUID()}])
+    assert.equal((await f.download(record.id)).status,409)
+  }finally{
+    await f.pool.query('UPDATE material_references SET payload=$2 WHERE id=$1',[reference.id,reference.payload])
+  }
+  assert.equal((await f.download(record.id)).status,200)
+ })
  await t.test('04 repeated and concurrent creates replay a single durable Export; conflicting payload rejects',async()=>{
   const key=randomUUID(),responses=await Promise.all(Array.from({length:8},()=>f.prepare(key)))
   responses.forEach(r=>assert.equal(r.status,202,JSON.stringify(r.error)));assert.equal(new Set(responses.map(r=>r.data.id)).size,1)
