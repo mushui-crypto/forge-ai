@@ -12,9 +12,11 @@ test('material display links choose variants through the existing scoped resourc
   const { getMaterialDisplayUrl, getMaterialPreview, setMaterialPreviewAccessScope } =
     await server.ssrLoadModule('/src/app/service-access/material-preview.ts')
   const calls = []
+  let lastRequestSignal
   let derivative
   let original = { state: 'ready', url: 'original', expiresIn: 120 }
-  t.mock.method(apiClient, 'get', async path => {
+  t.mock.method(apiClient, 'get', async (path, signal) => {
+    lastRequestSignal = signal
     const variant = new URL(path, 'http://local.test').searchParams.get('variant')
     calls.push(variant)
     const result = variant === 'original' ? original : derivative
@@ -44,5 +46,37 @@ test('material display links choose variants through the existing scoped resourc
   original = { state: 'failed' }
   derivative = { state: 'unsupported' }
   await assert.rejects(getMaterialDisplayUrl(material), /无法读取原始素材/)
-  assert.deepEqual(calls, ['preview', 'original'])
+  assert.deepEqual(calls.splice(0), ['preview', 'original'])
+
+  // A slow read belongs to the session that started it, even after switching back.
+  for (const result of [{state:'ready',url:'prior-url',expiresIn:120}, {state:'pending'}]) {
+    const delayed = Promise.withResolvers()
+    derivative = delayed.promise
+    setMaterialPreviewAccessScope('account A')
+    const prior = getMaterialDisplayUrl(material)
+    assert.equal(lastRequestSignal.aborted, false)
+    setMaterialPreviewAccessScope('account B')
+    assert.equal(lastRequestSignal.aborted, true)
+    setMaterialPreviewAccessScope('account A')
+    delayed.resolve(result)
+    await assert.rejects(prior, {name:'AbortError'})
+    assert.deepEqual(calls.splice(0), ['preview'])
+    derivative = {state:'ready',url:'fresh-url',expiresIn:120}
+    assert.equal(await getMaterialDisplayUrl(material), 'fresh-url')
+    assert.deepEqual(calls.splice(0), ['preview'])
+    setMaterialPreviewAccessScope('signed-out')
+  }
+  for (const mediaType of ['image/png','audio/wav']) {
+    const cached = {...material,mediaType}
+    setMaterialPreviewAccessScope('cached session')
+    derivative = {state:'pending'}
+    original = {state:'ready',url:'cached-original',expiresIn:120}
+    assert.equal(await getMaterialDisplayUrl(cached), 'cached-original')
+    calls.length = 0
+    const prior = getMaterialDisplayUrl(cached)
+    setMaterialPreviewAccessScope('next cached session')
+    await assert.rejects(prior, {name:'AbortError'})
+    assert.deepEqual(calls, [])
+  }
+
 })

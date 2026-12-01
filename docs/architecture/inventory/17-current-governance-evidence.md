@@ -1,3 +1,5 @@
+[素材会话切换与在途读取](28-material-session-transition.md)记录已复现的缓存竞态、回归与 Chrome 验证限制。
+
 # 当前治理证据与剩余价值
 
 ## Workflow 文件大小显示（2026-12-01，基线 fc7bc02）

@@ -1056,7 +1056,10 @@ export default function ServerModeWorkspace() {
   const openMaterial=(material:ServerMaterial)=>{void (async()=>{setError('');try{
     const url=await getMaterialDisplayUrl(material)
     setPreview({url,material})
-  }catch(reason){setError(reason instanceof Error?reason.message:'无法预览此文件。')}})()}
+  }catch(reason){
+    if(reason instanceof DOMException&&reason.name==='AbortError')return
+    setError(reason instanceof Error?reason.message:'无法预览此文件。')
+  }})()}
   const downloadMaterial=(material:ServerMaterial)=>{void (async()=>{setError('');try{const result=await apiClient.get<{url:string}>(`${path}/storage/materials/${encodeURIComponent(material.materialId)}/download` as `/api/v1/${string}`);window.open(result.url,'_blank','noopener,noreferrer')}catch(reason){setError(reason instanceof Error?reason.message:'下载链接获取失败。')}})()}
   const deleteMaterial=(material:ServerMaterial)=>{
     materialDangerMenu.current=material.materialId
