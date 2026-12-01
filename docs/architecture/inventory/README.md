@@ -1,10 +1,21 @@
+会话恢复基线增量：[PG证据与删除裁决](25-conversation-recovery-baseline.md)。24 pass/0 fail/0 skip，新增单调性及历史歧义断言；保留必要兼容层，待独立复审。
+
+Post130 离线筛查：[候选裁决、未调查范围与验证](24-post130-screen.md)。基线 13d1d2b，文档交付；未完成运行期迁移，会话恢复基线继续开放。
+[旧回复归属与 Reader 进程合同](26-reader-process-and-legacy-identity.md)记录反向歧义的历史写入边界、两个真实调用方迁移和前后各15项测试。
+[批次派发的会话字段](27-batch-dispatch-session.md)记录 Director 实际消费字段、已删除的用户投影与隔离 PG 回归。
+[素材会话切换与在途读取](28-material-session-transition.md)记录已复现的缓存竞态、回归与 Chrome 验证限制。
+
 2026-12-01 Item55 / P1-5 本地增量：[六条 Worker 错误输出 owner / ADR-023](./23-worker-error-contract.md)。基线 main fc7bc02；删除六份同合同实现，调度不变，待独立复审；仅此切口收口，以下历史进度不代表其他 PR 已合并。
+
+[ADR-033：云端导出下载的 60 秒截止时间与调用方取消](33-cloud-export-download-timeout.md)（本地待独立复审）。
 
 当前进度以 [治理证据与剩余价值](./17-current-governance-evidence.md) 顶部更新为准（main `fc7bc02`，2026-11-30）。Item47/PR116与Item51/PR119已合并；[Item52值比较解耦](./19-value-identity.md)完成本地迁移与限定验证，等待独立复审。Item43交互风险仍开放且暂停重复实验；远程CI付款未启动，本批无生产操作。下方任务池保留历史候选，不是自动实施清单；未调查不等于无价值。
 
 # 架构基线与治理任务池
 
 Item56当前独立批次：[Workflow字节身份与staging依赖](21-workflow-byte-identity.md)。删除reader/capture/export对写owner的摘要依赖，迁移全部旧调用方并删除旧导出，独立行为/PG/导入图守卫见ADR；待PR独立复审。P1-2其余血缘、P1-5关联链及其他未调查范围继续开放，不把这个小切口写成全仓治理完成。
+
+Workflow 的 429 等待头与剩余十二领域逐项判断见[HTTP 限流合同](./31-workflow-rate-limit-http.md)。
 
 [Item53 checkpoint 执行上下文](20-phase09-checkpoint-context.md)：两个真实恢复入口绑定 Node 运行时/启动选项摘要；仅收口已实证跨测试选择误复用，完整环境与必验政策仍开放。
 
@@ -231,3 +242,8 @@ Item35 图片读取失败有界恢复与验证边界见 [图片读取恢复 owne
 Item40 / Issue80 私有草稿 Output：Owner 已批准本人访问合同，采用同一授权规则接通保存、Worker 和既有控件；本次补旧普通任务有证据的兼容、可取消取景与原模型/pointer验收；候选及验收边界见 [ADR16](./16-private-canvas-output.md)，仍需独立复审，不自动合并或关闭 Issue。
 
 Item55：[配置读取生命周期与同一Runner运行期撤权回归](./22-configuration-ownership-screen.md)。定向调查不等于全配置治理；保留逐任务授权，不新增启动缓存或浅配置抽象。
+
+身份 API 的字段需求、历史契约与验证见[登录会话读取的字段归属](./29-authenticated-session-fields.md)。
+Workflow 提交与重放的事务授权、锁与兼容边界见[任务重放与创建](./30-workflow-job-admission.md)。
+[ADR-032：三条 HTTP 分支的 JSON 对象解析、基线与剩余范围](32-request-body-parsing.md)（待独立复审）。
+[ADR-034：响应体中断、写入收据与本阶段暂缓依据](34-json-read-interruption.md)（本地待独立复审）。

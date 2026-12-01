@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {readFile} from 'node:fs/promises'
 import {executionFixture,until} from './lib/p09-c02-03-fixture.mjs'
+import {DirectorService} from '../server/src/modules/agent-runtime/director.ts'
 import {createForgeServer} from '../server/src/index.ts'
 import {openChrome} from './lib/workflow-fixture-chrome.mjs'
 import {fork,execFileSync} from 'node:child_process'
@@ -94,8 +95,19 @@ test('production single-item batch records one authorized attempt, honors zero b
     return until(async()=>{const entry=(await call(batchPath)).batches.find(b=>b.id===batch.id)
       return ['waiting_review','succeeded','failed','unknown'].includes(entry.items[0].state)&&entry.items[0]},'batch run finished',35000)
   }
+  const batchSessions=[]
+  const submit=DirectorService.prototype.submit
+  t.mock.method(DirectorService.prototype,'submit',function(input){
+    if(input.productionBatch)batchSessions.push(input.session)
+    return submit.call(this,input)
+  })
   const item=await run(1)
   assert.equal(item.state,'waiting_review')
+  assert.ok(batchSessions.length>0)
+  for(const session of batchSessions){
+    assert.deepEqual(Object.keys(session).sort(),['id','tokenHash','userId'])
+    assert.equal(session.userId,owner.user.id)
+  }
   assert.equal(calls,1)
   const scope=root+'/revisions/1/tasks/'+task.id+'/results'
   const [output]=(await call(scope)).items

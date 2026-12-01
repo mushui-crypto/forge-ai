@@ -1,4 +1,13 @@
+会话恢复后续：[25号PG基线](25-conversation-recovery-baseline.md)补齐24号未执行的三组测试与历史匹配/单调性缺口，24 pass/0 fail/0 skip；未迁移运行期或关闭其他未调查范围。
+
+Post130 筛查增量见 [24-post130-screen](24-post130-screen.md)：orphan marker helper 无充分删除收益；会话 preview/历史关联仍待 PG 基线，其他未调查项继续开放。离线依赖恢复后 Worker 合同 8 pass/0 fail/0 skip，不代表全库验收。
+[旧回复归属与 Reader 进程合同](26-reader-process-and-legacy-identity.md)记录反向歧义的历史写入边界、两个真实调用方迁移和前后各15项测试。
+[批次派发的会话字段](27-batch-dispatch-session.md)记录 Director 实际消费字段、已删除的用户投影与隔离 PG 回归。
+[素材会话切换与在途读取](28-material-session-transition.md)记录已复现的缓存竞态、回归与 Chrome 验证限制。
+
 # 当前治理证据与剩余价值
+
+[ADR-033：云端导出下载的 60 秒截止时间与调用方取消](33-cloud-export-download-timeout.md)（本地待独立复审）。
 
 ## Workflow 文件大小显示（2026-12-01，基线 fc7bc02）
 
@@ -19,6 +28,8 @@ PR122 复审修复：显式纳入 PR121 `85e95d0` 的完整 checkpoint 防护作
 ## Item56 Workflow 字节身份依赖闭环（基线 main fc7bc02）
 
 [ADR、真实调用链、两方案与 Deletion Test](21-workflow-byte-identity.md)：三个 capture/read/export 消费者不再为原始字节摘要加载 staging 写模块，纯 owner 统一全部旧 mediaSha 调用方及 Workflow 两处同语义内联体，旧导出删除。Card capture 内部 runtime 闭包19→6，export20→13，content reader22→21；它们的配额/事务/媒体语义未合并。字面向量、真实旧/新PG/HTTP和图/真实loader守卫已验证，本分支独立待复审，不是main合并或发布。P1-2仅此切口增量，完整血缘未完成；P1-5 Agent固定轮询与共享退避合同不同，暂缓统一。Item43 OPEN并暂停重复实验、Local退休否决、Item36边界保留。
+
+Workflow 429 的 Retry-After 从业务限流器到 HTTP 的旧缺口及字段修复见[限流合同与剩余范围核对](./31-workflow-rate-limit-http.md)。
 
 ## Item53 checkpoint Node 上下文（基线 main fc7bc02）
 
@@ -161,3 +172,8 @@ usage ledger在Item32中明确权威待决策，本轮未追踪所有读写；co
 核读 /tmp/item28-audit.md、item31-state-owner-audit.md、item31-cancellation-baseline.md、item34-ui-browser-baseline.md、item35-resource-cache-audit.md、item36-test-responsibility-manifest.md、item37-review-production-owners.md、item38-auth-boundary-map.md最终追加段；临时报告不是长期仓库依赖。本页保存其关键裁决：Item31最终132/132；Item37原缺URL失败及后续隔离Linux E04/batch 3/3、无skip（PR110固化fixture）；Item34仅真实组件+API fixture，不是生产登录；Item36负向不是PG正向重测。历史D1/Linux与生产记录各自按原环境/跳过限制，不升级为本轮通过。
 
 本轮仅文档与依赖快照，具体文档检查和PR CI结果见交付报告；未重跑数据库、浏览器、媒体或全套Linux。原package-lock.json修改保留且不入提交。
+
+非缓存 API：登录会话读取已完成一批，见[字段与回归证据](./29-authenticated-session-fields.md)。下一候选为 Workflow 的事务内会话校验；须先区分是否锁住用户行及挂起用户的行为。
+Workflow 的两处幂等查找已收敛到持久层同一事务步骤，保留两次实际复核；[调用方、删除检验及 PG 反例](./30-workflow-job-admission.md)。取消任务及通用身份锁不具备相同合同，本批保留独立实现。
+[ADR-032：三条 HTTP 分支的 JSON 对象解析、基线与剩余范围](32-request-body-parsing.md)（待独立复审）。
+[ADR-034：响应体中断、写入收据与本阶段暂缓依据](34-json-read-interruption.md)（本地待独立复审）。

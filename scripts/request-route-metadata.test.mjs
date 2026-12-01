@@ -129,3 +129,44 @@ test('membership malformed JSON and content type record parse phase before authe
   assert.equal(authCalls,0);assert.doesNotMatch(JSON.stringify(logs),/BODY_SECRET|QUERY_SECRET|COOKIE_SECRET|AUTH_SECRET/)
  }finally{await new Promise(resolve=>server.close(resolve))}
 })
+
+test('auth, business and membership accept only object bodies and preserve parse error metadata', async t => {
+  const { IdentityService, IdentityError } = await import('../server/src/modules/identity/service.ts')
+  const credentials = []
+  t.mock.method(IdentityService.prototype, 'login', async (email, password) => {
+    credentials.push([email, password])
+    throw new IdentityError('CONFLICT', 'Fixture received the login fields.', 409)
+  })
+  const config = { corsOrigins: new Set(['http://fixture.test']), maxBodyBytes: 1024, environment: 'test' }
+  const handler = createApiHandler(config, {})
+  const logs = []
+  t.mock.method(console, 'info', value => logs.push(JSON.parse(value)))
+  const server = createServer(handler)
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    for (const path of ['/auth/login', '/projects/example/tasks', '/projects']) {
+      for (const [body, type, status] of [
+        ['{}', 'text/plain', 415], ['{', 'application/json', 400],
+        ['[]', 'application/json', 400], ['null', 'application/json', 400], ['1', 'application/json', 400],
+        ['  ', 'text/plain', null], ['{"email":"fixture@example.test","password":"fixture"}', 'Application/JSON; charset=utf-8', null],
+      ]) {
+        const requestId = 'parser-' + logs.length
+        const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/v1' + path, {
+          method: 'POST', headers: { origin: 'http://fixture.test', 'content-type': type, 'x-request-id': requestId }, body,
+        })
+        const envelope = await response.json()
+        assert.equal(envelope.meta.requestId, requestId)
+        const log = logs.find(entry => entry.requestId === requestId)
+        if (status === null) {
+          assert.ok(log.route !== 'body-parse', path)
+        } else {
+          assert.equal(response.status, status, path)
+          assert.equal(log.route, 'body-parse')
+          assert.equal(envelope.error.code, 'VALIDATION')
+          assert.equal(envelope.error.message, status === 415 ? 'A JSON request body is required.' : 'Request body must be a valid JSON object.')
+        }
+      }
+    }
+    assert.deepEqual(credentials, [[undefined, undefined], ['fixture@example.test', 'fixture']])
+  } finally { await new Promise(resolve => server.close(resolve)) }
+})
