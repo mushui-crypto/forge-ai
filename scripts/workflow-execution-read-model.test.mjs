@@ -37,3 +37,27 @@ test('output compatibility flags reach the existing verified reader', async () =
   await new WorkflowExecutionReadModel(db).outputs(db, 'p', 'e', new URLSearchParams(), true, true)
   assert.deepEqual(parameters.slice(-2), [true, true])
 })
+
+test('existing execution list cursors can be issued and resumed byte for byte', async () => {
+  const timestamp = '2026-01-01T00:00:00.000Z'
+  // Decoded cursor issued at 66d287e. Preserve both the outer JSON and the inner filter.
+  const cursor = Buffer.from(String.raw`{"projectId":"p","createdAt":"2026-01-01T00:00:00.000Z","id":"b","filter":"{\"definitionId\":\"图\",\"status\":\"pending\"}"}`).toString('base64url')
+  const rows = ['b', 'a'].map(id => ({
+    id, created_at: timestamp, payload: { id, status: 'pending', nodeRuns: [], workflowDefinitionId: '图',
+      workflowRevision: 2, createdAt: timestamp, completedAt: null },
+  }))
+  const model = new WorkflowExecutionReadModel({ query: async (_sql, args) => {
+    const after = args[4]
+    assert.deepEqual(args, ['p', 'pending', '图', after ? timestamp : null, after, 2])
+    return { rows: after ? rows.slice(1) : rows }
+  } })
+  const query = new URLSearchParams({ status: 'pending', definitionId: '图', limit: '1' })
+  const first = await model.list('p', query)
+  assert.equal(first.nextCursor, cursor)
+  query.set('cursor', cursor)
+  const items = [{ id: 'a', workflowId: '图', definitionRevision: 2, status: 'pending',
+    createdAt: timestamp, completedAt: null, nodeCount: 0 }]
+  assert.deepEqual(await model.list('p', query), { readModelVersion: 1, items, executions: items, nextCursor: null })
+  query.delete('definitionId')
+  await assert.rejects(model.list('p', query), { code: 'INVALID_CURSOR' })
+})
