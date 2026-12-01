@@ -102,8 +102,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
     return attempt
   }
   return {
-    async download(path: `/api/v1/${string}`, signal?: AbortSignal, mediaType = 'text/plain'): Promise<{blob: Blob; fileName: string; simulation: boolean}> {
-      const response = await fetcher(`${baseUrl}${path}`, {credentials:'same-origin', signal:signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs)})
+    async download(path: `/api/v1/${string}`, signal?: AbortSignal, mediaType = 'text/plain', options?: {timeoutMs:number}): Promise<{blob: Blob; fileName: string; simulation: boolean}> {
+      const deadline = AbortSignal.timeout(options?.timeoutMs ?? timeoutMs)
+      const response = await fetcher(`${baseUrl}${path}`, {credentials:'same-origin', signal:signal ? AbortSignal.any([signal, deadline]) : deadline})
       if(!response.ok){
         const envelope = await response.json().catch(()=>null) as ApiEnvelope<unknown>|null
         throw new ApiClientError({code:envelope?.error?.code??'DOWNLOAD_FAILED',message:envelope?.error?.message??'文件下载失败，请重试。',status:response.status,retryable:envelope?.error?.retryable})
