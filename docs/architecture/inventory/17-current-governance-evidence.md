@@ -1,5 +1,9 @@
 # 当前治理证据与剩余价值
 
+## Item55 配置生命周期与长期撤权回归
+
+[配置调查与真实行为证据](22-configuration-ownership-screen.md)：AI开关/Batch装配/知识actor准入按读取时机保留，统一启动快照由反例否决，浅布尔helper无完整删除收益。新增同一Runner真实PG/HTTP运行期actor/开关撤权回归，保留知识目录/别名、动态授权与既有用例；仅测试及文档，非配置迁移。PR120–122仍OPEN且main fc7bc02，本批不重复其实现。其他配置与任务池未调查项继续开放。
+
 PR122 复审修复：显式纳入 PR121 `85e95d0` 的完整 checkpoint 防护作为祖先，两个批次与 CI gate 同时保留；组合验证46通过/零skip、typecheck/lint/build通过，待独立复审，未合并部署。
 
 ## Item56 Workflow 字节身份依赖闭环（基线 main fc7bc02）

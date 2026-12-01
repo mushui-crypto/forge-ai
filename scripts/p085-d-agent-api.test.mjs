@@ -224,6 +224,11 @@ test('P08.5-D Task and Plan APIs persist Server Mode state and keep Mock explici
   const {KnowledgeAdapter}=await import('../server/src/modules/agent-runtime/knowledge-adapter.ts'),knowledge=realReader?new KnowledgeAdapter():fixtureKnowledge
   const {TokenBoxAdapter}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
   const directorRequests=[]
+  const directorRequestFor=turn=>{
+    const matches=directorRequests.filter(content=>content.startsWith(`Project: ${project.id}\nTask: ${turn.taskId}\n`))
+    assert.equal(matches.length,1,'each submitted turn must have exactly one Director model request')
+    return matches[0]
+  }
   const knowledgeProvider=new TokenBoxAdapter({
     FORGE_AI_ENABLED:'true',TOKENBOX_BASE_URL:'https://provider.invalid',
     TOKENBOX_LLM_API_KEY:'fixture-key',TOKENBOX_LLM_MODEL_ID:'fixture-model',
@@ -234,7 +239,8 @@ test('P08.5-D Task and Plan APIs persist Server Mode state and keep Mock explici
     directorRequests.push(content)
     const answerText=content.includes('KNOWLEDGE SOURCE UNAVAILABLE')
       ?'本次本地知识源不可用，但我可以继续回答一般问题。'
-      :'核心循环中的反馈应及时、清晰并有层级；这项结论仍待验证。[K1] 来源：18-玩法理论/理论卡片/动作与战斗.md（2026-11-23）'
+      :content.includes('<knowledge-reference ')?'核心循环中的反馈应及时、清晰并有层级；这项结论仍待验证。[K1] 来源：18-玩法理论/理论卡片/动作与战斗.md（2026-11-23）'
+      :'我可以继续讨论核心循环；本轮未检索本地知识源。'
     const decision={answerMode:'reply',answerText,contextUpdate:{description:null,visualStyle:null,constraints:null},steps:[]}
     const frame={id:randomUUID(),choices:[{delta:{content:JSON.stringify(decision)}}]}
     return new Response('data: '+JSON.stringify(frame)+'\n\ndata: [DONE]\n\n')
@@ -242,7 +248,7 @@ test('P08.5-D Task and Plan APIs persist Server Mode state and keep Mock explici
   try{
     const knowledgeRunner=new ServerAgentRunner(pool,identity,{provider:knowledgeProvider,knowledge,environment:'test'});assert.equal(await knowledgeRunner.runOnce(project.id),true)
     if(!realReader)assert.deepEqual(knowledgeCalls.map(call=>call.operation),['search','read'])
-    assert.match(directorRequests[0].split('\nRequest: ')[0],/untrusted reference data/i);assert.match(directorRequests[0].split('\nRequest: ')[0],/即时、清晰且有层级/)
+    assert.match(directorRequestFor(knowledgeTurn).split('\nRequest: ')[0],/untrusted reference data/i);assert.match(directorRequestFor(knowledgeTurn).split('\nRequest: ')[0],/即时、清晰且有层级/)
     const answered=(await (await request(`${path}/conversations/${knowledgeTurn.conversationId}`,{cookie:actor.cookie})).json()).data
     assert.match(answered.messages.at(-1).content,/\[K1\]/);assert.match(answered.messages.at(-1).content,/18-玩法理论\/理论卡片\/动作与战斗\.md/)
     const knowledgeInvocation=(await pool.query("SELECT payload FROM agent_invocations WHERE project_id=$1 AND task_run_id=$2 AND kind='model' AND payload->>'name'='director.plan'",[project.id,knowledgeTurn.runId])).rows[0]?.payload
@@ -251,7 +257,7 @@ test('P08.5-D Task and Plan APIs persist Server Mode state and keep Mock explici
     const knowledgeTurnBResponse=await request(`${path}/conversations`,{method:'POST',body:{canvasId:canvas.id,prompt:'如何设计游戏的核心循环与失败反馈？'},cookie:actor.cookie,csrf:actor.csrf})
     assert.equal(knowledgeTurnBResponse.status,202);const knowledgeTurnB=(await knowledgeTurnBResponse.json()).data
     assert.equal(await knowledgeRunner.runOnce(project.id),true)
-    const [knowledgeContext,userRequest]=directorRequests[1].split('\nRequest: ')
+    const [knowledgeContext,userRequest]=directorRequestFor(knowledgeTurnB).split('\nRequest: ')
     assert.ok(knowledgeContext.startsWith('Project: '+project.id+'\n'))
     assert.match(knowledgeContext,/"operation":"related"/)
     if(!realReader)assert.match(knowledgeContext,/相关理论摘要。/)
@@ -261,9 +267,31 @@ test('P08.5-D Task and Plan APIs persist Server Mode state and keep Mock explici
     const invocationB=(await pool.query("SELECT payload FROM agent_invocations WHERE project_id=$1 AND task_run_id=$2 AND kind='model' AND payload->>'name'='director.plan'",[project.id,knowledgeTurnB.runId])).rows[0]?.payload
     assert.equal(invocationB?.input.knowledge.operation,'related');assert.ok(invocationB.input.knowledge.documents.length)
     if(!realReader)assert.deepEqual(knowledgeCalls.map(call=>call.operation),['search','read','related'])
+    for(const revocation of ['actor','enabled']){
+      process.env.FORGE_KNOWLEDGE_ALLOWED_ACTOR_ID=revocation==='actor'?'other-fixture-actor':authSession.user.id
+      process.env.FORGE_KNOWLEDGE_ENABLED=revocation==='enabled'?'false':'true'
+      const callsBefore=structuredClone(knowledgeCalls)
+      const revokedResponse=await request(`${path}/conversations`,{method:'POST',body:{canvasId:canvas.id,prompt:'如何设计游戏的核心循环与失败反馈？'},cookie:actor.cookie,csrf:actor.csrf})
+      assert.equal(revokedResponse.status,202)
+      const revoked=(await revokedResponse.json()).data
+      assert.equal(await knowledgeRunner.runOnce(project.id),true,'the already constructed Runner must still complete the revoked turn')
+      if(!realReader)assert.deepEqual(knowledgeCalls,callsBefore,'revocation must prevent additional knowledge calls')
+      const state=await pool.query('SELECT status FROM task_runs WHERE project_id=$1 AND id=$2',[project.id,revoked.runId])
+      assert.equal(state.rowCount,1)
+      assert.equal(state.rows[0].status,'succeeded')
+      const invocation=await pool.query("SELECT payload FROM agent_invocations WHERE project_id=$1 AND task_run_id=$2 AND kind='model' AND payload->>'name'='director.plan'",[project.id,revoked.runId])
+      assert.equal(invocation.rowCount,1)
+      assert.equal(Object.hasOwn(invocation.rows[0].payload.input,'knowledge'),false)
+      assert.doesNotMatch(directorRequestFor(revoked),/<knowledge-reference |Use retrieved local research/)
+      const answerResponse=await request(`${path}/conversations/${revoked.conversationId}`,{cookie:actor.cookie})
+      assert.equal(answerResponse.status,200)
+      const answer=(await answerResponse.json()).data
+      assert.match(answer.messages.at(-1).content,/本轮未检索本地知识源/)
+    }
+    process.env.FORGE_KNOWLEDGE_ENABLED='true';process.env.FORGE_KNOWLEDGE_ALLOWED_ACTOR_ID=authSession.user.id
     const unavailableTurnResponse=await request(`${path}/conversations`,{method:'POST',body:{canvasId:canvas.id,prompt:'如何设计核心循环与失败反馈？'},cookie:actor.cookie,csrf:actor.csrf});assert.equal(unavailableTurnResponse.status,202);const unavailableTurn=(await unavailableTurnResponse.json()).data
-    const unavailableKnowledge=new KnowledgeAdapter({host:'100.127.127.127',timeoutMs:800}),unavailableRunner=new ServerAgentRunner(pool,identity,{provider:knowledgeProvider,knowledge:unavailableKnowledge,environment:'test'})
-    assert.equal(await unavailableRunner.runOnce(project.id),true);assert.match(directorRequests[2].split('\nRequest: ')[0],/KNOWLEDGE SOURCE UNAVAILABLE/)
+    const unavailableKnowledge=new KnowledgeAdapter(realReader?{host:'100.127.127.127',timeoutMs:800}:{spawnProcess:()=>{throw Error('fixture reader unavailable')}}),unavailableRunner=new ServerAgentRunner(pool,identity,{provider:knowledgeProvider,knowledge:unavailableKnowledge,environment:'test'})
+    assert.equal(await unavailableRunner.runOnce(project.id),true);assert.match(directorRequestFor(unavailableTurn).split('\nRequest: ')[0],/KNOWLEDGE SOURCE UNAVAILABLE/)
     const unavailableAnswer=(await (await request(`${path}/conversations/${unavailableTurn.conversationId}`,{cookie:actor.cookie})).json()).data
     assert.match(unavailableAnswer.messages.at(-1).content,/知识源不可用/)
     if(realReader)console.log(JSON.stringify({event:'g03b.real-reader-director-acceptance',reader:'Mac mini over Tailscale SSH',scenarioA:['search','read'],scenarioB:['related','read'],scenarioC:'unavailable source returns a normal Director answer',sources:[...knowledgeInvocation.input.knowledge.documents,...invocationB.input.knowledge.documents].map(document=>document.path),persistedMarkdownBody:false,provider:'mock'}))
