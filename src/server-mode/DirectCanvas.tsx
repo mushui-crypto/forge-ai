@@ -151,7 +151,7 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
         {chatError?<p className="server-error" role="alert">{chatError}</p>:<p>想在这个草稿里做什么？</p>}
         <AgentComposer {...composerOptions} commandModels={models} pendingOptions={pendingNew}
           label="新对话需求" value={pendingNew?.prompt??prompt} onChange={setPrompt}
-          onSend={sendChat} readOnly={Boolean(pendingNew)}
+          onSend={sendChat} readOnly={Boolean(pendingNew)} generating={sending}
           disabled={sending||!pendingNew&&!prompt.trim()} sendLabel={sending?'发送中…':pendingNew?'重试发送':'发送'}/>
       </div>}
   </div>

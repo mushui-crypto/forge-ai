@@ -2,8 +2,8 @@ import { MaterialThumbnail } from '@/server-mode/MaterialThumbnail'
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import { isWorkflowImageSize, supportsImageSizeSelection, workflowImageSizes, workflowImageQualityOptions, workflowImageRatios, workflowImageRatioOptions, type WorkflowImageSize } from '@/infrastructure/repository/workflow-image-sizes'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, ImagePlus, FileInput, Sparkles, Type, X } from 'lucide-react'
-import { DropdownMenu, Popover } from 'radix-ui'
+import { ArrowUp, ImagePlus, FileInput, Pause, Play, Sparkles, Square, Type, X } from 'lucide-react'
+import { DropdownMenu, Popover, Tooltip } from 'radix-ui'
 import { Button } from '@/components/ui/button'
 import { AgentOptionButton } from './AgentOptionButton'
 import { parseCanvasRatio } from '@/infrastructure/repository/canvas-generation'
@@ -23,6 +23,19 @@ export type AgentTaskOptions={
  referenceObjectId?:string
 }
 
+export type AgentRunControls={
+ canPause?:boolean
+ pauseDisabled?:boolean
+ pauseTitle?:string
+ canResume?:boolean
+ resumeDisabled?:boolean
+ canCancel:boolean
+ cancelDisabled?:boolean
+ onPause?:()=>void
+ onResume?:()=>void
+ onCancel:()=>void
+}
+
 export type ComposerOptions={
  commandModels?:AgentModels|null
  pendingOptions?:AgentTaskOptions|null
@@ -39,8 +52,8 @@ const imageCounts=[autoOption,...[1,2,3,4].map(count=>({value:String(count),labe
 const imageRatios=[autoOption,...workflowImageRatioOptions]
 
 export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,commandModels,pendingOptions,
- canvasImages,onUploadReferenceImage,onReference,toolItems,referencedObject:draftReference,projectId,onClearReference,generating=false,sendLabel='发送'}:ComposerOptions&{
- label:string;value:string;onChange:(value:string)=>void;onSend:(options:AgentTaskOptions)=>void|Promise<boolean>;disabled:boolean;readOnly?:boolean;sendLabel?:string;generating?:boolean
+ canvasImages,onUploadReferenceImage,onReference,toolItems,referencedObject:draftReference,projectId,onClearReference,generating=false,sendLabel='发送',runControls}:ComposerOptions&{
+ label:string;value:string;onChange:(value:string)=>void;onSend:(options:AgentTaskOptions)=>void|Promise<boolean>;disabled:boolean;readOnly?:boolean;sendLabel?:string;generating?:boolean;runControls?:AgentRunControls|null
 }){
  const [tool,setTool]=useState<AgentCommand|null>(null),[modelSettings,setModelSettings]=useState<AgentCommand|null>(null)
  const [modelChoice,setModelChoice]=useState('auto'),[imageCount,setImageCount]=useState<number|undefined>(1)
@@ -194,7 +207,21 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
       </DropdownMenu.Content>
      </DropdownMenu.Portal>
     </DropdownMenu.Root>}
-    <Button type="submit" size="icon" aria-label={sendLabel} title={sendLabel} disabled={disabled||uploading||submitting||incompatibleImage||Boolean(invalidRatio)}>{generating?<GenerationSpinner size={18}/>:<ArrowUp size={18}/>}</Button>
+    {runControls?<Tooltip.Provider delayDuration={200}><div className={`director-run-controls canvas-agent-send-controls${runControls.canPause||runControls.canResume?' is-split':''}`} role="group" aria-label="任务操作">
+     {runControls.canPause&&<Tooltip.Root>
+      <Tooltip.Trigger asChild><Button type="button" variant="ghost" size="icon" className="canvas-agent-send-control" data-action="pause" aria-label="暂停" title={runControls.pauseTitle??'暂停'} disabled={runControls.pauseDisabled} onClick={runControls.onPause}><Pause size={15} aria-hidden="true"/></Button></Tooltip.Trigger>
+      <Tooltip.Portal><Tooltip.Content className="director-tooltip" side="top" sideOffset={6} collisionPadding={8}>{runControls.pauseTitle??'暂停'}</Tooltip.Content></Tooltip.Portal>
+     </Tooltip.Root>}
+     {!runControls.canPause&&runControls.canResume&&<Tooltip.Root>
+      <Tooltip.Trigger asChild><Button type="button" variant="ghost" size="icon" className="canvas-agent-send-control is-resume" data-action="resume" aria-label="继续" title="继续" disabled={runControls.resumeDisabled} onClick={runControls.onResume}><Play size={15} aria-hidden="true"/></Button></Tooltip.Trigger>
+      <Tooltip.Portal><Tooltip.Content className="director-tooltip" side="top" sideOffset={6} collisionPadding={8}>继续</Tooltip.Content></Tooltip.Portal>
+     </Tooltip.Root>}
+     {(runControls.canPause||runControls.canResume)&&runControls.canCancel&&<span className="canvas-agent-send-divider" aria-hidden="true"/>}
+     {runControls.canCancel&&<Tooltip.Root>
+      <Tooltip.Trigger asChild><Button type="button" variant="ghost" size="icon" className="canvas-agent-send-control is-cancel" data-action="cancel" aria-label="取消" title="取消" disabled={runControls.cancelDisabled} onClick={runControls.onCancel}><Square size={13} aria-hidden="true"/></Button></Tooltip.Trigger>
+      <Tooltip.Portal><Tooltip.Content className="director-tooltip" side="top" sideOffset={6} collisionPadding={8}>取消</Tooltip.Content></Tooltip.Portal>
+     </Tooltip.Root>}
+    </div></Tooltip.Provider>:<Button type="submit" size="icon" aria-label={sendLabel} title={sendLabel} disabled={disabled||uploading||submitting||incompatibleImage||Boolean(invalidRatio)}>{generating?<GenerationSpinner size={18}/>:<ArrowUp size={18}/>}</Button>}
    </div>
   </form>
    </Popover.Anchor>

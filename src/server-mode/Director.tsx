@@ -13,7 +13,7 @@ import {useTypewriterText} from './useTypewriterText'
 import { ArrowUpRight, Copy, Check, FilePlus2, Quote, Maximize2, ArrowRight, History, Pause, Pencil, Play, Plus, Square, Trash2 } from 'lucide-react'
 import { Popover, Tooltip } from 'radix-ui'
 import type { DirectorCanvasActions } from '@/components/canvas/CanvasWorkspace'
-import { AgentComposer, type AgentTaskOptions, type ComposerOptions, type ReferencedObject } from '@/components/canvas/AgentComposer'
+import { AgentComposer, type AgentRunControls, type AgentTaskOptions, type ComposerOptions, type ReferencedObject } from '@/components/canvas/AgentComposer'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type RefObject } from 'react'
 import { apiClient, ApiClientError } from '@/api/client'
 import { Button } from '@/components/ui/button'
@@ -447,11 +447,27 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
   }
   const finalReplies=new Map((detail?.messages??[]).flatMap(message=>message.runId?[[message.runId,message] as const]:[]))
   const progressByRun=new Map(detail?.progress?.runs.map(row=>[row.runId,row]))
+  const activeRun=Array.from(visibleRuns.values()).reverse().find(run=>['queued','running','paused'].includes(run.jobState))
+  const activeWaitingForSkillPause=Boolean(activeRun?.directSkill&&activeRun.jobState==='running'&&activeRun.controlRequested==='pause')
+  const activeControllable=Boolean(canWrite&&!retrying&&activeRun&&(!activeRun.controlRequested||activeWaitingForSkillPause))
+  const activeControlPending=Boolean(!retrying&&activeRun&&activeRun.controlRequested&&!activeWaitingForSkillPause)
+  const runControls:AgentRunControls|null=activeControllable&&activeRun?{
+    canPause:activeRun.jobState==='running',
+    pauseDisabled:busy||activeWaitingForSkillPause,
+    pauseTitle:activeWaitingForSkillPause?'等待当前步骤完成后暂停':'暂停',
+    canResume:Boolean(activeRun.recovery?.actions.includes('resume')),
+    resumeDisabled:busy,
+    canCancel:true,
+    cancelDisabled:busy,
+    onPause:()=>void control(activeRun.id,'pause'),
+    onResume:()=>void control(activeRun.id,'resume'),
+    onCancel:()=>void control(activeRun.id,'cancel'),
+  }:null
   return <section className={`server-director-thread ${compact?'is-compact':''}`} aria-label="当前对话">
     {confirmation&&<DangerConfirmation action={confirmation} onClose={()=>setConfirmation(null)}/>}
     {compact&&<DirectorSessionBar title={detail?.conversation.title} onNew={onNew} disabled={busy||retrying}/>}
     {readError&&<p className="server-error" role="status">{readError}</p>}
-    {!detail&&!readError&&<p role="status">正在读取对话…</p>}
+    {!detail&&!readError&&<p className="director-thread-loading" role="status"><GenerationSpinner size={14}/><span>正在读取对话…</span></p>}
     {detail&&<>
       {!compact&&<h3>{detail.conversation.title}</h3>}
       {!compact&&<details><summary>对话累计 Token</summary><p>{usageText(invocations)}</p></details>}
@@ -477,8 +493,6 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
             Date.parse(progress?.previewUpdatedAt??run?.startedAt??'')||0)
           const active=run?.jobState==='running'
           const interrupted=Boolean(run&&['failed','cancelled','outcome_unknown'].includes(run.jobState))
-          const waitingForSkillPause=Boolean(run?.directSkill&&active&&run.controlRequested==='pause')
-          const controllable=canWrite&&run&&(!run.controlRequested||waitingForSkillPause)&&['queued','running','paused'].includes(run.jobState)
           const contextProposal=reply?parseProjectContextProposal(reply.content):null
           if(reply&&parseProjectContextProposalResolution(reply.content))return null
           const proposalRunId=contextProposal?.proposal.proposalRunId
@@ -506,14 +520,9 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                   </span>
                   {run.startedAt&&<DirectorElapsed startedAt={run.startedAt} completedAt={run.completedAt} running={active} lastActivity={run.directSkill?0:lastActivity}/>}
                 </div>
-                {controllable&&<div className="director-run-controls" role="group" aria-label="任务操作">
-                  {run.jobState==='running'&&<Button type="button" variant="ghost" size="xs" data-action="pause" title="暂停" aria-label="暂停" disabled={busy||waitingForSkillPause} onClick={()=>void control(run.id,'pause')}><Pause aria-hidden="true"/><span>暂停</span></Button>}
-                  {run.recovery?.actions.includes('resume')&&<Button type="button" variant="ghost" size="xs" data-action="resume" title="继续" aria-label="继续" disabled={busy} onClick={()=>void control(run.id,'resume')}><Play aria-hidden="true"/><span>继续</span></Button>}
-                  <Button type="button" variant="ghost" size="xs" data-action="cancel" title="取消" aria-label="取消" disabled={busy} onClick={()=>void control(run.id,'cancel')}><Square aria-hidden="true"/><span>取消</span></Button>
-                </div>}
               </div>}
               <div className="director-reply-bubble" data-state={run?.jobState}>
-              {run&&<DirectorProgress events={events} skillLabel={run.directSkill?.label} collapse={Boolean(run.directSkill)||Boolean(visibleMessage)||!['running','queued','paused'].includes(run.jobState)} interrupted={interrupted}/>}
+              {run&&<DirectorProgress events={events} skillLabel={run.directSkill?.label} collapse={Boolean(run.directSkill)||Boolean(visibleMessage)||!['running','queued','paused'].includes(run.jobState)} interrupted={interrupted} running={['queued','running'].includes(run.jobState)} paused={run.jobState==='paused'}/>}
               {artifact&&messageRef&&visibleMessage?<ArtifactCard artifact={artifact}
                 onOpen={opener=>openReading({reference:messageRef,title:artifact.title,text:visibleMessage,linkToCanvas:true},opener)}
                 onCopy={()=>void copyReply(visibleMessage)}
@@ -591,9 +600,15 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
         <span>{quotedCanvasText?'已引用画布文本':quotedReply&&composerOptions.referencedObject?.source==='reply'?`已引用回复 · 含图片「${composerOptions.referencedObject.name}」`:'已引用回复'}</span>{!retrying&&<Button type="button" size="sm" variant="ghost" onClick={()=>{setQuotedReply(null);setQuotedCanvasText(null);if(composerOptions.referencedObject?.source==='reply')composerOptions.onClearReference?.()}}>移除引用</Button>}
       </div>}
       {canWrite&&(compact?<AgentComposer {...composerOptions} onClearReference={()=>{if(composerOptions.referencedObject?.source==='reply')setQuotedReply(null);composerOptions.onClearReference?.()}} pendingOptions={retrying?pending:null} label="继续对话" value={retrying?submissionText(pending):draft} readOnly={retrying} onChange={setDraft} onSend={send}
-        disabled={busy||Boolean(working)&&!retrying||!(retrying?submissionText(pending):draft).trim()} sendLabel={retrying?'重试发送':busy?'发送中…':'发送'}/>:<form onSubmit={event=>{event.preventDefault();void send()}}>
+        runControls={runControls} generating={activeControlPending}
+        disabled={busy||Boolean(working)&&!retrying||!(retrying?submissionText(pending):draft).trim()} sendLabel={retrying?'重试发送':activeControlPending?(activeRun?.controlRequested==='cancel'?'正在取消…':'正在暂停…'):busy?'发送中…':'发送'}/>:<form onSubmit={event=>{event.preventDefault();void send()}}>
         <textarea aria-label="继续对话" placeholder="继续对话" value={draft} readOnly={retrying} maxLength={12000} onChange={event=>setDraft(event.target.value)}/>
-        <Button className="ui-button primary" disabled={busy||Boolean(working)&&!retrying||!(retrying?submissionText(pending):draft).trim()}>{retrying?'重试发送':'发送'}</Button>
+        {runControls?<div className={`director-run-controls canvas-agent-send-controls${runControls.canPause||runControls.canResume?' is-split':''}`} role="group" aria-label="任务操作">
+          {runControls.canPause&&<Button type="button" variant="ghost" size="icon" className="canvas-agent-send-control" data-action="pause" title={runControls.pauseTitle??'暂停'} aria-label="暂停" disabled={runControls.pauseDisabled} onClick={runControls.onPause}><Pause size={15} aria-hidden="true"/></Button>}
+          {!runControls.canPause&&runControls.canResume&&<Button type="button" variant="ghost" size="icon" className="canvas-agent-send-control is-resume" data-action="resume" title="继续" aria-label="继续" disabled={runControls.resumeDisabled} onClick={runControls.onResume}><Play size={15} aria-hidden="true"/></Button>}
+          {(runControls.canPause||runControls.canResume)&&runControls.canCancel&&<span className="canvas-agent-send-divider" aria-hidden="true"/>}
+          {runControls.canCancel&&<Button type="button" variant="ghost" size="icon" className="canvas-agent-send-control is-cancel" data-action="cancel" title="取消" aria-label="取消" disabled={runControls.cancelDisabled} onClick={runControls.onCancel}><Square size={13} aria-hidden="true"/></Button>}
+        </div>:<Button className="ui-button primary" disabled={busy||Boolean(working)&&!retrying||!(retrying?submissionText(pending):draft).trim()}>{retrying?'重试发送':activeControlPending?(activeRun?.controlRequested==='cancel'?'正在取消…':'正在暂停…'):'发送'}</Button>}
       </form>)}
     </>}
     {actionStatus&&<p className="director-reply-feedback" role="status">{actionStatus}</p>}

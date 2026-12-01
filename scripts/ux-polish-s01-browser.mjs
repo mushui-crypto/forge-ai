@@ -270,10 +270,11 @@ try {
   const checkVisibleControls = async label => {
     const inspection = await browser.evaluate(`(() => {
       const aside = document.querySelector('#canvas-inspector')
-      const group = document.querySelector('.director-run-controls[role="group"][aria-label="任务操作"]')
+      const group = document.querySelector('.canvas-agent-composer-footer .director-run-controls[role="group"][aria-label="任务操作"]')
+      const messageControls = document.querySelector('[data-run-id] .director-run-controls')
       const pause = group?.querySelector('button[aria-label="暂停"]')
       const cancel = group?.querySelector('button[aria-label="取消"]')
-      if (!aside || !group || !pause || !cancel) return { ok: false, reason: 'missing elements' }
+      if (!aside || !group || messageControls || !pause || !cancel) return { ok: false, reason: messageControls ? 'controls still on message' : 'missing elements' }
       const asideRect = aside.getBoundingClientRect()
       const inspectButton = btn => {
         const s = getComputedStyle(btn)
