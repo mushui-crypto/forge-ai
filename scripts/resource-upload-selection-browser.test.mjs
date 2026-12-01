@@ -10,7 +10,9 @@ import {IdentityService} from '../server/src/modules/identity/service.ts'
 import {ServerModeService} from '../server/src/modules/server-mode/service.ts'
 import {StorageError} from '../server/src/modules/storage/service.ts'
 import {createBusinessApiHandler} from '../server/src/api/business-router.ts'
-import {createFrozenBusinessApiHandler} from './lib/frozen-resource-router.mjs'
+import {loadFrozenBusinessApiHandler} from './lib/frozen-business-router.mjs'
+
+const createFrozenBusinessApiHandler=await loadFrozenBusinessApiHandler('resource')
 
 test('real Chrome uploads, previews and adopts one direction through the extracted HTTP handler',{timeout:120000},async t=>{
   if(!process.env.DATABASE_URL_TEST)return t.skip('DATABASE_URL_TEST and local RustFS are required for browser resource integration')

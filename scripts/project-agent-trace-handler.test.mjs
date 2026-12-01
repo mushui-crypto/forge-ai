@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {readFile} from 'node:fs/promises'
-import {createFrozenBusinessApiHandler} from './lib/frozen-project-trace-router.mjs'
+import {loadFrozenBusinessApiHandler} from './lib/frozen-business-router.mjs'
 import {createBusinessApiHandler} from '../server/src/api/business-router.ts'
 import {AuthorizationService} from '../server/src/modules/authorization/service.ts'
 import {IdentityError} from '../server/src/modules/identity/service.ts'
+
+const createFrozenBusinessApiHandler=await loadFrozenBusinessApiHandler('project-trace')
 
 const config={environment:'test',corsOrigins:new Set(['http://localhost'])}
 test('project trace frozen factory differential preserves ordering, outcomes and one client',async t=>{

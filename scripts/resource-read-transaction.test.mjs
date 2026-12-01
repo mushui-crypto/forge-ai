@@ -4,7 +4,9 @@ import {randomUUID} from 'node:crypto'
 import {createPostgresPool,migratePostgres,createPostgresRepositories} from '../server/src/persistence/postgres.ts'
 import {IdentityService} from '../server/src/modules/identity/service.ts'
 import {createBusinessApiHandler} from '../server/src/api/business-router.ts'
-import {createFrozenBusinessApiHandler} from './lib/frozen-resource-router.mjs'
+import {loadFrozenBusinessApiHandler} from './lib/frozen-business-router.mjs'
+
+const createFrozenBusinessApiHandler=await loadFrozenBusinessApiHandler('resource')
 
 test('resource reads match the real base SQL and use one held PostgreSQL connection',{timeout:120000},async t=>{
   if(!process.env.DATABASE_URL_TEST)return t.skip('DATABASE_URL_TEST is required for isolated PostgreSQL resource reads')
