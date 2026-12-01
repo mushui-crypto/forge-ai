@@ -11,7 +11,8 @@ import { WorkflowPersistence, type WorkflowJob } from './persistence.ts'
 import { WorkflowStateRepository, WorkflowLeaseLost } from './state.ts'
 import { isCanvasImageSource, isCanvasOutputGenerator, NodeExecutorRegistry, NodeExecutionError, validatePortValues, type PortValues, type WorkflowModelResult } from './executor.ts'
 import {createStorageProviderFromEnvironment,type ObjectStorageProvider} from '../storage/provider.ts'
-import {stageMedia,mediaSha,mediaPolicy,verifyStoredOutput,type MediaEntry} from './output-staging.ts'
+import {stageMedia,mediaPolicy,verifyStoredOutput,type MediaEntry} from './output-staging.ts'
+import {byteSha256} from '../../shared/byte-sha256.ts'
 import {decodeOutputImage} from './media.ts'
 import {assertMediaIsolation} from './media-isolation.ts'
 import {MediaAdmission} from './media-admission.ts'
@@ -226,7 +227,7 @@ export class WorkflowScheduler {
               "SELECT storage_key,payload->>'storageState' state FROM material_metadata WHERE project_id=$1 AND material_id=$2",[job.project_id,fromCanvas.materialId])
             if(!material?.storage_key||!['verified','referenced'].includes(material.state))throw new NodeExecutionError('input_validation')
             const bytes=await this.outputStorage.readObject(material.storage_key,orderedPort?fixtureMultiReference.maxImageBytes:50*1024*1024)
-            if(mediaSha(bytes)!==fromCanvas.sha256||bytes.byteLength!==fromCanvas.byteLength)throw new NodeExecutionError('input_validation')
+            if(byteSha256(bytes)!==fromCanvas.sha256||bytes.byteLength!==fromCanvas.byteLength)throw new NodeExecutionError('input_validation')
             const decoded=await decodeOutputImage(bytes,controller.signal,false,true)
             if(decoded.mediaType!==fromCanvas.mediaType)throw new NodeExecutionError('input_validation')
             if(orderedPort)retainOrdered(bytes,decoded)
@@ -236,7 +237,7 @@ export class WorkflowScheduler {
           const found=(await this.pool.query<{storage_key:string;sha256:string;byte_length:string;media_type:string;storage_state:string}>(`SELECT m.storage_key,s.sha256,s.byte_length,s.media_type,m.payload->>'storageState' storage_state FROM workflow_output_slots s JOIN material_metadata m ON m.project_id=s.project_id AND m.material_id=s.material_id JOIN workflow_node_attempts a ON a.project_id=s.project_id AND a.node_run_id=s.node_run_id AND a.attempt=s.attempt AND a.state='succeeded' WHERE s.project_id=$1 AND s.execution_id=$2 AND s.material_id=$3`,[job.project_id,job.execution_id,raw.materialId])).rows[0]
           if(!found||!['verified','referenced'].includes(found.storage_state))throw new NodeExecutionError('input_validation')
           const bytes=await this.outputStorage.readObject(found.storage_key,orderedPort?fixtureMultiReference.maxImageBytes:50*1024*1024)
-          if(mediaSha(bytes)!==found.sha256||bytes.byteLength!==Number(found.byte_length))throw new NodeExecutionError('input_validation')
+          if(byteSha256(bytes)!==found.sha256||bytes.byteLength!==Number(found.byte_length))throw new NodeExecutionError('input_validation')
           if(orderedPort||retainImage(port.id)){
             const decoded=await decodeOutputImage(bytes,controller.signal,false,true)
             if(raw.sha256!==found.sha256||decoded.mediaType!==found.media_type)throw new NodeExecutionError('input_validation')

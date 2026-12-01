@@ -1,4 +1,5 @@
-import {createHash,randomUUID} from 'node:crypto'
+import {randomUUID} from 'node:crypto'
+import {byteSha256} from '../../shared/byte-sha256.ts'
 import {setTimeout as delay} from 'node:timers/promises'
 import type {Pool} from 'pg'
 import {withTransaction} from '../../persistence/postgres.ts'
@@ -13,7 +14,6 @@ import type {ObjectStorageProvider} from '../storage/provider.ts'
 
 export type OutputMedia={portId:string;itemIndex:number;bytes:Uint8Array;mediaType:'image/png'|'image/jpeg'}
 export type MediaEntry={portId:string;itemIndex:number;materialId:string;key:string;sha256:string;byteLength:number;mediaType:string;width:number;height:number}
-export const mediaSha=(b:Uint8Array)=>createHash('sha256').update(b).digest('hex')
 export function mediaPolicy(){
   const run=Number(process.env.FORGE_OUTPUT_RUN_MEDIA_BYTES),project=Number(process.env.FORGE_OUTPUT_PROJECT_MEDIA_BYTES),staged=Number(process.env.FORGE_OUTPUT_PROJECT_STAGING_BYTES)
   if(![run,project,staged].every(n=>Number.isSafeInteger(n)&&n>0)||run>500*1024*1024||project>5*1024**3)return null
@@ -26,7 +26,7 @@ export async function verifyStoredOutput(
   decode=decodeOutputImage,
 ):Promise<void>{
   const bytes=await provider.readObject(entry.key,50*1024*1024)
-  if(bytes.byteLength!==entry.byteLength||mediaSha(bytes)!==entry.sha256)
+  if(bytes.byteLength!==entry.byteLength||byteSha256(bytes)!==entry.sha256)
     throw new NodeExecutionError('output_validation')
   for(let attempt=0;;attempt++){
     if(signal?.aborted)throw new NodeExecutionError('cancelled')
@@ -50,7 +50,7 @@ export async function stageMedia(pool:Pool,provider:ObjectStorageProvider|undefi
   const entries:MediaEntry[]=[]
   for(const item of media){
     if(!item.bytes.byteLength||item.bytes.byteLength>50*1024*1024)throw new NodeExecutionError('output_validation')
-    const materialId=randomUUID();entries.push({portId:item.portId,itemIndex:item.itemIndex,width:0,height:0,mediaType:item.mediaType,materialId,key:`projects/${job.project_id}/workflow/${materialId}`,sha256:mediaSha(item.bytes),byteLength:item.bytes.byteLength})
+    const materialId=randomUUID();entries.push({portId:item.portId,itemIndex:item.itemIndex,width:0,height:0,mediaType:item.mediaType,materialId,key:`projects/${job.project_id}/workflow/${materialId}`,sha256:byteSha256(item.bytes),byteLength:item.bytes.byteLength})
   }
   if(new Set(entries.map(e=>`${e.portId}:${e.itemIndex}`)).size!==entries.length||entries.length>64)throw new NodeExecutionError('output_validation')
   const transformed=structuredClone(outputs)
