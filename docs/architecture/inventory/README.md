@@ -13,6 +13,8 @@ Post130 离线筛查：[候选裁决、未调查范围与验证](24-post130-scre
 
 Item56当前独立批次：[Workflow字节身份与staging依赖](21-workflow-byte-identity.md)。删除reader/capture/export对写owner的摘要依赖，迁移全部旧调用方并删除旧导出，独立行为/PG/导入图守卫见ADR；待PR独立复审。P1-2其余血缘、P1-5关联链及其他未调查范围继续开放，不把这个小切口写成全仓治理完成。
 
+Workflow 的 429 等待头与剩余十二领域逐项判断见[HTTP 限流合同](./31-workflow-rate-limit-http.md)。
+
 [Item53 checkpoint 执行上下文](20-phase09-checkpoint-context.md)：两个真实恢复入口绑定 Node 运行时/启动选项摘要；仅收口已实证跨测试选择误复用，完整环境与必验政策仍开放。
 
 Item29 当前依赖图与直接边界本地实现见 [证据、限制与复现命令](./item29/README.md)。这是对历史底图的增量更新：已解析图与未知引用分别报告，直接边界 fixture/CI 已接入，完整架构与状态 owner 治理仍开放。
