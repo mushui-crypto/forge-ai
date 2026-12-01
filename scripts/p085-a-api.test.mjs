@@ -118,3 +118,40 @@ test('frontend API client applies timeout and honors caller abort', async () => 
   await assert.rejects(promise, error => error.name === 'AbortError')
   clearTimeout(keepAlive)
 })
+
+test('JSON read cancellation, deadlines and malformed responses remain distinguishable after headers', async t => {
+  const server = createServer((request, response) => {
+    response.writeHead(200, {'content-type':'application/json', 'x-request-id':'body-fixture'})
+    response.write('{"data":')
+    if (request.url.endsWith('/malformed')) response.end('}')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    for (const scenario of ['deadline', 'cancel', 'malformed', 'write']) {
+      await t.test(scenario, async t => {
+        const caller = new AbortController(), deadline = new AbortController()
+        t.mock.method(AbortSignal, 'timeout', () => deadline.signal)
+        const client = createApiClient({ baseUrl:'http://127.0.0.1:'+server.address().port, fetcher: async (...args) => {
+          const response = await fetch(...args)
+          const read = response.json.bind(response)
+          response.json = () => {
+            const result = read()
+            if (scenario === 'cancel') caller.abort()
+            if (scenario === 'deadline' || scenario === 'write') deadline.abort(new DOMException('deadline', 'TimeoutError'))
+            return result
+          }
+          return response
+        }})
+        const result = scenario === 'write'
+          ? client.post('/api/v1/auth/login', {})
+          : client.get('/api/v1/'+scenario, caller.signal)
+        await assert.rejects(result, error => {
+          if (scenario === 'deadline') return error instanceof ApiClientError && error.code === 'REQUEST_TIMEOUT' && error.retryable && error.status === 0
+          if (scenario === 'cancel') return error.name === 'AbortError' && !(error instanceof ApiClientError)
+          return error instanceof ApiClientError && error.code === 'INVALID_RESPONSE' && !error.retryable && error.requestId === 'body-fixture'
+        })
+      })
+    }
+  } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) }
+})
