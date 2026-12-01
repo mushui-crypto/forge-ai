@@ -7,6 +7,8 @@ Post130 筛查增量见 [24-post130-screen](24-post130-screen.md)：orphan marke
 
 # 当前治理证据与剩余价值
 
+[Item 72 制作计划收据、提案血缘与历史字节回归](35-production-plan-identity.md)
+
 [ADR-033：云端导出下载的 60 秒截止时间与调用方取消](33-cloud-export-download-timeout.md)（本地待独立复审）。
 
 ## Workflow 文件大小显示（2026-12-01，基线 fc7bc02）
