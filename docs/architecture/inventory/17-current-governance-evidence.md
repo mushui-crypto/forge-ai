@@ -1,3 +1,5 @@
+[旧回复归属与 Reader 进程合同](26-reader-process-and-legacy-identity.md)记录反向歧义的历史写入边界、两个真实调用方迁移和前后各15项测试。
+
 # 当前治理证据与剩余价值
 
 ## Workflow 文件大小显示（2026-12-01，基线 fc7bc02）

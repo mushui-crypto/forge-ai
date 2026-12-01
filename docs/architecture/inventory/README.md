@@ -1,3 +1,5 @@
+[旧回复归属与 Reader 进程合同](26-reader-process-and-legacy-identity.md)记录反向歧义的历史写入边界、两个真实调用方迁移和前后各15项测试。
+
 2026-12-01 Item55 / P1-5 本地增量：[六条 Worker 错误输出 owner / ADR-023](./23-worker-error-contract.md)。基线 main fc7bc02；删除六份同合同实现，调度不变，待独立复审；仅此切口收口，以下历史进度不代表其他 PR 已合并。
 
 当前进度以 [治理证据与剩余价值](./17-current-governance-evidence.md) 顶部更新为准（main `fc7bc02`，2026-11-30）。Item47/PR116与Item51/PR119已合并；[Item52值比较解耦](./19-value-identity.md)完成本地迁移与限定验证，等待独立复审。Item43交互风险仍开放且暂停重复实验；远程CI付款未启动，本批无生产操作。下方任务池保留历史候选，不是自动实施清单；未调查不等于无价值。

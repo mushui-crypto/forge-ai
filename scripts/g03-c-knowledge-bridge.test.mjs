@@ -27,6 +27,8 @@ async function fixture(t){
   const reader=`import json,os,sys
 from pathlib import Path
 root=Path(os.environ['GAMERESEARCH_ROOT'])
+assert Path.cwd()==root
+assert 'FORGE_READER_PARENT_ONLY' not in os.environ
 op=sys.argv[1]
 relative='18-玩法理论/理论卡片/Reader card.md'
 if op=='list': print(json.dumps([{'path':relative}]))
@@ -37,7 +39,7 @@ elif op=='read': print(json.dumps({'path':sys.argv[2],'content':'GameResearch so
   const outside=path.join(root,'Outside.md')
   await writeFile(outside,'outside text')
   try{await symlink(outside,path.join(allowed,'outside.md'))}catch{}
-  const env={...process.env,FORGE_KNOWLEDGE_OBSIDIAN_VAULT_ROOT:vault,FORGE_KNOWLEDGE_OBSIDIAN_ROOT:allowed,FORGE_KNOWLEDGE_GAMERESEARCH_ROOT:game}
+  const env={...process.env,FORGE_READER_PARENT_ONLY:'fixture',FORGE_KNOWLEDGE_OBSIDIAN_VAULT_ROOT:vault,FORGE_KNOWLEDGE_OBSIDIAN_ROOT:allowed,FORGE_KNOWLEDGE_GAMERESEARCH_ROOT:game}
   return{root,vault,allowed,game,outside,env}
 }
 
@@ -119,4 +121,21 @@ test('G03-C empty search returns no fabricated documents',async t=>{
   const f=await fixture(t)
   const result=invoke(f.env,{operation:'search',source:'obsidian',query:'nonexistent phrase qzx-913',limit:5})
   assert.deepEqual(result.documents,[])
+})
+
+test('GameResearch status and search preserve Reader failure and JSON shape contracts',async t=>{
+  const f=await fixture(t)
+  const reader=path.join(f.game,'scripts','agent_knowledge.py')
+  for(const [program,searchCode] of [
+    ['raise SystemExit(1)','READER_UNAVAILABLE'],
+    ['print("invalid")','READER_UNAVAILABLE'],
+    ['print("null")',null],
+  ]){
+    await writeFile(reader,program)
+    const status=invoke(f.env,{operation:'status'}).sources.gameresearch
+    assert.deepEqual(status,{available:false,documentCount:0,reason:'READER_UNAVAILABLE'})
+    const result=invoke(f.env,{operation:'search',source:'gameresearch',query:'combat'})
+    if(searchCode)assert.equal(result.code,searchCode)
+    else assert.deepEqual(result,{ok:true,operation:'search',documents:[]})
+  }
 })

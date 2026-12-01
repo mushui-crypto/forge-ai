@@ -128,6 +128,21 @@ def document(path, root, source_key, *, content=None, snippet=None):
     return result
 
 
+def invoke_gameresearch_reader(root, reader, args):
+    env = {'PATH': '/usr/bin:/bin', 'LANG': 'en_US.UTF-8', 'HOME': '/Users/moss', 'GAMERESEARCH_ROOT': str(root)}
+    try:
+        result = subprocess.run(['/usr/bin/python3', str(reader), *args], cwd=str(root), env=env,
+                                capture_output=True, text=True, timeout=12, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None, 'READER_UNAVAILABLE'
+    if result.returncode != 0:
+        return None, 'READER_UNAVAILABLE'
+    try:
+        return json.loads(result.stdout), None
+    except (json.JSONDecodeError, TypeError):
+        return None, 'READER_UNAVAILABLE'
+
+
 def run_gameresearch(request, root):
     reader = root / 'scripts' / 'agent_knowledge.py'
     if not root.is_dir() or not reader.is_file():
@@ -145,18 +160,9 @@ def run_gameresearch(request, root):
         if operation == 'search' and request.get('kind'):
             args.extend(['--kind', request['kind']])
     args.append('--json')
-    env = {'PATH': '/usr/bin:/bin', 'LANG': 'en_US.UTF-8', 'HOME': '/Users/moss', 'GAMERESEARCH_ROOT': str(root)}
-    try:
-        result = subprocess.run(['/usr/bin/python3', str(reader), *args], cwd=str(root), env=env,
-                                capture_output=True, text=True, timeout=12, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return [], 'READER_UNAVAILABLE'
-    if result.returncode != 0:
-        return [], 'READER_UNAVAILABLE'
-    try:
-        payload = json.loads(result.stdout)
-    except (json.JSONDecodeError, TypeError):
-        return [], 'READER_UNAVAILABLE'
+    payload, error = invoke_gameresearch_reader(root, reader, args)
+    if error:
+        return [], error
     rows = payload if isinstance(payload, list) else [payload]
     docs = []
     for row in rows[:MAX_RESULTS]:
@@ -176,18 +182,9 @@ def count_gameresearch(root):
     reader = root / 'scripts' / 'agent_knowledge.py'
     if not root.is_dir() or not reader.is_file():
         return 0, 'READER_UNAVAILABLE'
-    env = {'PATH': '/usr/bin:/bin', 'LANG': 'en_US.UTF-8', 'HOME': '/Users/moss', 'GAMERESEARCH_ROOT': str(root)}
-    try:
-        result = subprocess.run(['/usr/bin/python3', str(reader), 'list', '--json'], cwd=str(root), env=env,
-                                capture_output=True, text=True, timeout=12, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return 0, 'READER_UNAVAILABLE'
-    if result.returncode != 0:
-        return 0, 'READER_UNAVAILABLE'
-    try:
-        rows = json.loads(result.stdout)
-    except (json.JSONDecodeError, TypeError):
-        return 0, 'READER_UNAVAILABLE'
+    rows, error = invoke_gameresearch_reader(root, reader, ['list', '--json'])
+    if error:
+        return 0, error
     if not isinstance(rows, list):
         return 0, 'READER_UNAVAILABLE'
     return sum(1 for row in rows if isinstance(row, dict) and isinstance(row.get('path'), str)
