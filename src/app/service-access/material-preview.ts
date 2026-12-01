@@ -13,6 +13,7 @@ const subscribeScope=(listener:()=>void)=>{scopeListeners.add(listener);return()
 const refreshMargin=15_000
 const maxEntries=512
 let accessScope='anonymous'
+let sessionRequests=new AbortController()
 const derivativeProcessorVersion='image-v1'
 
 function cacheKey(projectId:string,materialId:string,variant:MaterialImageVariant){return `${accessScope}\u0000${projectId}\u0000${materialId}\u0000${variant}\u0000${variant==='original'?'original-v1':derivativeProcessorVersion}`}
@@ -32,6 +33,8 @@ function observeAbort<T>(promise:Promise<T>,signal?:AbortSignal):Promise<T>{
 export function setMaterialPreviewAccessScope(scope:string){
   const next=scope||'anonymous'
   if(next===accessScope)return
+  sessionRequests.abort()
+  sessionRequests=new AbortController()
   accessScope=next;clearResources();imageFailures.clear();for(const listener of scopeListeners)listener()
 }
 
@@ -54,7 +57,9 @@ export async function getMaterialResource(projectId:string,materialId:string,var
   if(!request){
     const base=`/api/v1/projects/${encodeURIComponent(projectId)}/storage/materials/${encodeURIComponent(materialId)}/preview`
     const path=`${base}?variant=${variant}` as `/api/v1/${string}`
-    request=apiClient.get<ResourceResponse>(path).then(result=>{
+    const sessionSignal=sessionRequests.signal
+    request=apiClient.get<ResourceResponse>(path,sessionSignal).then(result=>{
+      sessionSignal.throwIfAborted()
       const parsed=Date.parse(result.expiresAt??'')
       const expiry=Number.isFinite(parsed)?parsed:result.expiresIn?Date.now()+result.expiresIn*1000:
         Date.now()+(result.state==='pending'?1200:result.state==='ready'?0:20_000)
@@ -78,12 +83,16 @@ export async function getMaterialPreview(projectId:string,materialId:string,sign
 }
 
 export async function getMaterialDisplayUrl(material: { projectId: string; materialId: string; mediaType: string }): Promise<string> {
+  const sessionSignal = sessionRequests.signal
   const { projectId, materialId, mediaType } = material
   if (mediaType.startsWith('image/') && mediaType !== 'image/svg+xml') {
     const preview = await getMaterialResource(projectId, materialId, 'preview')
+    sessionSignal.throwIfAborted()
     if (preview.state === 'ready' && preview.url) return preview.url
   }
-  return (await getMaterialPreview(projectId, materialId)).url
+  const original = await getMaterialPreview(projectId, materialId)
+  sessionSignal.throwIfAborted()
+  return original.url
 }
 
 export function useMaterialResource(projectId:string|undefined,materialId:string|undefined,variant:MaterialImageVariant,enabled=true){
