@@ -183,7 +183,7 @@
   font-weight: 600;
 }
 @media (max-width: 600px) {
-  .app-shell .server-tabbar button { min-height: 48px; }
+  .app-shell .server-tabbar button { min-height: 44px; padding: var(--space-2) var(--space-3); }
 }
 .app-shell :is(.panel-head,.panel-body,.server-card,.server-creation-item,.server-material-row) {
   padding-inline: var(--space-4);
@@ -196,7 +196,8 @@
 }
 
 @media (max-width: 800px) {
-  .app-shell .page-content { padding: var(--space-4) var(--space-4) 48px var(--space-2); }
+  .app-shell .page-content { padding: var(--space-4) var(--space-4) 48px; }
+  .app-shell .page-content .workspace-page-heading { padding-inline-start: 44px; }
   .app-shell .home-hero { padding-block: var(--space-8); }
 }
 

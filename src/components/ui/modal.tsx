@@ -1,4 +1,4 @@
-import {createContext, useCallback, useContext, useLayoutEffect, useState, useRef, type ComponentProps, type CSSProperties, type ReactNode} from 'react'
+import {createContext, useCallback, useContext, useLayoutEffect, useState, useRef, type ComponentProps, type CSSProperties, type MouseEvent, type ReactNode} from 'react'
 import {AlertDialog, Dialog} from 'radix-ui'
 import {X} from 'lucide-react'
 import {Button} from './button'
@@ -136,14 +136,15 @@ function ModalRoot({alert, open, defaultOpen, onOpenChange, trigger, busy = fals
 export const ModalDialog = (props: ModalProps) => <ModalRoot {...props} alert={false}/>
 export const AlertModalDialog = (props: ModalProps) => <ModalRoot {...props} alert/>
 
-export function ModalHeader({title, description, icon, actions, className = '', closeLabel = '关闭弹窗', onClose}: {
-  title: ReactNode; description?: ReactNode; icon?: ReactNode; actions?: ReactNode; className?: string; closeLabel?: string; onClose?: () => void
+export function ModalHeader({title, description, icon, actions, className = '', closeLabel = '关闭弹窗', onClose, closeProps}: {
+  title: ReactNode; description?: ReactNode; icon?: ReactNode; actions?: ReactNode; className?: string; closeLabel?: string; onClose?: (event: MouseEvent<HTMLButtonElement>) => void
+  closeProps?: Omit<ComponentProps<typeof Button>, 'onClick' | 'aria-label'>
 }) {
   const {alert, busy} = useContext(PanelContext)
   const {Title, Description} = alert ? AlertDialog : Dialog
   // AlertDialog.Cancel owns the initial focus target in the footer.
   const Close = alert ? AlertDialog.Action : Dialog.Close
-  const close = <Button type="button" variant="ghost" size="icon" className="forge-modal-close" disabled={busy}
+  const close = <Button type="button" variant="ghost" size="icon" {...closeProps} className={`forge-modal-close ${closeProps?.className ?? ''}`} disabled={busy || closeProps?.disabled}
     aria-label={closeLabel} onClick={onClose}><X aria-hidden="true"/><span className="sr-only">关闭</span></Button>
   return <header className={`forge-modal-header ${className}`}>
     {icon && <span className="forge-modal-icon" aria-hidden="true">{icon}</span>}

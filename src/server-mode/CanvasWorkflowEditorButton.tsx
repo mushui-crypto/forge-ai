@@ -71,8 +71,10 @@ export function CanvasWorkflowEditorButton({projectId,canvasId,ready,selection,i
                 setBusy(false)
                 requestAnimationFrame(()=>opener.current?.focus({preventScroll:true}))
               })
-          }} renderCreation={({cancel,graph,inspector})=><>
-            <ModalHeader title={definition?'编辑 Workflow':'新建 Workflow'} actions={cancel} onClose={()=>dialog.current?.querySelector<HTMLButtonElement>('[data-workflow-cancel]')?.click()}/>
+          }} renderCreation={({requestCancel,graph,inspector})=><>
+            <ModalHeader title={definition?'编辑 Workflow':'新建 Workflow'} closeLabel="取消并关闭"
+              closeProps={{'data-workflow-cancel':''} as Record<string,string>}
+              onClose={event=>requestCancel(event.currentTarget)}/>
             <ModalBody className="workflow-manager-dialog-body workflow-management">
               <div className="d02-columns">
                 <section className="server-card d02-list" aria-label="Workflow 画布">{graph}</section>

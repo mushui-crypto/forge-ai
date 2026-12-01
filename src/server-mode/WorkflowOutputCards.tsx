@@ -89,7 +89,7 @@ export function OutputPreview({ path, item, index, onRemove, actions, version, l
     {textual?<ArtifactReaderPanel open={open} onOpenChange={setOpen} trigger={trigger} title={label}
         content={outputText===undefined?undefined:{reference:{kind:'output',path},title:label,version,text:outputText}}>
         {full?.failed?<div><p role="alert">读取原结果失败。</p><Button onClick={retryFull}>重试</Button></div>:<p role="status">正在读取原结果…</p>}
-      </ArtifactReaderPanel>:<ModalDialog open={open} onOpenChange={setOpen} trigger={trigger} size="lg" contentClassName="server-card server-project-dialog output-card-dialog output-card-scroll-dialog">
+      </ArtifactReaderPanel>:<ModalDialog open={open} onOpenChange={setOpen} trigger={trigger} size="lg" contentClassName="server-project-dialog output-card-dialog output-card-scroll-dialog">
         <ModalHeader title={label} className="output-card-dialog-header" closeLabel="关闭"/>
         <ModalBody className="output-card-dialog-body" role="region" aria-label="原结果" tabIndex={0}>
           {text !== undefined ? renderContent({ value: text }, false) : full?.value ? renderContent(full.value, false) : full?.failed

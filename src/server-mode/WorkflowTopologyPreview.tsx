@@ -40,7 +40,7 @@ export function WorkflowTopologyPreview({definition}:{definition:PersistedWorkfl
   })
   const nodes=coreNodes
   const positions=new Map(nodes.map(node=>[node.id,node]))
-  const width=Math.max(260,...nodes.map(node=>node.x+84)),height=Math.max(140,...nodes.map(node=>node.y+76))
+  const width=Math.max(260,...nodes.map(node=>node.x+104)),height=Math.max(152,...nodes.map(node=>node.y+94))
   return <figure className="workflow-topology" aria-label="工作流生成结果预览">
     <div className="workflow-topology-scroll" tabIndex={0} role="region" aria-label="生成结果类型与依赖预览">
       <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${nodes.length} 个生成结果，${coreEdges.length} 条依赖`}>
@@ -73,7 +73,7 @@ export function WorkflowTopologyPreview({definition}:{definition:PersistedWorkfl
           return <g key={node.id} data-node-id={node.id} transform={`translate(${node.x},${node.y})`} className="workflow-topology-node" data-kind={image?'image':text?'text':'output'}>
             <title>{title} · {node.id}</title><rect width="44" height="44" rx="10"/>
             <Icon x={11} y={11} width={22} height={22}/>
-
+            <text x={22} y={62} textAnchor="middle" className="workflow-topology-label">{title}</text>
           </g>
         })}
       </svg>

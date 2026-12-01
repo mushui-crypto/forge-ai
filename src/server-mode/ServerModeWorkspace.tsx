@@ -1556,7 +1556,7 @@ export default function ServerModeWorkspace() {
                 if(busy||danger)return
                 setEditingProject(open)
                 if(!open){setNewName('');setContextDraft(null)}
-              }} trigger={<Button variant="outline" className="ui-button" disabled={busy||!context}>编辑</Button>} size="md" busy={busy} contentClassName="server-card server-project-dialog server-project-editor"
+              }} trigger={<Button variant="outline" className="ui-button" disabled={busy||!context}>编辑</Button>} size="md" busy={busy} contentClassName="server-project-dialog server-project-editor"
                 onEscapeKeyDown={event=>{if(danger)event.preventDefault()}}>
                 <ModalHeader title="编辑项目信息"/>
                 <form className="server-context-form" onSubmit={event=>{event.preventDefault();updateProject()}}>
@@ -1627,7 +1627,7 @@ export default function ServerModeWorkspace() {
                   </li>)}</ul>:<p className="server-note">{busy?'正在读取关联素材':linksChanged?'新版本至少需要一个素材文件。':'此版本暂无关联素材'}</p>}
                 </>:<p className="server-note">选择资产后查看关联素材</p>}
               </div>
-              <ModalDialog open={materialPicker} onOpenChange={setMaterialPicker} size="md" contentClassName="server-card server-project-dialog"
+              <ModalDialog open={materialPicker} onOpenChange={setMaterialPicker} size="md" contentClassName="server-project-dialog"
                 onCloseAutoFocus={event=>restoreDialogFocus(event,materialPickerTrigger.current,materialVersionBar.current?.querySelector('button'))}>
                 <ModalHeader title="新增关联" className="server-card-head" closeLabel="关闭"/>
                 <ModalBody className="server-linked-picker">
@@ -1646,7 +1646,7 @@ export default function ServerModeWorkspace() {
                     version:materialVersions.get(linkedPreview.material.materialId)?.length===1?materialVersions.get(linkedPreview.material.materialId)?.[0]:undefined,
                   }}>
                   {linkedPreview.error?<p role="alert">{linkedPreview.error}</p>:<p role="status">正在读取正文…</p>}
-                </ArtifactReader>:<ModalDialog open={!!linkedPreview} onOpenChange={open=>{if(!open)setLinkedPreview(null)}} size="lg" contentClassName="server-card server-project-dialog server-material-preview">
+                </ArtifactReader>:<ModalDialog open={!!linkedPreview} onOpenChange={open=>{if(!open)setLinkedPreview(null)}} size="lg" contentClassName="server-project-dialog server-material-preview">
                   <ModalHeader title={linkedPreview?.material.originalFileName} className="server-card-head" closeLabel="关闭"/>
                   <ModalBody>
                     {linkedPreview?.error?<p role="alert">{linkedPreview.error}</p>:linkedPreview?.text!==undefined?<pre>{linkedPreview.text}</pre>:linkedPreview?.url?
@@ -1737,7 +1737,7 @@ export default function ServerModeWorkspace() {
                   </DropdownMenu.Item>}
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>
-            </DropdownMenu.Root></article>})}</div>}{materialNextCursor&&<div className="workspace-page-actions"><Button variant="outline" className="ui-button" disabled={loadingMaterialPage} onClick={()=>void loadMoreMaterials()}>{loadingMaterialPage?'正在加载…':'加载更多素材'}</Button></div>}{visiblePreview&&<div className="server-material-preview"><div className="server-card-head"><strong>{visiblePreview.material.originalFileName}</strong><Button variant="outline" className="ui-button" onClick={()=>setPreview(null)}>关闭</Button></div>{visiblePreview.material.mediaType.startsWith('image/')&&visiblePreview.material.mediaType!=='image/svg+xml'?<img src={visiblePreview.url} alt={visiblePreview.material.originalFileName}/>:visiblePreview.material.mediaType.startsWith('audio/')?<audio controls src={visiblePreview.url}/>:visiblePreview.material.mediaType.startsWith('video/')?<video controls src={visiblePreview.url}/>:<p>此文件类型通过短时链接下载。</p>}</div>}</section>}{tab==='assets'&&<ModalDialog open={!!materialLinkInfo} onOpenChange={open=>{if(!open)setMaterialLinkInfo(null)}} size="sm" contentClassName="server-card server-project-dialog server-link-info">
+            </DropdownMenu.Root></article>})}</div>}{materialNextCursor&&<div className="workspace-page-actions"><Button variant="outline" className="ui-button" disabled={loadingMaterialPage} onClick={()=>void loadMoreMaterials()}>{loadingMaterialPage?'正在加载…':'加载更多素材'}</Button></div>}{visiblePreview&&<div className="server-material-preview"><div className="server-card-head"><strong>{visiblePreview.material.originalFileName}</strong><Button variant="outline" className="ui-button" onClick={()=>setPreview(null)}>关闭</Button></div>{visiblePreview.material.mediaType.startsWith('image/')&&visiblePreview.material.mediaType!=='image/svg+xml'?<img src={visiblePreview.url} alt={visiblePreview.material.originalFileName}/>:visiblePreview.material.mediaType.startsWith('audio/')?<audio controls src={visiblePreview.url}/>:visiblePreview.material.mediaType.startsWith('video/')?<video controls src={visiblePreview.url}/>:<p>此文件类型通过短时链接下载。</p>}</div>}</section>}{tab==='assets'&&<ModalDialog open={!!materialLinkInfo} onOpenChange={open=>{if(!open)setMaterialLinkInfo(null)}} size="sm" contentClassName="server-project-dialog server-link-info">
               <ModalHeader title="关联信息" className="server-card-head" closeLabel="关闭"/>
               <ModalBody>
                 {materialLinkInfo&&selectedAsset&&<>

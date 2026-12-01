@@ -150,7 +150,8 @@ export function WorkflowEditorGraphPreview({definition}:{definition:WorkflowDefi
           const {x,y}=positions.get(node.id)!
           const isInput=Boolean(inputSourceMode(node))
           const isOutput=node.type==='output.canvas@1'
-          const title=node.name||(isInput?'Input':isOutput?'Output':node.type)
+          const previewLabels:Record<string,string>={'ai.text.generate@1':'Output · 文本','ai.image.generate@1':'Output · 图片','ai.image.describe@1':'Output · 文本'}
+          const title=node.name||(isInput?'Input':isOutput?'Output':previewLabels[node.type]??node.type)
           const source=isOutput?edges.find(edge=>edge.relationType==='data'&&edge.to.nodeId===node.id):undefined
           const dataType=source&&nodes.find(peer=>peer.id===source.from.nodeId)?.outputs.find(port=>port.id===source.from.portId)?.dataType
           return <g key={node.id} data-preview-node={node.id}>

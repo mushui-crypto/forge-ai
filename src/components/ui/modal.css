@@ -34,6 +34,20 @@
   box-shadow: var(--shadow-overlay);
   color-scheme: dark;
 }
+[data-theme="light"] .forge-modal-overlay {
+  background: rgb(15 23 42 / 36%);
+}
+[data-theme="light"] .forge-modal[data-size] {
+  --modal-edge: var(--color-border);
+  --modal-surface: var(--color-surface-overlay);
+  color-scheme: light;
+}
+[data-theme="light"] .forge-modal :where(input:not([type=checkbox],[type=radio]), textarea, select) {
+  background: var(--color-surface);
+}
+[data-theme="light"] .forge-modal [role="alert"] {
+  color: var(--color-danger);
+}
 .forge-modal[data-size="sm"] {--modal-width: 28rem}
 .forge-modal[data-size="lg"] {--modal-width: 52rem}
 .forge-modal[data-size="xl"] {--modal-width: 74rem}
@@ -102,9 +116,9 @@
   color: var(--color-text-secondary);
 }
 .danger-confirmation [data-variant="destructive"] {
-  border: 1px solid var(--color-accent-orange);
-  background: var(--color-accent-orange);
-  color: var(--forge-on-gradient);
+  border: 1px solid transparent;
+  background: var(--color-danger);
+  color: var(--color-danger-foreground, var(--forge-on-gradient));
 }
 
 .forge-modal :where(.field-grid) {
