@@ -3,6 +3,7 @@ import type { ProjectRole } from '../authorization/policy.ts'
 import type { WorkflowExecution, WorkflowNodeRun } from '../../../../src/infrastructure/repository/domain.ts'
 import { definitionProjection, withoutCredentials } from '../workflow-projection/response.ts'
 import { readCommittedInlineOutputs } from './outputs.ts'
+import { canonicalWorkflowValue } from './snapshot-integrity.ts'
 import { safeNodeValue } from './executor.ts'
 
 /**
@@ -20,11 +21,6 @@ export class WorkflowExecutionReadModelError extends Error {
   constructor(code: string) { super(code); this.code = code; this.name = 'WorkflowExecutionReadModelError' }
 }
 
-function stable(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`
-  if (value && typeof value === 'object') return `{${Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, item]) => `${JSON.stringify(key)}:${stable(item)}`).join(',')}}`
-  return JSON.stringify(value) ?? 'null'
-}
 function encodeCursor(cursor: Cursor): string { return Buffer.from(JSON.stringify(cursor)).toString('base64url') }
 function decodeCursor(value: string | undefined, projectId: string, filter: string): Cursor | null {
   if (!value) return null
@@ -61,7 +57,7 @@ export class WorkflowExecutionReadModel {
     const limit = limitValue(query.get('limit')), status = query.get('status'), definitionId = query.get('definitionId')
     if (status && !executionStates.includes(status as typeof executionStates[number])) throw new WorkflowExecutionReadModelError('INVALID_STATUS_FILTER')
     if (definitionId !== null && (!definitionId || definitionId.length > 160)) throw new WorkflowExecutionReadModelError('INVALID_DEFINITION_FILTER')
-    const filter = stable({ status: status ?? null, definitionId: definitionId ?? null }), cursor = decodeCursor(query.get('cursor') ?? undefined, projectId, filter)
+    const filter = canonicalWorkflowValue({ status: status ?? null, definitionId: definitionId ?? null }), cursor = decodeCursor(query.get('cursor') ?? undefined, projectId, filter)
     const rows = await this.pool.query<{ id: string; created_at: Date | string; payload: WorkflowExecution }>('SELECT id,created_at,payload FROM workflow_executions WHERE project_id=$1 AND ($2::text IS NULL OR status=$2) AND ($3::text IS NULL OR workflow_definition_id=$3) AND ($4::timestamptz IS NULL OR (created_at,id)<($4::timestamptz,$5::text)) ORDER BY created_at DESC,id DESC LIMIT $6', [projectId, status ?? null, definitionId, cursor?.createdAt ?? null, cursor?.id ?? null, limit + 1])
     const items = rows.rows.slice(0, limit).map(row => summary(row.payload)), last = rows.rows[Math.min(limit, rows.rows.length) - 1]
     const nextCursor = rows.rows.length > limit && last ? encodeCursor({ projectId, createdAt: new Date(last.created_at).toISOString(), id: last.id, filter }) : null

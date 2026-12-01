@@ -6,6 +6,7 @@ import {fileURLToPath} from 'node:url'
 import {readWorkflowDefinition,guardWorkflowWriterVersion} from '../src/infrastructure/repository/workflow-graph.ts'
 import {createPostgresPool,createPostgresRepositories,migratePostgres,PersistenceError} from '../server/src/persistence/postgres.ts'
 import {WorkflowPersistence,verifyWorkflowExecutionSnapshot} from '../server/src/modules/workflow-runtime/persistence.ts'
+import {hashWorkflowValue,workflowSnapshotHash} from '../server/src/modules/workflow-runtime/snapshot-integrity.ts'
 const v1=(id,projectId,revision=1)=>({id,projectId,revision,name:'workflow',nodes:[{id:`node-${id}`,type:'legacy.demo',parameters:{label:'safe'}}],edges:[],createdAt:new Date().toISOString()})
 
 test('writer version guard permits v1 revisions and refuses v2 downgrade or unknown schemas',async t=>{
@@ -145,4 +146,16 @@ test('Definition storage boundary blocks v1 overwrite of v2 and unknown persiste
  await pool.query('UPDATE workflow_definitions SET payload=jsonb_set(payload,\'{schemaVersion}\',\'99\'::jsonb) WHERE project_id=$1 AND id=$2',[projectId,unknown.id])
  await pool.query('UPDATE workflow_definition_revisions SET payload=jsonb_set(payload,\'{schemaVersion}\',\'99\'::jsonb) WHERE project_id=$1 AND definition_id=$2 AND revision=1',[projectId,unknown.id])
  await assert.rejects(()=>repos.workflows.saveDefinition(projectId,{...unknown,revision:2},1),e=>e instanceof PersistenceError&&e.code==='UNSUPPORTED_SCHEMA')
+})
+
+test('recorded snapshot digest survives JSONB key reordering and rejects tampering', () => {
+  const execution = { id: 'e', projectId: 'p', definitionSnapshot: { '2': '二', '10': 'ten' }, contextSnapshot: { tags: ['é', null] } }
+  const stored = { workflowId: 'w', schemaVersion: 1 }
+  const digest = '0c4fdd427a45d176488ea4c9534a95ffa95d4a673af0f2b11a4b160cf2ba6edd'
+  assert.equal(workflowSnapshotHash(execution, stored), digest)
+  assert.equal(verifyWorkflowExecutionSnapshot(execution, stored, digest), true)
+  assert.equal(verifyWorkflowExecutionSnapshot(execution, { ...stored, workflowId: 'changed' }, digest), false)
+  assert.equal(verifyWorkflowExecutionSnapshot(execution, 1n, digest), false)
+  const bytes = '{"array":[,null],"missing":null}'
+  assert.equal(hashWorkflowValue({ missing: undefined, array: [, undefined] }), createHash('sha256').update(bytes).digest('hex'))
 })
