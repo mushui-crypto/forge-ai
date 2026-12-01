@@ -201,7 +201,9 @@ export function CanvasWorkflowInputCard({projectId,kind,selected,asset,name='Inp
                           aria-pressed={item.assetId===assetId&&item.versionId===versionId}
                           title={item.assetName} onClick={()=>selectAsset(item)}>{item.assetName}</Button>
                       </li>)}
-                    </ul>:<p role="status">{assets?.error||(!assets?'正在读取图片资产…':'项目中暂无图片资产。')}</p>}
+                    </ul>:!assets?.nextCursor&&!assets?.error&&<p role="status">{!assets?'正在读取图片资产…':'项目中暂无图片资产。'}</p>}
+                    {assets?.error&&<p role="alert">{assets.error}</p>}
+                    {assets?.nextCursor&&<Button type="button" variant="outline" size="sm" disabled={inactive||assets.loadingMore} onClick={assets.loadMore}>加载更多资源</Button>}
                   </Popover.Content>
                 </Popover.Portal>
               </Popover.Root>

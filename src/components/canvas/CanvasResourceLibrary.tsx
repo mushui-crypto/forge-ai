@@ -35,7 +35,7 @@ export function CanvasResourceLibrary({projectId,items,selected,query,onQuery,on
   <div className="canvas-layers-list canvas-resource-list">
    {loading&&<p className="canvas-layers-empty" role="status">正在读取资源…</p>}
    {error&&<p className="canvas-layers-empty" role="alert">{error}</p>}
-   {!loading&&!error&&!visible.length&&<EmptyState compact title={query.trim()?'没有匹配的资源':'暂无可用资源'}/>}
+   {!loading&&!error&&!hasMore&&!visible.length&&<EmptyState compact title={query.trim()?'没有匹配的资源':'暂无可用资源'}/>}
    {visible.map(item=>{
     const checked=selected.includes(item.assetId)
     return <div className={`canvas-resource-card${checked?' is-selected':''}`} key={item.assetId} data-canvas-resource-id={item.assetId}><button type="button" className={`canvas-resource-item${checked?' active':''}`} aria-pressed={checked}

@@ -102,6 +102,14 @@ usage ledger在Item32中明确权威待决策，本轮未追踪所有读写；co
 
 本批常规merge保留main所有产品、脚本和CI增量，冲突只涉及inventory README，未自行编辑产品或CI。旧完整本地CI证据冻结于a4fccc0，其基础产品树来自627d456；它不能证明新增PR109 hook、消费者、样式及两个浏览器测试已经通过。旧证据仍可作为未变测试/源码的历史基线，不能转记新head完整通过。新head仅运行文档链接/diff及依赖门禁；PR109产品新增浏览器合同本轮未跑，具体退出码与冻结head见本批报告。Actions仍为账户额度阻塞，不刷远程重跑、不改计费或分支保护。
 
+## Canvas 资源选择器的分页
+
+[既有性能合同](../../performance/perf-01-resources.md)规定 Canvas 资源列表按游标读取并缓存 20 秒。在基线 `fc7bc02` 的 Chrome 中，首屏 50 条文本、下一页 1 张图片时，项目资源侧栏没有加载入口，工作流图片选择器显示“项目中暂无图片资产”。直接调用 hook 已返回的加载方法仍没有发出下一页请求，因为该回调捕获了首屏到达前的空状态。
+
+游标、页投影、并发控制和缓存沿用 `useCanvasResources`。侧栏、替换图片弹窗和工作流图片选择器按需请求下一页，继续由各入口决定哪些资产可选。自动遍历全部项目资产会增加打开弹窗时的请求量。两页共享一份行映射，继续接受 `items` 和历史 `assets` 返回形状。刷新定时器唤醒读取者后按当前快照的时间判定，以免首屏计时器删除后续页。
+
+`node --test scripts/canvas-resource-pages-browser.test.mjs` 使用隔离 Chrome、真实组件和受控 API 数据，覆盖第 51 条、固定版本、失败重试、项目变化、Local 入口及两个读者的缓存到期。临近首次到期追加后，在第 20 秒保留 51 条，在新快照满 20 秒后重新读取。实际数据库、对象存储和跨账号会话的读取边界仍由各自的测试负责。
+
 ## 证据来源与验证范围
 
 核读 /tmp/item28-audit.md、item31-state-owner-audit.md、item31-cancellation-baseline.md、item34-ui-browser-baseline.md、item35-resource-cache-audit.md、item36-test-responsibility-manifest.md、item37-review-production-owners.md、item38-auth-boundary-map.md最终追加段；临时报告不是长期仓库依赖。本页保存其关键裁决：Item31最终132/132；Item37原缺URL失败及后续隔离Linux E04/batch 3/3、无skip（PR110固化fixture）；Item34仅真实组件+API fixture，不是生产登录；Item36负向不是PG正向重测。历史D1/Linux与生产记录各自按原环境/跳过限制，不升级为本轮通过。
