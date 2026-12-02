@@ -43,7 +43,7 @@ try {
     body:JSON.stringify({email:`modal-${randomUUID()}@example.test`,password:randomUUID(),displayName:'Modal fixture'})})
   assert.equal(registration.status,201)
   browser = await openChrome()
-  const {call, evaluate, wait, click, clickSelector, activate} = browser
+  const {call, evaluate, wait, click, clickSelector} = browser
   await call('Network.setCookies',{cookies:registration.headers.getSetCookie().map(cookie=>{
     const [name,value] = cookie.split(';')[0].split('=')
     return {name,value,url:origin}
@@ -83,7 +83,7 @@ try {
     await clickSelector('button[title="展开属性"]')
   }
   await wait('document.querySelector(".canvas-inspector-tabs")?.getClientRects().length','Canvas inspector')
-  await activate('Workflow','.canvas-inspector-tabs button')
+  await click('Workflow','.canvas-inspector-tabs button')
   await openTextWorkflowEditor(browser)
   await browser.type('.workflow-canvas-editor textarea[aria-label="Text 输入"]','Modal layering')
   await clickSelector('.workflow-canvas-editor button[aria-label="在右侧添加节点"]')
