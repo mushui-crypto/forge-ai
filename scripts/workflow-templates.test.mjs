@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { isBusinessPath } from '../server/src/api/business-router.ts'
+import { createBusinessApiHandler, isBusinessPath } from '../server/src/api/business-router.ts'
 import { archiveWorkflowTemplate, useWorkflowTemplate } from '../server/src/modules/workflow-runtime/templates.ts'
 import { workflowNodeRegistry } from '../src/infrastructure/repository/workflow-node-registry.ts'
 import { validateWorkflowDraft } from '../src/infrastructure/repository/workflow-graph.ts'
@@ -26,6 +27,19 @@ test('isBusinessPath matches global and project workflow-template routes', () =>
   assert.equal(isBusinessPath('/api/v1/other'), false)
 })
 
+test('global template GET commits and releases the read transaction', async () => {
+  const calls = []
+  const client = { query: async sql => { calls.push(String(sql)); return { rowCount: 0, rows: [] } }, release: () => calls.push('release') }
+  const pool = { connect: async () => client, query: async () => ({ rowCount: 0, rows: [] }) }
+  const session = { id: 'session-1', userId: 'user-1', user: { email: 'user@example.com' } }
+  const identity = { authenticate: async () => session, lockActiveSession: async () => {}, verifyCsrf: () => true }
+  const handler = createBusinessApiHandler(pool, identity, { corsOrigins: new Set(), environment: 'test', sessionTtlSeconds: 60, sessionIdleSeconds: 60, loginFailureLimit: 3, loginFailureWindowSeconds: 60, registrationEnabled: true })
+  const response = await handler({ method: 'GET', headers: {}, url: '/api/v1/workflow-templates' }, '/api/v1/workflow-templates', {}, 'request-1')
+  assert.equal(response.status, 200)
+  assert.ok(calls.includes('COMMIT'))
+  assert.ok(calls.includes('release'))
+})
+
 test('builtin and non-owned templates cannot be archived', async () => {
   const client = { query: async () => ({ rowCount: 0, rows: [] }) }
   await assert.rejects(() => archiveWorkflowTemplate(client, 'owner-a', 'builtin-character-illustration'), error => error.status === 403)
@@ -48,4 +62,16 @@ test('template use rejects a graph that violates the node manifest', async () =>
   const client = { query: async () => ({ rowCount: 1, rows: [{ definition_snapshot: source, genre_presets_json: [], name: 'Template' }] }) }
   const service = { saveWorkflowDefinition: async () => assert.fail('invalid template must not be saved') }
   await assert.rejects(() => useWorkflowTemplate(client, service, 'target', 'owner-a', 'bad-template', undefined, undefined), error => error.status === 422)
+})
+
+test('builtin migration snapshots validate against the B01 registry and save requires workflow.write', async () => {
+  const migration = await readFile(new URL('../server/src/persistence/migrations/054_workflow_templates.sql', import.meta.url), 'utf8')
+  const snapshots = migration.split('\n').filter(line => line.includes("'forge-workflow-b01-v1'")).map(line => {
+    const match = line.match(/'(\{"schemaVersion.*\})', 'forge-workflow-b01-v1'/)
+    return match ? JSON.parse(match[1]) : null
+  }).filter(Boolean)
+  assert.equal(snapshots.length, 2)
+  for (const snapshot of snapshots) assert.equal(validateWorkflowDraft(snapshot).structurallyValid, true)
+  const routerSource = await readFile(new URL('../server/src/api/business-router.ts', import.meta.url), 'utf8')
+  assert.match(routerSource, /tail\[0\]==='workflow-templates'.*?write\('workflow\.write'/s)
 })

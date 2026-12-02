@@ -198,7 +198,9 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           const query = new URL(request.url || path, 'http://localhost').searchParams
           const scope = query.get('scope')
           if (scope !== null && scope !== 'builtin' && scope !== 'user') throw new BusinessApiError(422, 'VALIDATION', 'Invalid template scope.')
-          return { status: 200, data: await listWorkflowTemplates(pool, actor.userId, scope ?? undefined) }
+          const data = await listWorkflowTemplates(pool, actor.userId, scope ?? undefined)
+          await finishRead(true)
+          return { status: 200, data }
         }
         if (method === 'DELETE' && parts.length === 4) {
           const deleted = await withTransaction(pool, async ({client}) => {
@@ -264,7 +266,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       recordRoute=template=>recordInlineRoute(workflowCanvasId&&template.startsWith('/api/v1/projects/:projectId/workflows/definitions')?(route.length===3?'/api/v1/projects/:projectId/canvases/:canvasId/workflows':'/api/v1/projects/:projectId/canvases/:canvasId/workflows/:definitionId'):template)
       const tail=workflowCanvasId?['workflows','definitions',...route.slice(3)]:route
       if(tail[0]==='workflow-templates'&&tail.length===1&&method==='POST'){recordRoute('/api/v1/projects/:projectId/workflow-templates')
-        result=await write('workflow.read','workflow-template',null,async(service,_repositories,_audit,client)=>{
+        result=await write('workflow.write','workflow-template',null,async(service,_repositories,_audit,client)=>{
           if(typeof body.definitionId!=='string'||!body.definitionId.trim())throw new BusinessApiError(422,'VALIDATION','definitionId is required.')
           const definition=await service.workflowDefinition(projectId,body.definitionId)
           const name=typeof body.name==='string'&&body.name.trim()?body.name.trim():definition.name
