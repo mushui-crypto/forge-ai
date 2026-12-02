@@ -182,15 +182,12 @@ export async function checkImageFill(browser,pool,materialId,projectId,canvasId)
   // The canvas workspace persists the inspector state across reloads. Reopen it
   // before addressing its tabs so a previous closed-panel state cannot make the
   // selector wait on a button that is not mounted in the viewport.
-  const inspectorTab='[...document.querySelectorAll(".canvas-inspector-tabs button")].find(e=>e.textContent.trim()==="属性")'
-  const inspectorTabReady=`(() => { const e=${inspectorTab}; if(!e||e.disabled||!e.getClientRects().length)return false; const r=e.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2); return hit&&e.contains(hit) })()`
-  if (!await browser.evaluate(inspectorTabReady)) {
-    const toggle='button[title="展开属性"]'
-    if (await browser.evaluate(`Boolean(document.querySelector(${JSON.stringify(toggle)})?.getClientRects().length)`)) await browser.clickSelector(toggle)
-    await browser.wait(inspectorTabReady,'Canvas inspector')
+  if (!await browser.evaluate('document.querySelector(".canvas-inspector-tabs")?.getClientRects().length')) {
+    await browser.clickSelector('button[title="展开属性"]')
   }
+  await browser.wait('document.querySelector(".canvas-inspector-tabs")?.getClientRects().length','Canvas inspector')
   if (!await browser.evaluate('!!document.querySelector(\'button[aria-label="图片填充方式"]\')')) {
-    await browser.click('属性','.canvas-inspector-tabs button')
+    await browser.activate('属性','.canvas-inspector-tabs button')
   }
   await browser.wait('!!document.querySelector(\'button[aria-label="图片填充方式"]\')','Image properties')
   await browser.clickSelector('button[aria-label="图片填充方式"]')
