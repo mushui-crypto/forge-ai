@@ -108,11 +108,10 @@ export function useProjectVisualAnchors(
       try {
         const body: UpsertStyleAnchorBody = {
           name: (customName ?? target.name).trim() || '项目主画风',
-          ...(customPrompt?.trim() ? { prompt: customPrompt.trim() } : {}),
+          ...(customPrompt?.trim() ? { promptHint: customPrompt.trim() } : {}),
           ...(target.assetId ? { assetId: target.assetId } : {}),
           ...(target.versionId ? { versionId: target.versionId } : {}),
           ...(target.materialId ? { materialId: target.materialId } : {}),
-          ...(target.imageUrl ? { imageUrl: target.imageUrl } : {}),
         }
         const { anchor } = await apiClient.setProjectStyleAnchor(projectId, body)
         setStyleAnchor(anchor)
@@ -174,11 +173,10 @@ export function useProjectVisualAnchors(
       try {
         const body: CreateCharacterAnchorBody = {
           name: trimmedName,
-          ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
+          ...(prompt.trim() ? { promptHint: prompt.trim() } : {}),
           ...(characterModalTarget.assetId ? { assetId: characterModalTarget.assetId } : {}),
           ...(characterModalTarget.versionId ? { versionId: characterModalTarget.versionId } : {}),
           ...(characterModalTarget.materialId ? { materialId: characterModalTarget.materialId } : {}),
-          ...(characterModalTarget.imageUrl ? { imageUrl: characterModalTarget.imageUrl } : {}),
         }
         const { anchor } = await apiClient.createProjectCharacterAnchor(projectId, body)
         setCharacterAnchors(current => [...current.filter(item => item.id !== anchor.id), anchor])
@@ -315,8 +313,8 @@ export function VisualAnchorsPopover({
                     )}
                     <div className="visual-anchor-info">
                       <strong title={styleAnchor.name}>{styleAnchor.name}</strong>
-                      <small title={styleAnchor.prompt || '生成时默认自动带入'}>
-                        {styleAnchor.prompt || '生成时默认自动带入'}
+                      <small title={styleAnchor.promptHint || '生成时默认自动带入'}>
+                        {styleAnchor.promptHint || '生成时默认自动带入'}
                       </small>
                     </div>
                     {canEdit && (
@@ -358,8 +356,8 @@ export function VisualAnchorsPopover({
                         )}
                         <div className="visual-anchor-info">
                           <strong title={char.name}>{char.name}</strong>
-                          <small title={char.prompt || '套用 Workflow 时可按需点选'}>
-                            {char.prompt || '套用 Workflow 时可按需点选'}
+                          <small title={char.promptHint || '套用 Workflow 时可按需点选'}>
+                            {char.promptHint || '套用 Workflow 时可按需点选'}
                           </small>
                         </div>
                         {canEdit && (

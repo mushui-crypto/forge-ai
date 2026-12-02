@@ -31,7 +31,7 @@ export type VisualAnchor = {
   projectId: string
   kind: VisualAnchorKind
   name: string
-  prompt?: string | null
+  promptHint?: string | null
   assetId?: string | null
   versionId?: string | null
   materialId?: string | null
@@ -47,20 +47,18 @@ export type ProjectVisualAnchors = {
 
 export type UpsertStyleAnchorBody = {
   name: string
-  prompt?: string
+  promptHint?: string
   assetId?: string
   versionId?: string
   materialId?: string
-  imageUrl?: string
 }
 
 export type CreateCharacterAnchorBody = {
   name: string
-  prompt?: string
+  promptHint?: string
   assetId?: string
   versionId?: string
   materialId?: string
-  imageUrl?: string
 }
 
 export class ApiClientError extends Error {

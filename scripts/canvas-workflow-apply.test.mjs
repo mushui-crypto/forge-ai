@@ -203,9 +203,9 @@ test('image object maps to direct AI node and avoids duplicate CanvasInput refer
 })
 
 test('visual anchor instruction isolates style and character roles', () => {
-  const styleAnchor = { id: 'anc-style', name: '暗黑奇幻厚涂', prompt: '冷色调低饱和光影' }
+  const styleAnchor = { id: 'anc-style', name: '暗黑奇幻厚涂', promptHint: '冷色调低饱和光影' }
   const characterAnchors = [
-    { id: 'anc-char-1', name: '主角·林', prompt: '银发高马尾、黑金披风' },
+    { id: 'anc-char-1', name: '主角·林', promptHint: '银发高马尾、黑金披风' },
   ]
 
   assert.equal(

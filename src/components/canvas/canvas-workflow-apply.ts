@@ -10,7 +10,7 @@ import type { CanvasObjectView } from '../../presentation/canvas-mapper.ts'
 export type VisualAnchorPromptRef = {
   id: string
   name: string
-  prompt?: string | null
+  promptHint?: string | null
   assetId?: string | null
   versionId?: string | null
 }
@@ -42,7 +42,7 @@ export function composeVisualAnchorInstruction(
   if (!anchors) return ''
   const parts: string[] = []
   if (anchors.styleAnchor) {
-    const detail = anchors.styleAnchor.prompt?.trim()
+    const detail = anchors.styleAnchor.promptHint?.trim()
     parts.push(
       detail
         ? `整体画风保持 ${anchors.styleAnchor.name}（${detail}）`
@@ -52,7 +52,7 @@ export function composeVisualAnchorInstruction(
   if (anchors.characterAnchors.length > 0) {
     const chars = anchors.characterAnchors
       .map(item => {
-        const detail = item.prompt?.trim()
+        const detail = item.promptHint?.trim()
         return detail ? `${item.name}（${detail}）` : item.name
       })
       .join('、')
