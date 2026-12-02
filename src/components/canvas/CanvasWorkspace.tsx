@@ -11,6 +11,8 @@ import { assetCategoryOptions, classifyProjectAsset } from '@/presentation/proje
 import {apiClient,ApiClientError} from '@/api/client'
 import {readCanvasReferenceSelection,resolveCanvasGenerationSources,isCanvasGenerationNode,readCanvasOutputDraft,type CanvasGenerationRun,type CanvasNodeRun,type CanvasOutputRequest} from '@/infrastructure/repository/canvas-generation'
 import { CanvasImagePrompt, type CanvasImageAction } from './CanvasImageActions'
+import { CanvasApplyWorkflowModal } from './CanvasApplyWorkflowModal'
+import type { WorkflowApplyAnalysis } from './canvas-workflow-apply'
 import { CanvasGenerationStatus } from './CanvasGenerationStatus'
 import { CanvasGenerationOverlay } from './CanvasGenerationOverlay'
 import { CanvasWorkflowInputCard } from './CanvasWorkflowInputCard'
@@ -463,7 +465,7 @@ export type DirectorCanvasActions={
 
 export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  canvas:ReturnType<typeof useCanvasController>&{isSavePending?:()=>boolean;retrySave?:()=>void;discardChanges?:()=>Promise<boolean>}
- server?:{directorCanvasActions?:Ref<DirectorCanvasActions>;workflowNodes?:ProjectWorkflowNodes;workflowLocationRef?:Ref<(ids:string[])=>void>;onSelectCanvasNode?:(objectId:string)=>void;onAgentObjectSelect?:(object:CanvasAgentSelection|null)=>void;onAssetSkillSelection?:(source:CanvasAssetSkillSource|null,hint?:string)=>void;onRegenerateCharacterDirection?:(input:{canvasId:string;groupId:string;sourceAssetId?:string;sourceAssetVersionId?:string;sourceCanvasObjectId?:string;outputAssetId:string;baseVersionId:string;direction:string;notes:string})=>Promise<void>;onAdoptCharacterDirection?:(input:{canvasId:string;groupId:string;outputAssetId:string;direction:string;versionId:string})=>Promise<void>;onDropWorkflow?:(id:string,position:{x:number;y:number})=>void;directDraft?:boolean;draftStatus?:ReactNode;draftFeedback?:ReactNode;onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onTextToImage?:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;directorHistory?:ReactNode;aiToolItems?:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
+ server?:{directorCanvasActions?:Ref<DirectorCanvasActions>;workflowNodes?:ProjectWorkflowNodes;workflowLocationRef?:Ref<(ids:string[])=>void>;onSelectCanvasNode?:(objectId:string)=>void;onAgentObjectSelect?:(object:CanvasAgentSelection|null)=>void;onAssetSkillSelection?:(source:CanvasAssetSkillSource|null,hint?:string)=>void;onRegenerateCharacterDirection?:(input:{canvasId:string;groupId:string;sourceAssetId?:string;sourceAssetVersionId?:string;sourceCanvasObjectId?:string;outputAssetId:string;baseVersionId:string;direction:string;notes:string})=>Promise<void>;onAdoptCharacterDirection?:(input:{canvasId:string;groupId:string;outputAssetId:string;direction:string;versionId:string})=>Promise<void>;onDropWorkflow?:(id:string,position:{x:number;y:number})=>void;directDraft?:boolean;draftStatus?:ReactNode;draftFeedback?:ReactNode;onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onTextToImage?:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onApplyWorkflow?:(object:CanvasObject,analysis:WorkflowApplyAnalysis)=>Promise<string|void>;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;directorHistory?:ReactNode;aiToolItems?:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
 }){
  const [textImageId,setTextImageId]=useState<string|null>(null)
  const [importingImages,setImportingImages]=useState(false)
@@ -619,6 +621,9 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const [agentPrompt,setAgentPrompt]=useState('将选中的画布对象整齐排列。')
  const [agentPreview,setAgentPreview]=useState(false)
  const [saveOpen,setSaveOpen]=useState(false)
+ const [applyWorkflowOpen,setApplyWorkflowOpen]=useState(false)
+ const [applyingWorkflow,setApplyingWorkflow]=useState(false)
+ const [applyWorkflowError,setApplyWorkflowError]=useState('')
  const [imageChoice,setImageChoice]=useState('')
  const [imageUploading,setImageUploading]=useState(false)
  const [imageUploadError,setImageUploadError]=useState('')
@@ -2808,6 +2813,14 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      <button disabled={!canEdit} onClick={()=>reorderSelected(false)} aria-label="置于底层"><ArrowDown size={15}/></button>
      </>}
      </>}
+     {!multiSelection&&(textShortcut||imageShortcut)&&server?.onApplyWorkflow&&canEdit&&!lockedIds.has(selectedObject.id)&&
+      <button type="button" title="套用 Workflow" aria-label="套用 Workflow"
+       disabled={canvas.saveState!=='Saved'||applyingWorkflow}
+       onClick={event=>{
+        modalOpener.current=event.currentTarget
+        setApplyWorkflowError('')
+        setApplyWorkflowOpen(true)
+       }}><Workflow size={15} aria-hidden="true"/></button>}
      {!multiSelection&&projectWorkflowNodes&&canvas.connectionPort&&
       (formalInputObjectIds.has(selectedObject.id)||formalOutputObjectIds.has(selectedObject.id))&&
       <button type="button" title="创建分支" aria-label="创建分支" aria-haspopup="menu"
@@ -3370,6 +3383,30 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       <Button className="ui-button" disabled={assetSaving} onClick={()=>setSaveOpen(false)}>取消</Button><Button className="ui-button primary" disabled={!saveName.trim()||assetSaving} onClick={()=>void save()}>保存资产</Button>
     </ModalFooter>
   </ModalDialog>}
+  {selectedObject&&<CanvasApplyWorkflowModal
+   open={applyWorkflowOpen}
+   onOpenChange={open=>{if(!applyingWorkflow){setApplyWorkflowOpen(open);if(!open)setApplyWorkflowError('')}}}
+   selectedObject={selectedObject}
+   definitions={canvas.workflowDefinitions}
+   busy={applyingWorkflow}
+   error={applyWorkflowError}
+   onGoToTemplates={()=>onNavigate('workflow')}
+   onCloseAutoFocus={closeCanvasDialog}
+   onApply={async analysis=>{
+    if(!server?.onApplyWorkflow||applyingWorkflow)return
+    setApplyingWorkflow(true)
+    setApplyWorkflowError('')
+    try{
+     const outputObjectId=await server.onApplyWorkflow(selectedObject,analysis)
+     setApplyWorkflowOpen(false)
+     if(outputObjectId)selectFlow([outputObjectId],'layer')
+     setMessage('已启动 Workflow，完成后结果将直接落回当前画布 Output 卡片。')
+    }catch(cause){
+     setApplyWorkflowError(cause instanceof Error?cause.message:'套用 Workflow 失败，请重试。')
+    }finally{
+     setApplyingWorkflow(false)
+    }
+   }}/>}
   {activeCharacterPreview&&<Suspense fallback={<div className="character-preview-loading" role="status">正在加载八方向预览…</div>}><CharacterMultiviewPreview key={activeCharacterPreview.id} frames={activeCharacterPreview.frames} payload={activeCharacterPreview.payload} projectId={project.id}
    onRegenerateDirection={server?.onRegenerateCharacterDirection?async(direction,notes)=>{
     const payload=activeCharacterPreview.payload

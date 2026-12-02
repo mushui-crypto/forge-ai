@@ -1,6 +1,28 @@
+import type { PersistedWorkflowDefinition } from '../infrastructure/repository/domain.ts'
+
 export type ApiMeta = { requestId: string }
 export type ApiErrorBody = { code: string; message: string; retryable: boolean }
 export type ApiEnvelope<T> = { data: T | null; error: ApiErrorBody | null; meta: ApiMeta }
+
+export type WorkflowTemplateGenrePreset = {
+  id: string
+  label: string
+  description: string
+  promptSuffix: string
+  recommendedSize?: string
+}
+
+export type WorkflowTemplateSummary = {
+  id: string
+  scope: 'builtin' | 'user'
+  name: string
+  description: string
+  category: string
+  genrePresets: WorkflowTemplateGenrePreset[]
+  nodeCount: number
+  createdAt: string
+  updatedAt: string
+}
 
 export class ApiClientError extends Error {
   readonly code: string
@@ -124,6 +146,36 @@ export function createApiClient(options: ApiClientOptions = {}) {
     post<T>(path: `/api/v1/${string}`, body?: unknown, key?: string, options?: {timeoutMs:number}): Promise<T> { return write<T>('POST', path, body, key, options?.timeoutMs) },
     patch<T>(path: `/api/v1/${string}`, body: unknown, key?: string): Promise<T> { return write<T>('PATCH', path, body, key) },
     delete<T>(path: `/api/v1/${string}`, body?: unknown): Promise<T> { return write<T>('DELETE', path, body) },
+    listWorkflowTemplates(signal?: AbortSignal): Promise<{ items: WorkflowTemplateSummary[] }> {
+      return request<{ items: WorkflowTemplateSummary[] }>('GET', '/api/v1/workflow-templates', undefined, signal)
+    },
+    saveWorkflowTemplate(
+      projectId: string,
+      body: { definitionId: string; name?: string; description?: string },
+    ): Promise<{ template: WorkflowTemplateSummary }> {
+      return write<{ template: WorkflowTemplateSummary }>(
+        'POST',
+        `/api/v1/projects/${encodeURIComponent(projectId)}/workflow-templates`,
+        body,
+      )
+    },
+    useWorkflowTemplate(
+      projectId: string,
+      templateId: string,
+      body?: { name?: string; genrePresetId?: string },
+    ): Promise<{ definition: PersistedWorkflowDefinition }> {
+      return write<{ definition: PersistedWorkflowDefinition }>(
+        'POST',
+        `/api/v1/projects/${encodeURIComponent(projectId)}/workflow-templates/${encodeURIComponent(templateId)}/use`,
+        body ?? {},
+      )
+    },
+    deleteWorkflowTemplate(templateId: string): Promise<{ deleted: true }> {
+      return write<{ deleted: true }>(
+        'DELETE',
+        `/api/v1/workflow-templates/${encodeURIComponent(templateId)}`,
+      )
+    },
   }
 }
 

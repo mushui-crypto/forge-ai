@@ -13,7 +13,7 @@ import {planWorkflowRemoval,readWorkflowBinding} from "@/infrastructure/reposito
 
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { DangerConfirmation, type DangerAction } from '@/components/ui/danger-confirmation'
-import { canvasObjectView } from '@/presentation/canvas-mapper'
+import { canvasObjectInput, canvasObjectView, type CanvasObjectView } from '@/presentation/canvas-mapper'
 import { workflowOutputKind } from './workflow-output-kind'
 import { declaredWorkflowOutputs, workflowOutputStatus } from '@/presentation/workflow-outputs'
 import { getMaterialDisplayUrl, invalidateMaterialPreview, setMaterialPreviewAccessScope } from '@/app/service-access/material-preview'
@@ -30,7 +30,8 @@ import { readTextPromotionIntent, submitTextPromotion, textPromotionStorageKey, 
 import type { TextExportRecord } from './TextExportPanel'
 import { requestCanvasTextImage, useServerCanvasController } from './useServerCanvasController'
 import { useProjectWorkflowNodes } from './useProjectWorkflowNodes'
-import type { CanvasOutputType } from '@/services/workflow/canvas-output'
+import { createCanvasOutput, executeCanvasOutput, listCanvasOutputs, type CanvasOutputType } from '@/services/workflow/canvas-output'
+import { applyCanvasInputToWorkflowNodes, buildCanvasInputReferences, resolveCanvasObjectImageAsset, type WorkflowApplyAnalysis } from '@/components/canvas/canvas-workflow-apply'
 import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
 import type { CanvasDocument } from '@/infrastructure/repository/domain'
 import { lazy, useCallback, useEffect, useMemo, useRef, useState, Suspense, type ComponentProps, type ReactNode, type RefObject } from 'react'
@@ -1930,10 +1931,143 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
       },
     })
   }
+  async function applyWorkflowToObject(selectedObject:CanvasObjectView,analysis:WorkflowApplyAnalysis):Promise<string|void>{
+    if(!canEdit||placementLock.current)throw Error('当前无法运行 Workflow，请稍后重试。')
+    let imageInput=analysis.inputKind==='image'?resolveCanvasObjectImageAsset(selectedObject):null
+    if(analysis.inputKind==='image'&&!imageInput&&selectedObject.material?.id){
+      const savedAsset=await apiClient.post<{asset:{id:string};version:{id:string}}>(
+        `/api/v1/projects/${encodeURIComponent(project.id)}/assets`,
+        {
+          name:(selectedObject.name||'画布图片').slice(0,160),
+          type:'image',
+          materialId:selectedObject.material.id,
+          source:{kind:'manual'},
+          specification:{usage:'Workflow Input',visualStyle:'',target:{width:null,height:null,format:null,engine:null},constraints:[],referenceAssetIds:[]},
+        },
+      )
+      imageInput={assetId:savedAsset.asset.id,versionId:savedAsset.version.id}
+    }
+    const textInput=analysis.inputKind==='text'?selectedObject.text?.trim():undefined
+
+    const expectedCanvasRevision=await prepareWorkflowEdit()
+    const placedCanvas=await apiClient.post<ConnectionCanvas & {definitionId:string}>(
+      `${canvasPath}/workflow-placement`,
+      {
+        definitionId:analysis.definition.id,
+        definitionRevision:analysis.definition.revision,
+        expectedCanvasRevision,
+        position:{x:selectedObject.x+selectedObject.width+48,y:selectedObject.y},
+        reuseLegacyDefinition:true,
+      },
+    )
+    const placedDefId=placedCanvas.definitionId
+    let latestCanvas:ConnectionCanvas=placedCanvas
+    let placedRevision=analysis.definition.revision
+
+    if(analysis.isLegacyCanvasOutput){
+      await apiClient.post(`${canvasPath}/workflow-executions`,{
+        definitionId:placedDefId,
+        definitionRevision:placedRevision,
+        scope:{kind:'all',nodeIds:[]},
+        inputs:[],
+        modelOverrides:[],
+        expectedCanvasRevision:latestCanvas.document.revision,
+      })
+      await onSaved(latestCanvas)
+      setSelectedWorkflowId(placedDefId)
+      return
+    }
+
+    const outputObject=analysis.outputNodeId
+      ?latestCanvas.objects.find(obj=>{
+          const b=readWorkflowBinding(obj)
+          return b?.workflowDefinitionId===placedDefId&&b.nodeId===analysis.outputNodeId
+        })
+      :undefined
+
+    if(analysis.matchedInputNodeId&&(textInput||imageInput)){
+      const def=await apiClient.get<typeof analysis.definition>(
+        `${workflowPath}/${encodeURIComponent(placedDefId)}?revision=${placedRevision}`,
+      )
+      if('schemaVersion' in def&&def.schemaVersion===2){
+        const updatedNodes=applyCanvasInputToWorkflowNodes(def.nodes,analysis,{
+          ...(textInput?{text:textInput}:{}),
+          ...(imageInput?{image:imageInput}:{}),
+        })
+        if(updatedNodes!==def.nodes){
+          const updatedDef=await apiClient.patch<{revision:number}>(
+            `${canvasPath}/workflows/${encodeURIComponent(placedDefId)}`,
+            {
+              schemaVersion:2,
+              name:def.name,
+              nodes:updatedNodes,
+              edges:def.edges,
+              ...(def.workflowOutputs&&{workflowOutputs:def.workflowOutputs}),
+              expectedCanvasRevision:latestCanvas.document.revision,
+              expectedRevision:def.revision,
+            },
+          )
+          placedRevision=updatedDef.revision
+          latestCanvas=await apiClient.get<ConnectionCanvas>(canvasPath)
+        }
+      }
+    }
+
+    if(outputObject&&(!analysis.matchedAssetInputNode||analysis.inputKind==='image')){
+      const currentSource=latestCanvas.objects.find(obj=>obj.id===selectedObject.id)
+      if(currentSource){
+        const sourceView=canvasObjectView(currentSource)
+        const nextRefs=buildCanvasInputReferences(sourceView,outputObject.id,placedDefId,analysis)
+        if(nextRefs){
+          latestCanvas=await apiClient.patch<ConnectionCanvas>(canvasPath,{
+            expectedRevision:latestCanvas.document.revision,
+            upsert:[{
+              id:currentSource.id,
+              projectId:project.id,
+              documentId:data.document.id,
+              ...canvasObjectInput({
+                ...sourceView,
+                references:nextRefs,
+              }),
+            }],
+            deleteIds:[],
+          })
+        }
+      }
+    }
+
+    if(analysis.outputNodeId){
+      const existingOutputs=await listCanvasOutputs(project.id,data.document.id)
+      let targetOutput=existingOutputs.find(
+        item=>item.definitionId===placedDefId&&item.nodeId===analysis.outputNodeId,
+      )
+      if(!targetOutput){
+        const created=await createCanvasOutput(project.id,data.document.id,{
+          definitionId:placedDefId,
+          definitionRevision:placedRevision,
+          nodeId:analysis.outputNodeId,
+          generationType:analysis.outputType,
+          expectedCanvasRevision:latestCanvas.document.revision,
+        })
+        targetOutput={...created.output,executionState:null,sourcesUpdated:false}
+        latestCanvas={...latestCanvas,document:{...latestCanvas.document,revision:created.canvasRevision}}
+      }
+      await executeCanvasOutput(project.id,data.document.id,targetOutput.id,{
+        action:'generate',
+        expectedCanvasRevision:latestCanvas.document.revision,
+      })
+    }
+
+    await refreshAfterWorkflowSave()
+    await nodes.reload()
+    setSelectedWorkflowId(placedDefId)
+    return outputObject?.id
+  }
   const [outputSelection,setOutputSelection]=useState<{ids:string[];revision:number;opener:HTMLElement|null}|null>(null)
   return <><CanvasWorkspaceView project={{...project,genre:'',style:''}} onNavigate={onNavigate} canvas={canvas}
     server={{...director,directorCanvasActions,onGeneratedCanvasSaved:onSaved,canEdit,projection,error,workflowLocationRef,onSelectCanvasNode:selectWorkflowForNode,
       onRegenerateCharacterDirection:director.onRegenerateCharacterDirection,onAdoptCharacterDirection:director.onAdoptCharacterDirection,
+      onApplyWorkflow:canEdit?applyWorkflowToObject:undefined,
       workflowNodes:canEdit?{actorId,outputs:nodes.outputs,saving:nodes.saving||!workflowBindingsReady,
         prepare:nodes.prepareExecution,refresh:nodes.refresh,
         inputTypes:nodes.inputTypes,outputTypes:nodes.outputTypes,
