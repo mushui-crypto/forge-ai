@@ -68,6 +68,7 @@ import { generateTextExport, readTextExport } from '../modules/server-mode/text-
 import { findGameEngine } from '../../../src/game-engines/catalog.ts'
 import { gameStarterArchive } from '../modules/game-engines/starter.ts'
 import { listWorkflowTemplates, createWorkflowTemplate, useWorkflowTemplate, archiveWorkflowTemplate } from '../modules/workflow-runtime/templates.ts'
+import { createCharacterAnchor, deleteVisualAnchor, getVisualAnchors, upsertStyleAnchor } from '../modules/workflow-runtime/visual-anchors.ts'
 
 import { BusinessApiError } from './business-error.ts'
 export { BusinessApiError } from './business-error.ts'
@@ -78,7 +79,7 @@ const DEV_COOKIE='forge_session', PROD_COOKIE='__Host-forge_session', CSRF_COOKI
 function cookie(request:IncomingMessage,name:string):string|undefined { return request.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith(`${name}=`))?.slice(name.length+1) }
 function sessionCookie(environment:ServerConfig['environment']):string{return environment==='production'?PROD_COOKIE:DEV_COOKIE}
 function decodeCookie(value:string|undefined):string|undefined { if(!value)return undefined;try{return decodeURIComponent(value)}catch{return undefined} }
-export function isBusinessPath(path:string):boolean { return /^\/api\/v1\/workflow-templates(?:\/.*)?$/.test(path) || /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|agent-models|agent-traces|conversations|tasks|runs|workflows|reviews|exports|storage|production-plans|game-engines|workflow-templates)(?:\/.*)?|$)/.test(path) || /^\/api\/v1\/library\/assets(?:\/recent)?$/.test(path) }
+export function isBusinessPath(path:string):boolean { return /^\/api\/v1\/workflow-templates(?:\/.*)?$/.test(path) || /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|agent-models|agent-traces|conversations|tasks|runs|workflows|reviews|exports|storage|production-plans|game-engines|workflow-templates|visual-anchors)(?:\/.*)?|$)/.test(path) || /^\/api\/v1\/library\/assets(?:\/recent)?$/.test(path) }
 function pgError(error:unknown):BusinessApiError {
   if(error instanceof ProductionPlanError)return new BusinessApiError(error.status,error.code,error.message)
   if(error instanceof BusinessApiError)return error
@@ -265,7 +266,17 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       const recordInlineRoute=recordRoute
       recordRoute=template=>recordInlineRoute(workflowCanvasId&&template.startsWith('/api/v1/projects/:projectId/workflows/definitions')?(route.length===3?'/api/v1/projects/:projectId/canvases/:canvasId/workflows':'/api/v1/projects/:projectId/canvases/:canvasId/workflows/:definitionId'):template)
       const tail=workflowCanvasId?['workflows','definitions',...route.slice(3)]:route
-      if(tail[0]==='workflow-templates'&&tail.length===1&&method==='POST'){recordRoute('/api/v1/projects/:projectId/workflow-templates')
+      if(tail[0]==='visual-anchors'&&tail.length===1&&method==='GET'){recordRoute('/api/v1/projects/:projectId/visual-anchors');await read('workflow.read');result=await getVisualAnchors(readTransaction!,projectId);}
+      else if(tail[0]==='visual-anchors'&&tail[1]==='style'&&tail.length===2&&method==='PUT'){recordRoute('/api/v1/projects/:projectId/visual-anchors/style');
+        result=await write('workflow.write','visual-anchor-style',null,async(_service,_repositories,_audit,client)=>upsertStyleAnchor(client,projectId,actor.userId,body));
+      }
+      else if(tail[0]==='visual-anchors'&&tail[1]==='characters'&&tail.length===2&&method==='POST'){recordRoute('/api/v1/projects/:projectId/visual-anchors/characters');
+        result=await write('workflow.write','visual-anchor-character',null,async(_service,_repositories,_audit,client)=>createCharacterAnchor(client,projectId,actor.userId,body)); status=201
+      }
+      else if(tail[0]==='visual-anchors'&&tail.length===2&&method==='DELETE'){recordRoute('/api/v1/projects/:projectId/visual-anchors/:anchorId');
+        result=await write('workflow.write','visual-anchor',tail[1]!,async(_service,_repositories,_audit,client)=>deleteVisualAnchor(client,projectId,tail[1]!));
+      }
+      else if(tail[0]==='workflow-templates'&&tail.length===1&&method==='POST'){recordRoute('/api/v1/projects/:projectId/workflow-templates')
         result=await write('workflow.write','workflow-template',null,async(service,_repositories,_audit,client)=>{
           if(typeof body.definitionId!=='string'||!body.definitionId.trim())throw new BusinessApiError(422,'VALIDATION','definitionId is required.')
           const definition=await service.workflowDefinition(projectId,body.definitionId)
