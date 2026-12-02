@@ -24,6 +24,10 @@ test('isBusinessPath matches global and project workflow-template routes', () =>
   assert.equal(isBusinessPath('/api/v1/workflow-templates/builtin-character-illustration'), true)
   assert.equal(isBusinessPath('/api/v1/projects/project-1/workflow-templates'), true)
   assert.equal(isBusinessPath('/api/v1/projects/project-1/workflow-templates/tpl/use'), true)
+  assert.equal(isBusinessPath('/api/v1/projects/project-1/visual-anchors'), true)
+  assert.equal(isBusinessPath('/api/v1/projects/project-1/visual-anchors/style'), true)
+  assert.equal(isBusinessPath('/api/v1/projects/project-1/visual-anchors/'), true)
+  assert.equal(isBusinessPath('/api/v1/projects/project-1/visual-anchors?source=canvas'), false)
   assert.equal(isBusinessPath('/api/v1/other'), false)
 })
 

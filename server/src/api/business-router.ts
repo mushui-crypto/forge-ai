@@ -78,7 +78,12 @@ const DEV_COOKIE='forge_session', PROD_COOKIE='__Host-forge_session', CSRF_COOKI
 function cookie(request:IncomingMessage,name:string):string|undefined { return request.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith(`${name}=`))?.slice(name.length+1) }
 function sessionCookie(environment:ServerConfig['environment']):string{return environment==='production'?PROD_COOKIE:DEV_COOKIE}
 function decodeCookie(value:string|undefined):string|undefined { if(!value)return undefined;try{return decodeURIComponent(value)}catch{return undefined} }
-export function isBusinessPath(path:string):boolean { return /^\/api\/v1\/workflow-templates(?:\/.*)?$/.test(path) || /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|agent-models|agent-traces|conversations|tasks|runs|workflows|reviews|exports|storage|production-plans|game-engines|workflow-templates)(?:\/.*)?|$)/.test(path) || /^\/api\/v1\/library\/assets(?:\/recent)?$/.test(path) }
+const projectBusinessResources = new Set(['context','canvases','assets','agent-models','agent-traces','conversations','tasks','runs','workflows','reviews','exports','storage','production-plans','game-engines','workflow-templates','visual-anchors'])
+export function isBusinessPath(path:string):boolean {
+  if (/^\/api\/v1\/workflow-templates(?:\/.*)?$/.test(path) || /^\/api\/v1\/library\/assets(?:\/recent)?$/.test(path)) return true
+  const parts=path.split('/').filter(Boolean)
+  return parts[0]==='api' && parts[1]==='v1' && parts[2]==='projects' && Boolean(parts[3]) && (parts.length===4 || projectBusinessResources.has(parts[4]!))
+}
 function pgError(error:unknown):BusinessApiError {
   if(error instanceof ProductionPlanError)return new BusinessApiError(error.status,error.code,error.message)
   if(error instanceof BusinessApiError)return error
