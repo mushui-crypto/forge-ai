@@ -253,6 +253,8 @@ test('W02 private Canvas drafts on the normal Server', {skip:!database,timeout:1
       await call('Input.dispatchKeyEvent',{type:'rawKeyDown',...escape})
       await call('Input.dispatchKeyEvent',{type:'keyUp',...escape})
       await menuClosed()
+      // Escape restores focus asynchronously after the menu unmounts.
+      await wait("document.activeElement?.matches('.canvas-topbar button[aria-haspopup=menu]') && document.activeElement.textContent.trim()==='文件'",'Escape restored focus to the File menu trigger')
       await chooseFiles([])
       assert.deepEqual(await list(desktop),[])
       await clickSelector('button[aria-label="添加画布文本"]')
