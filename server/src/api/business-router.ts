@@ -67,6 +67,7 @@ import {promoteOutput,readImagePromotion} from '../modules/workflow-runtime/prom
 import { generateTextExport, readTextExport } from '../modules/server-mode/text-export.ts'
 import { findGameEngine } from '../../../src/game-engines/catalog.ts'
 import { gameStarterArchive } from '../modules/game-engines/starter.ts'
+import { listWorkflowTemplates, createWorkflowTemplate, useWorkflowTemplate, archiveWorkflowTemplate } from '../modules/workflow-runtime/templates.ts'
 
 import { BusinessApiError } from './business-error.ts'
 export { BusinessApiError } from './business-error.ts'
@@ -77,7 +78,7 @@ const DEV_COOKIE='forge_session', PROD_COOKIE='__Host-forge_session', CSRF_COOKI
 function cookie(request:IncomingMessage,name:string):string|undefined { return request.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith(`${name}=`))?.slice(name.length+1) }
 function sessionCookie(environment:ServerConfig['environment']):string{return environment==='production'?PROD_COOKIE:DEV_COOKIE}
 function decodeCookie(value:string|undefined):string|undefined { if(!value)return undefined;try{return decodeURIComponent(value)}catch{return undefined} }
-export function isBusinessPath(path:string):boolean { return /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|agent-models|agent-traces|conversations|tasks|runs|workflows|reviews|exports|storage|production-plans|game-engines)(?:\/.*)?|$)/.test(path) || /^\/api\/v1\/library\/assets(?:\/recent)?$/.test(path) }
+export function isBusinessPath(path:string):boolean { return /^\/api\/v1\/workflow-templates(?:\/.*)?$/.test(path) || /^\/api\/v1\/projects\/[^/]+(?:\/(?:context|canvases|assets|agent-models|agent-traces|conversations|tasks|runs|workflows|reviews|exports|storage|production-plans|game-engines|workflow-templates)(?:\/.*)?|$)/.test(path) || /^\/api\/v1\/library\/assets(?:\/recent)?$/.test(path) }
 function pgError(error:unknown):BusinessApiError {
   if(error instanceof ProductionPlanError)return new BusinessApiError(error.status,error.code,error.message)
   if(error instanceof BusinessApiError)return error
@@ -133,7 +134,8 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       const workspaceAssetsRoute=/^\/api\/v1\/library\/assets(?:\/recent)?$/.test(path)
       recordRoute("business-decode")
       const parts=path.split('/').filter(Boolean).map(decodeURIComponent),projectId=workspaceAssetsRoute?'':(parts[3]??'')
-      if(!draftRoute&&!workspaceAssetsRoute&&!projectId)throw new BusinessApiError(404,'NOT_FOUND','Resource not found.')
+      const globalTemplatesRoute=path === '/api/v1/workflow-templates' || /^\/api\/v1\/workflow-templates\//.test(path)
+      if(!draftRoute&&!workspaceAssetsRoute&&!globalTemplatesRoute&&!projectId)throw new BusinessApiError(404,'NOT_FOUND','Resource not found.')
       recordRoute("business-auth")
       const sessionToken=decodeCookie(cookie(request,sessionCookie(config.environment))),session=await identity.authenticate(sessionToken),auth=resolveAuthContext(session)
       if(!session||!auth)throw new BusinessApiError(401,'UNAUTHENTICATED','Sign in is required.')
@@ -191,6 +193,24 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       let readRole: ProjectRole = 'viewer'
       const actor={userId:auth.userId,email:auth.email},key=method==='GET'?undefined:idempotency(request)
       const authorizationDb=readTransaction??pool
+      if (globalTemplatesRoute) {
+        if (method === 'GET') {
+          const query = new URL(request.url || path, 'http://localhost').searchParams
+          const scope = query.get('scope')
+          if (scope !== null && scope !== 'builtin' && scope !== 'user') throw new BusinessApiError(422, 'VALIDATION', 'Invalid template scope.')
+          const data = await listWorkflowTemplates(pool, actor.userId, scope ?? undefined)
+          await finishRead(true)
+          return { status: 200, data }
+        }
+        if (method === 'DELETE' && parts.length === 4) {
+          const deleted = await withTransaction(pool, async ({client}) => {
+            await identity.lockActiveSession(client, session)
+            return archiveWorkflowTemplate(client, actor.userId, parts[3]!)
+          })
+          return { status: 200, data: deleted }
+        }
+        throw new BusinessApiError(404, 'NOT_FOUND', 'Resource not found.')
+      }
       const registry=textForProject(projectId)?.registry??workflowOptions?.registry??workflowNodeRegistry
       const svc=new ServerModeService(createPostgresRepositories(pool,readTransaction?{client:readTransaction}:undefined),registry)
       if(workspaceAssetsRoute){
@@ -245,7 +265,19 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       const recordInlineRoute=recordRoute
       recordRoute=template=>recordInlineRoute(workflowCanvasId&&template.startsWith('/api/v1/projects/:projectId/workflows/definitions')?(route.length===3?'/api/v1/projects/:projectId/canvases/:canvasId/workflows':'/api/v1/projects/:projectId/canvases/:canvasId/workflows/:definitionId'):template)
       const tail=workflowCanvasId?['workflows','definitions',...route.slice(3)]:route
-      if(tail[0]==='game-engines'&&tail[2]==='starter'&&tail.length===3&&method==='GET'){recordRoute("/api/v1/projects/:projectId/game-engines/:engineId/starter");
+      if(tail[0]==='workflow-templates'&&tail.length===1&&method==='POST'){recordRoute('/api/v1/projects/:projectId/workflow-templates')
+        result=await write('workflow.write','workflow-template',null,async(service,_repositories,_audit,client)=>{
+          if(typeof body.definitionId!=='string'||!body.definitionId.trim())throw new BusinessApiError(422,'VALIDATION','definitionId is required.')
+          const definition=await service.workflowDefinition(projectId,body.definitionId)
+          const name=typeof body.name==='string'&&body.name.trim()?body.name.trim():definition.name
+          const description=typeof body.description==='string'?body.description:''
+          return {template:await createWorkflowTemplate(client,actor.userId,definition as unknown as import('../../../src/infrastructure/repository/domain.ts').WorkflowDefinitionV2,name,description)}
+        }); status=201
+      }
+      else if(tail[0]==='workflow-templates'&&tail.length===3&&tail[2]==='use'&&method==='POST'){recordRoute('/api/v1/projects/:projectId/workflow-templates/:templateId/use')
+        result=await write('workflow.write','workflow-template',tail[1]!,async(service,_repositories,_audit,client)=>({definition:await useWorkflowTemplate(client,service,projectId,actor.userId,tail[1]!,typeof body.name==='string'?body.name:undefined,typeof body.genrePresetId==='string'?body.genrePresetId:undefined)})); status=201
+      }
+      else if(tail[0]==='game-engines'&&tail[2]==='starter'&&tail.length===3&&method==='GET'){recordRoute("/api/v1/projects/:projectId/game-engines/:engineId/starter");
         await read('project.read')
         const engine=findGameEngine(tail[1]!)
         if(!engine)throw new BusinessApiError(404,'NOT_FOUND','游戏引擎不存在。')
