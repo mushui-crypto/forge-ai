@@ -1,6 +1,6 @@
 import {ModalDialog, ModalHeader, ModalBody} from '@/components/ui/modal'
 import { useEffect, useRef, useState } from 'react'
-import { Square, Check, GitCompare, History, LocateFixed, PackageCheck, Play, RotateCcw, WandSparkles } from 'lucide-react'
+import { Square, Check, GitCompare, History, LocateFixed, PackageCheck, Palette, Play, RotateCcw, UserPlus, WandSparkles } from 'lucide-react'
 import { parseCanvasRatio } from '@/infrastructure/repository/canvas-generation'
 import {
   isWorkflowImageSize, workflowImageQualityOptions, workflowImageRatioOptions, workflowImageRatios,
@@ -47,6 +47,8 @@ type Props = {
   onChanged: (mutation?: CanvasOutputMutation) => Promise<void> | void
   onBranch?: (outputInstanceId: string,sourceId:string) => void
   onOpenAsset?: (target: PromotedAsset) => void
+  onSetStyleAnchor?: (target: { name: string; imageUrl?: string | null; materialId?: string }) => void
+  onSetCharacterAnchor?: (target: { name: string; imageUrl?: string | null; materialId?: string }) => void
 }
 
 const typeLabels = { text: '文本', image: '图片' } as const
@@ -123,7 +125,7 @@ function VersionSourcePreview({source,history}:{source:CanvasOutputVersionSource
 
 export function CanvasManagedOutput({
   projectId, canvasId, actorId, output, name, selected, disabled, availableTypes, executionBlocked, generationIssue, onLocateInput, instructions, inputRevision,
-  attestCanvas, onChanged, onBranch, onOpenAsset,
+  attestCanvas, onChanged, onBranch, onOpenAsset, onSetStyleAnchor, onSetCharacterAnchor,
 }: Props) {
   const iterationStorageKey=`forge.canvas-output.command.v1:${JSON.stringify([actorId,projectId,canvasId,output.id])}:iteration`
   const [lastIteration]=useState(()=>{
@@ -595,6 +597,38 @@ export function CanvasManagedOutput({
           </> : <OutputCardAssetDialog path={`${canvasOutputResultPath(projectId, promotionResult)}/promote`} projectPath={projectPath}
             userId={actorId} outputId={promotionResult.outputId} image disabled={!!disabled} onDialogOpenChange={onPromotionOpen} iconOnly
             onSaved={(version, target) => promotionKey && setSaved(previous => ({ ...previous, [promotionKey]: { version, target } }))}/>}
+        {promotionResult.generationType === 'image' && onSetStyleAnchor && (
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="outline"
+            aria-label="设为项目画风"
+            title="设为项目画风"
+            disabled={!!disabled}
+            onClick={() => onSetStyleAnchor({
+              name,
+              imageUrl: `/api/v1${canvasOutputResultPath(projectId, promotionResult)}/content`,
+            })}
+          >
+            <Palette size={14} aria-hidden="true" />
+          </Button>
+        )}
+        {promotionResult.generationType === 'image' && onSetCharacterAnchor && (
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="outline"
+            aria-label="设为角色锚点"
+            title="设为角色锚点"
+            disabled={!!disabled}
+            onClick={() => onSetCharacterAnchor({
+              name,
+              imageUrl: `/api/v1${canvasOutputResultPath(projectId, promotionResult)}/content`,
+            })}
+          >
+            <UserPlus size={14} aria-hidden="true" />
+          </Button>
+        )}
       </div>}
     </div></div>}
     {!current&&!output.lastExecutionId&&!pending&&!submittingGeneration&&stateContent}

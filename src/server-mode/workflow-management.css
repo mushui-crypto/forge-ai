@@ -567,6 +567,11 @@
   font-size: var(--font-size-xs);
   color: var(--color-text-secondary);
 }
+.workflow-template-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .workflow-template-tag {
   padding: 2px 7px;
   border-radius: var(--radius-full);
@@ -574,6 +579,12 @@
   border: 1px solid var(--color-border-subtle);
   color: var(--color-text-secondary);
   font-size: 11px;
+}
+.workflow-template-tag[data-category="ui"] {
+  border-color: color-mix(in srgb, var(--color-accent-cyan) 42%, var(--color-border-subtle));
+  background: color-mix(in srgb, var(--color-accent-cyan) 12%, var(--color-surface-elevated));
+  color: var(--color-accent-cyan);
+  font-weight: 600;
 }
 .workflow-template-desc {
   margin: 0;

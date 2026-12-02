@@ -1,6 +1,7 @@
 import { Dialog } from 'radix-ui'
 import { useEffect, useMemo, useState } from 'react'
-import { CheckCircle2, Image as ImageIcon, Play, Type, Workflow } from 'lucide-react'
+import { CheckCircle2, Image as ImageIcon, Palette, Play, Type, UserRound, Workflow, X } from 'lucide-react'
+import type { VisualAnchor } from '@/api/client'
 import type { PersistedWorkflowDefinition } from '@/infrastructure/repository/domain'
 import type { CanvasObjectView } from '@/presentation/canvas-mapper'
 import { Button } from '../ui/button'
@@ -10,6 +11,7 @@ import {
   analyzeWorkflowForObject,
   isCanvasImageApplyTarget,
   type WorkflowApplyAnalysis,
+  type WorkflowVisualAnchorSelection,
 } from './canvas-workflow-apply'
 
 type Props = {
@@ -17,10 +19,12 @@ type Props = {
   onOpenChange: (open: boolean) => void
   selectedObject: CanvasObjectView | null
   definitions: readonly PersistedWorkflowDefinition[]
+  styleAnchor?: VisualAnchor | null
+  characterAnchors?: readonly VisualAnchor[]
   busy?: boolean
   error?: string
   onGoToTemplates: () => void
-  onApply: (analysis: WorkflowApplyAnalysis) => Promise<void>
+  onApply: (analysis: WorkflowApplyAnalysis, anchors: WorkflowVisualAnchorSelection) => Promise<void>
   onCloseAutoFocus?: (event: Event) => void
 }
 
@@ -29,6 +33,8 @@ export function CanvasApplyWorkflowModal({
   onOpenChange,
   selectedObject,
   definitions,
+  styleAnchor = null,
+  characterAnchors = [],
   busy = false,
   error = '',
   onGoToTemplates,
@@ -47,6 +53,8 @@ export function CanvasApplyWorkflowModal({
   }, [definitions, selectedObject])
 
   const [selectedId, setSelectedId] = useState('')
+  const [useStyleAnchor, setUseStyleAnchor] = useState(true)
+  const [selectedCharacterIds, setSelectedCharacterIds] = useState<string[]>([])
 
   useEffect(() => {
     if (!open) return
@@ -55,7 +63,9 @@ export function CanvasApplyWorkflowModal({
         ? current
         : (analyses[0]?.definition.id ?? ''),
     )
-  }, [open, analyses])
+    setUseStyleAnchor(Boolean(styleAnchor))
+    setSelectedCharacterIds([])
+  }, [open, analyses, styleAnchor])
 
   if (!selectedObject) return null
 
@@ -63,6 +73,16 @@ export function CanvasApplyWorkflowModal({
   const selectedAnalysis =
     analyses.find(item => item.definition.id === selectedId) ?? analyses[0] ?? null
   const textPreview = selectedObject.text?.trim() ?? ''
+  const activeAnchors: WorkflowVisualAnchorSelection = {
+    styleAnchor: useStyleAnchor && styleAnchor ? styleAnchor : null,
+    characterAnchors: characterAnchors.filter(item => selectedCharacterIds.includes(item.id)),
+  }
+
+  function toggleCharacterAnchor(id: string) {
+    setSelectedCharacterIds(current =>
+      current.includes(id) ? current.filter(item => item !== id) : [...current, id],
+    )
+  }
 
   return (
     <ModalDialog
@@ -172,6 +192,58 @@ export function CanvasApplyWorkflowModal({
                   </div>
                 </div>
 
+                {(styleAnchor || characterAnchors.length > 0) && (
+                  <div className="canvas-apply-anchors" aria-label="视觉锚点带入">
+                    {styleAnchor && (
+                      <div className="canvas-apply-anchors-group">
+                        <span className="canvas-apply-anchors-label">项目主画风</span>
+                        <div className="canvas-apply-anchor-chips">
+                          <button
+                            type="button"
+                            className={`canvas-apply-anchor-chip${useStyleAnchor ? ' is-active' : ''}`}
+                            aria-pressed={useStyleAnchor}
+                            disabled={busy}
+                            onClick={() => setUseStyleAnchor(value => !value)}
+                          >
+                            <Palette size={13} aria-hidden="true" />
+                            <span>
+                              {useStyleAnchor
+                                ? `已套用项目画风：${styleAnchor.name} · 点击取消`
+                                : `已取消项目画风：${styleAnchor.name} · 点击恢复`}
+                            </span>
+                            {useStyleAnchor && <X size={12} aria-hidden="true" />}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {characterAnchors.length > 0 && (
+                      <div className="canvas-apply-anchors-group">
+                        <span className="canvas-apply-anchors-label">
+                          角色锚点（按需点选，避免与道具/UI 打架）
+                        </span>
+                        <div className="canvas-apply-anchor-chips" role="group" aria-label="角色锚点选择">
+                          {characterAnchors.map(char => {
+                            const selected = selectedCharacterIds.includes(char.id)
+                            return (
+                              <button
+                                key={char.id}
+                                type="button"
+                                className={`canvas-apply-anchor-chip is-character${selected ? ' is-active' : ''}`}
+                                aria-pressed={selected}
+                                disabled={busy}
+                                onClick={() => toggleCharacterAnchor(char.id)}
+                              >
+                                <UserRound size={13} aria-hidden="true" />
+                                <span>{char.name}</span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <dl className="canvas-apply-preflight" aria-label="运行前确认">
                   <div>
                     <dt>流程版本</dt>
@@ -211,7 +283,7 @@ export function CanvasApplyWorkflowModal({
             type="button"
             variant="brand"
             disabled={busy || !selectedAnalysis}
-            onClick={() => selectedAnalysis && void onApply(selectedAnalysis)}
+            onClick={() => selectedAnalysis && void onApply(selectedAnalysis, activeAnchors)}
           >
             <Play size={14} aria-hidden="true" />
             {busy ? '正在启动运行…' : '立即运行'}

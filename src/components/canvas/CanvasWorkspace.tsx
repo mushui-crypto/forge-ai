@@ -12,7 +12,8 @@ import {apiClient,ApiClientError} from '@/api/client'
 import {readCanvasReferenceSelection,resolveCanvasGenerationSources,isCanvasGenerationNode,readCanvasOutputDraft,type CanvasGenerationRun,type CanvasNodeRun,type CanvasOutputRequest} from '@/infrastructure/repository/canvas-generation'
 import { CanvasImagePrompt, type CanvasImageAction } from './CanvasImageActions'
 import { CanvasApplyWorkflowModal } from './CanvasApplyWorkflowModal'
-import type { WorkflowApplyAnalysis } from './canvas-workflow-apply'
+import type { WorkflowApplyAnalysis, WorkflowVisualAnchorSelection } from './canvas-workflow-apply'
+import { VisualAnchorsPopover, type ProjectVisualAnchorsController, type VisualAnchorTarget } from './VisualAnchorUI'
 import { CanvasGenerationStatus } from './CanvasGenerationStatus'
 import { CanvasGenerationOverlay } from './CanvasGenerationOverlay'
 import { CanvasWorkflowInputCard } from './CanvasWorkflowInputCard'
@@ -42,7 +43,7 @@ import { AgentComposer } from './AgentComposer'
 import {WorkflowConnections,type OpenCanvasOutputPicker} from './WorkflowConnections'
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type ReactNode, type MouseEvent, type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { AlignLeft, AlignCenter, AlignRight, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceBetween, AlignStartHorizontal, AlignStartVertical, AlignVerticalSpaceBetween, FlipHorizontal2, FlipVertical2, RotateCwSquare, RotateCw } from 'lucide-react'
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Eye, EyeOff, Lock, Unlock, ChevronDown, ChevronRight, Circle, ClipboardPaste, Copy, Eraser, Expand, File, GitBranch, Group, ImageUp, Scan, ExternalLink, Hand, ImagePlus, Layers3, LayoutDashboard, LogIn, LogOut, Minus, MousePointer2, Move, PackagePlus, Pencil, Plus, Redo2, Ruler, Save, Sparkles, Square, Trash2, Type, Undo2, UserRound, Workflow, X } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Eye, EyeOff, Lock, Unlock, ChevronDown, ChevronRight, Circle, ClipboardPaste, Copy, Eraser, Expand, File, GitBranch, Group, ImageUp, Scan, ExternalLink, Hand, ImagePlus, Layers3, LayoutDashboard, LogIn, LogOut, Minus, MousePointer2, Move, PackagePlus, Palette, Pencil, Plus, Redo2, Ruler, Save, Sparkles, Square, Trash2, Type, Undo2, UserPlus, UserRound, Workflow, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { InlineName } from '@/components/ui/inline-name'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
@@ -465,7 +466,7 @@ export type DirectorCanvasActions={
 
 export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  canvas:ReturnType<typeof useCanvasController>&{isSavePending?:()=>boolean;retrySave?:()=>void;discardChanges?:()=>Promise<boolean>}
- server?:{directorCanvasActions?:Ref<DirectorCanvasActions>;workflowNodes?:ProjectWorkflowNodes;workflowLocationRef?:Ref<(ids:string[])=>void>;onSelectCanvasNode?:(objectId:string)=>void;onAgentObjectSelect?:(object:CanvasAgentSelection|null)=>void;onAssetSkillSelection?:(source:CanvasAssetSkillSource|null,hint?:string)=>void;onRegenerateCharacterDirection?:(input:{canvasId:string;groupId:string;sourceAssetId?:string;sourceAssetVersionId?:string;sourceCanvasObjectId?:string;outputAssetId:string;baseVersionId:string;direction:string;notes:string})=>Promise<void>;onAdoptCharacterDirection?:(input:{canvasId:string;groupId:string;outputAssetId:string;direction:string;versionId:string})=>Promise<void>;onDropWorkflow?:(id:string,position:{x:number;y:number})=>void;directDraft?:boolean;draftStatus?:ReactNode;draftFeedback?:ReactNode;onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onTextToImage?:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onApplyWorkflow?:(object:CanvasObject,analysis:WorkflowApplyAnalysis)=>Promise<string|void>;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;directorHistory?:ReactNode;aiToolItems?:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
+ server?:{directorCanvasActions?:Ref<DirectorCanvasActions>;workflowNodes?:ProjectWorkflowNodes;workflowLocationRef?:Ref<(ids:string[])=>void>;onSelectCanvasNode?:(objectId:string)=>void;onAgentObjectSelect?:(object:CanvasAgentSelection|null)=>void;onAssetSkillSelection?:(source:CanvasAssetSkillSource|null,hint?:string)=>void;onRegenerateCharacterDirection?:(input:{canvasId:string;groupId:string;sourceAssetId?:string;sourceAssetVersionId?:string;sourceCanvasObjectId?:string;outputAssetId:string;baseVersionId:string;direction:string;notes:string})=>Promise<void>;onAdoptCharacterDirection?:(input:{canvasId:string;groupId:string;outputAssetId:string;direction:string;versionId:string})=>Promise<void>;onDropWorkflow?:(id:string,position:{x:number;y:number})=>void;directDraft?:boolean;draftStatus?:ReactNode;draftFeedback?:ReactNode;onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onTextToImage?:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onApplyWorkflow?:(object:CanvasObject,analysis:WorkflowApplyAnalysis,anchors?:WorkflowVisualAnchorSelection)=>Promise<string|void>;visualAnchors?:ProjectVisualAnchorsController;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;directorHistory?:ReactNode;aiToolItems?:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
 }){
  const [textImageId,setTextImageId]=useState<string|null>(null)
  const [importingImages,setImportingImages]=useState(false)
@@ -2093,6 +2094,15 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const isAssetMarked=(object:CanvasObject)=>!!object.material&&assetsByMaterial.has(object.material.id)
  const textShortcut=!multiSelection&&selectedObject&&isTextLayer(selectedObject)?selectedObject:null
  const imageShortcut=!multiSelection&&selectedObject&&isImageLayer(selectedObject)?selectedObject:null
+ const anchorTargetForObject=(object:CanvasObject):VisualAnchorTarget=>{
+  const assetRef=object.references?.find(item=>item.assetId&&item.versionId)
+  return {
+   name:object.name,
+   imageUrl:object.image??null,
+   ...(object.material?.id?{materialId:object.material.id}:{}),
+   ...(assetRef?.assetId?{assetId:assetRef.assetId,versionId:assetRef.versionId}:{}),
+  }
+ }
  const removeImageAsset=()=>{
   const items=imageShortcut?.material?assetsByMaterial.get(imageShortcut.material.id):undefined
   if(!items?.size||resourceDisabled||deleteRequest.current)return
@@ -2515,7 +2525,9 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
        executionBlocked={projectWorkflowNodes.saving?'正在同步 Workflow 输入…':presentation.executionBlocked}
        disabled={!canEdit||lockedIds.has(o.id)||canvas.saveState!=='Saved'}
        attestCanvas={()=>projectWorkflowNodes.prepare(presentation.output)} onChanged={projectWorkflowNodes.refresh}
-       onBranch={projectWorkflowNodes.onBranch} onOpenAsset={projectWorkflowNodes.onOpenAsset}/>
+       onBranch={projectWorkflowNodes.onBranch} onOpenAsset={projectWorkflowNodes.onOpenAsset}
+       onSetStyleAnchor={server?.visualAnchors?.canEdit?target=>{void server.visualAnchors?.requestSetStyleAnchor(target).then(anchor=>{if(anchor)setMessage(`已设为项目主画风：${anchor.name}`)})}:undefined}
+       onSetCharacterAnchor={server?.visualAnchors?.canEdit?target=>server.visualAnchors?.requestCreateCharacterAnchor(target):undefined}/>
      }else if(presentation?.role==='enroll-output'&&projectWorkflowNodes){
       const {edit,kind}=presentation
       workflowCard=<WorkflowOutputNode heading={title} hideHeading kind={kind==='text'?'Text':'Image'} showPort={false} selected={selected.includes(o.id)}>
@@ -2801,6 +2813,16 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
        setImageAction(current=>current?.id===imageShortcut.id?null:{id:imageShortcut.id,offset,left})
       }} aria-expanded={imageAction?.id===imageShortcut.id} aria-label="使用提示编辑"><Sparkles size={15}/></button>
       <button disabled={!canUseImageAgent||removingBackground} onClick={()=>void removeImageBackground()} aria-label={removingBackground?'正在移除背景':'移除背景'} aria-busy={removingBackground}>{removingBackground?<GenerationSpinner size={15}/>:<Eraser size={15}/>}</button>
+      {server?.visualAnchors?.canEdit&&<>
+       <button type="button" title="设为项目画风" aria-label="设为项目画风" disabled={server.visualAnchors.busy}
+        onClick={()=>{void server.visualAnchors?.requestSetStyleAnchor(anchorTargetForObject(imageShortcut)).then(anchor=>{if(anchor)setMessage(`已设为项目主画风：${anchor.name}`)})}}>
+        <Palette size={15} aria-hidden="true"/>
+       </button>
+       <button type="button" title="设为角色锚点" aria-label="设为角色锚点" disabled={server.visualAnchors.busy}
+        onClick={()=>server.visualAnchors?.requestCreateCharacterAnchor(anchorTargetForObject(imageShortcut))}>
+        <UserPlus size={15} aria-hidden="true"/>
+       </button>
+      </>}
       <button disabled={!canEdit} onClick={duplicate} aria-label="复制对象"><Copy size={15}/></button>
       {server&&imageAction?.id===imageShortcut.id&&<div className={`canvas-image-prompt-anchor${imageAction.left?' is-left':''}`} style={{top:imageAction.offset}}>
        <CanvasImagePrompt key={imageAction.id} name={imageShortcut.name} modelControl={server.imageModelControl}
@@ -2847,6 +2869,10 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      <ContextMenu.Item disabled={!canEdit||!canPaste} onSelect={()=>pasteLayers(clipboard.current)}>粘贴</ContextMenu.Item>
      <ContextMenu.Item disabled={!canEdit||selectedObjects.every(object=>lockedIds.has(object.id))} onSelect={duplicate}>创建副本</ContextMenu.Item>
      {multiSelection&&<ContextMenu.Item disabled={!canEdit} onSelect={groupSelection}>编组</ContextMenu.Item>}
+     {!multiSelection&&imageShortcut&&server?.visualAnchors?.canEdit&&<>
+      <ContextMenu.Item disabled={server.visualAnchors.busy} onSelect={()=>{void server.visualAnchors?.requestSetStyleAnchor(anchorTargetForObject(imageShortcut)).then(anchor=>{if(anchor)setMessage(`已设为项目主画风：${anchor.name}`)})}}>设为项目画风</ContextMenu.Item>
+      <ContextMenu.Item disabled={server.visualAnchors.busy} onSelect={()=>server.visualAnchors?.requestCreateCharacterAnchor(anchorTargetForObject(imageShortcut))}>设为角色锚点</ContextMenu.Item>
+     </>}
      {canShowOutputAction&&canEdit&&server?.onAddToOutput&&<ContextMenu.Item
       disabled={outputSelectionDisabled}
       onSelect={()=>server.onAddToOutput?.(selectedObjects.map(object=>object.id),boardRef.current)}>添加到 Output Card</ContextMenu.Item>}
@@ -2894,7 +2920,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     ].map(({label,icon:Icon,keys,ariaKeys,disabled,run})=><button key={label} type="button" onClick={run}
      aria-label={label} aria-keyshortcuts={ariaKeys} title={`${label} (${keys})`} disabled={view!=='canvas'||disabled}><Icon size={15}/></button>)}
    </div>
-   <div className="canvas-topbar-group" role="group" aria-label="面板"><button onClick={toggleLayers} className={layersOpen&&!resourcesOpen?'active':''} aria-expanded={layersOpen&&!resourcesOpen} aria-controls="canvas-layers" title={layersOpen&&!resourcesOpen?'收起图层':'展开图层'}><Layers3 size={15}/>图层</button><button onClick={()=>resourcesOpen?setResourcesOpen(false):showResources()} className={resourcesOpen?'active':''} aria-expanded={resourcesOpen} aria-controls="canvas-resources"><ImagePlus size={15}/>资源</button><button onClick={toggleInspector} className={inspectorOpen?'active':''} title={inspectorOpen?'收起属性':'展开属性'}><Move size={15}/>属性</button></div>
+   <div className="canvas-topbar-group" role="group" aria-label="面板"><button onClick={toggleLayers} className={layersOpen&&!resourcesOpen?'active':''} aria-expanded={layersOpen&&!resourcesOpen} aria-controls="canvas-layers" title={layersOpen&&!resourcesOpen?'收起图层':'展开图层'}><Layers3 size={15}/>图层</button><button onClick={()=>resourcesOpen?setResourcesOpen(false):showResources()} className={resourcesOpen?'active':''} aria-expanded={resourcesOpen} aria-controls="canvas-resources"><ImagePlus size={15}/>资源</button><button onClick={toggleInspector} className={inspectorOpen?'active':''} title={inspectorOpen?'收起属性':'展开属性'}><Move size={15}/>属性</button>{server?.visualAnchors&&<VisualAnchorsPopover controller={server.visualAnchors}/>}</div>
    {!server?.directDraft&&<div className="canvas-topbar-menu-wrap">
     <DropdownMenu.Root modal={false}>
      <DropdownMenu.Trigger asChild>
@@ -3388,16 +3414,18 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    onOpenChange={open=>{if(!applyingWorkflow){setApplyWorkflowOpen(open);if(!open)setApplyWorkflowError('')}}}
    selectedObject={selectedObject}
    definitions={canvas.workflowDefinitions}
+   styleAnchor={server?.visualAnchors?.styleAnchor??null}
+   characterAnchors={server?.visualAnchors?.characterAnchors??[]}
    busy={applyingWorkflow}
    error={applyWorkflowError}
    onGoToTemplates={()=>onNavigate('workflow')}
    onCloseAutoFocus={closeCanvasDialog}
-   onApply={async analysis=>{
+   onApply={async(analysis,anchors)=>{
     if(!server?.onApplyWorkflow||applyingWorkflow)return
     setApplyingWorkflow(true)
     setApplyWorkflowError('')
     try{
-     const outputObjectId=await server.onApplyWorkflow(selectedObject,analysis)
+     const outputObjectId=await server.onApplyWorkflow(selectedObject,analysis,anchors)
      setApplyWorkflowOpen(false)
      if(outputObjectId)selectFlow([outputObjectId],'layer')
      setMessage('已启动 Workflow，完成后结果将直接落回当前画布 Output 卡片。')

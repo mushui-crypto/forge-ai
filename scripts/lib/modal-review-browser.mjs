@@ -179,7 +179,17 @@ export async function checkImageFill(browser,pool,materialId,projectId,canvasId)
   const layer='[data-canvas-object-id="'+id+'"]'
   await browser.wait(`document.querySelector('${layer} img')?.naturalWidth>0`,'Canvas image decoded')
   await browser.activate('Select image',layer)
-  if (!await browser.evaluate('!!document.querySelector(\'button[aria-label="图片填充方式"]\')')) await browser.click('属性','.canvas-inspector-tabs button')
+  // The canvas workspace persists the inspector state across reloads. Reopen it
+  // before addressing its tabs so a previous closed-panel state cannot make the
+  // selector wait on a button that is not mounted in the viewport.
+  if (!await browser.evaluate('document.querySelector(".canvas-inspector-tabs")?.getClientRects().length')) {
+    await browser.clickSelector('button[title="展开属性"]')
+  }
+  await browser.wait('document.querySelector(".canvas-inspector-tabs")?.getClientRects().length','Canvas inspector')
+  if (!await browser.evaluate('!!document.querySelector(\'button[aria-label="图片填充方式"]\')')) {
+    await browser.activate('属性','.canvas-inspector-tabs button')
+  }
+  await browser.wait('!!document.querySelector(\'button[aria-label="图片填充方式"]\')','Image properties')
   await browser.clickSelector('button[aria-label="图片填充方式"]')
   await browser.clickSelector('[aria-label="填充方式"]')
   assert.ok(await browser.evaluate(`(() => {

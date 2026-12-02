@@ -1,15 +1,24 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { createCharacterAnchor, deleteVisualAnchor, upsertStyleAnchor } from '../server/src/modules/workflow-runtime/visual-anchors.ts'
 import { isBusinessPath } from '../server/src/api/business-router.ts'
+import { createCharacterAnchor, deleteVisualAnchor, upsertStyleAnchor } from '../server/src/modules/workflow-runtime/visual-anchors.ts'
 import { validateWorkflowDraft } from '../src/infrastructure/repository/workflow-graph.ts'
 
-const row = (kind = 'style') => ({ anchor_id: 'a1', project_id: 'p1', kind, name: 'Anchor', asset_id: null, version_id: null, material_id: null, image_url: null, prompt_hint: '', created_at: new Date(0), updated_at: new Date(0) })
+const row = (kind = 'style') => ({
+  anchor_id: 'a1', project_id: 'p1', kind, name: 'Anchor', asset_id: null,
+  version_id: null, material_id: null, image_url: null, prompt_hint: '',
+  created_at: new Date(0), updated_at: new Date(0),
+})
 
 test('style replacement archives the previous active anchor before inserting', async () => {
   const calls = []
-  const client = { query: async (sql, params) => { calls.push({ sql: String(sql), params }); return { rowCount: 1, rows: [row()] } } }
+  const client = {
+    query: async (sql, params) => {
+      calls.push({ sql: String(sql), params })
+      return { rowCount: 1, rows: [row()] }
+    },
+  }
   const result = await upsertStyleAnchor(client, 'p1', 'u1', { name: 'New style', promptHint: 'soft light' })
   assert.equal(result.anchor.kind, 'style')
   assert.match(calls[0].sql, /UPDATE project_visual_anchors SET archived_at/)
@@ -18,18 +27,35 @@ test('style replacement archives the previous active anchor before inserting', a
 })
 
 test('character creation requires a name and IDOR deletion is project scoped', async () => {
-  await assert.rejects(() => createCharacterAnchor({ query: async () => ({ rows: [] }) }, 'p1', 'u1', {}), error => error.status === 422)
-  const client = { query: async (_sql, params) => { assert.deepEqual(params, ['a-cross-project', 'p1']); return { rowCount: 0, rows: [] } } }
+  await assert.rejects(
+    () => createCharacterAnchor({ query: async () => ({ rows: [] }) }, 'p1', 'u1', {}),
+    error => error.status === 422,
+  )
+  const client = {
+    query: async (_sql, params) => {
+      assert.deepEqual(params, ['a-cross-project', 'p1'])
+      return { rowCount: 0, rows: [] }
+    },
+  }
   await assert.rejects(() => deleteVisualAnchor(client, 'p1', 'a-cross-project'), error => error.status === 404)
 })
 
-test('visual anchor paths are business paths', () => {
-  assert.equal(isBusinessPath('/api/v1/projects/p1/visual-anchors'), true)
-  assert.equal(isBusinessPath('/api/v1/projects/p1/visual-anchors/style'), true)
-  assert.equal(isBusinessPath('/api/v1/projects/p1/visual-anchors/a1'), true)
-  assert.equal(isBusinessPath('/api/v1/projects/p1/visual-anchors/'), true)
-  assert.equal(isBusinessPath('/api/v1/projects/p1/visual-anchors?source=canvas'), false)
-  assert.equal(isBusinessPath('/api/v1/projects/p1/unknown-resource'), false)
+test('visual anchor routes stay on the business handler', () => {
+  for (const path of [
+    '/api/v1/projects/p1/visual-anchors',
+    '/api/v1/projects/p1/visual-anchors/',
+    '/api/v1/projects/p1/visual-anchors/style',
+    '/api/v1/projects/p1/visual-anchors/a1',
+  ]) assert.equal(isBusinessPath(path), true, path)
+})
+
+test('visual anchor lookalikes stay outside the business handler', () => {
+  for (const path of [
+    '/api/v1/projects/p1/visual-anchors?source=canvas',
+    '/api/v1/projects/p1/visual-anchors-extra',
+    '/api/v1/projects/p1/visual-anchor',
+    '/api/v1/projects/p1/unknown-resource',
+  ]) assert.equal(isBusinessPath(path), false, path)
 })
 
 test('three builtin UI migration snapshots validate against the B01 registry', async () => {
@@ -41,5 +67,7 @@ test('three builtin UI migration snapshots validate against the B01 registry', a
   assert.match(migration, /'builtin-ui-buttons'/)
   assert.match(migration, /'builtin-ui-panels'/)
   assert.match(migration, /'builtin-ui-icons'/)
-  for (const id of ['anime-card', 'fantasy-rpg', 'chibi-casual', 'pixel-indie']) assert.equal((migration.match(new RegExp(`"id":"${id}"`, 'g')) ?? []).length, 3)
+  for (const id of ['anime-card', 'fantasy-rpg', 'chibi-casual', 'pixel-indie']) {
+    assert.equal((migration.match(new RegExp(`"id":"${id}"`, 'g')) ?? []).length, 3)
+  }
 })

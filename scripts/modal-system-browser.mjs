@@ -79,7 +79,10 @@ try {
   const route=await wait("new URLSearchParams(location.search).get('canvas') && location.href",'project canvas route')
   const params=new URL(route).searchParams, projectId=params.get('project')
   await checkImageFill(browser,pool,materialId,projectId,params.get('canvas'))
-  if (!await evaluate('!!document.querySelector(".canvas-inspector-tabs")?.getClientRects().length')) await clickSelector('button[title="展开属性"]')
+  if (!await evaluate('document.querySelector(".canvas-inspector-tabs")?.getClientRects().length')) {
+    await clickSelector('button[title="展开属性"]')
+  }
+  await wait('document.querySelector(".canvas-inspector-tabs")?.getClientRects().length','Canvas inspector')
   await click('Workflow','.canvas-inspector-tabs button')
   await openTextWorkflowEditor(browser)
   await browser.type('.workflow-canvas-editor textarea[aria-label="Text 输入"]','Modal layering')

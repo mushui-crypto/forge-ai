@@ -1,12 +1,24 @@
 import { Dialog } from 'radix-ui'
 import { useEffect, useState, type FormEvent } from 'react'
-import { BookmarkPlus, LayoutTemplate, Sparkles, Trash2 } from 'lucide-react'
+import { BookmarkPlus, Layers, LayoutTemplate, Sparkles, Trash2 } from 'lucide-react'
 import { apiClient, type WorkflowTemplateSummary } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { DangerConfirmation, type DangerAction } from '@/components/ui/danger-confirmation'
 import { ModalBody, ModalDialog, ModalFooter, ModalHeader } from '@/components/ui/modal'
 import type { PersistedWorkflowDefinition } from '@/infrastructure/repository/domain'
 import { workflowReadError } from './workflow-read'
+
+const templateCategoryLabels: Record<string, string> = {
+  ui: '游戏 UI',
+  character: '角色立绘',
+  scene: '场景原画',
+  prop: '道具图标',
+  effect: '特效表现',
+}
+
+function formatTemplateCategory(category: string): string {
+  return templateCategoryLabels[category] ?? category
+}
 
 type TemplatePickerProps = {
   open: boolean
@@ -27,6 +39,7 @@ export function WorkflowTemplatePickerModal({
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [reloadTick, setReloadTick] = useState(0)
+  const [categoryFilter, setCategoryFilter] = useState<'all' | 'ui' | 'general'>('all')
   const [selectedId, setSelectedId] = useState('')
   const [presetId, setPresetId] = useState('')
   const [customName, setCustomName] = useState('')
@@ -40,6 +53,7 @@ export function WorkflowTemplatePickerModal({
     setLoading(true)
     setLoadError('')
     setSubmitError('')
+    setCategoryFilter('all')
     void apiClient
       .listWorkflowTemplates(controller.signal)
       .then(({ items }) => {
@@ -59,13 +73,15 @@ export function WorkflowTemplatePickerModal({
   }, [open, reloadTick])
 
   const builtinTemplates = templates.filter(item => item.scope === 'builtin')
+  const generalBuiltinTemplates = builtinTemplates.filter(item => item.category !== 'ui')
+  const uiBuiltinTemplates = builtinTemplates.filter(item => item.category === 'ui')
   const userTemplates = templates.filter(item => item.scope === 'user')
   const selectedTemplate = templates.find(item => item.id === selectedId) ?? null
   const activePreset = selectedTemplate?.genrePresets.find(item => item.id === presetId) ?? null
 
   function selectTemplate(tpl: WorkflowTemplateSummary) {
     setSelectedId(tpl.id)
-    setPresetId('')
+    setPresetId(current => (tpl.genrePresets.some(item => item.id === current) ? current : ''))
     setSubmitError('')
   }
 
@@ -126,7 +142,11 @@ export function WorkflowTemplatePickerModal({
           <div className="workflow-template-card-head">
             <strong>{tpl.name}</strong>
             <span className="workflow-template-meta">
-              {tpl.category && <span className="workflow-template-tag">{tpl.category}</span>}
+              {tpl.category && (
+                <span className="workflow-template-tag" data-category={tpl.category}>
+                  {formatTemplateCategory(tpl.category)}
+                </span>
+              )}
               <span>{tpl.nodeCount} 个步骤</span>
             </span>
           </div>
@@ -184,19 +204,56 @@ export function WorkflowTemplatePickerModal({
         )}
         {!loading && !loadError && (
           <>
-            <section className="workflow-template-section" aria-label="官方模板">
-              <h4>
-                <LayoutTemplate size={14} aria-hidden="true" />
-                官方内置模板
-              </h4>
-              {builtinTemplates.length > 0 ? (
+            {uiBuiltinTemplates.length > 0 && (
+              <div className="workflow-template-filters" role="group" aria-label="模板分类筛选">
+                {(
+                  [
+                    { id: 'all', label: `全部模板 (${builtinTemplates.length})` },
+                    { id: 'ui', label: `游戏 UI (${uiBuiltinTemplates.length})` },
+                    { id: 'general', label: `通用创作 (${generalBuiltinTemplates.length})` },
+                  ] as const
+                ).map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="workflow-genre-chip"
+                    aria-pressed={categoryFilter === item.id}
+                    disabled={busy}
+                    onClick={() => setCategoryFilter(item.id)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {categoryFilter !== 'ui' && (
+              <section className="workflow-template-section" aria-label="官方模板">
+                <h4>
+                  <LayoutTemplate size={14} aria-hidden="true" />
+                  官方内置模板
+                </h4>
+                {generalBuiltinTemplates.length > 0 ? (
+                  <div className="workflow-template-grid">
+                    {generalBuiltinTemplates.map(tpl => renderTemplateCard(tpl, false))}
+                  </div>
+                ) : (
+                  <p className="d02-meta">暂无通用内置模板</p>
+                )}
+              </section>
+            )}
+
+            {uiBuiltinTemplates.length > 0 && categoryFilter !== 'general' && (
+              <section className="workflow-template-section" aria-label="游戏 UI 独立模板">
+                <h4>
+                  <Layers size={14} aria-hidden="true" />
+                  游戏 UI 独立模板
+                </h4>
                 <div className="workflow-template-grid">
-                  {builtinTemplates.map(tpl => renderTemplateCard(tpl, false))}
+                  {uiBuiltinTemplates.map(tpl => renderTemplateCard(tpl, false))}
                 </div>
-              ) : (
-                <p className="d02-meta">暂无内置模板</p>
-              )}
-            </section>
+              </section>
+            )}
 
             <section className="workflow-template-section" aria-label="我的模板">
               <h4>
