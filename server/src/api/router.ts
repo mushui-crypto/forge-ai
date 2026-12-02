@@ -156,7 +156,7 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
     if (request.method === 'OPTIONS') {
       recordRoute("preflight")
       response.writeHead(204, {
-        'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+        'access-control-allow-methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
         'access-control-allow-headers': 'Content-Type, X-Request-Id, X-CSRF-Token, Idempotency-Key',
         'access-control-max-age': '600', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY',
       })
