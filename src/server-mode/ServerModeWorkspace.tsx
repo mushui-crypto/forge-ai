@@ -31,7 +31,7 @@ import type { TextExportRecord } from './TextExportPanel'
 import { requestCanvasTextImage, useServerCanvasController } from './useServerCanvasController'
 import { useProjectWorkflowNodes } from './useProjectWorkflowNodes'
 import { createCanvasOutput, executeCanvasOutput, listCanvasOutputs, type CanvasOutputType } from '@/services/workflow/canvas-output'
-import type { WorkflowApplyAnalysis } from '@/components/canvas/canvas-workflow-apply'
+import { applyCanvasInputToWorkflowNodes, buildCanvasInputReferences, resolveCanvasObjectImageAsset, type WorkflowApplyAnalysis } from '@/components/canvas/canvas-workflow-apply'
 import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
 import type { CanvasDocument } from '@/infrastructure/repository/domain'
 import { lazy, useCallback, useEffect, useMemo, useRef, useState, Suspense, type ComponentProps, type ReactNode, type RefObject } from 'react'
@@ -1933,6 +1933,22 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
   }
   async function applyWorkflowToObject(selectedObject:CanvasObjectView,analysis:WorkflowApplyAnalysis):Promise<string|void>{
     if(!canEdit||placementLock.current)throw Error('当前无法运行 Workflow，请稍后重试。')
+    let imageInput=analysis.inputKind==='image'?resolveCanvasObjectImageAsset(selectedObject):null
+    if(analysis.inputKind==='image'&&!imageInput&&selectedObject.material?.id){
+      const savedAsset=await apiClient.post<{asset:{id:string};version:{id:string}}>(
+        `/api/v1/projects/${encodeURIComponent(project.id)}/assets`,
+        {
+          name:(selectedObject.name||'画布图片').slice(0,160),
+          type:'image',
+          materialId:selectedObject.material.id,
+          source:{kind:'manual'},
+          specification:{usage:'Workflow Input',visualStyle:'',target:{width:null,height:null,format:null,engine:null},constraints:[],referenceAssetIds:[]},
+        },
+      )
+      imageInput={assetId:savedAsset.asset.id,versionId:savedAsset.version.id}
+    }
+    const textInput=analysis.inputKind==='text'?selectedObject.text?.trim():undefined
+
     const expectedCanvasRevision=await prepareWorkflowEdit()
     const placedCanvas=await apiClient.post<ConnectionCanvas & {definitionId:string}>(
       `${canvasPath}/workflow-placement`,
@@ -1969,63 +1985,53 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
         })
       :undefined
 
-    if(analysis.matchedInputNodeId&&analysis.matchedAssetInputNode&&analysis.inputKind==='text'&&selectedObject.text?.trim()){
+    if(analysis.matchedInputNodeId&&(textInput||imageInput)){
       const def=await apiClient.get<typeof analysis.definition>(
         `${workflowPath}/${encodeURIComponent(placedDefId)}?revision=${placedRevision}`,
       )
       if('schemaVersion' in def&&def.schemaVersion===2){
-        const updatedNodes=def.nodes.map(node=>
-          node.id===analysis.matchedInputNodeId
-            ?{...node,parameters:{...(typeof node.parameters==='object'&&node.parameters&&!Array.isArray(node.parameters)?node.parameters:{}),text:selectedObject.text}}
-            :node,
-        )
-        const updatedDef=await apiClient.patch<{revision:number}>(
-          `${canvasPath}/workflows/${encodeURIComponent(placedDefId)}`,
-          {
-            schemaVersion:2,
-            name:def.name,
-            nodes:updatedNodes,
-            edges:def.edges,
-            ...(def.workflowOutputs&&{workflowOutputs:def.workflowOutputs}),
-            expectedCanvasRevision:latestCanvas.document.revision,
-            expectedRevision:def.revision,
-          },
-        )
-        placedRevision=updatedDef.revision
-        latestCanvas=await apiClient.get<ConnectionCanvas>(canvasPath)
-      }
-    }else if(outputObject){
-      const targetNodeId=analysis.matchedAssetInputNode
-        ?analysis.outputNodeId
-        :analysis.matchedInputNodeId
-      const targetPortId=analysis.matchedAssetInputNode
-        ?(analysis.inputKind==='image'?'reference':'prompt')
-        :(analysis.matchedInputPortId??(analysis.inputKind==='image'?'reference':'prompt'))
-      if(targetNodeId){
-        const currentSource=latestCanvas.objects.find(obj=>obj.id===selectedObject.id)
-        if(currentSource){
-          const sourceView=canvasObjectView(currentSource)
-          const hasRef=sourceView.references?.some(
-            ref=>ref.objectId===outputObject.id&&ref.workflowInput?.definitionId===placedDefId&&ref.workflowInput.nodeId===targetNodeId,
+        const updatedNodes=applyCanvasInputToWorkflowNodes(def.nodes,analysis,{
+          ...(textInput?{text:textInput}:{}),
+          ...(imageInput?{image:imageInput}:{}),
+        })
+        if(updatedNodes!==def.nodes){
+          const updatedDef=await apiClient.patch<{revision:number}>(
+            `${canvasPath}/workflows/${encodeURIComponent(placedDefId)}`,
+            {
+              schemaVersion:2,
+              name:def.name,
+              nodes:updatedNodes,
+              edges:def.edges,
+              ...(def.workflowOutputs&&{workflowOutputs:def.workflowOutputs}),
+              expectedCanvasRevision:latestCanvas.document.revision,
+              expectedRevision:def.revision,
+            },
           )
-          if(!hasRef){
-            latestCanvas=await apiClient.patch<ConnectionCanvas>(canvasPath,{
-              expectedRevision:latestCanvas.document.revision,
-              upsert:[{
-                id:currentSource.id,
-                projectId:project.id,
-                documentId:data.document.id,
-                ...canvasObjectInput({
-                  ...sourceView,
-                  references:[
-                    ...(sourceView.references??[]),
-                    {objectId:outputObject.id,workflowInput:{definitionId:placedDefId,nodeId:targetNodeId,portId:targetPortId}},
-                  ],
-                }),
-              }],
-              deleteIds:[],
-            })
-          }
+          placedRevision=updatedDef.revision
+          latestCanvas=await apiClient.get<ConnectionCanvas>(canvasPath)
+        }
+      }
+    }
+
+    if(outputObject&&(!analysis.matchedAssetInputNode||analysis.inputKind==='image')){
+      const currentSource=latestCanvas.objects.find(obj=>obj.id===selectedObject.id)
+      if(currentSource){
+        const sourceView=canvasObjectView(currentSource)
+        const nextRefs=buildCanvasInputReferences(sourceView,outputObject.id,placedDefId,analysis)
+        if(nextRefs){
+          latestCanvas=await apiClient.patch<ConnectionCanvas>(canvasPath,{
+            expectedRevision:latestCanvas.document.revision,
+            upsert:[{
+              id:currentSource.id,
+              projectId:project.id,
+              documentId:data.document.id,
+              ...canvasObjectInput({
+                ...sourceView,
+                references:nextRefs,
+              }),
+            }],
+            deleteIds:[],
+          })
         }
       }
     }

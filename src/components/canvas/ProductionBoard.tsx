@@ -72,7 +72,7 @@ export function ProductionBoard({onReturnToPlan,statusHost,projectId,canvasId,zo
     let timer:ReturnType<typeof setTimeout>
     async function read(){
       try{const data=await apiClient.get<{plans:CanvasPlan[];productionBatchEnabled?:boolean}>(path,abort.signal)
-        if(!abort.signal.aborted){setBatchEnabled(data.productionBatchEnabled===true);const next=data.plans.map(p=>latest.current.find(local=>local.id===p.id&&local.draft_version>p.draft_version)??p);latest.current=next;setPlans(next);onPlans(next)}
+        if(!abort.signal.aborted){setBatchEnabled(data.productionBatchEnabled===true);const next=(data.plans??[]).map(p=>latest.current.find(local=>local.id===p.id&&local.draft_version>p.draft_version)??p);latest.current=next;setPlans(next);onPlans(next)}
       }catch(e){if(!abort.signal.aborted){setError(message(e))}}
       finally{if(!abort.signal.aborted)timer=setTimeout(read,latest.current.some(p=>Object.values(p.results??{}).some(r=>r.attempts?.some(a=>['queued','running'].includes(a.state))))?2000:20000)}
     }

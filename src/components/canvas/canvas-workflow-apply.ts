@@ -1,6 +1,11 @@
-import type { PersistedWorkflowDefinition, WorkflowDefinitionV2 } from '@/infrastructure/repository/domain'
-import { isManagedOutputVersion } from '@/server-mode/workflow-editor-manifests'
-import type { CanvasObjectView } from '@/presentation/canvas-mapper'
+import type { Json } from '../../infrastructure/repository/contract.ts'
+import type {
+  PersistedWorkflowDefinition,
+  WorkflowDefinitionV2,
+  WorkflowImageInput,
+} from '../../infrastructure/repository/domain.ts'
+import { isManagedOutputVersion } from '../../server-mode/workflow-editor-manifests.ts'
+import type { CanvasObjectView } from '../../presentation/canvas-mapper.ts'
 
 export type WorkflowApplyAnalysis = {
   definition: PersistedWorkflowDefinition
@@ -155,4 +160,105 @@ export function analyzeWorkflowForObject(
     stepCount: nodes.length,
     aiCallMax,
   }
+}
+
+export function resolveCanvasObjectImageAsset(object: CanvasObjectView): WorkflowImageInput | null {
+  const ref = object.references?.find(item => item.assetId && item.versionId)
+  return ref?.assetId && ref.versionId ? { assetId: ref.assetId, versionId: ref.versionId } : null
+}
+
+function asRecord(value: unknown): Record<string, Json> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, Json>)
+    : {}
+}
+
+export function applyCanvasInputToWorkflowNodes(
+  nodes: WorkflowDefinitionV2['nodes'],
+  analysis: WorkflowApplyAnalysis,
+  input: { text?: string; image?: WorkflowImageInput },
+): WorkflowDefinitionV2['nodes'] {
+  if (!analysis.matchedInputNodeId) return nodes
+
+  return nodes.map(node => {
+    if (node.id !== analysis.matchedInputNodeId) return node
+    const existingParams = asRecord(node.parameters)
+    const existingSettings = node.inputSettings ?? {}
+
+    if (analysis.inputKind === 'text' && input.text !== undefined) {
+      if (analysis.matchedAssetInputNode) {
+        return {
+          ...node,
+          parameters: { ...existingParams, text: input.text },
+          inputSettings: { ...existingSettings, text: input.text },
+        }
+      }
+      return {
+        ...node,
+        parameters: {
+          ...existingParams,
+          [analysis.matchedInputPortId || 'prompt']: input.text,
+        },
+      }
+    }
+
+    if (analysis.inputKind === 'image' && input.image) {
+      if (analysis.matchedAssetInputNode) {
+        return {
+          ...node,
+          parameters: {
+            ...existingParams,
+            assetId: input.image.assetId,
+            versionId: input.image.versionId,
+          },
+          inputSettings: {
+            ...existingSettings,
+            image: { assetId: input.image.assetId, versionId: input.image.versionId },
+          },
+        }
+      }
+      return {
+        ...node,
+        parameters: {
+          ...existingParams,
+          assetId: input.image.assetId,
+          versionId: input.image.versionId,
+        },
+      }
+    }
+
+    return node
+  })
+}
+
+export function buildCanvasInputReferences(
+  object: CanvasObjectView,
+  outputObjectId: string,
+  definitionId: string,
+  analysis: WorkflowApplyAnalysis,
+) {
+  const targetNodeId = analysis.matchedAssetInputNode ? analysis.outputNodeId : analysis.matchedInputNodeId
+  if (!targetNodeId) return null
+  const targetPortId = analysis.matchedAssetInputNode
+    ? analysis.inputKind === 'image'
+      ? 'reference'
+      : 'prompt'
+    : (analysis.matchedInputPortId ?? (analysis.inputKind === 'image' ? 'reference' : 'prompt'))
+
+  const currentRefs = object.references ?? []
+  const exists = currentRefs.some(
+    ref =>
+      ref.objectId === outputObjectId &&
+      ref.workflowInput?.definitionId === definitionId &&
+      ref.workflowInput.nodeId === targetNodeId,
+  )
+  if (exists) return null
+
+  return [
+    ...currentRefs,
+    {
+      objectId: outputObjectId,
+      workflowInput: { definitionId, nodeId: targetNodeId, portId: targetPortId },
+    },
+  ]
 }
