@@ -31,11 +31,12 @@ import type { TextExportRecord } from './TextExportPanel'
 import { requestCanvasTextImage, useServerCanvasController } from './useServerCanvasController'
 import { useProjectWorkflowNodes } from './useProjectWorkflowNodes'
 import { createCanvasOutput, executeCanvasOutput, listCanvasOutputs, type CanvasOutputType } from '@/services/workflow/canvas-output'
-import { applyCanvasInputToWorkflowNodes, buildCanvasInputReferences, resolveCanvasObjectImageAsset, type WorkflowApplyAnalysis } from '@/components/canvas/canvas-workflow-apply'
+import { applyCanvasInputToWorkflowNodes, buildCanvasInputReferences, resolveCanvasObjectImageAsset, type WorkflowApplyAnalysis, type WorkflowVisualAnchorSelection } from '@/components/canvas/canvas-workflow-apply'
+import { VisualAnchorActionModals, VisualAnchorsPopover, useProjectVisualAnchors, type ProjectVisualAnchorsController } from '@/components/canvas/VisualAnchorUI'
 import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
 import type { CanvasDocument } from '@/infrastructure/repository/domain'
 import { lazy, useCallback, useEffect, useMemo, useRef, useState, Suspense, type ComponentProps, type ReactNode, type RefObject } from 'react'
-import { ArrowDownToLine, Copy, Minus, Play, ArrowLeft, Box, Boxes, Cloud, Download, Ellipsis, Eye, File, FolderKanban, LayoutGrid, Layers3, Link2, List, LogOut, Plus, PenLine, Menu, Unlink, X, Sparkles, Trash2, Upload, Workflow } from 'lucide-react'
+import { ArrowDownToLine, Copy, Minus, Play, ArrowLeft, Box, Boxes, Cloud, Download, Ellipsis, Eye, File, FolderKanban, LayoutGrid, Layers3, Link2, List, LogOut, Palette, Plus, PenLine, Menu, Unlink, UserPlus, X, Sparkles, Trash2, Upload, Workflow } from 'lucide-react'
 import { apiClient, ApiClientError } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { WorkspaceLoading } from '@/components/ui/workspace-loading'
@@ -417,6 +418,7 @@ export default function ServerModeWorkspace() {
   const pendingDirector=user?readDirectorSubmission(user.id):null
   const pendingHome=pendingDirector&&!pendingDirector.conversationId&&!pendingDirector.output?.targetId?pendingDirector:null
   const canDirect=!project?.deletionState&&(project?.role==='owner'||project?.role==='editor')
+  const visualAnchors=useProjectVisualAnchors(project?.id,{enabled:Boolean(user&&project&&!draftAssetScope&&!project?.deletionState),canEdit:canDirect})
   const globalView=['home','library','projects','community'].includes(tab)
   const projectTabs=tabs.filter(item=>draftAssetScope?item.id==='assets':item.id!=='output'||canDirect)
   const hasActiveProjectTab=projectTabs.some(item=>item.id===tab)
@@ -1386,7 +1388,7 @@ export default function ServerModeWorkspace() {
       const routes={dashboard:'home',projects:'projects',context:'overview',creative:'home',assets:'assets',workflow:'workflows',export:'exports',review:'reviews'} as const
       showTab(routes[page])
     }
-    return <Suspense fallback={<WorkspaceLoading/>}><CloudCanvas directorCanvasActions={directorCanvasActions} key={canvas.document.id} data={canvas} project={project} actorId={user.id} authEpoch={authEpoch}
+    return <Suspense fallback={<WorkspaceLoading/>}><CloudCanvas directorCanvasActions={directorCanvasActions} key={canvas.document.id} data={canvas} project={project} actorId={user.id} authEpoch={authEpoch} visualAnchors={visualAnchors}
       canEdit={canDirect} onAgentObjectSelect={onAgentObjectSelect} onAssetSkillSelection={onAssetSkillSelection} onSaved={updateCanvas} onOpenAsset={target=>openCanvasPromotionAsset(project.id,target)} onRefreshGenerationSources={async()=>{
         const fresh=await apiClient.get<ConnectionCanvas>(`/api/v1/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.document.id)}`)
         await updateCanvas(fresh)
@@ -1487,6 +1489,7 @@ export default function ServerModeWorkspace() {
             <ArrowLeft aria-hidden="true"/>
           </Button>}
           <h1>{draftAssetScope?'草稿资产':project?.name??'成员'}</h1>
+          {!draftAssetScope&&project&&<div style={{marginInlineStart:'auto'}}><VisualAnchorsPopover controller={visualAnchors} triggerClassName="ui-button"/></div>}
           {draftAssetScope&&<Button className="ui-button" onClick={()=>{showTab('projects');void openDraft(draftAssetScope.id)}}><ArrowLeft size={16}/>返回画布</Button>}
         </div>
         {activeDeletion?<div className="server-card">
@@ -1685,6 +1688,21 @@ export default function ServerModeWorkspace() {
                   <div><dt>标签</dt><dd>{selectedAsset.asset.tags?.join('、')||'—'}</dd></div>
                   <div><dt>描述</dt><dd>{selectedAsset.asset.description||'—'}</dd></div>
                 </dl>
+                {!selectedAsset.asset.deletedAt&&['owner','editor'].includes(project?.role??'')&&(()=>{
+                  const imageFile=linkedFiles.find(file=>file.mediaType.startsWith('image/')&&file.mediaType!=='image/svg+xml')
+                  const isImageAsset=Boolean(imageFile)||['image','角色','场景','道具','材质'].includes(selectedAsset.asset.type??'')
+                  if(!isImageAsset)return null
+                  const anchorTarget={
+                    name:selectedAsset.asset.name,
+                    assetId:selectedAsset.asset.id,
+                    ...(activeVersion?{versionId:activeVersion.id}:{}),
+                    ...(imageFile?{materialId:imageFile.materialId,imageUrl:`/api/v1/projects/${encodeURIComponent(project!.id)}/materials/${encodeURIComponent(imageFile.materialId)}/content`}:{}),
+                  }
+                  return <div className="server-actions" style={{marginBottom:'8px',flexWrap:'wrap'}}>
+                    <Button type="button" variant="outline" className="ui-button" disabled={busy||visualAnchors.busy} onClick={()=>void visualAnchors.requestSetStyleAnchor(anchorTarget)}><Palette size={15} aria-hidden="true"/>设为项目画风</Button>
+                    <Button type="button" variant="outline" className="ui-button" disabled={busy||visualAnchors.busy} onClick={()=>visualAnchors.requestCreateCharacterAnchor(anchorTarget)}><UserPlus size={15} aria-hidden="true"/>设为角色锚点</Button>
+                  </div>
+                })()}
                 {['owner','editor'].includes(project?.role??'')&&<Button variant="outline" className="ui-button" disabled={busy} onClick={toggleAssetTrash}>{!selectedAsset.asset.deletedAt&&<Trash2 className="server-danger-icon" size={16} aria-hidden="true"/>}{selectedAsset.asset.deletedAt?'恢复':'移入垃圾箱'}</Button>}
               </>):<p className="server-note">选择资产后查看信息</p>}
               </div>
@@ -1733,6 +1751,10 @@ export default function ServerModeWorkspace() {
                     <DropdownMenu.Item className="select-item" onSelect={()=>setMaterialLinkInfo(material)}><Link2 size={16}/>查看关联信息</DropdownMenu.Item>}
                   <DropdownMenu.Item className="select-item" onSelect={()=>openMaterial(material)}><Eye size={16}/>预览</DropdownMenu.Item>
                   <DropdownMenu.Item className="select-item" onSelect={()=>downloadMaterial(material)}><Download size={16}/>下载</DropdownMenu.Item>
+                  {canPreviewImage&&['owner','editor'].includes(project?.role??'')&&<>
+                    <DropdownMenu.Item className="select-item" onSelect={()=>void visualAnchors.requestSetStyleAnchor({name:material.originalFileName.replace(/\.[^.]+$/,''),materialId:material.materialId,imageUrl:`/api/v1/projects/${encodeURIComponent(material.projectId)}/materials/${encodeURIComponent(material.materialId)}/content`})}><Palette size={16}/>设为项目画风</DropdownMenu.Item>
+                    <DropdownMenu.Item className="select-item" onSelect={()=>visualAnchors.requestCreateCharacterAnchor({name:material.originalFileName.replace(/\.[^.]+$/,''),materialId:material.materialId,imageUrl:`/api/v1/projects/${encodeURIComponent(material.projectId)}/materials/${encodeURIComponent(material.materialId)}/content`})}><UserPlus size={16}/>设为角色锚点</DropdownMenu.Item>
+                  </>}
                   {['owner','editor'].includes(project?.role??'')&&<DropdownMenu.Item className="select-item server-danger-icon" onSelect={()=>deleteMaterial(material)}>
                     <Trash2 size={16}/>删除
                   </DropdownMenu.Item>}
@@ -1758,6 +1780,7 @@ export default function ServerModeWorkspace() {
             </ModalDialog>}{tab==='exports'&&canDirect&&<CloudExportWorkspace key={projectId} projectId={projectId}/>}{tab==='exports'&&!canDirect&&<TextExportPanel key={`${user.id}:${projectId}:${authEpoch}`} path={path} canExport={['owner','editor'].includes(project?.role??'')} records={(data as {exports?:TextExportRecord[]}|null)?.exports??[]} onSaved={loadTab}/>}</div>
         </>)}</Suspense></div></>}</section>}</div></main>
     {!editingProject&&danger&&<DangerConfirmation action={danger} onClose={()=>setDanger(null)} fallbackFocus={()=>document.querySelector<HTMLElement>('[aria-label="返回项目列表"]')??document.querySelector<HTMLElement>('.server-tabbar [aria-selected="true"]')??document.querySelector<HTMLElement>('.server-global-nav button')}/>}
+    <VisualAnchorActionModals controller={visualAnchors}/>
   </div></>
 }
 
@@ -1776,8 +1799,8 @@ function readWorkflowPlacement(storageKey:string):WorkflowPlacement|null{
   }catch{return null}
 }
 
-function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,onOutputAdded,onOpenAsset,error,directorCanvasActions,...director}:{
-  data:ConnectionCanvas;project:Project;actorId:string;authEpoch:number;canEdit:boolean;
+function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,onOutputAdded,onOpenAsset,error,directorCanvasActions,visualAnchors,...director}:{
+  data:ConnectionCanvas;project:Project;actorId:string;authEpoch:number;canEdit:boolean;visualAnchors?:ProjectVisualAnchorsController;
   directorCanvasActions:RefObject<DirectorCanvasActions|null>;onSaved:(data?:ConnectionCanvas)=>Promise<void>;onOutputAdded:(id:string)=>void;onOpenAsset:(target:PromotedAsset)=>void;onNavigate:ComponentProps<typeof CanvasWorkspaceView>['onNavigate'];error:string;
   onAgentObjectSelect:(object:CanvasAgentSelection|null)=>void;onAssetSkillSelection:(source:CanvasAssetSkillSource|null,hint?:string)=>void;
   onRegenerateCharacterDirection:NonNullable<NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onRegenerateCharacterDirection']>;
@@ -1931,7 +1954,7 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
       },
     })
   }
-  async function applyWorkflowToObject(selectedObject:CanvasObjectView,analysis:WorkflowApplyAnalysis):Promise<string|void>{
+  async function applyWorkflowToObject(selectedObject:CanvasObjectView,analysis:WorkflowApplyAnalysis,anchors?:WorkflowVisualAnchorSelection):Promise<string|void>{
     if(!canEdit||placementLock.current)throw Error('当前无法运行 Workflow，请稍后重试。')
     let imageInput=analysis.inputKind==='image'?resolveCanvasObjectImageAsset(selectedObject):null
     if(analysis.inputKind==='image'&&!imageInput&&selectedObject.material?.id){
@@ -1985,7 +2008,8 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
         })
       :undefined
 
-    if(analysis.matchedInputNodeId&&(textInput||imageInput)){
+    const hasActiveAnchors=Boolean(anchors?.styleAnchor||(anchors?.characterAnchors?.length??0)>0)
+    if((analysis.matchedInputNodeId&&(textInput||imageInput))||(hasActiveAnchors&&analysis.outputNodeId)){
       const def=await apiClient.get<typeof analysis.definition>(
         `${workflowPath}/${encodeURIComponent(placedDefId)}?revision=${placedRevision}`,
       )
@@ -1993,6 +2017,7 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
         const updatedNodes=applyCanvasInputToWorkflowNodes(def.nodes,analysis,{
           ...(textInput?{text:textInput}:{}),
           ...(imageInput?{image:imageInput}:{}),
+          ...(anchors?{anchors}:{}),
         })
         if(updatedNodes!==def.nodes){
           const updatedDef=await apiClient.patch<{revision:number}>(
@@ -2068,6 +2093,7 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
     server={{...director,directorCanvasActions,onGeneratedCanvasSaved:onSaved,canEdit,projection,error,workflowLocationRef,onSelectCanvasNode:selectWorkflowForNode,
       onRegenerateCharacterDirection:director.onRegenerateCharacterDirection,onAdoptCharacterDirection:director.onAdoptCharacterDirection,
       onApplyWorkflow:canEdit?applyWorkflowToObject:undefined,
+      visualAnchors,
       workflowNodes:canEdit?{actorId,outputs:nodes.outputs,saving:nodes.saving||!workflowBindingsReady,
         prepare:nodes.prepareExecution,refresh:nodes.refresh,
         inputTypes:nodes.inputTypes,outputTypes:nodes.outputTypes,

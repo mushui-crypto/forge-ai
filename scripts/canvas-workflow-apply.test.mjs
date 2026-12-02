@@ -4,6 +4,8 @@ import {
   analyzeWorkflowForObject,
   applyCanvasInputToWorkflowNodes,
   buildCanvasInputReferences,
+  composeAnchoredPrompt,
+  composeVisualAnchorInstruction,
   resolveCanvasObjectImageAsset,
 } from '../src/components/canvas/canvas-workflow-apply.ts'
 
@@ -198,4 +200,62 @@ test('image object maps to direct AI node and avoids duplicate CanvasInput refer
     analysis,
   )
   assert.equal(deduped, null)
+})
+
+test('visual anchor instruction isolates style and character roles', () => {
+  const styleAnchor = { id: 'anc-style', name: '暗黑奇幻厚涂', prompt: '冷色调低饱和光影' }
+  const characterAnchors = [
+    { id: 'anc-char-1', name: '主角·林', prompt: '银发高马尾、黑金披风' },
+  ]
+
+  assert.equal(
+    composeVisualAnchorInstruction({ styleAnchor, characterAnchors }),
+    '整体画风保持 暗黑奇幻厚涂（冷色调低饱和光影） + 角色造型参考 主角·林（银发高马尾、黑金披风）',
+  )
+  assert.equal(
+    composeVisualAnchorInstruction({ styleAnchor, characterAnchors: [] }),
+    '整体画风保持 暗黑奇幻厚涂（冷色调低饱和光影）',
+  )
+  assert.equal(
+    composeVisualAnchorInstruction({ styleAnchor: null, characterAnchors }),
+    '角色造型参考 主角·林（银发高马尾、黑金披风）',
+  )
+  assert.equal(
+    composeVisualAnchorInstruction({ styleAnchor: null, characterAnchors: [] }),
+    '',
+  )
+  assert.equal(composeAnchoredPrompt('森林营地', null), '森林营地')
+})
+
+test('text workflow apply injects active style and selected character anchors into asset.text@1', () => {
+  const analysis = analyzeWorkflowForObject(assetBackedWorkflow, baseTextObject)
+  const updated = applyCanvasInputToWorkflowNodes(assetBackedWorkflow.nodes, analysis, {
+    text: baseTextObject.text,
+    anchors: {
+      styleAnchor: { id: 'anc-style', name: '水墨国风' },
+      characterAnchors: [{ id: 'anc-char-1', name: '主角·林' }],
+    },
+  })
+  const textNode = updated.find(n => n.id === 'in-text')
+  assert.equal(
+    textNode.parameters.text,
+    `[整体画风保持 水墨国风 + 角色造型参考 主角·林]\n${baseTextObject.text}`,
+  )
+  assert.equal(textNode.inputSettings.text, textNode.parameters.text)
+})
+
+test('image workflow apply injects active anchors into output AI node prompt', () => {
+  const imageAsset = resolveCanvasObjectImageAsset(baseImageObject)
+  const analysis = analyzeWorkflowForObject(assetBackedWorkflow, baseImageObject)
+  const updated = applyCanvasInputToWorkflowNodes(assetBackedWorkflow.nodes, analysis, {
+    image: imageAsset,
+    anchors: {
+      styleAnchor: { id: 'anc-style', name: '像素复古' },
+      characterAnchors: [],
+    },
+  })
+  const imgNode = updated.find(n => n.id === 'in-image')
+  const genNode = updated.find(n => n.id === 'out-gen')
+  assert.deepEqual(imgNode.parameters, { assetId: 'asset-1', versionId: 'ver-1' })
+  assert.equal(genNode.parameters.prompt, '[整体画风保持 像素复古]')
 })

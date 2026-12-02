@@ -7,6 +7,19 @@ import type {
 import { isManagedOutputVersion } from '../../server-mode/workflow-editor-manifests.ts'
 import type { CanvasObjectView } from '../../presentation/canvas-mapper.ts'
 
+export type VisualAnchorPromptRef = {
+  id: string
+  name: string
+  prompt?: string | null
+  assetId?: string | null
+  versionId?: string | null
+}
+
+export type WorkflowVisualAnchorSelection = {
+  styleAnchor: VisualAnchorPromptRef | null
+  characterAnchors: VisualAnchorPromptRef[]
+}
+
 export type WorkflowApplyAnalysis = {
   definition: PersistedWorkflowDefinition
   isV2: boolean
@@ -21,6 +34,42 @@ export type WorkflowApplyAnalysis = {
   outputType: 'text' | 'image'
   stepCount: number
   aiCallMax: number
+}
+
+export function composeVisualAnchorInstruction(
+  anchors?: WorkflowVisualAnchorSelection | null,
+): string {
+  if (!anchors) return ''
+  const parts: string[] = []
+  if (anchors.styleAnchor) {
+    const detail = anchors.styleAnchor.prompt?.trim()
+    parts.push(
+      detail
+        ? `整体画风保持 ${anchors.styleAnchor.name}（${detail}）`
+        : `整体画风保持 ${anchors.styleAnchor.name}`,
+    )
+  }
+  if (anchors.characterAnchors.length > 0) {
+    const chars = anchors.characterAnchors
+      .map(item => {
+        const detail = item.prompt?.trim()
+        return detail ? `${item.name}（${detail}）` : item.name
+      })
+      .join('、')
+    parts.push(`角色造型参考 ${chars}`)
+  }
+  return parts.join(' + ')
+}
+
+export function composeAnchoredPrompt(
+  basePrompt: string,
+  anchors?: WorkflowVisualAnchorSelection | null,
+): string {
+  const instruction = composeVisualAnchorInstruction(anchors)
+  if (!instruction) return basePrompt
+  const trimmed = basePrompt.trim()
+  if (!trimmed) return `[${instruction}]`
+  return `[${instruction}]\n${basePrompt}`
 }
 
 function isV2Definition(definition: PersistedWorkflowDefinition): definition is WorkflowDefinitionV2 {
@@ -176,53 +225,74 @@ function asRecord(value: unknown): Record<string, Json> {
 export function applyCanvasInputToWorkflowNodes(
   nodes: WorkflowDefinitionV2['nodes'],
   analysis: WorkflowApplyAnalysis,
-  input: { text?: string; image?: WorkflowImageInput },
+  input: { text?: string; image?: WorkflowImageInput; anchors?: WorkflowVisualAnchorSelection },
 ): WorkflowDefinitionV2['nodes'] {
-  if (!analysis.matchedInputNodeId) return nodes
+  const anchorInstruction = composeVisualAnchorInstruction(input.anchors)
+  const shouldInjectImageAnchorPrompt =
+    analysis.inputKind === 'image' && Boolean(anchorInstruction) && Boolean(analysis.outputNodeId)
+  if (!analysis.matchedInputNodeId && !shouldInjectImageAnchorPrompt) return nodes
 
   return nodes.map(node => {
-    if (node.id !== analysis.matchedInputNodeId) return node
-    const existingParams = asRecord(node.parameters)
-    const existingSettings = node.inputSettings ?? {}
+    if (node.id === analysis.matchedInputNodeId) {
+      const existingParams = asRecord(node.parameters)
+      const existingSettings = node.inputSettings ?? {}
 
-    if (analysis.inputKind === 'text' && input.text !== undefined) {
-      if (analysis.matchedAssetInputNode) {
+      if (analysis.inputKind === 'text' && input.text !== undefined) {
+        const resolvedText = composeAnchoredPrompt(input.text, input.anchors)
+        if (analysis.matchedAssetInputNode) {
+          return {
+            ...node,
+            parameters: { ...existingParams, text: resolvedText },
+            inputSettings: { ...existingSettings, text: resolvedText },
+          }
+        }
         return {
           ...node,
-          parameters: { ...existingParams, text: input.text },
-          inputSettings: { ...existingSettings, text: input.text },
+          parameters: {
+            ...existingParams,
+            [analysis.matchedInputPortId || 'prompt']: resolvedText,
+          },
         }
       }
-      return {
-        ...node,
-        parameters: {
-          ...existingParams,
-          [analysis.matchedInputPortId || 'prompt']: input.text,
-        },
-      }
-    }
 
-    if (analysis.inputKind === 'image' && input.image) {
-      if (analysis.matchedAssetInputNode) {
+      if (analysis.inputKind === 'image' && input.image) {
+        if (analysis.matchedAssetInputNode) {
+          return {
+            ...node,
+            parameters: {
+              ...existingParams,
+              assetId: input.image.assetId,
+              versionId: input.image.versionId,
+            },
+            inputSettings: {
+              ...existingSettings,
+              image: { assetId: input.image.assetId, versionId: input.image.versionId },
+            },
+          }
+        }
+        const existingPrompt = typeof existingParams.prompt === 'string' ? existingParams.prompt : ''
         return {
           ...node,
           parameters: {
             ...existingParams,
             assetId: input.image.assetId,
             versionId: input.image.versionId,
-          },
-          inputSettings: {
-            ...existingSettings,
-            image: { assetId: input.image.assetId, versionId: input.image.versionId },
+            ...(anchorInstruction
+              ? { prompt: composeAnchoredPrompt(existingPrompt, input.anchors) }
+              : {}),
           },
         }
       }
+    }
+
+    if (shouldInjectImageAnchorPrompt && node.id === analysis.outputNodeId) {
+      const existingParams = asRecord(node.parameters)
+      const existingPrompt = typeof existingParams.prompt === 'string' ? existingParams.prompt : ''
       return {
         ...node,
         parameters: {
           ...existingParams,
-          assetId: input.image.assetId,
-          versionId: input.image.versionId,
+          prompt: composeAnchoredPrompt(existingPrompt, input.anchors),
         },
       }
     }

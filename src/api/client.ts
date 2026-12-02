@@ -24,6 +24,45 @@ export type WorkflowTemplateSummary = {
   updatedAt: string
 }
 
+export type VisualAnchorKind = 'style' | 'character'
+
+export type VisualAnchor = {
+  id: string
+  projectId: string
+  kind: VisualAnchorKind
+  name: string
+  prompt?: string | null
+  assetId?: string | null
+  versionId?: string | null
+  materialId?: string | null
+  imageUrl?: string | null
+  createdAt?: string
+  updatedAt?: string
+}
+
+export type ProjectVisualAnchors = {
+  styleAnchor: VisualAnchor | null
+  characterAnchors: VisualAnchor[]
+}
+
+export type UpsertStyleAnchorBody = {
+  name: string
+  prompt?: string
+  assetId?: string
+  versionId?: string
+  materialId?: string
+  imageUrl?: string
+}
+
+export type CreateCharacterAnchorBody = {
+  name: string
+  prompt?: string
+  assetId?: string
+  versionId?: string
+  materialId?: string
+  imageUrl?: string
+}
+
 export class ApiClientError extends Error {
   readonly code: string
   readonly status: number
@@ -174,6 +213,46 @@ export function createApiClient(options: ApiClientOptions = {}) {
       return write<{ deleted: true }>(
         'DELETE',
         `/api/v1/workflow-templates/${encodeURIComponent(templateId)}`,
+      )
+    },
+    getProjectVisualAnchors(
+      projectId: string,
+      signal?: AbortSignal,
+    ): Promise<ProjectVisualAnchors> {
+      return request<ProjectVisualAnchors>(
+        'GET',
+        `/api/v1/projects/${encodeURIComponent(projectId)}/visual-anchors`,
+        undefined,
+        signal,
+      )
+    },
+    setProjectStyleAnchor(
+      projectId: string,
+      body: UpsertStyleAnchorBody,
+    ): Promise<{ anchor: VisualAnchor }> {
+      return write<{ anchor: VisualAnchor }>(
+        'PUT',
+        `/api/v1/projects/${encodeURIComponent(projectId)}/visual-anchors/style`,
+        body,
+      )
+    },
+    createProjectCharacterAnchor(
+      projectId: string,
+      body: CreateCharacterAnchorBody,
+    ): Promise<{ anchor: VisualAnchor }> {
+      return write<{ anchor: VisualAnchor }>(
+        'POST',
+        `/api/v1/projects/${encodeURIComponent(projectId)}/visual-anchors/characters`,
+        body,
+      )
+    },
+    deleteProjectVisualAnchor(
+      projectId: string,
+      anchorId: string,
+    ): Promise<{ deleted: true }> {
+      return write<{ deleted: true }>(
+        'DELETE',
+        `/api/v1/projects/${encodeURIComponent(projectId)}/visual-anchors/${encodeURIComponent(anchorId)}`,
       )
     },
   }
