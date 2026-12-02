@@ -43,7 +43,7 @@ try {
     body:JSON.stringify({email:`modal-${randomUUID()}@example.test`,password:randomUUID(),displayName:'Modal fixture'})})
   assert.equal(registration.status,201)
   browser = await openChrome()
-  const {call, evaluate, wait, click, clickSelector} = browser
+  const {call, evaluate, wait, click, clickSelector, activate} = browser
   await call('Network.setCookies',{cookies:registration.headers.getSetCookie().map(cookie=>{
     const [name,value] = cookie.split(';')[0].split('=')
     return {name,value,url:origin}
