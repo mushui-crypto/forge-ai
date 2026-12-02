@@ -79,7 +79,13 @@ try {
   const route=await wait("new URLSearchParams(location.search).get('canvas') && location.href",'project canvas route')
   const params=new URL(route).searchParams, projectId=params.get('project')
   await checkImageFill(browser,pool,materialId,projectId,params.get('canvas'))
-  if (!await evaluate('!!document.querySelector(".canvas-inspector-tabs")?.getClientRects().length')) await clickSelector('button[title="展开属性"]')
+  const workflowTab='[...document.querySelectorAll(".canvas-inspector-tabs button")].find(e=>e.textContent.trim()==="Workflow")'
+  const workflowTabReady=`(() => { const e=${workflowTab}; if(!e||e.disabled||!e.getClientRects().length)return false; const r=e.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2); return hit&&e.contains(hit) })()`
+  if (!await evaluate(workflowTabReady)) {
+    const toggle='button[title="展开属性"]'
+    if (await evaluate(`Boolean(document.querySelector(${JSON.stringify(toggle)})?.getClientRects().length)`)) await clickSelector(toggle)
+    await wait(workflowTabReady,'Canvas Workflow tab')
+  }
   await click('Workflow','.canvas-inspector-tabs button')
   await openTextWorkflowEditor(browser)
   await browser.type('.workflow-canvas-editor textarea[aria-label="Text 输入"]','Modal layering')
