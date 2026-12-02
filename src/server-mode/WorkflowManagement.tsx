@@ -6,8 +6,9 @@ import {OutputPreview} from './WorkflowOutputCards'
 import {DangerConfirmation,type DangerAction} from '@/components/ui/danger-confirmation'
 import {EmptyState} from '@/components/ui/empty-state'
 import {Suspense,useEffect,useRef,useState,type ReactNode} from 'react'
-import {Workflow,ExternalLink,X,Check,History,RefreshCw,ChevronLeft,ChevronRight,Pencil,Copy,Trash2} from 'lucide-react'
+import {Workflow,ExternalLink,X,Check,History,RefreshCw,ChevronLeft,ChevronRight,Pencil,Copy,Trash2,BookmarkPlus} from 'lucide-react'
 import {useWorkflowRead,workflowReadError} from './workflow-read'
+import {WorkflowTemplatePickerModal,SaveWorkflowTemplateModal} from './WorkflowTemplateModals'
 import {Button} from '@/components/ui/button'
 import {InlineName} from '@/components/ui/inline-name'
 import {SearchField} from '@/components/ui/search-field'
@@ -45,6 +46,8 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
 }){
   const [selection,onSelection]=useState<WorkflowSelection>({q:'',id:initialWorkflowId,runId:''})
   const [mode,setMode]=useState<'create'|'edit'|'variant'|'rename'|null>(null)
+  const [templatePickerOpen,setTemplatePickerOpen]=useState(false)
+  const [saveTemplateOpen,setSaveTemplateOpen]=useState(false)
   const [deleteAction,setDeleteAction]=useState<DangerAction|null>(null)
   const listHeading=useRef<HTMLHeadingElement>(null)
   const [canvasPicker,setCanvasPicker]=useState(false)
@@ -176,6 +179,16 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
   const discardFallbackFocus=()=>listHeading.current
   const renderLayout=(draft?:{cancel:ReactNode;graph:ReactNode;inspector:ReactNode})=><div className="workflow-management" aria-label="Workflow 管理中心">
     {deleteAction&&<DangerConfirmation action={deleteAction} onClose={()=>setDeleteAction(null)} fallbackFocus={()=>listHeading.current}/>}
+    <WorkflowTemplatePickerModal open={templatePickerOpen} onOpenChange={setTemplatePickerOpen} projectId={project.id}
+      onCreateBlank={()=>setMode('create')}
+      onCreated={value=>{
+        setCreatedItem({id:value.id,name:value.name,revision:value.revision,updatedAt:value.createdAt,archived:false,
+          creator:null,recentRunId:null,recentRunAt:null,recentRunStatus:null,recentRunRevision:null})
+        finish(value,'已从模板创建 Workflow。')
+      }}/>
+    {info&&info.kind==='detail'&&<SaveWorkflowTemplateModal open={saveTemplateOpen} onOpenChange={setSaveTemplateOpen}
+      projectId={project.id} definitionId={info.id} defaultName={info.name}
+      onSaved={template=>setNotice(`已保存为我的模板「${template.name}」。`)}/>}
     {notice&&<div role="status" className="workflow-notice"><span>{notice}</span><Button type="button" variant="ghost" size="icon-xs" aria-label="关闭提示" onClick={()=>setNotice('')}><X size={14}/></Button></div>}
     {error&&<p role="alert" className="server-error">{error}</p>}
     <div className="d02-columns">
@@ -183,14 +196,16 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
         <header className="d02-heading">
           <h2 ref={listHeading} tabIndex={-1}>Workflow</h2>
           {draft?draft.cancel:canEdit&&<Button variant="brand" disabled={busy||mode==='variant'}
-            onClick={()=>setMode('create')}>新建</Button>}
+            onClick={()=>setTemplatePickerOpen(true)}>新建</Button>}
         </header>
         {draft?draft.graph:<>
         <div className="d02-filters">
           <SearchField className="d02-search" label="搜索 Workflow 名称" placeholder="搜索名称" maxLength={160} value={selection.q} onChange={event=>filter({q:event.target.value})}/>
         </div>
         <ReadStatus {...catalog}/>
-        {catalog.data&&!visibleItems.length&&<EmptyState title={selection.q?'没有匹配的 Workflow':'暂无 Workflow'}/>}
+        {catalog.data&&!visibleItems.length&&<EmptyState title={selection.q?'没有匹配的 Workflow':'暂无 Workflow'}>
+          {!selection.q&&canEdit&&<Button type="button" variant="brand" size="sm" disabled={busy} onClick={()=>setTemplatePickerOpen(true)}>从模板新建</Button>}
+        </EmptyState>}
         {!!visibleItems.length&&<ul className="d02-index">{visibleItems.map(item=>{
           const editing=mode==='rename'&&renameSide==='list'&&selection.id===item.id
           const content=<>
@@ -227,7 +242,7 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
         {draft?<section className="server-card workflow-detail-card" aria-label="节点编辑">{draft.inspector}</section>:<>
         {!selection.id&&<section className="server-card workflow-detail-card workflow-detail-empty"><EmptyState title="选择一个 Workflow">
           <p className="d02-meta">从左侧选择流程查看节点结构、版本历史与运行记录{canEdit?'，或点击左侧「新建」创建流程。':'。'}</p>
-          {canEdit&&visibleItems.length>0&&<Button type="button" variant="outline" size="sm" disabled={busy} onClick={()=>setMode('create')}>新建 Workflow</Button>}
+          {canEdit&&visibleItems.length>0&&<Button type="button" variant="outline" size="sm" disabled={busy} onClick={()=>setTemplatePickerOpen(true)}>新建 Workflow</Button>}
         </EmptyState></section>}
         {selection.id&&<ReadStatus {...definition}/>}
         {info&&<section className="server-card workflow-detail-card workflow-summary-card" aria-label="Workflow 详情">
@@ -264,6 +279,7 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
                     else setCanvasPicker(true)
                   }}><ExternalLink size={15}/>打开关联画布</Button>}
                   {canEditGraph&&<Button variant="outline" data-action="edit" disabled={busy||Boolean(mode)} onClick={()=>setMode('edit')}><Workflow size={15} aria-hidden="true"/>编辑 Workflow</Button>}
+                  {editable&&<Button variant="outline" data-action="save-template" disabled={busy||Boolean(mode)} onClick={()=>setSaveTemplateOpen(true)}><BookmarkPlus size={15} aria-hidden="true"/>存为模板</Button>}
                   <Button ref={historyButton} variant="outline" data-action="history" disabled={busy||Boolean(mode)} onClick={()=>setHistoryOpen(true)}><History size={15}/>查看版本历史</Button>
                   {editable&&<Button className="workflow-row-delete" variant="outline" data-action="delete" disabled={busy||Boolean(mode)} onClick={event=>confirmDelete(info,event.currentTarget)}><Trash2 size={15}/>删除</Button>}
                 </div>
