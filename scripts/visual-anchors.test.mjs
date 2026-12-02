@@ -27,6 +27,9 @@ test('visual anchor paths are business paths', () => {
   assert.equal(isBusinessPath('/api/v1/projects/p1/visual-anchors'), true)
   assert.equal(isBusinessPath('/api/v1/projects/p1/visual-anchors/style'), true)
   assert.equal(isBusinessPath('/api/v1/projects/p1/visual-anchors/a1'), true)
+  assert.equal(isBusinessPath('/api/v1/projects/p1/visual-anchors/'), true)
+  assert.equal(isBusinessPath('/api/v1/projects/p1/visual-anchors?source=canvas'), false)
+  assert.equal(isBusinessPath('/api/v1/projects/p1/unknown-resource'), false)
 })
 
 test('three builtin UI migration snapshots validate against the B01 registry', async () => {
