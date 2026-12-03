@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/button'
 import type { WorkspaceProject } from './CreationHome'
 import { parseProjectContextProposal, parseProjectContextProposalResolution, requestedProjectContextProposalAction, type ProjectContextChange, type ProjectContextProposalResolution } from '@/agent/project-context-proposal'
 import { isProductionPlanConfirmationReply, resolveConfirmationPlanId, type ProductionPlanResult } from './director-reply-actions'
+import {isVagueBrief, matchParadigms, createThinkingFlow, type FlowTask} from '@/game/paradigms'
 
 export type DirectorTarget={projectId:string;conversationId:string;canvasId:string}
 type Conversation=Omit<DirectorTarget,'conversationId'>&{id:string;title:string;lastMessageAt:string}
@@ -256,6 +257,10 @@ function LiveDirectorReply({text,live,onFrame}:{text:string;live:boolean;onFrame
 }
 const justSubmitted=new WeakSet<DirectorTarget>()
 
+function ThinkingFlowPreview({tasks,onLayOut,onConfirm,onRedraw}:{tasks:FlowTask[];onLayOut?:()=>void;onConfirm?:()=>void;onRedraw?:()=>void}){
+  return <section className="director-thinking-flow" aria-label="画布思考流任务编排"><h4>思考流任务编排</h4><ol>{tasks.map(task=><li key={task.id} data-status={task.status}><span>{task.title}</span><small>{({pending:'待确认',running:'执行中','awaiting-anchor':'待锚点确认',completed:'已完成',failed:'失败可重试'} as Record<string,string>)[task.status]}</small></li>)}</ol><div className="director-thinking-flow-actions">{onLayOut&&<Button type="button" size="sm" onClick={onLayOut}>铺设到画布</Button>}{tasks.find(task=>task.id==='hero-anchor')?.status==='pending'&&onConfirm&&<Button type="button" size="sm" onClick={onConfirm}>确认定稿并继续</Button>}{onRedraw&&<Button type="button" size="sm" variant="outline" onClick={onRedraw}>微调重画</Button>}</div></section>
+}
+
 export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,compact=false,onNew,canvasActions,...composerOptions}:ComposerOptions&{
   active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;onNew?:()=>void;compact?:boolean;canvasActions?:RefObject<DirectorCanvasActions|null>;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
 }){
@@ -361,6 +366,15 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     return resolution?[[resolution.proposalRunId,resolution] as const]:[]
   }))
   const latestActions=latestReply?(readSuggestedActions(latestReply.suggestedActions)??fallbackReplySuggestedActions(latestReply.content,latestReply.kind,Boolean(imageForReply(latestReply.id)))):[]
+  const latestUserText=detail?.messages.filter(message=>message.role==='user').at(-1)?.content??''
+  const guidedParadigms=isVagueBrief(latestUserText)?matchParadigms(draft||latestUserText,3):[]
+  const showThinkingFlow=Boolean(latestReply&&isProductionBrief(latestReply.content,readArtifactMetadata(latestReply.artifact),undefined))
+  const [flowConfirmed,setFlowConfirmed]=useState(false)
+  const flowTasks=createThinkingFlow(flowConfirmed)
+  const persistFlow=(tasks:FlowTask[])=>{try{localStorage.setItem(`forge-thinking-flow:${active.canvasId}`,JSON.stringify(tasks))}catch{/* storage unavailable */}}
+  const layOutFlow=()=>{const text=flowTasks.map((task,index)=>`${index+1}. ${task.title} · ${task.status}`).join('\n'); if(canvasActions?.current?.addText(text)){persistFlow(flowTasks);setActionStatus('思考流任务已铺设到画布。')}}
+  const confirmFlow=()=>{setFlowConfirmed(true);persistFlow(createThinkingFlow(true));setActionStatus('锚点已确认，后续任务已放行。')}
+  const redrawFlow=()=>setActionStatus('已进入微调重画，可继续描述需要调整的视觉方向。')
   const pendingContextProposalId=(detail?.messages??[]).reduce((pending,message)=>{
     if(message.role!=='assistant')return pending
     const proposal=parseProjectContextProposal(message.content)?.proposal
@@ -599,6 +613,8 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
       {canWrite&&(retrying?pending.quotedReplyId||pending.contextObjectId:quotedReply||quotedCanvasText)&&<div className="director-reply-actions">
         <span>{quotedCanvasText?'已引用画布文本':quotedReply&&composerOptions.referencedObject?.source==='reply'?`已引用回复 · 含图片「${composerOptions.referencedObject.name}」`:'已引用回复'}</span>{!retrying&&<Button type="button" size="sm" variant="ghost" onClick={()=>{setQuotedReply(null);setQuotedCanvasText(null);if(composerOptions.referencedObject?.source==='reply')composerOptions.onClearReference?.()}}>移除引用</Button>}
       </div>}
+      {showThinkingFlow&&<ThinkingFlowPreview tasks={flowTasks} onLayOut={layOutFlow} onConfirm={confirmFlow} onRedraw={redrawFlow}/>}
+      {guidedParadigms.length>0&&canWrite&&!busy&&!working&&<section className="director-guidance" aria-label="游戏范式引导"><h4>先选一个创作方向</h4><div>{guidedParadigms.map(paradigm=><Button key={paradigm.id} type="button" variant="outline" onClick={()=>{setDraft(`做一个${paradigm.label}游戏，核心循环是${paradigm.coreLoop}，参考${paradigm.representativeGames.join('、')}，画风${paradigm.artKeywords.join('、')}`)}}>{paradigm.label}<small>参考：{paradigm.representativeGames}</small></Button>)}</div></section>}
       {canWrite&&(compact?<AgentComposer {...composerOptions} onClearReference={()=>{if(composerOptions.referencedObject?.source==='reply')setQuotedReply(null);composerOptions.onClearReference?.()}} pendingOptions={retrying?pending:null} label="继续对话" value={retrying?submissionText(pending):draft} readOnly={retrying} onChange={setDraft} onSend={send}
         runControls={runControls} generating={activeControlPending}
         disabled={busy||Boolean(working)&&!retrying||!(retrying?submissionText(pending):draft).trim()} sendLabel={retrying?'重试发送':activeControlPending?(activeRun?.controlRequested==='cancel'?'正在取消…':'正在暂停…'):busy?'发送中…':'发送'}/>:<form onSubmit={event=>{event.preventDefault();void send()}}>
