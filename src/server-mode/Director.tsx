@@ -265,8 +265,8 @@ const justSubmitted=new WeakSet<DirectorTarget>()
 
 
 export function DirectorExperienceRoutingCard({experience,onOpenExport,onOpenCanvas}:{experience:CanvasExperience;onOpenExport?:()=>void;onOpenCanvas?:()=>void}){
- if(experience==='standalone-preview')return <aside className="director-routing-card standalone" role="note"><strong>此品类适合独立引擎工程</strong><p>文字 AVG、3D 等方向将通过独立预览窗口运行，可导出对应引擎起步工程。</p><button type="button" onClick={onOpenExport}>前往游戏工程 / 导出</button></aside>
- return <aside className="director-routing-card canvas-world" role="note"><strong>可直接在画布试玩</strong><p>切换画布顶部「试玩世界」，即可原地运行当前舞台。</p><button type="button" onClick={onOpenCanvas}>打开试玩世界</button></aside>
+ if(experience==='standalone-preview')return <aside className="director-routing-card standalone" role="note"><strong>此品类适合独立引擎工程</strong><p>独立预览与引擎工程</p><button type="button" onClick={onOpenExport}>前往游戏工程 / 导出</button></aside>
+ return <aside className="director-routing-card canvas-world" role="note"><strong>可直接在画布试玩</strong><p>切换顶部「试玩世界」即可试玩</p><button type="button" onClick={onOpenCanvas}>打开试玩世界</button></aside>
 }
 
 export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,onProjectContextSynced,compact=false,onNew,canvasActions,canvasSaveState,canvasExperience,paradigmId,onOpenExport,onOpenCanvas,...composerOptions}:ComposerOptions&{
