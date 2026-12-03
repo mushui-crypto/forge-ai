@@ -393,6 +393,9 @@ export default function ServerModeWorkspace() {
   const [assetSkillSending,setAssetSkillSending]=useState(false)
   const materialPickerTrigger=useRef<HTMLButtonElement>(null)
   const materialVersionBar=useRef<HTMLDivElement>(null)
+  const materialFileInput=useRef<HTMLInputElement>(null)
+  const autoSelectedAssetKey=useRef('')
+  const [canvasSaveState,setCanvasSaveState]=useState('Saved')
   const [linkedPreviewState,setLinkedPreview]=useState<{material:ServerMaterial;actorScope:string;opener:HTMLElement;url?:string;text?:string;error?:string}|null>(null)
   const [editingProject,setEditingProject]=useState(false)
   const [editingAsset,setEditingAsset]=useState(false)
@@ -1141,6 +1144,15 @@ export default function ServerModeWorkspace() {
     name:material.originalFileName,mediaType:material.mediaType,
   })===assetCategory)
   const selectedAsset=tab==='assets'&&assetData&&matchesAssetCategory(assetData.asset)?assetData:null
+  const firstVisibleAssetId=visibleAssets?.[0]?.id??''
+  useEffect(()=>{
+    if(tab!=='assets'||draftAssetScope||assetTarget||selectedAsset||busy||error||!firstVisibleAssetId)return
+    const selectionKey=`${projectId}:${assetCategory}:${firstVisibleAssetId}`
+    if(autoSelectedAssetKey.current===selectionKey)return
+    autoSelectedAssetKey.current=selectionKey
+    void openAsset(firstVisibleAssetId)
+  },[tab,draftAssetScope,assetTarget,selectedAsset,busy,error,firstVisibleAssetId,projectId,assetCategory,openAsset])
+  useEffect(()=>{if(tab!=='assets')autoSelectedAssetKey.current=''},[tab,projectId])
   const activeVersion=selectedAsset?.versions.find(version=>version.id===(viewVersion||selectedAsset.asset.currentVersionId))??selectedAsset?.versions.at(-1)
   const savedFiles=activeVersion?assetVersionMaterials[activeVersion.id]:undefined
   const activeDraft=materialDraft?.assetId===selectedAsset?.asset.id&&materialDraft?.versionId===activeVersion?.id?materialDraft:null
@@ -1280,7 +1292,7 @@ export default function ServerModeWorkspace() {
     }}/></Suspense>
   if(waitForCanvas&&!error)return <WorkspaceLoading/>
   if(tab==='canvas'&&canvas&&project&&!activeDeletion&&canvas.document.projectId===project.id){
-    const retryCanvasChat=pendingHome?.projectId===projectId
+    const retryCanvasChat=!sending&&pendingHome?.projectId===projectId
     const startNewConversation=()=>{
       if(sending||assetSkillSending||submittingDirector.current||readDirectorSubmission(user.id)){
         setError('请先完成当前消息的发送。')
@@ -1313,8 +1325,8 @@ export default function ServerModeWorkspace() {
     </>
     const composerOptions={canvasImages:directorCanvasImages(canvas.objects),onUploadReferenceImage:(file:File)=>uploadDirectorReference(projectId,file),commandModels:canvasAgentModels,toolItems:aiToolItems,referencedObject:currentReference,projectId,onReference:(object:ReferencedObject)=>setReferencedObject({...object,canvasId:canvas.document.id}),onClearReference:()=>setReferencedObject(null)}
     const director=<div className="server-director-panel" aria-label="Game Director">
-          {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} canvasActions={directorCanvasActions} compact onNew={canDirect?startNewConversation:undefined} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect} canManageProject={canManageProject}
-            onSubmitted={()=>{setReferencedObject(null);setDirectorRevision(value=>value+1)}} onCompleted={refreshDirectorCanvas}/>
+          {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} canvasActions={directorCanvasActions} canvasSaveState={canvasSaveState} compact onNew={canDirect?startNewConversation:undefined} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect} canManageProject={canManageProject}
+            onSubmitted={()=>{setReferencedObject(null);setDirectorRevision(value=>value+1)}} onCompleted={refreshDirectorCanvas} onProjectContextSynced={()=>{void refresh()}}/>
             :<><DirectorSessionBar onNew={canDirect?startNewConversation:undefined} disabled={sending||Boolean(retryCanvasChat)}/>
             <div className="canvas-agent-new">
               {!canDirect&&<p>当前项目为只读。</p>}
@@ -1388,7 +1400,7 @@ export default function ServerModeWorkspace() {
       const routes={dashboard:'home',projects:'projects',context:'overview',creative:'home',assets:'assets',workflow:'workflows',export:'exports',review:'reviews'} as const
       showTab(routes[page])
     }
-    return <Suspense fallback={<WorkspaceLoading/>}><CloudCanvas directorCanvasActions={directorCanvasActions} key={canvas.document.id} data={canvas} project={project} actorId={user.id} authEpoch={authEpoch} visualAnchors={visualAnchors}
+    return <Suspense fallback={<WorkspaceLoading/>}><CloudCanvas directorCanvasActions={directorCanvasActions} onSaveStateChange={setCanvasSaveState} key={canvas.document.id} data={canvas} project={project} actorId={user.id} authEpoch={authEpoch} visualAnchors={visualAnchors}
       canEdit={canDirect} onAgentObjectSelect={onAgentObjectSelect} onAssetSkillSelection={onAssetSkillSelection} onSaved={updateCanvas} onOpenAsset={target=>openCanvasPromotionAsset(project.id,target)} onRefreshGenerationSources={async()=>{
         const fresh=await apiClient.get<ConnectionCanvas>(`/api/v1/projects/${encodeURIComponent(projectId)}/canvases/${encodeURIComponent(canvas.document.id)}`)
         await updateCanvas(fresh)
@@ -1450,7 +1462,7 @@ export default function ServerModeWorkspace() {
       {(tab==='home'||tab==='library')&&library.error&&<p className="server-error" role="status">{library.error}</p>}
       {tab==='home'&&pendingHome&&pendingHome.projectId!==projectId&&<p role="status" className="server-note">请切换回待确认消息所属的项目后重试。</p>}
       {tab==='home'&&<CreationHome projects={projects} entries={workspaceEntries} draftBusy={busy} projectId={projectId} assets={recentLibrary.assets} prompt={pendingHome?.projectId===projectId?submissionText(pendingHome):homePrompt}
-        onTools={showTab} onPrompt={setHomePrompt} onSelect={id=>{if(id!==projectId)selectProject(id)}} onCreate={opener=>{newProjectOpener.current=opener;setNewProjectOpen(true)}} onEntry={openWorkspaceEntry} onAsset={enterAsset} sending={sending} sendDisabled={!canDirect||!!pendingHome&&pendingHome.projectId!==projectId} retrying={pendingHome?.projectId===projectId} onSend={()=>void sendDirectorPrompt(homePrompt)}/>}
+        onTools={showTab} onPrompt={setHomePrompt} onSelect={id=>{if(id!==projectId)selectProject(id)}} onCreate={opener=>{newProjectOpener.current=opener;setNewProjectOpen(true)}} onEntry={openWorkspaceEntry} onAsset={enterAsset} sending={sending} sendDisabled={!canDirect||!!pendingHome&&pendingHome.projectId!==projectId} retrying={!sending&&pendingHome?.projectId===projectId} onSend={()=>void sendDirectorPrompt(homePrompt)}/>}
       <NewProjectDialog opener={newProjectOpener.current} open={newProjectOpen} onOpenChange={setNewProjectOpen} onCreate={createProject}/>
       {tab==='library'&&<GlobalAssetLibrary assets={library.assets} projects={projects} loaded={library.loaded} hasMore={Boolean(library.nextCursor)} loadingMore={library.loadingMore} onLoadMore={()=>void library.loadMore()} onAsset={enterAsset}/>}
       {tab==='projects'&&<section aria-labelledby="workspace-projects-title">
@@ -1714,7 +1726,7 @@ export default function ServerModeWorkspace() {
           {tab==='assets'&&!draftAssetScope&&<section className="server-storage"><div className="server-storage-head"><h3>项目素材</h3><div className="server-material-toolbar"><div className="server-material-view" role="group" aria-label="素材视图">
             <Button type="button" variant="ghost" className="ui-button" aria-label="网格视图" title="网格视图" aria-pressed={materialView==='grid'} onClick={()=>setMaterialView('grid')}><LayoutGrid size={16}/></Button>
             <Button type="button" variant="ghost" className="ui-button" aria-label="列表视图" title="列表视图" aria-pressed={materialView==='list'} onClick={()=>setMaterialView('list')}><List size={16}/></Button>
-          </div>{['owner','editor'].includes(project?.role??'')&&<label className="server-file-picker ui-button"><Upload size={15}/>选择文件<input type="file" disabled={busy||uploadPhase!==null} accept=".png,.jpg,.jpeg,.webp,.svg,.psd,.glb,.gltf,.fbx,.obj,.mp3,.wav,.ogg,.mp4,.mov,.zip,.json,.txt" onChange={event=>{const file=event.target.files?.[0]??null;setUploadFile(file);setUploadId(file?uploads.find(item=>item.original_file_name===file.name&&Number(item.declared_size_bytes)===file.size)?.id??'':'')}}/></label>}</div></div>{uploadFile&&<div className="server-upload-row"><span>{uploadFile.name} · {(uploadFile.size/1024/1024).toFixed(2)} MB</span>{uploadProgress!==null&&<progress value={uploadProgress} max={100} aria-label="上传进度"/>}<Button className="ui-button primary" disabled={busy||uploadPhase!==null} onClick={()=>void uploadMaterial()}>{uploadId?'继续上传':'上传'}</Button><Button variant="outline" className="ui-button" disabled={uploadPhase?uploadPhase!=='sending':busy} onClick={()=>void cancelUpload(uploadId)}>{uploadPhase==='cancelling'?'正在取消…':'取消'}</Button></div>}{uploads.length>0&&<div className="server-pending-uploads" aria-live="polite"><strong>未完成上传</strong>{uploads.map(item=><div key={item.id}><span>{item.original_file_name} · {item.status}</span>{['completed','cancelled','expired'].includes(item.status)?<Button variant="outline" className="ui-button" disabled={busy} onClick={()=>cleanupUpload(item.id)}>清理临时对象</Button>:<><Button variant="outline" className="ui-button" disabled={busy} onClick={()=>{void uploadController.current.complete(uploadOptions(),item.id)}}>检查并完成</Button><Button variant="outline" className="ui-button" disabled={busy||uploadPhase!==null} onClick={()=>void cancelUpload(item.id)}>取消</Button></>}</div>)}</div>}{assetCategoryEmpty&&<EmptyState title={error?'暂无关联资产':'此分类暂无内容'}/>}{visibleMaterials.length>0&&<div className="server-material-list" data-view={materialView}>{visibleMaterials.map(material=>{
+          </div>{['owner','editor'].includes(project?.role??'')&&<><input ref={materialFileInput} type="file" hidden aria-label="选择上传素材文件" disabled={busy||uploadPhase!==null} accept=".png,.jpg,.jpeg,.webp,.svg,.psd,.glb,.gltf,.fbx,.obj,.mp3,.wav,.ogg,.mp4,.mov,.zip,.json,.txt" onChange={event=>{const file=event.target.files?.[0]??null;setUploadFile(file);setUploadId(file?uploads.find(item=>item.original_file_name===file.name&&Number(item.declared_size_bytes)===file.size)?.id??'':'');event.target.value=''}}/><Button type="button" variant="outline" className="ui-button server-file-picker" disabled={busy||uploadPhase!==null} onClick={()=>materialFileInput.current?.click()}><Upload size={15}/>上传素材</Button></>}</div></div>{uploadFile&&<div className="server-upload-row"><span>{uploadFile.name} · {(uploadFile.size/1024/1024).toFixed(2)} MB</span>{uploadProgress!==null&&<progress value={uploadProgress} max={100} aria-label="上传进度"/>}<Button className="ui-button primary" disabled={busy||uploadPhase!==null} onClick={()=>void uploadMaterial()}>{uploadId?'继续上传':'上传'}</Button><Button variant="outline" className="ui-button" disabled={uploadPhase?uploadPhase!=='sending':busy} onClick={()=>void cancelUpload(uploadId)}>{uploadPhase==='cancelling'?'正在取消…':'取消'}</Button></div>}{uploads.length>0&&<div className="server-pending-uploads" aria-live="polite"><strong>未完成上传</strong>{uploads.map(item=><div key={item.id}><span>{item.original_file_name} · {item.status}</span>{['completed','cancelled','expired'].includes(item.status)?<Button variant="outline" className="ui-button" disabled={busy} onClick={()=>cleanupUpload(item.id)}>清理临时对象</Button>:<><Button variant="outline" className="ui-button" disabled={busy} onClick={()=>{void uploadController.current.complete(uploadOptions(),item.id)}}>检查并完成</Button><Button variant="outline" className="ui-button" disabled={busy||uploadPhase!==null} onClick={()=>void cancelUpload(item.id)}>取消</Button></>}</div>)}</div>}{assetCategoryEmpty&&<EmptyState title={error?'暂无关联资产':'此分类暂无内容'}/>}{visibleMaterials.length>0&&<div className="server-material-list" data-view={materialView}>{visibleMaterials.map(material=>{
             const canPreviewImage=material.mediaType.startsWith('image/')&&material.mediaType!=='image/svg+xml'&&
               ['verified','referenced'].includes(material.storageState)
             const isLinked=linkedMaterialIds.has(material.materialId)
@@ -1799,9 +1811,9 @@ function readWorkflowPlacement(storageKey:string):WorkflowPlacement|null{
   }catch{return null}
 }
 
-function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,onOutputAdded,onOpenAsset,error,directorCanvasActions,visualAnchors,...director}:{
+function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onSaveStateChange,onNavigate,onOutputAdded,onOpenAsset,error,directorCanvasActions,visualAnchors,...director}:{
   data:ConnectionCanvas;project:Project;actorId:string;authEpoch:number;canEdit:boolean;visualAnchors?:ProjectVisualAnchorsController;
-  directorCanvasActions:RefObject<DirectorCanvasActions|null>;onSaved:(data?:ConnectionCanvas)=>Promise<void>;onOutputAdded:(id:string)=>void;onOpenAsset:(target:PromotedAsset)=>void;onNavigate:ComponentProps<typeof CanvasWorkspaceView>['onNavigate'];error:string;
+  directorCanvasActions:RefObject<DirectorCanvasActions|null>;onSaved:(data?:ConnectionCanvas)=>Promise<void>;onSaveStateChange?:(state:string)=>void;onOutputAdded:(id:string)=>void;onOpenAsset:(target:PromotedAsset)=>void;onNavigate:ComponentProps<typeof CanvasWorkspaceView>['onNavigate'];error:string;
   onAgentObjectSelect:(object:CanvasAgentSelection|null)=>void;onAssetSkillSelection:(source:CanvasAssetSkillSource|null,hint?:string)=>void;
   onRegenerateCharacterDirection:NonNullable<NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onRegenerateCharacterDirection']>;
   onAdoptCharacterDirection:NonNullable<NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onAdoptCharacterDirection']>;
@@ -1809,6 +1821,7 @@ function CloudCanvas({data,project,actorId,authEpoch,canEdit,onSaved,onNavigate,
   onRemoveBackground:NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onRemoveBackground'];onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration:()=>Promise<string>;director:ReactNode;directorHistory:ReactNode;aiToolItems:ReactNode;onGenerateOutput:NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onGenerateOutput'];onImageAction:NonNullable<ComponentProps<typeof CanvasWorkspaceView>['server']>['onImageAction'];imageModelControl:ReactNode;openDirector:boolean;directorKey?:string;onDirectorToggle:(open:boolean)=>void
 }){
   const canvas=useServerCanvasController({data,actorId,canEdit,onSaved})
+  useEffect(()=>{onSaveStateChange?.(canvas.saveState)},[canvas.saveState,onSaveStateChange])
   const wholeGraphIds=canvas.workflowDefinitions.filter(definition=>definition.nodes.some(node=>node.type==='output.canvas@1')&&
     data.objects.some(object=>readWorkflowBinding(object)?.workflowDefinitionId===definition.id)).map(definition=>definition.id)
   const refreshProjection=useCallback(()=>onSaved(),[onSaved])

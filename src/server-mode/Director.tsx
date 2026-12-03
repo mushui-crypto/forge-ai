@@ -10,7 +10,7 @@ import { DirectorElapsed, DirectorProgress, directorPhase, type DirectorEvent } 
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import { notifyCanvasGenerationsChanged, type CanvasOutputRequest } from '@/infrastructure/repository/canvas-generation'
 import {useTypewriterText} from './useTypewriterText'
-import { ArrowUpRight, Copy, Check, FilePlus2, Quote, Maximize2, ArrowRight, History, Pause, Pencil, Play, Plus, Square, Trash2 } from 'lucide-react'
+import { ArrowUpRight, Copy, Check, FilePlus2, FolderSync, Quote, Maximize2, ArrowRight, History, Pause, Pencil, Play, Plus, Square, Trash2 } from 'lucide-react'
 import { Popover, Tooltip } from 'radix-ui'
 import type { DirectorCanvasActions } from '@/components/canvas/CanvasWorkspace'
 import { AgentComposer, type AgentRunControls, type AgentTaskOptions, type ComposerOptions, type ReferencedObject } from '@/components/canvas/AgentComposer'
@@ -18,7 +18,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import { apiClient, ApiClientError } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import type { WorkspaceProject } from './CreationHome'
-import { parseProjectContextProposal, parseProjectContextProposalResolution, requestedProjectContextProposalAction, type ProjectContextChange, type ProjectContextProposalResolution } from '@/agent/project-context-proposal'
+import { extractProjectContextSummary, parseProjectContextProposal, parseProjectContextProposalResolution, requestedProjectContextProposalAction, type ProjectContextChange, type ProjectContextProposalResolution } from '@/agent/project-context-proposal'
 import { isProductionPlanConfirmationReply, resolveConfirmationPlanId, type ProductionPlanResult } from './director-reply-actions'
 
 export type DirectorTarget={projectId:string;conversationId:string;canvasId:string}
@@ -256,8 +256,8 @@ function LiveDirectorReply({text,live,onFrame}:{text:string;live:boolean;onFrame
 }
 const justSubmitted=new WeakSet<DirectorTarget>()
 
-export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,compact=false,onNew,canvasActions,...composerOptions}:ComposerOptions&{
-  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;onNew?:()=>void;compact?:boolean;canvasActions?:RefObject<DirectorCanvasActions|null>;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void
+export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,onProjectContextSynced,compact=false,onNew,canvasActions,canvasSaveState,...composerOptions}:ComposerOptions&{
+  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;onNew?:()=>void;compact?:boolean;canvasActions?:RefObject<DirectorCanvasActions|null>;canvasSaveState?:string;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void;onProjectContextSynced?:()=>void
 }){
   const [conversion,setConversion]=useState<{id:string;previous?:string;error?:boolean}|null>(null)
   const saved=()=>{const pending=readDirectorSubmission(userId,scope);return pending?.conversationId===active.conversationId?submissionText(pending):''}
@@ -308,6 +308,53 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
 
   const readingOpener=useRef<HTMLElement|null>(null)
   const [reading,setReading]=useState<(ArtifactContent&{linkToCanvas?:boolean;allowAddToCanvas?:boolean})|null>(null),[actionStatus,setActionStatus]=useState('')
+  const [waitingCanvasSave,setWaitingCanvasSave]=useState(false)
+  const [syncingContextId,setSyncingContextId]=useState('')
+  useEffect(()=>{
+    if(!waitingCanvasSave)return
+    if(canvasSaveState==='Saved'){
+      setActionStatus('已添加到画布并保存。')
+      setWaitingCanvasSave(false)
+    }else if(canvasSaveState==='Error'||canvasSaveState==='Conflict'){
+      setActionStatus('已添加到画布，但保存失败，请检查画布保存状态。')
+      setWaitingCanvasSave(false)
+    }
+  },[waitingCanvasSave,canvasSaveState])
+  function addTextToCanvas(text:string){
+    const added=Boolean(canvasActions?.current?.addText(text))
+    if(!added){
+      setWaitingCanvasSave(false)
+      setActionStatus('当前画布无法添加文字，请检查画布保存状态。')
+      return false
+    }
+    if(canvasSaveState==='Saved'){
+      setWaitingCanvasSave(false)
+      setActionStatus('已添加到画布并保存。')
+    }else{
+      setWaitingCanvasSave(true)
+      setActionStatus('已添加到画布，等待保存。')
+    }
+    return true
+  }
+  async function syncProjectContext(replyId:string,content:string){
+    if(syncingContextId||scope)return
+    setSyncingContextId(replyId);setError('')
+    try{
+      const overview=await apiClient.get<{project:{name:string;revision:number};context:{description:string;visualStyle:string;constraints:string[]}}>(path(active.projectId))
+      const summary=extractProjectContextSummary(content)
+      await apiClient.patch(path(active.projectId),{
+        expectedRevision:overview.project.revision,
+        name:overview.project.name,
+        description:summary.description||overview.context.description,
+        visualStyle:summary.visualStyle||overview.context.visualStyle,
+        constraints:summary.constraints.length?summary.constraints:overview.context.constraints,
+      })
+      setActionStatus('已将核心摘要同步到「项目管理 → 项目信息」。')
+      onProjectContextSynced?.()
+    }catch(reason){
+      setError(reason instanceof Error?reason.message:'同步项目信息失败。')
+    }finally{setSyncingContextId('')}
+  }
   function openReading(content:ArtifactContent&{linkToCanvas?:boolean;allowAddToCanvas?:boolean},opener:HTMLElement){
     readingOpener.current=opener
     setReading(content)
@@ -579,16 +626,19 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
               {reply&&visibleMessage&&!artifact&&<Tooltip.Provider delayDuration={200}><div className="director-reply-actions" role="group" aria-label="回复操作">
                 <ReplyAction boundary={messagesRef.current?.parentElement} action="copy" label="复制" tooltip={copied===reply.id?'已复制':'复制'} onClick={()=>void copyReply(visibleMessage,false,reply.id)}>{copied===reply.id?<Check/>:<Copy/>}</ReplyAction>
                 {planConfirmation&&confirmationPlanId&&<Button type="button" size="sm" variant="ghost" onClick={()=>openPlanBoard(confirmationPlanId)}>{canvasActions?'定位制作规划':'查看制作画布'}</Button>}
-                {!planConfirmation&&canWrite&&canvasActions&&<ReplyAction boundary={messagesRef.current?.parentElement} action="add-to-canvas" label="添加到画布" onClick={()=>setActionStatus(canvasActions.current?.addText(visibleMessage)?'已添加到画布，等待保存。':'当前画布无法添加文字，请检查画布保存状态。')}><FilePlus2 aria-hidden="true"/></ReplyAction>}
+                {!planConfirmation&&canWrite&&canvasActions&&<ReplyAction boundary={messagesRef.current?.parentElement} action="add-to-canvas" label="添加到画布" onClick={()=>addTextToCanvas(visibleMessage)}><FilePlus2 aria-hidden="true"/></ReplyAction>}
                 {canWrite&&<ReplyAction boundary={messagesRef.current?.parentElement} action="quote" label="引用回复" disabled={busy||retrying} onClick={()=>quoteReply(reply.id)}><Quote aria-hidden="true"/></ReplyAction>}
                 <ReplyAction boundary={messagesRef.current?.parentElement} action="read" label="完整阅读" onClick={event=>openReading({reference:messageRef!,title:'完整回复',text:visibleMessage,allowAddToCanvas:!planConfirmation},event.currentTarget)}><Maximize2 aria-hidden="true"/></ReplyAction>
               </div></Tooltip.Provider>}
-              {reply?.kind==='reply'&&visibleMessage&&canWrite&&!contextProposal&&(!run||run.jobState==='completed')&&isProductionBrief(visibleMessage,artifact,run?planIntent.get(run.id):undefined)&&<Button type="button" className="director-decompose" disabled={blocked} aria-busy={waiting} title={blocked?(waiting?'正在拆解任务…':'请先完成当前会话操作。'):undefined} onClick={async()=>{
-                if(linkedPlan){openPlanBoard(linkedPlan);return}
-                if(writing.current)return
-                setConversion({id:reply.id,previous:conversionRun?.id})
-                if(!await send({},reply.id))setConversion({id:reply.id,error:true})
-              }}>{linkedPlan?'查看制作画布':waiting?'正在拆解任务…':local?.error||conversionRun?'重新拆解任务':'自动拆解任务清单'}<ArrowRight aria-hidden="true" size={16}/></Button>}
+              {reply?.kind==='reply'&&visibleMessage&&canWrite&&!contextProposal&&(!run||run.jobState==='completed')&&isProductionBrief(visibleMessage,artifact,run?planIntent.get(run.id):undefined)&&<div className="director-reply-actions">
+                <Button type="button" className="director-decompose" disabled={blocked} aria-busy={waiting} title={blocked?(waiting?'正在拆解任务…':'请先完成当前会话操作。'):undefined} onClick={async()=>{
+                  if(linkedPlan){openPlanBoard(linkedPlan);return}
+                  if(writing.current)return
+                  setConversion({id:reply.id,previous:conversionRun?.id})
+                  if(!await send({},reply.id))setConversion({id:reply.id,error:true})
+                }}>{linkedPlan?'查看制作画布':waiting?'正在拆解任务…':local?.error||conversionRun?'重新拆解任务':'自动拆解任务清单'}<ArrowRight aria-hidden="true" size={16}/></Button>
+                {canManageProject&&!scope&&<Button type="button" variant="outline" size="sm" disabled={Boolean(syncingContextId)||busy} onClick={()=>void syncProjectContext(reply.id,visibleMessage)}><FolderSync size={14} aria-hidden="true"/>{syncingContextId===reply.id?'正在同步…':'同步到项目信息'}</Button>}
+              </div>}
               {reply&&reply.id===latestReply?.id&&(!run||run.jobState==='completed')&&canWrite&&!working&&!busy&&!retrying&&!pendingContextProposalId&&
                 <div className="director-suggested-actions" role="group" aria-label="下一步">{latestActions.map(action=><Button key={action.label} type="button" size="sm" variant="outline"
                   onClick={()=>void send({},undefined,action.prompt,{quotedReplyId:reply.id,autoReferenceDelivery:imageForReply(reply.id),contextObjectId:run?.deliveries?.length===1&&run.deliveries[0]?.kind==='text'?run.deliveries[0].canvasObjectId??run.deliveries[0].id:undefined})}>{action.label}<ArrowUpRight size={13} aria-hidden="true"/></Button>)}</div>}
@@ -600,22 +650,22 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
         <span>{quotedCanvasText?'已引用画布文本':quotedReply&&composerOptions.referencedObject?.source==='reply'?`已引用回复 · 含图片「${composerOptions.referencedObject.name}」`:'已引用回复'}</span>{!retrying&&<Button type="button" size="sm" variant="ghost" onClick={()=>{setQuotedReply(null);setQuotedCanvasText(null);if(composerOptions.referencedObject?.source==='reply')composerOptions.onClearReference?.()}}>移除引用</Button>}
       </div>}
       {canWrite&&(compact?<AgentComposer {...composerOptions} onClearReference={()=>{if(composerOptions.referencedObject?.source==='reply')setQuotedReply(null);composerOptions.onClearReference?.()}} pendingOptions={retrying?pending:null} label="继续对话" value={retrying?submissionText(pending):draft} readOnly={retrying} onChange={setDraft} onSend={send}
-        runControls={runControls} generating={activeControlPending}
-        disabled={busy||Boolean(working)&&!retrying||!(retrying?submissionText(pending):draft).trim()} sendLabel={retrying?'重试发送':activeControlPending?(activeRun?.controlRequested==='cancel'?'正在取消…':'正在暂停…'):busy?'发送中…':'发送'}/>:<form onSubmit={event=>{event.preventDefault();void send()}}>
+        runControls={runControls} generating={busy||activeControlPending}
+        disabled={busy||Boolean(working)&&!retrying||!(retrying?submissionText(pending):draft).trim()} sendLabel={busy?'发送中…':activeControlPending?(activeRun?.controlRequested==='cancel'?'正在取消…':'正在暂停…'):retrying?'重试发送':'发送'}/>:<form onSubmit={event=>{event.preventDefault();void send()}}>
         <textarea aria-label="继续对话" placeholder="继续对话" value={draft} readOnly={retrying} maxLength={12000} onChange={event=>setDraft(event.target.value)}/>
         {runControls?<div className={`director-run-controls canvas-agent-send-controls${runControls.canPause||runControls.canResume?' is-split':''}`} role="group" aria-label="任务操作">
           {runControls.canPause&&<Button type="button" variant="ghost" size="icon" className="canvas-agent-send-control" data-action="pause" title={runControls.pauseTitle??'暂停'} aria-label="暂停" disabled={runControls.pauseDisabled} onClick={runControls.onPause}><Pause size={15} aria-hidden="true"/></Button>}
           {!runControls.canPause&&runControls.canResume&&<Button type="button" variant="ghost" size="icon" className="canvas-agent-send-control is-resume" data-action="resume" title="继续" aria-label="继续" disabled={runControls.resumeDisabled} onClick={runControls.onResume}><Play size={15} aria-hidden="true"/></Button>}
           {(runControls.canPause||runControls.canResume)&&runControls.canCancel&&<span className="canvas-agent-send-divider" aria-hidden="true"/>}
           {runControls.canCancel&&<Button type="button" variant="ghost" size="icon" className="canvas-agent-send-control is-cancel" data-action="cancel" title="取消" aria-label="取消" disabled={runControls.cancelDisabled} onClick={runControls.onCancel}><Square size={13} aria-hidden="true"/></Button>}
-        </div>:<Button className="ui-button primary" disabled={busy||Boolean(working)&&!retrying||!(retrying?submissionText(pending):draft).trim()}>{retrying?'重试发送':activeControlPending?(activeRun?.controlRequested==='cancel'?'正在取消…':'正在暂停…'):'发送'}</Button>}
+        </div>:<Button className="ui-button primary" disabled={busy||Boolean(working)&&!retrying||!(retrying?submissionText(pending):draft).trim()}>{busy?'发送中…':activeControlPending?(activeRun?.controlRequested==='cancel'?'正在取消…':'正在暂停…'):retrying?'重试发送':'发送'}</Button>}
       </form>)}
     </>}
     {actionStatus&&<p className="director-reply-feedback" role="status">{actionStatus}</p>}
     {reading&&<ArtifactReader content={reading} opener={readingOpener.current} onClose={()=>setReading(null)}
       onAdd={canWrite&&canvasActions&&reading.allowAddToCanvas!==false&&reading.reference.kind==='agent-message'?()=>
         reading.reference.kind==='agent-message'&&(reading.linkToCanvas
-          ?addArtifact(reading.reference,reading.title):Boolean(canvasActions.current?.addText(reading.text))):undefined}
+          ?addArtifact(reading.reference,reading.title):addTextToCanvas(reading.text)):undefined}
       onQuote={canWrite&&!busy&&!retrying?()=>{
         if(reading.reference.kind==='agent-message')quoteReply(reading.reference.messageId)
         else if(reading.reference.kind==='canvas-text')quoteCanvasText(reading.reference.objectId)
