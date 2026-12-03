@@ -76,6 +76,16 @@ import { handleProjectResources, handleWorkspaceAssets } from './resource-handle
 type AuthConfig = Pick<ServerConfig,'corsOrigins'|'environment'|'sessionTtlSeconds'|'sessionIdleSeconds'|'loginFailureLimit'|'loginFailureWindowSeconds'|'registrationEnabled'>
 type Result = { status: number; data?: unknown; error?: BusinessApiError; file?: { bytes: Buffer; headers: Record<string, string> } }
 const DEV_COOKIE='forge_session', PROD_COOKIE='__Host-forge_session', CSRF_COOKIE='forge_csrf'
+const SEQUENCE_ACTIONS = new Set(['idle','move','run','action','default','interact'])
+export function validateSequenceFrameInput(value: Record<string, unknown>, kind: 'generate'|'remove-background'): void {
+  const id = kind === 'generate' ? value.assetId : value.assetRef
+  if (typeof id !== 'string' || id.length === 0 || id.length > 128) throw new BusinessApiError(400,'VALIDATION','A valid asset reference is required.')
+  if (kind === 'generate') {
+    if (typeof value.anchorId !== 'string' || value.anchorId.length === 0 || value.anchorId.length > 128) throw new BusinessApiError(400,'VALIDATION','A valid anchor reference is required.')
+    if (typeof value.action !== 'string' || !SEQUENCE_ACTIONS.has(value.action)) throw new BusinessApiError(400,'VALIDATION','Sequence action is invalid.')
+    if (!Number.isInteger(value.frameIndex) || Number(value.frameIndex) < 0 || Number(value.frameIndex) > 15) throw new BusinessApiError(400,'VALIDATION','Frame index must be an integer from 0 to 15.')
+  }
+}
 function cookie(request:IncomingMessage,name:string):string|undefined { return request.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith(`${name}=`))?.slice(name.length+1) }
 function sessionCookie(environment:ServerConfig['environment']):string{return environment==='production'?PROD_COOKIE:DEV_COOKIE}
 function decodeCookie(value:string|undefined):string|undefined { if(!value)return undefined;try{return decodeURIComponent(value)}catch{return undefined} }
@@ -202,9 +212,8 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       if (sequenceRoute) {
         if (method !== 'POST') throw new BusinessApiError(405,'METHOD_NOT_ALLOWED','POST is required.')
         await authorization.authorizeProject(pool, actor.userId, projectId, 'asset.write')
-        if (!body || typeof body.assetId !== 'string' && sequenceRoute[1] === 'generate' || typeof body.assetRef !== 'string' && sequenceRoute[1] === 'remove-background') throw new BusinessApiError(422,'VALIDATION','Sequence frame request is invalid.')
+        validateSequenceFrameInput(body, sequenceRoute[1] as 'generate'|'remove-background')
         if (sequenceRoute[1] === 'generate') {
-          if (typeof body.anchorId !== 'string' || typeof body.action !== 'string' || !Number.isInteger(body.frameIndex)) throw new BusinessApiError(422,'VALIDATION','Anchor, action and frame are required.')
           try {
             const result = await adapter.image({projectId,taskId:key!,prompt:`Generate a game sprite sequence frame for ${body.action} frame ${body.frameIndex}; preserve visual anchor ${body.anchorId}.`,source:'sequence-frame',invocationId:key!})
             if (!storage) throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。',true)
