@@ -215,6 +215,12 @@ const homeTools = [
   ['agent','任务记录',FileText], ['reviews','审核',ClipboardCheck], ['exports','导出',ArrowDownToLine], ['community','创作者社区',Layers3],
 ] as const
 
+const homePromptTemplates = [
+  { label: '2D 横版动作闯关', prompt: '我想做一个暗黑奇幻风格的 2D 横版动作闯关游戏，主角手持长矛在废墟钟楼探索，请先帮我梳理核心玩法、视觉风格与首阶段资产清单。' },
+  { label: '俯视角像素收集', prompt: '我想做一个俯视角像素风地牢收集游戏，玩家在随机房间躲避机关并收集遗物，请帮我制定基础设定、美术规范与首批资产计划。' },
+  { label: '轻量叙事解谜', prompt: '我想做一个手绘悬疑风格的轻量叙事解谜游戏，通过场景线索和角色对白推进剧情，请帮我生成世界观设定、视觉方向与开发计划。' },
+] as const
+
 export function CreationHome({ projects, entries, projectId, assets, prompt, onPrompt, onSelect, onCreate, onEntry, onAsset, onSend, onTools, sending, sendDisabled, retrying, draftBusy }: {
   projects: WorkspaceProject[]
   entries: WorkspaceEntry[]
@@ -234,6 +240,7 @@ export function CreationHome({ projects, entries, projectId, assets, prompt, onP
   draftBusy: boolean
 }) {
   const [mode,setMode]=useState<'agents'|'tools'>('agents')
+  const textareaRef=useRef<HTMLTextAreaElement>(null)
   const recentEntries=entries.slice(0,3)
   const recentAssets=[...assets].sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt)).slice(0,4)
   const canSend=!sending&&!sendDisabled&&!!prompt.trim()
@@ -253,11 +260,14 @@ export function CreationHome({ projects, entries, projectId, assets, prompt, onP
           </button>)}
         </div>
         {mode==='agents'?<div key="agents" className="home-composer"><form id="home-mode-panel" role="tabpanel" aria-labelledby="home-agents-tab" className="home-agent-panel" onSubmit={event=>{event.preventDefault();if(canSend)onSend()}}>
-          <textarea aria-label="创作需求" maxLength={12000} rows={3} value={prompt} readOnly={sending||retrying} onChange={event=>onPrompt(event.target.value)} onKeyDown={event=>{if((event.metaKey||event.ctrlKey)&&event.key==='Enter'&&canSend){event.preventDefault();onSend()}}}/>
+          <textarea ref={textareaRef} aria-label="创作需求" placeholder="描述你想做的游戏世界、角色设定或玩法机制，例如：做一个暗黑奇幻风格的 2D 横版动作闯关原型…" maxLength={12000} rows={3} value={prompt} readOnly={sending||retrying} onChange={event=>onPrompt(event.target.value)} onKeyDown={event=>{if((event.metaKey||event.ctrlKey)&&event.key==='Enter'&&canSend){event.preventDefault();onSend()}}}/>
+          <div className="home-prompt-templates" role="group" aria-label="开局模板">
+            {homePromptTemplates.map(item=><button key={item.label} type="button" className="home-template-chip" disabled={sending||retrying} onClick={()=>{onPrompt(item.prompt);textareaRef.current?.focus()}}>{item.label}</button>)}
+          </div>
           <div className="home-composer-footer">
             <ProjectPicker projects={projects} projectId={projectId} onSelect={onSelect} onCreate={onCreate}/>
             <span><Sparkles size={16}/>Game Director</span>
-            <Button className="ui-button primary home-submit" aria-label={retrying?'重试发送':'发送创作需求'} disabled={!canSend}>{sending?<span role="status">…</span>:<ArrowRight size={18}/>}</Button>
+            <Button className="ui-button primary home-submit" aria-label={sending?'发送中…':retrying?'重试发送':'发送创作需求'} title={sending?'发送中…':retrying?'重试发送':'发送创作需求'} disabled={!canSend}>{sending?<span role="status">…</span>:<ArrowRight size={18}/>}</Button>
           </div>
         </form></div>:<div key="tools" id="home-mode-panel" role="tabpanel" aria-labelledby="home-tools-tab" className="home-tool-grid">
           {homeTools.map(([tab,label,Icon])=>(tab!=='agent'||projects.some(project=>project.id===projectId&&!project.deletionState))&&<button key={tab} onClick={()=>onTools(tab)}><span><Icon size={18}/></span><strong>{label}</strong><ArrowRight size={15}/></button>)}
