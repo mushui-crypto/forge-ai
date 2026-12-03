@@ -76,10 +76,20 @@ import { handleProjectResources, handleWorkspaceAssets } from './resource-handle
 type AuthConfig = Pick<ServerConfig,'corsOrigins'|'environment'|'sessionTtlSeconds'|'sessionIdleSeconds'|'loginFailureLimit'|'loginFailureWindowSeconds'|'registrationEnabled'>
 type Result = { status: number; data?: unknown; error?: BusinessApiError; file?: { bytes: Buffer; headers: Record<string, string> } }
 const DEV_COOKIE='forge_session', PROD_COOKIE='__Host-forge_session', CSRF_COOKIE='forge_csrf'
+const SEQUENCE_ACTIONS = new Set(['idle','move','run','action','default','interact'])
+export function validateSequenceFrameInput(value: Record<string, unknown>, kind: 'generate'|'remove-background'): void {
+  const id = kind === 'generate' ? value.assetId : value.assetRef
+  if (typeof id !== 'string' || id.length === 0 || id.length > 128) throw new BusinessApiError(400,'VALIDATION','A valid asset reference is required.')
+  if (kind === 'generate') {
+    if (typeof value.anchorId !== 'string' || value.anchorId.length === 0 || value.anchorId.length > 128) throw new BusinessApiError(400,'VALIDATION','A valid anchor reference is required.')
+    if (typeof value.action !== 'string' || !SEQUENCE_ACTIONS.has(value.action)) throw new BusinessApiError(400,'VALIDATION','Sequence action is invalid.')
+    if (!Number.isInteger(value.frameIndex) || Number(value.frameIndex) < 0 || Number(value.frameIndex) > 15) throw new BusinessApiError(400,'VALIDATION','Frame index must be an integer from 0 to 15.')
+  }
+}
 function cookie(request:IncomingMessage,name:string):string|undefined { return request.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith(`${name}=`))?.slice(name.length+1) }
 function sessionCookie(environment:ServerConfig['environment']):string{return environment==='production'?PROD_COOKIE:DEV_COOKIE}
 function decodeCookie(value:string|undefined):string|undefined { if(!value)return undefined;try{return decodeURIComponent(value)}catch{return undefined} }
-const projectBusinessResources = new Set(['context','canvases','assets','agent-models','agent-traces','conversations','tasks','runs','workflows','reviews','exports','storage','production-plans','game-engines','workflow-templates','visual-anchors'])
+const projectBusinessResources = new Set(['context','canvases','assets','agent-models','agent-traces','conversations','tasks','runs','workflows','reviews','exports','storage','production-plans','game-engines','workflow-templates','visual-anchors','sequence-frames'])
 export function isBusinessPath(path:string):boolean {
   if (/^\/api\/v1\/workflow-templates(?:\/.*)?$/.test(path) || /^\/api\/v1\/library\/assets(?:\/recent)?$/.test(path)) return true
   const parts=path.split('/').filter(Boolean)
@@ -198,6 +208,40 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       recordRoute('business-route-setup')
       let readRole: ProjectRole = 'viewer'
       const actor={userId:auth.userId,email:auth.email},key=method==='GET'?undefined:idempotency(request)
+      const sequenceRoute = /^\/api\/v1\/projects\/[^/]+\/sequence-frames\/(generate|remove-background)$/.exec(path)
+      if (sequenceRoute) {
+        if (method !== 'POST') throw new BusinessApiError(405,'METHOD_NOT_ALLOWED','POST is required.')
+        await authorization.authorizeProject(pool, actor.userId, projectId, 'asset.write')
+        validateSequenceFrameInput(body, sequenceRoute[1] as 'generate'|'remove-background')
+        if (sequenceRoute[1] === 'generate') {
+          try {
+            const result = await adapter.image({projectId,taskId:key!,prompt:`Generate a game sprite sequence frame for ${body.action} frame ${body.frameIndex}; preserve visual anchor ${body.anchorId}.`,source:'sequence-frame',invocationId:key!})
+            if (!storage) throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。',true)
+            const generated = await sharp(result.bytes).png().toBuffer()
+            const client = await pool.connect()
+            try {
+              const material = await storage.saveGenerated(client,{projectId,fileName:`sequence-frame-${body.action}-${body.frameIndex}.png`,mediaType:'image/png',bytes:generated,source:{operation:'sequence-frame-generate',requestId:result.requestId},owner:{type:'canvas_object',id:String(body.assetId)}})
+              await storage.markGeneratedCommitted(projectId,material.materialId).catch(()=>{})
+              return {status:201,data:{assetRef:`material:${material.materialId}`,materialId:material.materialId,requestId:result.requestId}}
+            } finally { client.release() }
+          } catch (error) { throw error instanceof ModelProviderError ? new BusinessApiError(503,'MODEL_UNAVAILABLE','图像模型暂时不可用，请重试。',true) : error }
+        }
+        if (!storage) throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。',true)
+        const sourceRef = String(body.assetRef)
+        const client = await pool.connect()
+        try {
+          const reference = await storage.readImage(client, projectId, sourceRef.replace(/^material:/,''))
+          const edited = await adapter.image({projectId,taskId:key!,source:'sequence-frame.removeBackground',reference,prompt:'Remove only the background. Preserve the subject and return a PNG with a real transparent alpha channel.'})
+          const bytes = await sharp(edited.bytes).png().toBuffer()
+          const material = await storage.saveGenerated(client,{projectId,fileName:'sequence-frame-transparent.png',mediaType:'image/png',bytes,source:{operation:'sequence-frame-remove-background',requestId:edited.requestId},owner:{type:'canvas_object',id:String(body.assetId ?? sourceRef)}})
+          await storage.markGeneratedCommitted(projectId,material.materialId).catch(()=>{})
+          return {status:201,data:{assetRef:`material:${material.materialId}`,materialId:material.materialId,versionIncremented:false}}
+        } catch (error) {
+          if (error instanceof ModelProviderError) throw new BusinessApiError(503,'BACKGROUND_REMOVAL_FAILED','未能生成带透明背景的图片，请重试。',true)
+          throw error
+        } finally { client.release() }
+      }
+
       const authorizationDb=readTransaction??pool
       if (globalTemplatesRoute) {
         if (method === 'GET') {

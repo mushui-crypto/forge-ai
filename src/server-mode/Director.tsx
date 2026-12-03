@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/button'
 import type { WorkspaceProject } from './CreationHome'
 import { extractProjectContextSummary, parseProjectContextProposal, parseProjectContextProposalResolution, requestedProjectContextProposalAction, type ProjectContextChange, type ProjectContextProposalResolution } from '@/agent/project-context-proposal'
 import { isProductionPlanConfirmationReply, resolveConfirmationPlanId, type ProductionPlanResult } from './director-reply-actions'
+import { SequenceFramePanel } from './SequenceFramePanel'
 
 export type DirectorTarget={projectId:string;conversationId:string;canvasId:string}
 type Conversation=Omit<DirectorTarget,'conversationId'>&{id:string;title:string;lastMessageAt:string}
@@ -625,7 +626,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
               </div>
               {reply&&visibleMessage&&!artifact&&<Tooltip.Provider delayDuration={200}><div className="director-reply-actions" role="group" aria-label="回复操作">
                 <ReplyAction boundary={messagesRef.current?.parentElement} action="copy" label="复制" tooltip={copied===reply.id?'已复制':'复制'} onClick={()=>void copyReply(visibleMessage,false,reply.id)}>{copied===reply.id?<Check/>:<Copy/>}</ReplyAction>
-                {planConfirmation&&confirmationPlanId&&<Button type="button" size="sm" variant="ghost" onClick={()=>openPlanBoard(confirmationPlanId)}>{canvasActions?'定位制作规划':'查看制作画布'}</Button>}
+                {planConfirmation&&confirmationPlanId&&<Button type="button" size="sm" variant="ghost" onClick={()=>openPlanBoard(confirmationPlanId)}>{canvasActions?'定位制作规划':'查看制作画布'}</Button>}{planConfirmation&&confirmationPlanId&&<SequenceFramePanel projectId={detail.conversation.projectId} anchorId={confirmationPlanId} assetId={run?.id??reply?.id??'asset'} />}
                 {!planConfirmation&&canWrite&&canvasActions&&<ReplyAction boundary={messagesRef.current?.parentElement} action="add-to-canvas" label="添加到画布" onClick={()=>addTextToCanvas(visibleMessage)}><FilePlus2 aria-hidden="true"/></ReplyAction>}
                 {canWrite&&<ReplyAction boundary={messagesRef.current?.parentElement} action="quote" label="引用回复" disabled={busy||retrying} onClick={()=>quoteReply(reply.id)}><Quote aria-hidden="true"/></ReplyAction>}
                 <ReplyAction boundary={messagesRef.current?.parentElement} action="read" label="完整阅读" onClick={event=>openReading({reference:messageRef!,title:'完整回复',text:visibleMessage,allowAddToCanvas:!planConfirmation},event.currentTarget)}><Maximize2 aria-hidden="true"/></ReplyAction>
