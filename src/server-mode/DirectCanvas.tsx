@@ -154,7 +154,7 @@ export function DirectCanvas({data,actorId,authEpoch,onSaved,onBack,onOpenAsset}
     }:undefined}/>
   const director=<div className="server-director-panel" aria-label="Game Director">
     {conversation?<DirectorThread {...composerOptions} canvasActions={directorCanvasActions} canvasSaveState={canvas.saveState} commandModels={models} key={conversation.conversationId} active={conversation} userId={actorId} scope={scope}
-      compact canWrite onSubmitted={openConversation} onCompleted={refreshAfterChat} onOpenExport={onBack} onOpenCanvas={()=>window.dispatchEvent(new CustomEvent('forge-open-playable-world'))}/>
+      compact canWrite onSubmitted={openConversation} onCompleted={refreshAfterChat} onOpenExport={()=>window.location.assign(`/?mode=server&tab=exports&project=${encodeURIComponent(id)}`)} onOpenCanvas={()=>window.dispatchEvent(new CustomEvent('forge-open-playable-world'))}/>
       :<div className="canvas-agent-new">
         {chatError?<p className="server-error" role="alert">{chatError}</p>:<p>想在这个草稿里做什么？</p>}
         <AgentComposer {...composerOptions} commandModels={models} pendingOptions={pendingNew}

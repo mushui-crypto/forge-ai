@@ -26,6 +26,7 @@ import type { GameParadigm } from '@/game/paradigms'
 
 export type DirectorTarget={projectId:string;conversationId:string;canvasId:string}
 export function directorExperienceForParadigm(paradigm?:Pick<GameParadigm,'engineShape'>):CanvasExperience{return paradigm?routeCanvasExperience(paradigm):'playable-world'}
+function inferCanvasExperience(paradigmId?:string,title?:string):CanvasExperience{const standalone=/avg|文字|3d|三维|节奏|叙事|卡牌/i;return paradigmId&&standalone.test(paradigmId)||title&&standalone.test(title)?'standalone-preview':'playable-world'}
 type Conversation=Omit<DirectorTarget,'conversationId'>&{id:string;title:string;lastMessageAt:string}
 type Message={id:string;role:'user'|'assistant';kind:string;content:string;runId?:string|null;artifact?:unknown;suggestedActions?:DirectorSuggestedAction[]|null}
 type Delivery={id:string;kind:'text'|'image'|'asset-version'|'asset-candidate';name:string|null;materialId?:string|null;width?:number|null;height?:number|null;version?:number|null;canvasObjectId?:string|null}
@@ -268,9 +269,10 @@ export function DirectorExperienceRoutingCard({experience,onOpenExport,onOpenCan
  return <aside className="director-routing-card canvas-world" role="note"><strong>可直接在画布试玩</strong><p>切换画布顶部「试玩世界」，即可原地运行当前舞台。</p><button type="button" onClick={onOpenCanvas}>打开试玩世界</button></aside>
 }
 
-export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,onProjectContextSynced,compact=false,onNew,canvasActions,canvasSaveState,canvasExperience,onOpenExport,onOpenCanvas,...composerOptions}:ComposerOptions&{
-  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;onNew?:()=>void;compact?:boolean;canvasActions?:RefObject<DirectorCanvasActions|null>;canvasSaveState?:string;canvasExperience?:CanvasExperience;onOpenExport?:()=>void;onOpenCanvas?:()=>void;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void;onProjectContextSynced?:()=>void
+export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,onProjectContextSynced,compact=false,onNew,canvasActions,canvasSaveState,canvasExperience,paradigmId,onOpenExport,onOpenCanvas,...composerOptions}:ComposerOptions&{
+  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;onNew?:()=>void;compact?:boolean;canvasActions?:RefObject<DirectorCanvasActions|null>;canvasSaveState?:string;canvasExperience?:CanvasExperience;paradigmId?:string;onOpenExport?:()=>void;onOpenCanvas?:()=>void;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void;onProjectContextSynced?:()=>void
 }){
+  const resolvedExperience=canvasExperience??inferCanvasExperience(paradigmId,active.conversationId)
   const [conversion,setConversion]=useState<{id:string;previous?:string;error?:boolean}|null>(null)
   const saved=()=>{const pending=readDirectorSubmission(userId,scope);return pending?.conversationId===active.conversationId?submissionText(pending):''}
   const [draft,setDraft]=useState(saved),[detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[busy,setBusy]=useState(false)
@@ -528,7 +530,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     {readError&&<p className="server-error" role="status">{readError}</p>}
     {!detail&&!readError&&<p className="director-thread-loading" role="status"><GenerationSpinner size={14}/><span>正在读取对话…</span></p>}
     {detail&&<>
-      {canvasExperience&&<DirectorExperienceRoutingCard experience={canvasExperience} onOpenExport={onOpenExport} onOpenCanvas={onOpenCanvas}/>}
+      {resolvedExperience&&<DirectorExperienceRoutingCard experience={resolvedExperience} onOpenExport={onOpenExport} onOpenCanvas={onOpenCanvas}/>}
       {!compact&&<h3>{detail.conversation.title}</h3>}
       {!compact&&<details><summary>对话累计 Token</summary><p>{usageText(invocations)}</p></details>}
       <div className="server-director-messages" ref={messagesRef} role="log" aria-label="对话消息" onScroll={event=>{
