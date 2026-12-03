@@ -210,7 +210,20 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
             return {status:201,data:{assetRef:`tokenbox:${result.requestId ?? randomUUID()}`,requestId:result.requestId}}
           } catch (error) { throw error instanceof ModelProviderError ? new BusinessApiError(503,'MODEL_UNAVAILABLE','图像模型暂时不可用，请重试。',true) : error }
         }
-        throw new BusinessApiError(503,'CAPABILITY_UNAVAILABLE','背景移除服务尚未配置。',true)
+        if (!storage) throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。',true)
+        const sourceRef = String(body.assetRef)
+        const client = await pool.connect()
+        try {
+          const reference = await storage.readImage(client, projectId, sourceRef.replace(/^material:/,''))
+          const edited = await adapter.image({projectId,taskId:key!,source:'sequence-frame.removeBackground',reference,prompt:'Remove only the background. Preserve the subject and return a PNG with a real transparent alpha channel.'})
+          const bytes = await sharp(edited.bytes).png().toBuffer()
+          const material = await storage.saveGenerated(client,{projectId,fileName:'sequence-frame-transparent.png',mediaType:'image/png',bytes,source:{operation:'sequence-frame-remove-background',requestId:edited.requestId},owner:{type:'canvas_object',id:String(body.assetId ?? sourceRef)}})
+          await storage.markGeneratedCommitted(projectId,material.materialId).catch(()=>{})
+          return {status:201,data:{assetRef:`material:${material.materialId}`,materialId:material.materialId,versionIncremented:false}}
+        } catch (error) {
+          if (error instanceof ModelProviderError) throw new BusinessApiError(503,'BACKGROUND_REMOVAL_FAILED','未能生成带透明背景的图片，请重试。',true)
+          throw error
+        } finally { client.release() }
       }
 
       const authorizationDb=readTransaction??pool
