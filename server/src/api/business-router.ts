@@ -207,7 +207,14 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           if (typeof body.anchorId !== 'string' || typeof body.action !== 'string' || !Number.isInteger(body.frameIndex)) throw new BusinessApiError(422,'VALIDATION','Anchor, action and frame are required.')
           try {
             const result = await adapter.image({projectId,taskId:key!,prompt:`Generate a game sprite sequence frame for ${body.action} frame ${body.frameIndex}; preserve visual anchor ${body.anchorId}.`,source:'sequence-frame',invocationId:key!})
-            return {status:201,data:{assetRef:`tokenbox:${result.requestId ?? randomUUID()}`,requestId:result.requestId}}
+            if (!storage) throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。',true)
+            const generated = await sharp(result.bytes).png().toBuffer()
+            const client = await pool.connect()
+            try {
+              const material = await storage.saveGenerated(client,{projectId,fileName:`sequence-frame-${body.action}-${body.frameIndex}.png`,mediaType:'image/png',bytes:generated,source:{operation:'sequence-frame-generate',requestId:result.requestId},owner:{type:'canvas_object',id:String(body.assetId)}})
+              await storage.markGeneratedCommitted(projectId,material.materialId).catch(()=>{})
+              return {status:201,data:{assetRef:`material:${material.materialId}`,materialId:material.materialId,requestId:result.requestId}}
+            } finally { client.release() }
           } catch (error) { throw error instanceof ModelProviderError ? new BusinessApiError(503,'MODEL_UNAVAILABLE','图像模型暂时不可用，请重试。',true) : error }
         }
         if (!storage) throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。',true)
