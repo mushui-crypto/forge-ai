@@ -79,7 +79,7 @@ const DEV_COOKIE='forge_session', PROD_COOKIE='__Host-forge_session', CSRF_COOKI
 function cookie(request:IncomingMessage,name:string):string|undefined { return request.headers.cookie?.split(';').map(part=>part.trim()).find(part=>part.startsWith(`${name}=`))?.slice(name.length+1) }
 function sessionCookie(environment:ServerConfig['environment']):string{return environment==='production'?PROD_COOKIE:DEV_COOKIE}
 function decodeCookie(value:string|undefined):string|undefined { if(!value)return undefined;try{return decodeURIComponent(value)}catch{return undefined} }
-const projectBusinessResources = new Set(['context','canvases','assets','agent-models','agent-traces','conversations','tasks','runs','workflows','reviews','exports','storage','production-plans','game-engines','workflow-templates','visual-anchors'])
+const projectBusinessResources = new Set(['context','canvases','assets','agent-models','agent-traces','conversations','tasks','runs','workflows','reviews','exports','storage','production-plans','game-engines','workflow-templates','visual-anchors','sequence-frames'])
 export function isBusinessPath(path:string):boolean {
   if (/^\/api\/v1\/workflow-templates(?:\/.*)?$/.test(path) || /^\/api\/v1\/library\/assets(?:\/recent)?$/.test(path)) return true
   const parts=path.split('/').filter(Boolean)
@@ -198,6 +198,21 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       recordRoute('business-route-setup')
       let readRole: ProjectRole = 'viewer'
       const actor={userId:auth.userId,email:auth.email},key=method==='GET'?undefined:idempotency(request)
+      const sequenceRoute = /^\/api\/v1\/projects\/[^/]+\/sequence-frames\/(generate|remove-background)$/.exec(path)
+      if (sequenceRoute) {
+        if (method !== 'POST') throw new BusinessApiError(405,'METHOD_NOT_ALLOWED','POST is required.')
+        await authorization.authorizeProject(pool, actor.userId, projectId, 'asset.write')
+        if (!body || typeof body.assetId !== 'string' && sequenceRoute[1] === 'generate' || typeof body.assetRef !== 'string' && sequenceRoute[1] === 'remove-background') throw new BusinessApiError(422,'VALIDATION','Sequence frame request is invalid.')
+        if (sequenceRoute[1] === 'generate') {
+          if (typeof body.anchorId !== 'string' || typeof body.action !== 'string' || !Number.isInteger(body.frameIndex)) throw new BusinessApiError(422,'VALIDATION','Anchor, action and frame are required.')
+          try {
+            const result = await adapter.image({projectId,taskId:key!,prompt:`Generate a game sprite sequence frame for ${body.action} frame ${body.frameIndex}; preserve visual anchor ${body.anchorId}.`,source:'sequence-frame',invocationId:key!})
+            return {status:201,data:{assetRef:`tokenbox:${result.requestId ?? randomUUID()}`,requestId:result.requestId}}
+          } catch (error) { throw error instanceof ModelProviderError ? new BusinessApiError(503,'MODEL_UNAVAILABLE','图像模型暂时不可用，请重试。',true) : error }
+        }
+        throw new BusinessApiError(503,'CAPABILITY_UNAVAILABLE','背景移除服务尚未配置。',true)
+      }
+
       const authorizationDb=readTransaction??pool
       if (globalTemplatesRoute) {
         if (method === 'GET') {
