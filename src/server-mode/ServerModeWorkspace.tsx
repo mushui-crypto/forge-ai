@@ -1315,11 +1315,11 @@ export default function ServerModeWorkspace() {
         setDirectorRevision(value=>value+1)
       }} refreshKey={directorRevision+authEpoch}/>
     const currentReference=referencedObject?.canvasId===canvas.document.id?referencedObject:null
-    const assetSkillSourceReady=assetSkillSource?.projectId===projectId&&assetSkillSource.canvasId===canvas.document.id
+    const assetSkillSourceReady=Boolean(assetSkillSource?.objectId)
     const aiToolItems=<>
       {!assetSkillSourceReady&&canDirect&&<DropdownMenu.Label className="canvas-tool-menu-hint">{assetSkillHint}</DropdownMenu.Label>}
       {assetSkills.map(skill=><DropdownMenu.Item key={skill}
-        disabled={!canDirect||!assetSkillSourceReady||assetSkillSending||sending} onSelect={()=>void runCanvasAssetSkill(skill)}>
+        disabled={!canDirect||!assetSkillSourceReady} onSelect={()=>void runCanvasAssetSkill(skill)}>
         {skillLabels[skill]}
       </DropdownMenu.Item>)}
     </>
