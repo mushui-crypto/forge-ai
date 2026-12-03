@@ -372,9 +372,9 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
   const [flowConfirmed,setFlowConfirmed]=useState(false)
   const flowTasks=createThinkingFlow(flowConfirmed)
   const persistFlow=(tasks:FlowTask[])=>{try{localStorage.setItem(`forge-thinking-flow:${active.canvasId}`,JSON.stringify(tasks))}catch{/* storage unavailable */}}
-  const layOutFlow=()=>{const text=flowTasks.map((task,index)=>`${index+1}. ${task.title} · ${task.status}`).join('\n'); if(canvasActions?.current?.addText(text)){persistFlow(flowTasks);setActionStatus('思考流任务已铺设到画布。')}}
-  const confirmFlow=()=>{setFlowConfirmed(true);persistFlow(createThinkingFlow(true));setActionStatus('锚点已确认，后续任务已放行。')}
-  const redrawFlow=()=>setActionStatus('已进入微调重画，可继续描述需要调整的视觉方向。')
+  const layOutFlow=()=>{const placed=flowTasks.filter(task=>canvasActions?.current?.addText(`${task.title}\n状态：${task.status}`)).length; if(placed){persistFlow(flowTasks);setActionStatus(`已将 ${placed} 个思考流节点铺设到画布。`)}}
+  const confirmFlow=()=>{setFlowConfirmed(true);persistFlow(createThinkingFlow(true));setActionStatus('锚点已确认，后续任务已放行。');void send({},undefined,'确认主角概念锚点，继续执行角色序列帧计划。')}
+  const redrawFlow=()=>{setActionStatus('正在请求微调重画。');void send({},undefined,'请微调重画主角概念图，保持已确认的核心身份与构图，只调整视觉细节。')}
   const pendingContextProposalId=(detail?.messages??[]).reduce((pending,message)=>{
     if(message.role!=='assistant')return pending
     const proposal=parseProjectContextProposal(message.content)?.proposal
