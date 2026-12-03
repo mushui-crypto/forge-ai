@@ -21,8 +21,11 @@ import type { WorkspaceProject } from './CreationHome'
 import { extractProjectContextSummary, parseProjectContextProposal, parseProjectContextProposalResolution, requestedProjectContextProposalAction, type ProjectContextChange, type ProjectContextProposalResolution } from '@/agent/project-context-proposal'
 import { isProductionPlanConfirmationReply, resolveConfirmationPlanId, type ProductionPlanResult } from './director-reply-actions'
 import { SequenceFramePanel } from './SequenceFramePanel'
+import { routeCanvasExperience, type CanvasExperience } from '@/game/playable-world'
+import type { GameParadigm } from '@/game/paradigms'
 
 export type DirectorTarget={projectId:string;conversationId:string;canvasId:string}
+export function directorExperienceForParadigm(paradigm?:Pick<GameParadigm,'engineShape'>):CanvasExperience{return paradigm?routeCanvasExperience(paradigm):'playable-world'}
 type Conversation=Omit<DirectorTarget,'conversationId'>&{id:string;title:string;lastMessageAt:string}
 type Message={id:string;role:'user'|'assistant';kind:string;content:string;runId?:string|null;artifact?:unknown;suggestedActions?:DirectorSuggestedAction[]|null}
 type Delivery={id:string;kind:'text'|'image'|'asset-version'|'asset-candidate';name:string|null;materialId?:string|null;width?:number|null;height?:number|null;version?:number|null;canvasObjectId?:string|null}
@@ -35,7 +38,9 @@ type Run={directSkill?:(Pick<DirectSkillRequest,'skill'|'sourceName'>&{label:str
 type Usage={inputTokens?:number|null;outputTokens?:number|null;totalTokens?:number|null}
 type Invocation={intent?:string|null;id:string;runId:string;model:string|null;usage:Usage|null;status:string;name:string}
 type Detail={convertedPlans?:Record<string,string>;conversation:Conversation;messages:Message[];runs:Run[];invocations:Invocation[];progress?:{version:1;runs:{runId:string;preview:string|null;partial?:string|null;previewUpdatedAt?:string|null;events:DirectorEvent[]}[]}}
-type Submission=AgentTaskOptions&{preserveDraft?:boolean;productionTask?:import('@/production/domain').PlanTaskReference;projectId:string;conversationId?:string;canvasId?:string;prompt?:string;directSkill?:DirectSkillRequest;contextObjectId?:string;quotedReplyId?:string;output?:CanvasOutputRequest;key:string}
+type Submission=AgentTaskOptions&{
+  canvasExperience?: CanvasExperience;
+  paradigmId?: string;preserveDraft?:boolean;productionTask?:import('@/production/domain').PlanTaskReference;projectId:string;conversationId?:string;canvasId?:string;prompt?:string;directSkill?:DirectSkillRequest;contextObjectId?:string;quotedReplyId?:string;output?:CanvasOutputRequest;key:string}
 const path=(projectId:string)=>`/api/v1/projects/${encodeURIComponent(projectId)}` as const
 const target=(row:Conversation):DirectorTarget=>({projectId:row.projectId,conversationId:row.id,canvasId:row.canvasId})
 
@@ -100,7 +105,7 @@ export async function submitDirector(userId:string,input:Omit<Submission,'key'>,
   try{
     const prefix=`${path(input.projectId)}/conversations` as const
     const route=input.conversationId?`${prefix}/${encodeURIComponent(input.conversationId)}/messages` as const:prefix
-    const result=await apiClient.post<DirectorTarget & {runId:string}>(route,{directSkill:input.directSkill,prompt:input.prompt,productionTask:input.productionTask,productionSource:input.productionSource,canvasId:input.canvasId,imageCount:input.imageCount,generationType:input.generationType,modelId:input.modelId,aspectRatio:input.aspectRatio,imageSize:input.imageSize,referenceObjectId:input.referenceObjectId,referenceMaterialId:input.referenceMaterialId,contextObjectId:input.contextObjectId,quotedReplyId:input.quotedReplyId,output:input.output},submission.key)
+    const result=await apiClient.post<DirectorTarget & {runId:string}>(route,{directSkill:input.directSkill,prompt:input.prompt,productionTask:input.productionTask,productionSource:input.productionSource,canvasId:input.canvasId,imageCount:input.imageCount,generationType:input.generationType,modelId:input.modelId,aspectRatio:input.aspectRatio,imageSize:input.imageSize,referenceObjectId:input.referenceObjectId,referenceMaterialId:input.referenceMaterialId,contextObjectId:input.contextObjectId,quotedReplyId:input.quotedReplyId,output:input.output,canvasExperience:input.canvasExperience,paradigmId:input.paradigmId},submission.key)
     // Retain the acknowledged result until the destination has been persisted.
     rememberDirectorTarget(userId,result,scope)
     clearDirectorSubmission(userId,scope)
