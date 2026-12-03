@@ -262,8 +262,14 @@ function LiveDirectorReply({text,live,onFrame}:{text:string;live:boolean;onFrame
 }
 const justSubmitted=new WeakSet<DirectorTarget>()
 
-export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,onProjectContextSynced,compact=false,onNew,canvasActions,canvasSaveState,...composerOptions}:ComposerOptions&{
-  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;onNew?:()=>void;compact?:boolean;canvasActions?:RefObject<DirectorCanvasActions|null>;canvasSaveState?:string;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void;onProjectContextSynced?:()=>void
+
+export function DirectorExperienceRoutingCard({experience,onOpenExport,onOpenCanvas}:{experience:CanvasExperience;onOpenExport?:()=>void;onOpenCanvas?:()=>void}){
+ if(experience==='standalone-preview')return <aside className="director-routing-card standalone" role="note"><strong>此品类适合独立引擎工程</strong><p>文字 AVG、3D 等方向将通过独立预览窗口运行，可导出对应引擎起步工程。</p><button type="button" onClick={onOpenExport}>前往游戏工程 / 导出</button></aside>
+ return <aside className="director-routing-card canvas-world" role="note"><strong>可直接在画布试玩</strong><p>切换画布顶部「试玩世界」，即可原地运行当前舞台。</p><button type="button" onClick={onOpenCanvas}>打开试玩世界</button></aside>
+}
+
+export function DirectorThread({active,userId,scope,canWrite,canManageProject=false,onSubmitted,onCompleted,onProjectContextSynced,compact=false,onNew,canvasActions,canvasSaveState,canvasExperience,onOpenExport,onOpenCanvas,...composerOptions}:ComposerOptions&{
+  active:DirectorTarget;userId:string;scope?:string;canWrite:boolean;canManageProject?:boolean;onNew?:()=>void;compact?:boolean;canvasActions?:RefObject<DirectorCanvasActions|null>;canvasSaveState?:string;canvasExperience?:CanvasExperience;onOpenExport?:()=>void;onOpenCanvas?:()=>void;onSubmitted:(target:DirectorTarget)=>void;onCompleted:()=>void;onProjectContextSynced?:()=>void
 }){
   const [conversion,setConversion]=useState<{id:string;previous?:string;error?:boolean}|null>(null)
   const saved=()=>{const pending=readDirectorSubmission(userId,scope);return pending?.conversationId===active.conversationId?submissionText(pending):''}
@@ -522,6 +528,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     {readError&&<p className="server-error" role="status">{readError}</p>}
     {!detail&&!readError&&<p className="director-thread-loading" role="status"><GenerationSpinner size={14}/><span>正在读取对话…</span></p>}
     {detail&&<>
+      {canvasExperience&&<DirectorExperienceRoutingCard experience={canvasExperience} onOpenExport={onOpenExport} onOpenCanvas={onOpenCanvas}/>}
       {!compact&&<h3>{detail.conversation.title}</h3>}
       {!compact&&<details><summary>对话累计 Token</summary><p>{usageText(invocations)}</p></details>}
       <div className="server-director-messages" ref={messagesRef} role="log" aria-label="对话消息" onScroll={event=>{
