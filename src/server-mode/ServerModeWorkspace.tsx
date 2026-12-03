@@ -1326,7 +1326,7 @@ export default function ServerModeWorkspace() {
     const composerOptions={canvasImages:directorCanvasImages(canvas.objects),onUploadReferenceImage:(file:File)=>uploadDirectorReference(projectId,file),commandModels:canvasAgentModels,toolItems:aiToolItems,referencedObject:currentReference,projectId,onReference:(object:ReferencedObject)=>setReferencedObject({...object,canvasId:canvas.document.id}),onClearReference:()=>setReferencedObject(null)}
     const director=<div className="server-director-panel" aria-label="Game Director">
           {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} canvasActions={directorCanvasActions} canvasSaveState={canvasSaveState} compact onNew={canDirect?startNewConversation:undefined} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect} canManageProject={canManageProject}
-            onSubmitted={()=>{setReferencedObject(null);setDirectorRevision(value=>value+1)}} onCompleted={refreshDirectorCanvas} onProjectContextSynced={()=>{void refresh()}}/>
+            onSubmitted={()=>{setReferencedObject(null);setDirectorRevision(value=>value+1)}} onCompleted={refreshDirectorCanvas} onOpenExport={()=>navigate('export')} onOpenCanvas={()=>window.dispatchEvent(new CustomEvent('forge-open-playable-world'))} onProjectContextSynced={()=>{void refresh()}}/>
             :<><DirectorSessionBar onNew={canDirect?startNewConversation:undefined} disabled={sending||Boolean(retryCanvasChat)}/>
             <div className="canvas-agent-new">
               {!canDirect&&<p>当前项目为只读。</p>}

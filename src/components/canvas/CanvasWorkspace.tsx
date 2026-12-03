@@ -566,6 +566,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const [bindingBusy,setBindingBusy]=useState(false)
  const [view,setView]=useState<CanvasView>('canvas')
  const [canvasMode,setCanvasMode]=useState<'orchestration'|'playable'>('orchestration')
+ useEffect(()=>{const open=()=>setCanvasMode('playable');window.addEventListener('forge-open-playable-world',open);return()=>window.removeEventListener('forge-open-playable-world',open)},[])
  const [playEpoch,setPlayEpoch]=useState(0)
  const onRestartPlayable=()=>setPlayEpoch(value=>value+1)
  const playableObjects=objects.filter(object=>object.gameHtml||object.image||object.shape)
