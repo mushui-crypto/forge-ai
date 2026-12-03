@@ -41,6 +41,7 @@
 .canvas-artifact-preview strong{display:flex;align-items:center;gap:6px;overflow-wrap:anywhere}
 .canvas-artifact-preview strong svg{flex:none}
 .canvas-artifact-preview p{white-space:pre-wrap;overflow-wrap:anywhere;color:#b5bfc8}
+.canvas-artifact-preview p.canvas-artifact-excerpt{margin:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:#a9b3bd;font-size:11px;line-height:1.45}
 .canvas-artifact-preview>div{display:flex;gap:4px;flex-wrap:wrap}
 
 .artifact-card, .artifact-toc button, .artifact-toolbar button {

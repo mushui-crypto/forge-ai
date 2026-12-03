@@ -135,7 +135,12 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
     {(tool||pendingOptions?.generationType)&&<span>{tool?.label??(generationType==='image'?'创建图片':'文本创作')}{!locked&&<Button type="button" size="icon-xs" variant="ghost" aria-label="移除创作工具" onClick={()=>{clearTool();textarea.current?.focus()}}><X size={14}/></Button>}</span>}
     {modelSettings&&<span>{modelSettings.label}{!locked&&<Button type="button" size="icon-xs" variant="ghost" aria-label="关闭模型设置" onClick={()=>{setModelSettings(null);if(!image)setModelChoice('auto');textarea.current?.focus()}}><X size={14}/></Button>}</span>}
    </div>}
-   {referencedObject&&<div className="canvas-agent-reference">{referencedObject.kind==='text'?<Type size={18}/>:referencedObject.previewUrl?<img src={referencedObject.previewUrl} alt=""/>:projectId&&referencedObject.materialId?<MaterialThumbnail projectId={projectId} materialId={referencedObject.materialId} disabled={locked}/>:null}{referencedObject.kind==='image'&&<small>以图生图</small>}<span>{referencedObject.name}</span><Button type="button" size="icon-xs" variant="ghost" disabled={locked} aria-label={referencedObject.kind==='image'?'移除参考图':'移除参考文本'} onClick={onClearReference}><X size={14}/></Button></div>}
+   {referencedObject&&<div className="canvas-agent-reference">
+    {referencedObject.kind==='text'?<Type size={18}/>:referencedObject.previewUrl?<img src={referencedObject.previewUrl} alt=""/>:projectId&&referencedObject.materialId?<MaterialThumbnail projectId={projectId} materialId={referencedObject.materialId} disabled={locked}/>:null}
+    {referencedObject.kind==='image'&&<small className="canvas-agent-reference-badge" title={referencedObject.source==='canvas'?'已自动关联当前选中画布图层，点击右侧 × 可随时移除':undefined}>{referencedObject.source==='canvas'?'已关联选中图层 · 以图生图':'以图生图'}</small>}
+    <span>{referencedObject.name}</span>
+    <Button type="button" size="icon-xs" variant="ghost" disabled={locked} title={referencedObject.kind==='image'?'移除参考图':'移除参考文本'} aria-label={referencedObject.kind==='image'?'移除参考图':'移除参考文本'} onClick={onClearReference}><X size={14}/></Button>
+   </div>}
    <textarea ref={textarea} aria-label={label} placeholder={enabled?'描述你想完成的任务，输入 / 调用工具…':'描述你想做的修改…'} rows={2} maxLength={12000}
     aria-autocomplete={enabled?'list':undefined} aria-controls={menuOpen?listId:undefined} aria-activedescendant={menuOpen?`${listId}-${active}`:undefined}
     value={value} readOnly={locked} onChange={event=>{onChange(event.target.value);updateQuery(event.target)}}
@@ -221,7 +226,7 @@ export function AgentComposer({label,value,onChange,onSend,disabled,readOnly,com
       <Tooltip.Trigger asChild><Button type="button" variant="ghost" size="icon" className="canvas-agent-send-control is-cancel" data-action="cancel" aria-label="取消" title="取消" disabled={runControls.cancelDisabled} onClick={runControls.onCancel}><Square size={13} aria-hidden="true"/></Button></Tooltip.Trigger>
       <Tooltip.Portal><Tooltip.Content className="director-tooltip" side="top" sideOffset={6} collisionPadding={8}>取消</Tooltip.Content></Tooltip.Portal>
      </Tooltip.Root>}
-    </div></Tooltip.Provider>:<Button type="submit" size="icon" aria-label={sendLabel} title={sendLabel} disabled={disabled||uploading||submitting||incompatibleImage||Boolean(invalidRatio)}>{generating?<GenerationSpinner size={18}/>:<ArrowUp size={18}/>}</Button>}
+    </div></Tooltip.Provider>:<Button type="submit" size="icon" aria-label={generating||submitting?'发送中…':sendLabel} title={generating||submitting?'发送中…':sendLabel} disabled={disabled||uploading||submitting||incompatibleImage||Boolean(invalidRatio)}>{generating||submitting?<GenerationSpinner size={18}/>:<ArrowUp size={18}/>}</Button>}
    </div>
   </form>
    </Popover.Anchor>

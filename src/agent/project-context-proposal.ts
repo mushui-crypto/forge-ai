@@ -101,3 +101,85 @@ export function parseProjectContextProposalResolution(content: string): {
     return null
   }
 }
+
+function cleanMarkdownLine(line: string): string {
+  return line
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .trim()
+}
+
+function collectSectionLines(lines: string[], headingPattern: RegExp): string[] {
+  const collected: string[] = []
+  let active = false
+  for (const raw of lines) {
+    const trimmed = raw.trim()
+    if (!trimmed) {
+      if (active && collected.length > 0) break
+      continue
+    }
+    const headingMatch = trimmed.match(/^#{1,6}\s+(.+)$/)
+    if (headingMatch) {
+      if (active) break
+      if (headingPattern.test(headingMatch[1]!)) active = true
+      continue
+    }
+    const labelMatch = trimmed.match(/^(?:\*\*)?([^：:\n]{2,16})(?:\*\*)?[：:]\s*(.*)$/)
+    if (!active && labelMatch && headingPattern.test(labelMatch[1]!)) {
+      if (labelMatch[2]?.trim()) collected.push(cleanMarkdownLine(labelMatch[2]))
+      active = true
+      continue
+    }
+    if (active) {
+      if (labelMatch && !headingPattern.test(labelMatch[1]!) && collected.length > 0) break
+      collected.push(cleanMarkdownLine(trimmed))
+    }
+  }
+  return collected.filter(Boolean)
+}
+
+export function extractProjectContextSummary(content: string): {
+  description: string
+  visualStyle: string
+  constraints: string[]
+} {
+  const lines = content.split(/\r?\n/)
+  const descriptionLines = collectSectionLines(
+    lines,
+    /项目描述|游戏概述|核心玩法|玩法规划|背景设定|世界观|核心循环|策划概述/,
+  )
+  const fallbackDescription = lines
+    .map(cleanMarkdownLine)
+    .filter(line => line.length >= 6)
+    .slice(0, 3)
+    .join(' ')
+  const description = (descriptionLines.join(' ') || fallbackDescription).slice(0, 360).trim()
+
+  const visualLines = collectSectionLines(
+    lines,
+    /视觉风格|美术风格|画风|视觉方向|画面风格|色彩氛围/,
+  )
+  const inlineVisual = lines
+    .map(cleanMarkdownLine)
+    .find(line => /(?:视觉风格|美术风格|画风|色调|渲染风格)[：:]/.test(line))
+  const visualStyle = (visualLines.join(' ') || inlineVisual?.replace(/^.*?[：:]\s*/, '') || '')
+    .slice(0, 180)
+    .trim()
+
+  const constraintLines = collectSectionLines(
+    lines,
+    /创作约束|技术约束|设计约束|开发边界|规格限制|平台与规格|约束/,
+  )
+  const fallbackConstraints = lines
+    .filter(line => /^\s*(?:[-*+]|\d+[.)])\s+/.test(line))
+    .map(cleanMarkdownLine)
+    .filter(line => /(?:分辨率|帧率|视角|尺寸|平台|禁止|必须|限制|不超过|至少)/.test(line))
+  const constraints = (constraintLines.length > 0 ? constraintLines : fallbackConstraints)
+    .map(item => item.slice(0, 120).trim())
+    .filter(Boolean)
+    .slice(0, 6)
+
+  return { description, visualStyle, constraints }
+}

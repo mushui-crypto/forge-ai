@@ -53,6 +53,9 @@ export function ProjectGameOverview({ projectId, context, updatedAt, onNavigate,
             <ProjectTextPreview label="创作约束" text={context.constraints.join('\n')} />
           </>}
         </dl> : <p>暂无项目资料</p>}
+        {context && !isDemo && !context.description && !context.visualStyle && context.constraints.length === 0 && (
+          <p className="server-note">可在 Game Director 生成基础设定后一键同步到此处，或点击右上角「编辑」手动填写。</p>
+        )}
       </div>
       {actions}
     </section>
