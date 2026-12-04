@@ -20,8 +20,8 @@
 .pp-tasks[data-rows]{gap:8px;grid-auto-rows:144px}
 .pp-tasks[data-rows] .pp-task-card>button[data-task]{position:relative;min-width:0;min-height:0;align-content:start;grid-template-columns:minmax(0,1fr);gap:2px;line-height:16px;overflow:hidden}
 .pp-tasks[data-rows] .pp-task-preview{color:var(--color-text-secondary)}
-.pp-tasks[data-rows] [data-task]:has(.server-material-thumbnail){padding-inline-end:56px}
-.pp-tasks[data-rows] [data-task] .server-material-thumbnail{position:absolute;right:8px;top:36px;width:40px;height:40px}
+.pp-tasks[data-rows] .pp-task-card:has(.server-material-thumbnail)>button[data-task]{padding-inline-end:56px}
+.pp-tasks[data-rows] .pp-task-card .server-material-thumbnail{position:absolute;right:8px;top:36px;width:40px;height:40px}
 .pp-tasks[data-rows] strong,.pp-tasks[data-rows] small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pp-tasks[data-rows] img{max-height:54px;object-fit:contain}
 .pp-tasks[data-rows]>button:last-child:not([data-task]){align-self:center;justify-self:center}

@@ -23,7 +23,10 @@ export async function createMaterialFixture(options){
  const cacheDir=join(cacheRoot,'node_modules','.vite')
  let server
  try{
-  server=await createServer({...options,cacheDir,plugins:[...(options.plugins??[]),{
+  // These fixtures provide their own HTTP handlers. Inheriting the repository Vite
+  // config would install a proxy to the development API on port 8787, which is
+  // absent in CI and turns a local fixture request into an intermittent timeout.
+  server=await createServer({...options,server:{...(options.server??{}),proxy:{}},cacheDir,plugins:[...(options.plugins??[]),{
    name:'item35-browser-runtime',
    resolveId(id){if(id===materialFixtureRuntime)return runtimeId},
    load(id){if(id===runtimeId)return runtime},

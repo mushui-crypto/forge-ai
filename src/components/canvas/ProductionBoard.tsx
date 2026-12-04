@@ -293,7 +293,7 @@ function Stage({projectId,plan,group:g,zoom,canEdit,save,onOpen,updateLayout,bat
       const material=pin?.materialId??result?.primary?.materialId??output?.materialId
       const snippet=result?.primary?.label??output?.preview
       const openTask=()=>onOpen({planId:plan.id,taskId:t.id})
-      const action=(thumbnail?:ReactNode)=><Button variant="ghost" data-task={t.id} onClick={openTask}><strong>{t.title}</strong><span>{t.instructions}</span><small>{result?.status??'待制作'}</small>{thumbnail}{(pin||snippet||output?.name)&&<small className="pp-task-preview">{pin?`${pin.name} v${pin.versionNumber}`:snippet?<MarkdownPreview text={snippet}/>:output?.name}</small>}</Button>
+      const action=(thumbnail?:ReactNode)=><><Button variant="ghost" data-task={t.id} onClick={openTask}><strong>{t.title}</strong><span>{t.instructions}</span><small>{result?.status??'待制作'}</small>{(pin||snippet||output?.name)&&<small className="pp-task-preview">{pin?`${pin.name} v${pin.versionNumber}`:snippet?<MarkdownPreview text={snippet}/>:output?.name}</small>}</Button>{thumbnail&&<span className="pp-task-thumbnail">{thumbnail}</span>}</>
       return <div key={t.id} className="pp-task-card">{material?<MaterialThumbnail projectId={projectId} materialId={material} renderAction={action}/>:action()}
         {canEdit&&<div className="pp-task-overflow"><RemoveMenu label="任务操作" onRemove={()=>removeNode(t.id)}/></div>}
         {batch&&result?.matchesHead&&<div className="pp-card-commands"><ProductionTaskToggle label={`选择${t.title}`} checked={batch.selected.includes(t.id)} onToggle={()=>batch.toggle(t.id)}>选择</ProductionTaskToggle><Button size="sm" variant="ghost" onClick={()=>batch.open([t.id])}>执行任务</Button></div>}
