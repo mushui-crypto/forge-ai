@@ -456,9 +456,32 @@ export class TokenBoxAdapter {
       scope.disable()
     }
     await this.requireSuccessfulResponse(response, true)
-    const data=await this.readJson<{data?:{b64_json?:unknown;revised_prompt?:unknown}[];usage?:unknown}>(response)
+    const data=await this.readJson<{data?:{b64_json?:unknown;url?:unknown;revised_prompt?:unknown}[];usage?:unknown}>(response)
     report('response_body_received')
-    try{const base64=data.data?.[0]?.b64_json;if(typeof base64!=='string'||base64.length>24*1024*1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(base64))throw new Error('invalid image payload');return{bytes:Buffer.from(base64,'base64'),revisedPrompt:typeof data.data?.[0]?.revised_prompt==='string'?data.data[0].revised_prompt:null,requestId:response.headers.get('x-request-id')||response.headers.get('request-id'),usage:usageFromResponse(data.usage),modelId:config.image.modelId}}
+    try{
+      const item=data.data?.[0]
+      let bytes:Buffer
+      if(typeof item?.b64_json==='string'){
+        if(item.b64_json.length>24*1024*1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(item.b64_json))throw new Error('invalid image payload')
+        bytes=Buffer.from(item.b64_json,'base64')
+      }else if(typeof item?.url==='string'){
+        const imageUrl=new URL(item.url)
+        if(!['https:','data:'].includes(imageUrl.protocol))throw new Error('unsupported image URL')
+        if(imageUrl.protocol==='data:'){
+          const match=/^data:[^;,]+;base64,([A-Za-z0-9+/]+={0,2})$/i.exec(item.url)
+          if(!match||match[1].length>24*1024*1024)throw new Error('invalid image URL payload')
+          bytes=Buffer.from(match[1],'base64')
+        }else{
+          const imageResponse=await this.fetchImpl(item.url,{method:'GET',redirect:'error',signal:AbortSignal.timeout(imageRequestTimeout(this.env)),headers:{accept:'image/*'}})
+          if(!imageResponse.ok)throw new Error('image URL request failed')
+          const arrayBuffer=await imageResponse.arrayBuffer()
+          if(arrayBuffer.byteLength>18*1024*1024)throw new Error('image URL payload too large')
+          bytes=Buffer.from(arrayBuffer)
+        }
+      }else throw new Error('invalid image payload')
+      if(!bytes.length)throw new Error('empty image payload')
+      return{bytes,revisedPrompt:typeof item?.revised_prompt==='string'?item.revised_prompt:null,requestId:response.headers.get('x-request-id')||response.headers.get('request-id'),usage:usageFromResponse(data.usage),modelId:config.image.modelId}
+    }
     catch{throw new ModelProviderError('invalid_response',false,{requestId:response.headers.get('x-request-id')||response.headers.get('request-id'),usage:usageFromResponse(data.usage)})}
   }
 }
