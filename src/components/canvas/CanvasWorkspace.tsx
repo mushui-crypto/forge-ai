@@ -43,7 +43,7 @@ import { AgentComposer } from './AgentComposer'
 import {WorkflowConnections,type OpenCanvasOutputPicker} from './WorkflowConnections'
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type ReactNode, type MouseEvent, type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { AlignLeft, AlignCenter, AlignRight, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceBetween, AlignStartHorizontal, AlignStartVertical, AlignVerticalSpaceBetween, FlipHorizontal2, FlipVertical2, RotateCwSquare, RotateCw } from 'lucide-react'
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Eye, EyeOff, Film, Lock, Unlock, ChevronDown, ChevronRight, Circle, ClipboardPaste, Copy, Eraser, Expand, File, GitBranch, Group, ImageUp, Scan, ExternalLink, Hand, ImagePlus, Layers3, LayoutDashboard, LogIn, LogOut, Minus, MousePointer2, Move, PackagePlus, Palette, Pencil, Play, Plus, Redo2, Ruler, Save, Sparkles, Square, Trash2, Type, Undo2, UserPlus, UserRound, Workflow, X } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Eye, EyeOff, Film, Lock, Unlock, ChevronDown, ChevronRight, Circle, ClipboardPaste, Copy, Ellipsis, Eraser, Expand, File, Group, ImageUp, Scan, ExternalLink, Hand, ImagePlus, Layers3, LayoutDashboard, LogIn, LogOut, Minus, MousePointer2, Move, PackagePlus, Palette, Pencil, Play, Plus, Redo2, Ruler, Save, Sparkles, Square, Trash2, Type, Undo2, UserPlus, UserRound, Workflow, X } from 'lucide-react'
 import { SequenceFrameModal } from './SequenceFrameModal'
 import { createProductionSequenceFrameAdapter } from '@/server-mode/SequenceFramePanel'
 import { getMaterialDisplayUrl } from '@/app/service-access/material-preview'
@@ -1372,10 +1372,6 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    ??boardRef.current?.querySelector<HTMLElement>(`[data-canvas-object-id="${CSS.escape(id)}"]`)??null
   setSourceDetailId(id)
  }
- const toggleSourceDetails=(id:string,anchor:HTMLElement)=>{
-  if(sourceDetailId===id&&sourceDetailAnchor.current===anchor)setSourceDetailId(null)
-  else openSourceDetails(id,anchor)
- }
  const [nodeRuns,setNodeRuns]=useState<CanvasNodeRun[]>([])
  const patch=(id:string,changes:Partial<CanvasObject>)=>commit(objectsRef.current.map(o=>o.id===id&&(!lockedIds.has(o.id)||Object.keys(changes).every(key=>key==='locked'||key==='hidden'))?{...o,...changes}:o))
  const startPanAt=(clientX:number,clientY:number)=>{flushPendingViewport();drag.current={mode:'pan',startX:clientX,startY:clientY,before:clone(objectsRef.current),ids:[],panX:cameraRef.current.x,panY:cameraRef.current.y,changed:false};setIsPanning(true)}
@@ -2321,12 +2317,6 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    ...(assetRef?.assetId?{assetId:assetRef.assetId,versionId:assetRef.versionId}:{}),
   }
  }
- const removeImageAsset=()=>{
-  const items=imageShortcut?.material?assetsByMaterial.get(imageShortcut.material.id):undefined
-  if(!items?.size||resourceDisabled||deleteRequest.current)return
-  setResourceDeleteError('')
-  setResourceDelete({projectId:project.id,items:[...items.values()],fromImage:true})
- }
  const canUseImageAgent=!!server&&!server.directDraft&&canEdit&&canvas.saveState==='Saved'&&assetCandidates.length===1&&!lockedIds.has(imageShortcut?.id??'')&&['image/png','image/jpeg','image/webp'].includes(imageShortcut?.material?.mediaType??'')
  const removeImageBackground=async()=>{
   if(!server||!imageShortcut||!canUseImageAgent||imageActionRequest.current)return
@@ -3012,80 +3002,30 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     </div>}
     {marqueeRect&&<div className="canvas-marquee" style={marqueeRect} aria-hidden="true"/>}
     {canvasMode!=='playable'&&selectedObject&&selectedBounds&&!marqueeRect&&!liveCropEditor&&<div className="canvas-selection-toolbar" style={{left:camera.x+(selectedBounds.x+50+selectedBounds.width)*zoom/100+8,top:camera.y+(selectedBounds.y+68)*zoom/100}} role="toolbar" aria-orientation="vertical" aria-label={`${selectedObject.name}快捷操作`}>
-     {multiSelection&&<button disabled={!canEdit} onClick={groupSelection} title="编组" aria-label="编组"><Group size={15}/></button>}
-     {!textShortcut&&canShowOutputAction&&canEdit&&server?.onAddToOutput&&<button disabled={outputSelectionDisabled}
-      onClick={event=>server.onAddToOutput?.(selectedObjects.map(object=>object.id),event.currentTarget)} title="添加到 Output Card" aria-label="添加到 Output Card"><PackagePlus size={15}/></button>}
-     {!textShortcut&&!multiSelection&&(readCanvasOutputDraft(selectedObject.domainContent)||nodeRuns.some(run=>run.targetId===selectedObject.id&&run.applied))&&
-      <button title="来源明细" aria-label="来源明细" aria-haspopup="dialog" aria-expanded={sourceDetailId===selectedObject.id}
-       onClick={event=>toggleSourceDetails(selectedObject.id,event.currentTarget)}><Layers3 size={15}/></button>}
-     {!multiSelection&&selectedCharacterGroup&&<button type="button" title="八方向角色预览" aria-label="打开八方向角色预览"
-      onClick={()=>setCharacterPreviewGroupId(selectedCharacterGroup.id)}><Scan size={15}/></button>}
-     {multiSelection?<>
-      <button onClick={zoomSelection} title="缩放到选区" aria-label="缩放到选区"><Expand size={15}/></button>
-     </>:<>
-     {selectedObjects.some(object=>object.container)&&<button disabled={!canEdit} onClick={releaseContainer} title={selectedObject.container==='frame'?'移除画框并保留内容':'解组'} aria-label={selectedObject.container==='frame'?'移除画框并保留内容':'解组'}><Layers3 size={15}/></button>}
-     {textShortcut?<>
-      <button type="button" title="添加为资产" aria-label="添加为资产"
-       disabled={resourceDisabled||assetSaving||!textShortcut.text?.trim()} onClick={event=>openSave(event.currentTarget)}><Save size={15}/></button>
-      {(!server||server.onTextToImage)&&<button type="button" title={textImageId?'正在生成图片':'文本转图片'} aria-label="文本转图片" aria-busy={textImageId===textShortcut.id}
-       disabled={server?!canConvertText:!canEdit||imageSubmitting||!textShortcut.text?.trim()} onClick={()=>void generateFromText(textShortcut)}>
-       {textImageId===textShortcut.id?<GenerationSpinner size={15}/>:<Sparkles size={15}/>}
-      </button>}
-     </>:imageShortcut?<>
-      <button type="button" onClick={()=>startInPlacePlay(imageShortcut)} title="画布试玩" aria-label="画布试玩"><Play size={15}/></button>
-      <button type="button" onClick={event=>setSequenceModalState({objectId:imageShortcut.id,opener:event.currentTarget})} title="序列帧 / 精灵图" aria-label="序列帧 / 精灵图"><Film size={15}/></button>
-      <span className="canvas-selection-toolbar-divider" aria-hidden="true"/>
-      <button disabled={resourceDisabled||!assetCandidates.length||assetSaving} onClick={isAssetMarked(imageShortcut)?removeImageAsset:event=>openSave(event.currentTarget)} title={isAssetMarked(imageShortcut)?'移除资产':'添加为资产'} aria-label={isAssetMarked(imageShortcut)?'移除资产':'添加为资产'}>{isAssetMarked(imageShortcut)?<Trash2 size={15}/>:<Save size={15}/>}</button>
-      <span className="canvas-selection-toolbar-divider" aria-hidden="true"/>
-      <button disabled={!canUseImageAgent||removingBackground} onClick={event=>{
-       const offset=event.currentTarget.offsetTop
-       const rect=event.currentTarget.getBoundingClientRect()
-       const left=window.innerWidth-rect.right<326&&rect.left>=326
-       setImageAction(current=>current?.id===imageShortcut.id?null:{id:imageShortcut.id,offset,left})
-      }} aria-expanded={imageAction?.id===imageShortcut.id} title="使用提示编辑（以图生图）" aria-label="使用提示编辑"><Sparkles size={15}/></button>
-      <button disabled={!canUseImageAgent||removingBackground} onClick={()=>void removeImageBackground()} title={removingBackground?'正在移除背景':'移除背景'} aria-label={removingBackground?'正在移除背景':'移除背景'} aria-busy={removingBackground}>{removingBackground?<GenerationSpinner size={15}/>:<Eraser size={15}/>}</button>
-      {server?.visualAnchors?.canEdit&&<>
-       <span className="canvas-selection-toolbar-divider" aria-hidden="true"/>
-       <button type="button" title="设为项目画风" aria-label="设为项目画风" disabled={server.visualAnchors.busy}
-        onClick={()=>{void server.visualAnchors?.requestSetStyleAnchor(anchorTargetForObject(imageShortcut)).then(anchor=>{if(anchor)setMessage(`已设为项目主画风：${anchor.name}`)})}}>
-        <Palette size={15} aria-hidden="true"/>
-       </button>
-       <button type="button" title="设为角色锚点" aria-label="设为角色锚点" disabled={server.visualAnchors.busy}
-        onClick={()=>server.visualAnchors?.requestCreateCharacterAnchor(anchorTargetForObject(imageShortcut))}>
-        <UserPlus size={15} aria-hidden="true"/>
-       </button>
+     {!multiSelection&&imageShortcut&&imageShortcut.collisionMode!=='background'&&<button type="button" onClick={()=>startInPlacePlay(imageShortcut)} title="画布试玩" aria-label="画布试玩"><Play size={15}/></button>}
+     <DropdownMenu.Root modal={false}><DropdownMenu.Trigger asChild><button type="button" title="AI 工具" aria-label={selectedCharacterGroup?'打开八方向角色预览':'AI 工具'} onClick={()=>{if(selectedCharacterGroup)setCharacterPreviewGroupId(selectedCharacterGroup.id)}}><Sparkles size={15}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="canvas-file-menu canvas-selection-menu" sideOffset={8} collisionPadding={10}>
+      {textShortcut&&(!server||server.onTextToImage)&&<DropdownMenu.Item disabled={server?!canConvertText:!canEdit||imageSubmitting||!textShortcut.text?.trim()} onSelect={()=>void generateFromText(textShortcut)}>{textImageId===textShortcut.id?<GenerationSpinner size={15}/>:<Sparkles size={15}/>}文本转图片</DropdownMenu.Item>}
+      {imageShortcut&&<>
+       <DropdownMenu.Item onSelect={event=>setSequenceModalState({objectId:imageShortcut.id,opener:event.currentTarget as HTMLElement})}><Film size={15}/>序列帧 / 精灵图</DropdownMenu.Item>
+       <DropdownMenu.Item disabled={!canUseImageAgent||removingBackground} onSelect={()=>setImageAction({id:imageShortcut.id,offset:0,left:false})}><Sparkles size={15}/>使用提示编辑</DropdownMenu.Item>
+       <DropdownMenu.Item disabled={!canUseImageAgent||removingBackground} onSelect={()=>void removeImageBackground()}>{removingBackground?<GenerationSpinner size={15}/>:<Eraser size={15}/>}移除背景</DropdownMenu.Item>
       </>}
-      <span className="canvas-selection-toolbar-divider" aria-hidden="true"/>
-      <button disabled={!canEdit} onClick={duplicate} title="复制对象" aria-label="复制对象"><Copy size={15}/></button>
-      {server&&imageAction?.id===imageShortcut.id&&<div className={`canvas-image-prompt-anchor${imageAction.left?' is-left':''}`} style={{top:imageAction.offset}}>
-       <CanvasImagePrompt key={imageAction.id} name={imageShortcut.name} modelControl={server.imageModelControl}
-        onClose={()=>setImageAction(null)} onSend={(prompt,includeReference)=>server.onImageAction(imageShortcut,'prompt',prompt,includeReference)}/>
-      </div>}
-     </>:<>     <button onClick={zoomSelection} title="缩放到选区" aria-label="缩放到选区"><Expand size={15}/></button>
-     <button onClick={()=>openPanel('properties')} title="查看对象属性" aria-label="查看对象属性"><Move size={15}/></button>
-     {selectedObject.gameHtml&&<button onClick={()=>{setFocusedGameId(selectedObject.id);openPanel('agent')}} title="打开 Game Director" aria-label="打开 Game Director"><Sparkles size={15}/></button>}<button disabled={!canEdit} onClick={duplicate} title="复制对象" aria-label="复制对象"><Copy size={15}/></button>
-     <button disabled={!canEdit} onClick={()=>reorderSelected(true)} title="置于顶层" aria-label="置于顶层"><ArrowUp size={15}/></button>
-     <button disabled={!canEdit} onClick={()=>reorderSelected(false)} title="置于底层" aria-label="置于底层"><ArrowDown size={15}/></button>
-     </>}
-     </>}
-     {!multiSelection&&(textShortcut||imageShortcut)&&server?.onApplyWorkflow&&canEdit&&!lockedIds.has(selectedObject.id)&&
-      <button type="button" title="套用 Workflow" aria-label="套用 Workflow"
-       disabled={canvas.saveState!=='Saved'||applyingWorkflow}
-       onClick={event=>{
-        modalOpener.current=event.currentTarget
-        setApplyWorkflowError('')
-        setApplyWorkflowOpen(true)
-       }}><Workflow size={15} aria-hidden="true"/></button>}
-     {!multiSelection&&projectWorkflowNodes&&canvas.connectionPort&&
-      (formalInputObjectIds.has(selectedObject.id)||formalOutputObjectIds.has(selectedObject.id))&&
-      <button type="button" title="创建分支" aria-label="创建分支" aria-haspopup="menu"
-       disabled={!canEdit||canvas.saveState!=='Saved'||projectWorkflowNodes.saving||lockedIds.has(selectedObject.id)}
-       onClick={event=>{
-        const anchor=event.currentTarget.getBoundingClientRect()
-        openWorkflowOutputPicker.current?.({sourceId:selectedObject.id,x:selectedBounds.x+selectedBounds.width+72,
-         y:selectedBounds.y,clientX:anchor.right,clientY:anchor.top})
-       }}><GitBranch size={15} aria-hidden="true"/></button>}
-     <button disabled={!canDeleteSelection} onClick={()=>deleteSelected()} title="删除对象" aria-label="删除对象"><Trash2 size={15}/></button>
+      {selectedCharacterGroup&&<DropdownMenu.Item onSelect={()=>setCharacterPreviewGroupId(selectedCharacterGroup.id)}><Scan size={15}/>角色八方向预览</DropdownMenu.Item>}
+      {server?.aiToolItems}
+     </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
+     <DropdownMenu.Root modal={false}><DropdownMenu.Trigger asChild><button type="button" title="操作" aria-label="操作"><Ellipsis size={15}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="canvas-file-menu canvas-selection-menu" sideOffset={8} collisionPadding={10}>
+      {multiSelection&&<DropdownMenu.Item disabled={!canEdit} onSelect={groupSelection}><Group size={15}/>编组</DropdownMenu.Item>}
+      <DropdownMenu.Item disabled={resourceDisabled||assetSaving||(!textShortcut&&!imageShortcut)} onSelect={event=>openSave(event.currentTarget as HTMLElement)}><Save size={15}/>添加为资产</DropdownMenu.Item>
+      {canShowOutputAction&&server?.onAddToOutput&&<DropdownMenu.Item disabled={outputSelectionDisabled} onSelect={event=>server.onAddToOutput?.(selectedObjects.map(object=>object.id),event.currentTarget as HTMLElement)}><PackagePlus size={15}/>添加到 Output Card</DropdownMenu.Item>}
+      {!multiSelection&&(textShortcut||imageShortcut)&&server?.onApplyWorkflow&&<DropdownMenu.Item disabled={canvas.saveState!=='Saved'||applyingWorkflow||!canEdit||lockedIds.has(selectedObject.id)} onSelect={event=>{modalOpener.current=event.currentTarget as HTMLElement;setApplyWorkflowError('');setApplyWorkflowOpen(true)}}><Workflow size={15}/>套用 Workflow</DropdownMenu.Item>}
+      {imageShortcut&&server?.visualAnchors?.canEdit&&<><DropdownMenu.Item disabled={server.visualAnchors.busy} onSelect={()=>{void server.visualAnchors?.requestSetStyleAnchor(anchorTargetForObject(imageShortcut)).then(anchor=>{if(anchor)setMessage(`已设为项目主画风：${anchor.name}`)})}}><Palette size={15}/>设为项目画风</DropdownMenu.Item><DropdownMenu.Item disabled={server.visualAnchors.busy} onSelect={()=>server.visualAnchors?.requestCreateCharacterAnchor(anchorTargetForObject(imageShortcut))}><UserPlus size={15}/>设为角色锚点</DropdownMenu.Item></>}
+      <DropdownMenu.Item disabled={!canEdit} onSelect={duplicate}><Copy size={15}/>复制对象</DropdownMenu.Item>
+     </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
+     <button type="button" disabled={!canEdit} onClick={()=>deleteSelected()} title="删除对象" aria-label="删除对象"><Trash2 size={15}/></button>
+     {server&&imageShortcut&&imageAction?.id===imageShortcut.id&&<div className={`canvas-image-prompt-anchor${imageAction.left?' is-left':''}`} style={{top:imageAction.offset}}>
+      <CanvasImagePrompt key={imageAction.id} name={imageShortcut.name} modelControl={server.imageModelControl}
+       onClose={()=>setImageAction(null)} onSend={(prompt,includeReference)=>server.onImageAction(imageShortcut,'prompt',prompt,includeReference)}/>
+     </div>}
     </div>}
    </div>:<div className="iteration-view"><Button className="iteration-back" variant="outline" size="sm" onClick={()=>{setView('canvas');setPanel('info')}}><ArrowLeft size={14}/>返回画布</Button><div className="iteration-track" tabIndex={0} role="region" aria-label="画布版本">{[objects.find(o=>o.group==='reference'),...resultObjects,objects.find(o=>o.id==='ref-spear')].filter((o):o is CanvasObject=>!!o).map((o,i)=><button className={`iteration-card ${selected.includes(o.id)?'selected':''}`} key={`${o.id}-${i}`} onClick={()=>{setSelected([o.id]);openPanel('compare')}}>{o.image?<img src={o.image} alt=""/>:<div className="iteration-empty"/>}<strong>{o.name}</strong><small>{o.caption||'画布参考'}</small></button>)}</div><div className="iteration-line"><span>版本关系</span>{resultObjects.map((o,i)=><button key={o.id} className={selected.includes(o.id)?'selected':''} onClick={()=>setSelected([o.id])}>V{String(i+1).padStart(2,'0')} {o.name}</button>)}<button onClick={()=>{setReference(selected);setView('canvas');openPanel('generate');setMessage('填写指令后生成演示结果')}}><Plus size={14}/> 新版本</button></div></div>}
   </div></ContextMenu.Trigger>
@@ -3617,13 +3557,13 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      </div>
      <div className="canvas-play-inspector-actions">
       <Button size="sm" className="ui-button primary" onClick={()=>startInPlacePlay(selectedObject)}><Play size={13}/> 画布试玩</Button>
-      <Button size="sm" variant="outline" disabled={canvasMode==='playable'} onClick={event=>setSequenceModalState({objectId:selectedObject.id,opener:event.currentTarget})}><Film size={13}/> 序列帧</Button>
+      <Button size="sm" variant="outline" disabled={canvasMode==='playable'} onClick={event=>setSequenceModalState({objectId:selectedObject.id,opener:event.currentTarget as HTMLElement})}><Film size={13}/> 序列帧</Button>
      </div>
     </>}
    </div>
-  })()}{selectedObject.material&&<div className="canvas-side-section"><Button className="ui-button primary canvas-wide" onClick={event=>openSave(event.currentTarget)}><Save size={15}/>保存为资产</Button><button className="canvas-secondary-link" onClick={()=>{setView('compare');setPanel('compare');if(window.innerWidth<=800){setInspectorOpen(false);setLayersOpen(false)}else openPanel('compare')}}>查看版本探索 <ArrowRight size={14}/></button></div>}</>:<p className="canvas-side-empty">选择画布对象以查看属性</p>}</>}
-   {panel==='generate'&&<><div className="canvas-side-section"><h3>创作指令</h3><p className="canvas-instruction">{prompt||'输入创作指令以运行演示任务。'}</p><h3>参考素材</h3>{referenced.length?referenced.map(o=><p key={o.id}>{o.name} · 来自画布</p>):<p>未引用画布对象</p>}</div><div className="canvas-side-section canvas-form"><h3>生成设置</h3><label>生成类型<Select label="画布生成类型" value={generationType} onValueChange={setGenerationType} options={['角色概念','场景概念','道具概念'].map(value=>({value,label:value}))}/></label><label>模型<Select label="画布模型" defaultValue="演示模型" options={[{value:'演示模型',label:'演示模型'}]}/></label><label>画幅<Select label="画幅" value={frame} onValueChange={setFrame} options={['1024 × 1024','1024 × 768','768 × 1024'].map(value=>({value,label:value}))}/></label></div><div className="canvas-side-section"><h3>任务状态</h3><p>{progress!==null?<span className="generation-status-inline"><GenerationSpinner size={14}/>{`生成中 · ${progress}%`}</span>:'就绪'}</p>{progress!==null&&<div className="canvas-progress"><span style={{width:`${progress}%`}}/></div>}<p>任务由 Mock Agent 执行，输出关联到正式资产。</p>{progress===null&&selectedObject?.result&&<Button className="ui-button primary canvas-wide" onClick={event=>openSave(event.currentTarget)}>保存为资产</Button>}</div></>}
-   {panel==='compare'&&<><div className="canvas-side-section"><div className="canvas-compare-images">{resultObjects.slice(0,2).map((o,i)=><button key={o.id} onClick={()=>setSelected([o.id])}><small>V0{i+1} {o.name}</small>{o.image&&<img src={o.image} alt=""/>}</button>)}</div><h3>当前选择</h3><p>{selectedObject?.name||'请选择画布结果'}</p>{selectedObject?.result&&<><p>来源：{selectedObject.source||'画布结果'}</p><Button className="ui-button primary canvas-wide" onClick={event=>openSave(event.currentTarget)}>保存为资产</Button></>}</div></>}
+  })()}{selectedObject.material&&<div className="canvas-side-section"><Button className="ui-button primary canvas-wide" onClick={event=>openSave(event.currentTarget as HTMLElement)}><Save size={15}/>保存为资产</Button><button className="canvas-secondary-link" onClick={()=>{setView('compare');setPanel('compare');if(window.innerWidth<=800){setInspectorOpen(false);setLayersOpen(false)}else openPanel('compare')}}>查看版本探索 <ArrowRight size={14}/></button></div>}</>:<p className="canvas-side-empty">选择画布对象以查看属性</p>}</>}
+   {panel==='generate'&&<><div className="canvas-side-section"><h3>创作指令</h3><p className="canvas-instruction">{prompt||'输入创作指令以运行演示任务。'}</p><h3>参考素材</h3>{referenced.length?referenced.map(o=><p key={o.id}>{o.name} · 来自画布</p>):<p>未引用画布对象</p>}</div><div className="canvas-side-section canvas-form"><h3>生成设置</h3><label>生成类型<Select label="画布生成类型" value={generationType} onValueChange={setGenerationType} options={['角色概念','场景概念','道具概念'].map(value=>({value,label:value}))}/></label><label>模型<Select label="画布模型" defaultValue="演示模型" options={[{value:'演示模型',label:'演示模型'}]}/></label><label>画幅<Select label="画幅" value={frame} onValueChange={setFrame} options={['1024 × 1024','1024 × 768','768 × 1024'].map(value=>({value,label:value}))}/></label></div><div className="canvas-side-section"><h3>任务状态</h3><p>{progress!==null?<span className="generation-status-inline"><GenerationSpinner size={14}/>{`生成中 · ${progress}%`}</span>:'就绪'}</p>{progress!==null&&<div className="canvas-progress"><span style={{width:`${progress}%`}}/></div>}<p>任务由 Mock Agent 执行，输出关联到正式资产。</p>{progress===null&&selectedObject?.result&&<Button className="ui-button primary canvas-wide" onClick={event=>openSave(event.currentTarget as HTMLElement)}>保存为资产</Button>}</div></>}
+   {panel==='compare'&&<><div className="canvas-side-section"><div className="canvas-compare-images">{resultObjects.slice(0,2).map((o,i)=><button key={o.id} onClick={()=>setSelected([o.id])}><small>V0{i+1} {o.name}</small>{o.image&&<img src={o.image} alt=""/>}</button>)}</div><h3>当前选择</h3><p>{selectedObject?.name||'请选择画布结果'}</p>{selectedObject?.result&&<><p>来源：{selectedObject.source||'画布结果'}</p><Button className="ui-button primary canvas-wide" onClick={event=>openSave(event.currentTarget as HTMLElement)}>保存为资产</Button></>}</div></>}
    {panel==='agent'&&server&&<div className="canvas-server-director">{server.director}</div>}
    {panel==='agent'&&!server&&<div className="canvas-game-chat">
     <div className="canvas-game-messages" ref={localMessagesRef} role="log" aria-label="Game Director 对话" tabIndex={0}>
