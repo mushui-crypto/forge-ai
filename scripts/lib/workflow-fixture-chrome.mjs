@@ -144,9 +144,16 @@ export async function openChrome({headed=false,evidence}={}){
       })
     }
     const evaluate=async expression=>{
-      const result=await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true})
-      if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description??result.exceptionDetails.text)
-      return result.result.value
+      for(let attempt=0;;attempt++){
+        try{
+          const result=await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true})
+          if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description??result.exceptionDetails.text)
+          return result.result.value
+        }catch(error){
+          if(!/Inspected target navigated or closed/.test(error?.message??'')||attempt>=2)throw error
+          await new Promise(resolve=>setTimeout(resolve,50))
+        }
+      }
     }
     const clockSync=async()=>{const nodeStart=Date.now();const data=await evaluate('({documentEpoch:performance.timeOrigin,rendererEpoch:performance.timeOrigin+performance.now()})');evidence.record('clock-sync',{nodeStart,nodeEnd:Date.now(),...data})}
     const wait=(expression,label)=>until(()=>evaluate(expression),label)
