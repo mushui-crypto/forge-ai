@@ -620,7 +620,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   boardRef.current?.focus({preventScroll:true})
   if(isSequenceFramesComplete(hero.sequenceFrames)){setPlayableAutoStatus('ready');return}
   if(!server||server.directDraft||!canEdit){setPlayableAutoStatus('fallback');return}
-  if(playableAutoPrepRef.current===hero.id)return
+  if(playableAutoPrepRef.current===hero.id){setPlayableAutoStatus('generating');setMessage('序列帧仍在生成中，请稍候');return}
   playableAutoPrepRef.current=hero.id
   setPlayableAutoStatus('generating')
   void (async()=>{
@@ -642,9 +642,18 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      const latest=objectsRef.current.map(o=>o.id===hero.id?{...o,sequenceFrames:persisted,playPerspective:o.playPerspective??inferred.perspective,playFacing:o.playFacing??inferred.facing}:o)
      objectsRef.current=latest;setObjects(latest);canvas.persist(latest)
      setPlayableAutoStatus('ready')
-    }else setPlayableAutoStatus('fallback')
-   }catch{
-    setPlayableAutoStatus('fallback')
+    }else {
+     const successful=done.tasks.filter(task=>task.status==='succeeded'&&task.assetRef)
+     if(successful.length){
+      const actions: PersistedSequenceFrames['actions']= {}
+      for(const task of successful){const group=actions[task.action]??{frameIds:[],frameCount:0};group.frameIds.push(task.assetRef!);group.frameCount=group.frameIds.length;actions[task.action]=group}
+      const partial:PersistedSequenceFrames={anchorId,perspective:productionPerspective,facing:productionFacing,frameWidth:128,frameHeight:128,pivot:{x:64,y:123},actions,updatedAt:new Date().toISOString()}
+      const latest=objectsRef.current.map(o=>o.id===hero.id?{...o,sequenceFrames:partial}:o);objectsRef.current=latest;setObjects(latest);canvas.persist(latest)
+     }
+     setPlayableAutoStatus('fallback');setMessage('序列帧生成未完成，已保留已生成的帧，请重试')
+    }
+   }catch(error){
+    setPlayableAutoStatus('fallback');setMessage(error instanceof Error?`序列帧生成失败：${error.message}`:'序列帧生成失败，请重试')
    }finally{
     if(playableAutoPrepRef.current===hero.id)playableAutoPrepRef.current=null
    }
