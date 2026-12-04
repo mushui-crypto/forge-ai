@@ -1346,17 +1346,6 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
 .canvas-layer-item:active { background-color: var(--canvas-control-highlight); }
 .canvas-selection-toolbar > button:enabled:active { transform: scale(.94); }
 
-.canvas-inspector-tabs button[aria-pressed] { position: relative; }
-.canvas-inspector-tabs button[aria-pressed]::after {
-  content: "";
-  position: absolute;
-  inset: auto 6px 0;
-  height: 1px;
-  background: currentColor;
-  transform: scaleX(0);
-  transition: transform var(--duration-fast) var(--ease-apple-enter);
-}
-.canvas-inspector-tabs button[aria-pressed="true"]::after { transform: scaleX(1); }
 .canvas-layer-disclosure svg { transition: transform var(--duration-fast) var(--ease-apple-enter); }
 .canvas-layer-disclosure[aria-expanded="true"] svg { transform: rotate(90deg); }
 .canvas-zoom-value input { font-variant-numeric: tabular-nums; }
