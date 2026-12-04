@@ -20,7 +20,10 @@ RELEASE_DB_NAME=
 RELEASE_CADDY_ORIGINAL=
 RELEASE_PROVENANCE=
 RELEASE_ARCHIVE_MANIFEST=
+# Set to required when the deployment has an Asset Worker; set to absent only
+# after confirming the worker URL/service is not configured for this deployment.
+RELEASE_WORKER_MODE=
 # Export only during approved action:
 # RELEASE_APPROVED_SHA must equal RELEASE_SHA
 # RELEASE_READ_ONLY_SIGNOFF=yes only after actual read-only signoff
-# RELEASE_WORKER_TOKEN and RELEASE_WORKER_EXPECTED are private probe inputs
+# RELEASE_WORKER_TOKEN and RELEASE_WORKER_EXPECTED are private inputs when worker mode is required
