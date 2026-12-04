@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Download, Film, Pause, Play, RefreshCw, Save } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Download, Film, Grid, Pause, Play, RefreshCw, Save } from 'lucide-react'
 import { ModalDialog, ModalHeader, ModalBody, ModalFooter } from '@/components/ui/modal'
 import { Button } from '@/components/ui/button'
 import { getMaterialDisplayUrl } from '@/app/service-access/material-preview'
 import { createProductionSequenceFrameAdapter, type SequenceFrameAdapter } from '@/server-mode/SequenceFramePanel'
 import {
+  computeSpriteSheetLayout,
   createSequenceFrameJob,
   runSequenceFrameJob,
   type PersistedSequenceFrames,
@@ -63,17 +64,25 @@ export function SequenceFrameModal({
   adapter: providedAdapter,
 }: SequenceFrameModalProps) {
   const adapter = useMemo(() => providedAdapter ?? createProductionSequenceFrameAdapter(), [providedAdapter])
+  const [viewTab, setViewTab] = useState<'sequence' | 'spritesheet'>('sequence')
   const [activeAction, setActiveAction] = useState<'idle' | 'move' | 'action'>('idle')
   const [playing, setPlaying] = useState(true)
   const [fps, setFps] = useState(8)
   const [frameCursor, setFrameCursor] = useState(0)
   const [showPivot, setShowPivot] = useState(true)
+  const [showSheetGrid, setShowSheetGrid] = useState(true)
+  const [sheetDataUrl, setSheetDataUrl] = useState<string>('')
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [savingAsset, setSavingAsset] = useState(false)
   const [error, setError] = useState('')
   const [frameUrls, setFrameUrls] = useState<Record<string, string>>({})
+  const sheetCanvasRef = useRef<HTMLCanvasElement | null>(null)
 
   const currentFrameIds = sequenceFrames?.actions?.[activeAction]?.frameIds ?? []
+  const sheetLayout = useMemo(
+    () => (sequenceFrames ? computeSpriteSheetLayout(sequenceFrames, ACTIONS_ORDER) : null),
+    [sequenceFrames]
+  )
 
   // Resolve material:xxx refs to display URLs
   useEffect(() => {
@@ -121,6 +130,63 @@ export function SequenceFrameModal({
   useEffect(() => {
     setFrameCursor(0)
   }, [activeAction])
+
+  // Stitch live sprite sheet onto offscreen canvas whenever frames or urls update
+  useEffect(() => {
+    if (!open || viewTab !== 'spritesheet' || !sheetLayout) return
+    let cancelled = false
+    const canvas = sheetCanvasRef.current ?? document.createElement('canvas')
+    canvas.width = sheetLayout.sheetWidth
+    canvas.height = sheetLayout.sheetHeight
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    ctx.clearRect(0, 0, canvas.width, canvas.height)
+
+    const loadImg = (src: string) =>
+      new Promise<HTMLImageElement | null>(resolve => {
+        const img = new Image()
+        img.crossOrigin = 'anonymous'
+        img.onload = () => resolve(img)
+        img.onerror = () => resolve(null)
+        img.src = src
+      })
+
+    void (async () => {
+      for (const entry of sheetLayout.entries) {
+        for (const cell of entry.frames) {
+          const url = frameUrls[cell.assetRef]
+          if (!url) continue
+          const img = await loadImg(url)
+          if (cancelled || !img) continue
+          const scale = Math.min(sheetLayout.frameWidth / img.naturalWidth, sheetLayout.frameHeight / img.naturalHeight)
+          const drawW = Math.round(img.naturalWidth * scale)
+          const drawH = Math.round(img.naturalHeight * scale)
+          const dx = cell.x + Math.round((sheetLayout.frameWidth - drawW) / 2)
+          const dy = cell.y + (sheetLayout.frameHeight - drawH)
+          ctx.drawImage(img, dx, dy, drawW, drawH)
+        }
+      }
+      if (!cancelled) {
+        try {
+          setSheetDataUrl(canvas.toDataURL('image/png'))
+        } catch {
+          setSheetDataUrl('')
+        }
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [open, viewTab, sheetLayout, frameUrls])
+
+  const handleDownloadSpriteSheetPng = () => {
+    if (!sheetDataUrl) return
+    const link = document.createElement('a')
+    link.href = sheetDataUrl
+    link.download = `${objectName.replace(/[^\w\u4e00-\u9fa5-]+/g, '_') || 'character'}-spritesheet.png`
+    link.click()
+  }
 
   const runGeneration = async (only?: { action?: SequenceAction; frameIndex?: number }) => {
     if (busyAction || !canEdit) return
@@ -281,6 +347,29 @@ export function SequenceFrameModal({
         closeLabel="关闭"
       />
       <ModalBody className="canvas-sequence-modal-body">
+        <div className="canvas-sequence-view-tabs" role="tablist" aria-label="视图切换">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewTab === 'sequence'}
+            className={viewTab === 'sequence' ? 'active' : ''}
+            onClick={() => setViewTab('sequence')}
+          >
+            <Film size={14} aria-hidden="true" />
+            序列帧
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewTab === 'spritesheet'}
+            className={viewTab === 'spritesheet' ? 'active' : ''}
+            onClick={() => setViewTab('spritesheet')}
+          >
+            <Grid size={14} aria-hidden="true" />
+            精灵图
+          </button>
+        </div>
+
         <div className="canvas-sequence-meta-bar">
           <div className="canvas-sequence-meta-group" role="group" aria-label="视角模式">
             <span>视角</span>
@@ -348,6 +437,80 @@ export function SequenceFrameModal({
               <RefreshCw size={14} className={busyAction ? 'animate-spin' : ''} aria-hidden="true" />
               {busyAction ? '正在生成与对齐序列帧…' : '生成全套序列帧'}
             </Button>
+          </div>
+        ) : viewTab === 'spritesheet' && sheetLayout ? (
+          <div className="canvas-spritesheet-workspace">
+            <div className="canvas-spritesheet-preview-wrap">
+              <div
+                className="canvas-spritesheet-stage"
+                style={{
+                  aspectRatio: `${sheetLayout.sheetWidth} / ${sheetLayout.sheetHeight}`,
+                }}
+              >
+                <canvas ref={sheetCanvasRef} className="canvas-spritesheet-canvas" aria-label="精灵图合图预览" />
+                {showSheetGrid && (
+                  <div
+                    className="canvas-spritesheet-grid-overlay"
+                    style={{
+                      gridTemplateColumns: `repeat(${sheetLayout.columns}, 1fr)`,
+                      gridTemplateRows: `repeat(${sheetLayout.rows}, 1fr)`,
+                    }}
+                    aria-hidden="true"
+                  >
+                    {sheetLayout.entries.flatMap(entry =>
+                      Array.from({ length: sheetLayout.columns }, (_, colIndex) => (
+                        <div key={`${entry.action}-${colIndex}`} className="canvas-spritesheet-grid-cell">
+                          {colIndex === 0 && <span className="canvas-spritesheet-row-tag">{entry.action}</span>}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="canvas-spritesheet-sidebar">
+              <h4>精灵图规格（Godot / 导出就绪）</h4>
+              <dl className="canvas-spritesheet-specs">
+                <div>
+                  <dt>行列布局</dt>
+                  <dd>{sheetLayout.rows} 行 × {sheetLayout.columns} 列（共 {sheetLayout.totalFrames} 帧）</dd>
+                </div>
+                <div>
+                  <dt>单帧尺寸</dt>
+                  <dd>{sheetLayout.frameWidth} × {sheetLayout.frameHeight} px</dd>
+                </div>
+                <div>
+                  <dt>合图尺寸</dt>
+                  <dd>{sheetLayout.sheetWidth} × {sheetLayout.sheetHeight} px</dd>
+                </div>
+                <div>
+                  <dt>脚底锚点</dt>
+                  <dd>({sequenceFrames.pivot.x}, {sequenceFrames.pivot.y})</dd>
+                </div>
+                <div>
+                  <dt>建议帧率</dt>
+                  <dd>{fps} FPS</dd>
+                </div>
+              </dl>
+              <label className="canvas-sequence-pivot-toggle">
+                <input
+                  type="checkbox"
+                  checked={showSheetGrid}
+                  onChange={e => setShowSheetGrid(e.target.checked)}
+                />
+                <span>显示虚线网格与动作行标签</span>
+              </label>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!sheetDataUrl}
+                onClick={handleDownloadSpriteSheetPng}
+              >
+                <Download size={14} aria-hidden="true" />
+                下载精灵图 PNG
+              </Button>
+            </div>
           </div>
         ) : (
           <div className="canvas-sequence-workspace">

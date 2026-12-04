@@ -264,3 +264,63 @@ export function isSequenceFramesComplete(spec: PersistedSequenceFrames | null | 
     return Boolean(entry && entry.frameIds.length > 0)
   })
 }
+
+export type SpriteSheetLayout = {
+  columns: number
+  rows: number
+  frameWidth: number
+  frameHeight: number
+  sheetWidth: number
+  sheetHeight: number
+  totalFrames: number
+  entries: Array<{
+    action: string
+    row: number
+    frameCount: number
+    frames: Array<{ frameIndex: number; col: number; x: number; y: number; assetRef: string }>
+  }>
+}
+
+export function computeSpriteSheetLayout(
+  spec: Pick<PersistedSequenceFrames, 'actions' | 'frameWidth' | 'frameHeight'>,
+  actionOrder: readonly string[] = ['idle', 'move', 'action']
+): SpriteSheetLayout {
+  const frameWidth = Math.max(1, spec.frameWidth || 128)
+  const frameHeight = Math.max(1, spec.frameHeight || 128)
+  const orderedKeys = [
+    ...actionOrder.filter(key => (spec.actions?.[key]?.frameIds?.length ?? 0) > 0),
+    ...Object.keys(spec.actions ?? {}).filter(
+      key => !actionOrder.includes(key) && (spec.actions?.[key]?.frameIds?.length ?? 0) > 0
+    ),
+  ]
+
+  const entries: SpriteSheetLayout['entries'] = orderedKeys.map((action, row) => {
+    const frameIds = spec.actions[action]?.frameIds ?? []
+    return {
+      action,
+      row,
+      frameCount: frameIds.length,
+      frames: frameIds.map((assetRef, col) => ({
+        frameIndex: col,
+        col,
+        x: col * frameWidth,
+        y: row * frameHeight,
+        assetRef,
+      })),
+    }
+  })
+
+  const columns = Math.max(1, ...entries.map(entry => entry.frameCount))
+  const rows = Math.max(1, entries.length)
+  const totalFrames = entries.reduce((sum, entry) => sum + entry.frameCount, 0)
+  return {
+    columns,
+    rows,
+    frameWidth,
+    frameHeight,
+    sheetWidth: columns * frameWidth,
+    sheetHeight: rows * frameHeight,
+    totalFrames,
+    entries,
+  }
+}

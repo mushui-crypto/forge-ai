@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
+  computeSpriteSheetLayout,
   createSequenceFrameJob,
   isSequenceFramesComplete,
   runSequenceFrameJob,
@@ -215,4 +216,24 @@ test('canvas-mapper persists playPerspective, playFacing, collisionMode, and seq
   assert.equal(content.playFacing, 'left')
   assert.equal(content.collisionMode, 'background')
   assert.ok(content.sequenceFrames)
+})
+
+test('computeSpriteSheetLayout computes rows, columns, sheet dimensions, and cell coordinates', () => {
+  const layout = computeSpriteSheetLayout({
+    frameWidth: 128,
+    frameHeight: 128,
+    actions: {
+      idle: { frameIds: ['m1', 'm2'], frameCount: 2 },
+      move: { frameIds: ['m3', 'm4', 'm5', 'm6'], frameCount: 4 },
+      action: { frameIds: ['m7', 'm8', 'm9'], frameCount: 3 },
+    },
+  })
+  assert.equal(layout.rows, 3)
+  assert.equal(layout.columns, 4)
+  assert.equal(layout.sheetWidth, 512)
+  assert.equal(layout.sheetHeight, 384)
+  assert.equal(layout.totalFrames, 9)
+  assert.equal(layout.entries[1].action, 'move')
+  assert.equal(layout.entries[1].frames[2].x, 256)
+  assert.equal(layout.entries[1].frames[2].y, 128)
 })
