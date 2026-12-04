@@ -107,6 +107,8 @@ function ModalRoot({alert, open, defaultOpen, onOpenChange, trigger, busy = fals
           // Focus can enter the new panel before Radix installs its document listener.
           if (event.key === 'Escape' && !isComposing(event.nativeEvent) && !event.defaultPrevented && event.target instanceof Element &&
               event.target.closest('.forge-modal') === event.currentTarget) {
+            // An open Select owns Escape so its portaled menu closes before the modal.
+            if (event.target.closest('.select-trigger[aria-expanded="true"]')) return
             dismissFromKey(event.nativeEvent)
           }
         }}
