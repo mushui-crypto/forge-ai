@@ -27,6 +27,16 @@ export async function normalizeSequenceFrame(bytes: Uint8Array, width: number, h
   return { bytes: normalized, frameWidth: width, frameHeight: height, pivot: { x: Math.round(width / 2), y: Math.max(0, height - Math.max(2, Math.round(height * 0.04))) } }
 }
 
+export async function validateTransparentSequenceFrame(bytes: Uint8Array) {
+  const image = sharp(bytes, { limitInputPixels: SEQUENCE_LIMITS.maxInputPixels, sequentialRead: true, failOn: 'warning' })
+  const metadata = await image.metadata()
+  if (!metadata.hasAlpha) throw new Error('Sequence frame is missing an alpha channel.')
+  const { channels } = await image.stats()
+  const alpha = channels.at(-1)
+  if (!alpha || alpha.min >= 255 || alpha.max === 0) throw new Error('Sequence frame has no usable transparent subject.')
+  return bytes
+}
+
 export async function composeSpriteSheet(frames: Array<{ bytes: Uint8Array; action: string; frameIndex: number }>, frameWidth: number, frameHeight: number) {
   const actions = new Map<string, typeof frames>()
   for (const frame of frames) { const group = actions.get(frame.action) ?? []; group.push(frame); actions.set(frame.action, group) }

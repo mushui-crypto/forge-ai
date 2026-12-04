@@ -69,7 +69,7 @@ import { findGameEngine } from '../../../src/game-engines/catalog.ts'
 import { gameStarterArchive } from '../modules/game-engines/starter.ts'
 import { listWorkflowTemplates, createWorkflowTemplate, useWorkflowTemplate, archiveWorkflowTemplate } from '../modules/workflow-runtime/templates.ts'
 import { createCharacterAnchor, deleteVisualAnchor, getVisualAnchors, upsertStyleAnchor } from '../modules/workflow-runtime/visual-anchors.ts'
-import { composeSpriteSheet, normalizeSequenceFrame, promptForSequenceFrame, SEQUENCE_LIMITS, validateSequenceRequest } from '../modules/workflow-runtime/sequence-frames.ts'
+import { composeSpriteSheet, normalizeSequenceFrame, promptForSequenceFrame, SEQUENCE_LIMITS, validateSequenceRequest, validateTransparentSequenceFrame } from '../modules/workflow-runtime/sequence-frames.ts'
 
 import { BusinessApiError } from './business-error.ts'
 export { BusinessApiError } from './business-error.ts'
@@ -245,12 +245,14 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         try {
           const reference = await storage.readImage(client, projectId, sourceRef.replace(/^material:/,''))
           const edited = await adapter.image({projectId,taskId:key!,source:'sequence-frame.removeBackground',reference,prompt:'Remove only the background. Preserve the subject and return a PNG with a real transparent alpha channel.'})
+          await validateTransparentSequenceFrame(edited.bytes)
           const normalized = await normalizeSequenceFrame(edited.bytes, Number(body.frameWidth) || 128, Number(body.frameHeight) || 128)
           const material = await storage.saveGenerated(client,{projectId,fileName:'sequence-frame-transparent.png',mediaType:'image/png',bytes:normalized.bytes,source:{operation:'sequence-frame-remove-background',requestId:edited.requestId},owner:{type:'canvas_object',id:String(body.assetId ?? sourceRef)}})
           await storage.markGeneratedCommitted(projectId,material.materialId).catch(()=>{})
           return {status:201,data:{assetRef:`material:${material.materialId}`,materialId:material.materialId,versionIncremented:false,frameWidth:normalized.frameWidth,frameHeight:normalized.frameHeight,pivot:normalized.pivot}}
         } catch (error) {
           if (error instanceof ModelProviderError) throw new BusinessApiError(503,'BACKGROUND_REMOVAL_FAILED','未能生成带透明背景的图片，请重试。',true)
+          if (error instanceof Error && /alpha channel|transparent subject/.test(error.message)) throw new BusinessApiError(502,'BACKGROUND_REMOVAL_INVALID_OUTPUT','图片服务返回的结果没有可用透明背景，请重试。',true)
           throw error
         } finally { client.release() }
         } else if (sequenceRoute[1] === 'infer-viewpoint') {
