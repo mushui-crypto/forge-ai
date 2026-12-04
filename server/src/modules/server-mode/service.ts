@@ -77,7 +77,7 @@ export class ServerModeService {
       const content = object.content as Record<string, unknown>
       if (content.playPerspective !== undefined && !['side', 'topdown'].includes(String(content.playPerspective))) return false
       if (content.playFacing !== undefined && !['left', 'right'].includes(String(content.playFacing))) return false
-      if (content.collisionMode !== undefined && !['none', 'solid', 'platform'].includes(String(content.collisionMode))) return false
+      if (content.collisionMode !== undefined && !['background', 'solid', 'none', 'platform'].includes(String(content.collisionMode))) return false
       const frames = content.sequenceFrames
       if (frames !== undefined) {
         if (!frames || typeof frames !== 'object' || Array.isArray(frames) || JSON.stringify(frames).length > 256_000) return false

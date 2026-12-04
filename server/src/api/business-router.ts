@@ -216,18 +216,30 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         try { validateSequenceRequest(body, sequenceRoute[1] as 'generate'|'remove-background'|'export-asset'|'infer-viewpoint') } catch (error) { throw new BusinessApiError(422, 'VALIDATION', error instanceof Error ? error.message : 'Invalid sequence frame request.') }
         if (sequenceRoute[1] === 'generate') {
           try {
-            const result = await adapter.image({projectId,taskId:key!,prompt:promptForSequenceFrame({action:String(body.action),frameIndex:Number(body.frameIndex),anchorId:String(body.anchorId),perspective:typeof body.perspective==='string'?body.perspective:undefined,facing:typeof body.facing==='string'?body.facing:undefined,appearanceHint:typeof body.appearanceHint==='string'?body.appearanceHint:undefined}),source:'sequence-frame',invocationId:key!})
             if (!storage) throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。',true)
-            const normalized = await normalizeSequenceFrame(result.bytes, Number(body.frameWidth) || 128, Number(body.frameHeight) || 128)
             const client = await pool.connect()
             try {
+              let reference: { bytes: Uint8Array; mediaType: string } | undefined
+              let referenceMaterialId = typeof body.referenceMaterialId === 'string' && body.referenceMaterialId.trim() ? body.referenceMaterialId : undefined
+              if (!referenceMaterialId) {
+                const repositories = createPostgresRepositories(pool)
+                for (const document of await repositories.canvases.listDocuments(projectId)) {
+                  const owner = (await repositories.canvases.listObjects(projectId, String(document.id))).map(row => row.payload as Record<string, unknown>).find(object => object.id === body.assetId)
+                  const material = owner?.material as Record<string, unknown> | undefined
+                  if (typeof material?.id === 'string' && material.id.trim()) { referenceMaterialId = material.id; break }
+                }
+              }
+              if (referenceMaterialId) reference = await storage.readImage(client, projectId, referenceMaterialId.replace(/^material:/, ''))
+              const result = await adapter.image({projectId,taskId:key!,prompt:promptForSequenceFrame({action:String(body.action),frameIndex:Number(body.frameIndex),anchorId:String(body.anchorId),perspective:typeof body.perspective==='string'?body.perspective:undefined,facing:typeof body.facing==='string'?body.facing:undefined,appearanceHint:typeof body.appearanceHint==='string'?body.appearanceHint:undefined}),source:'sequence-frame',invocationId:key!,...(reference ? { reference } : {})})
+              const normalized = await normalizeSequenceFrame(result.bytes, Number(body.frameWidth) || 128, Number(body.frameHeight) || 128)
               const material = await storage.saveGenerated(client,{projectId,fileName:`sequence-frame-${body.action}-${body.frameIndex}.png`,mediaType:'image/png',bytes:normalized.bytes,source:{operation:'sequence-frame-generate',requestId:result.requestId},owner:{type:'canvas_object',id:String(body.assetId)}})
               await storage.markGeneratedCommitted(projectId,material.materialId).catch(()=>{})
               return {status:201,data:{assetRef:`material:${material.materialId}`,materialId:material.materialId,requestId:result.requestId,frameWidth:normalized.frameWidth,frameHeight:normalized.frameHeight,pivot:normalized.pivot}}
             } finally { client.release() }
           } catch (error) { throw error instanceof ModelProviderError ? new BusinessApiError(503,'MODEL_UNAVAILABLE','图像模型暂时不可用，请重试。',true) : error }
         }
-        if (!storage) throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。',true)
+        if (sequenceRoute[1] === 'remove-background') {
+          if (!storage) throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。',true)
         const sourceRef = String(body.assetRef)
         const client = await pool.connect()
         try {
@@ -241,13 +253,12 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           if (error instanceof ModelProviderError) throw new BusinessApiError(503,'BACKGROUND_REMOVAL_FAILED','未能生成带透明背景的图片，请重试。',true)
           throw error
         } finally { client.release() }
-      }
-      if (sequenceRoute?.[1] === 'infer-viewpoint') {
+        } else if (sequenceRoute[1] === 'infer-viewpoint') {
         const result = await adapter.structured({ projectId, taskId: key!, prompt: 'Classify this game asset as side or topdown perspective and left or right facing. Return JSON with perspective and facing.', context: `assetId=${String(body.assetId)} referenceMaterialId=${String(body.referenceMaterialId ?? '')}`, schema: { type: 'object', properties: { perspective: { enum: ['side','topdown'] }, facing: { enum: ['left','right'] }, reason: { type: 'string' } }, required: ['perspective','facing'] }, source: 'sequence-frame.infer-viewpoint', invocationId: key! })
         const value = result.result
         return { status: 200, data: { perspective: value.perspective === 'topdown' ? 'topdown' : 'side', facing: value.facing === 'left' ? 'left' : 'right', reason: typeof value.reason === 'string' ? value.reason.slice(0, 500) : undefined } }
       }
-      if (sequenceRoute?.[1] === 'export-asset') {
+      else if (sequenceRoute[1] === 'export-asset') {
         if (!storage) throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。',true)
         const actions = body.actions as Record<string, { frameIds?: unknown; frameCount?: unknown }>
         const frames: Array<{bytes:Uint8Array;action:string;frameIndex:number}> = []
@@ -265,6 +276,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         } finally { client.release() }
       }
 
+      }
       const authorizationDb=readTransaction??pool
       if (globalTemplatesRoute) {
         if (method === 'GET') {
