@@ -236,7 +236,10 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
               await storage.markGeneratedCommitted(projectId,material.materialId).catch(()=>{})
               return {status:201,data:{assetRef:`material:${material.materialId}`,materialId:material.materialId,requestId:result.requestId,frameWidth:normalized.frameWidth,frameHeight:normalized.frameHeight,pivot:normalized.pivot}}
             } finally { client.release() }
-          } catch (error) { throw error instanceof ModelProviderError ? new BusinessApiError(503,'MODEL_UNAVAILABLE','图像模型暂时不可用，请重试。',true) : error }
+          } catch (error) {
+            if(error instanceof ModelProviderError&&error.kind==='policy_rejected')throw new BusinessApiError(422,'IMAGE_POLICY_REJECTED','图片服务因第三方内容相似性限制拒绝了请求。请使用原创角色或素材，并调整描述后再试。')
+            throw error instanceof ModelProviderError ? new BusinessApiError(503,'MODEL_UNAVAILABLE','图像模型暂时不可用，请重试。',true) : error
+          }
         }
         if (sequenceRoute[1] === 'remove-background') {
           if (!storage) throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。',true)
@@ -251,6 +254,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           await storage.markGeneratedCommitted(projectId,material.materialId).catch(()=>{})
           return {status:201,data:{assetRef:`material:${material.materialId}`,materialId:material.materialId,versionIncremented:false,frameWidth:normalized.frameWidth,frameHeight:normalized.frameHeight,pivot:normalized.pivot}}
         } catch (error) {
+          if(error instanceof ModelProviderError&&error.kind==='policy_rejected')throw new BusinessApiError(422,'IMAGE_POLICY_REJECTED','图片服务因第三方内容相似性限制拒绝了请求。请使用原创角色或素材，并调整描述后再试。')
           if (error instanceof ModelProviderError) throw new BusinessApiError(503,'BACKGROUND_REMOVAL_FAILED','未能生成带透明背景的图片，请重试。',true)
           if (error instanceof Error && /alpha channel|transparent subject/.test(error.message)) throw new BusinessApiError(502,'BACKGROUND_REMOVAL_INVALID_OUTPUT','图片服务返回的结果没有可用透明背景，请重试。',true)
           throw error

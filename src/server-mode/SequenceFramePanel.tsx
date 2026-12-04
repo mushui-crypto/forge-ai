@@ -237,20 +237,22 @@ export function SequenceFramePanel({
             {tasks.map(
               task =>
                 task.status === 'failed' && (
-                  <Button
-                    key={task.id}
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => {
-                      const retried = retrySequenceFrameJob(job, { frameIndex: task.frameIndex, action })
-                      setJob(retried)
-                      void execute(retried, { action, frameIndex: task.frameIndex })
-                    }}
-                  >
-                    重试第 {task.frameIndex + 1} 帧
-                  </Button>
+                  <div key={task.id}>
+                    {task.error && <p role="alert">第 {task.frameIndex + 1} 帧：{task.error}</p>}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => {
+                        const retried = retrySequenceFrameJob(job, { frameIndex: task.frameIndex, action })
+                        setJob(retried)
+                        void execute(retried, { action, frameIndex: task.frameIndex })
+                      }}
+                    >
+                      重试第 {task.frameIndex + 1} 帧
+                    </Button>
+                  </div>
                 )
             )}
           </div>

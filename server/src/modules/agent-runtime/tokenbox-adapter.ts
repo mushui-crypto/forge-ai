@@ -4,7 +4,7 @@ import { getTokenBoxConfig, imageRequestTimeout, usageFromResponse } from '../..
 
 export type StructuredResult={result:Record<string,unknown>;requestId:string|null;usage:{modelId:string;inputTokens:number|null;outputTokens:number|null;totalTokens:number|null}}
 export class ModelProviderError extends Error {
-  readonly kind:'not_configured'|'timeout'|'rate_limited'|'rejected'|'unavailable'|'invalid_response'|'disabled'|'overloaded'
+  readonly kind:'not_configured'|'timeout'|'rate_limited'|'rejected'|'policy_rejected'|'unavailable'|'invalid_response'|'disabled'|'overloaded'
   readonly retryable:boolean
   readonly requestId:string|null
   readonly modelId:string|null
@@ -93,10 +93,44 @@ export class TokenBoxAdapter {
   }
 
   private outputTokenLimit(value?:number):number|undefined{const configured=value??Number(this.env.TOKENBOX_MAX_OUTPUT_TOKENS);return Number.isInteger(configured)&&configured>0?configured:undefined}
-  private async requireSuccessfulResponse(response: Response, retryable: boolean): Promise<void> {
+  private async readProviderError(response:Response):Promise<string>{
+    const reader=response.body?.getReader()
+    if(!reader)return ''
+    const chunks:Uint8Array[]=[]
+    let total=0
+    try{
+      while(total<4096){
+        const {done,value}=await reader.read()
+        if(done)break
+        const chunk=value.subarray(0,4096-total)
+        chunks.push(chunk)
+        total+=chunk.byteLength
+        if(chunk.byteLength<value.byteLength)break
+      }
+    }catch{return ''}
+    finally{await reader.cancel().catch(()=>{})}
+    const bytes=new Uint8Array(total)
+    let offset=0
+    for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength}
+    return new TextDecoder().decode(bytes)
+  }
+
+  private async requireSuccessfulResponse(response: Response, retryable: boolean, detectImagePolicy = false): Promise<void> {
     if (response.ok) return
-    await response.body?.cancel().catch(() => {})
     const {status} = response
+    const body=await this.readProviderError(response)
+    let policyRejected=false
+    try{
+      const parsed=JSON.parse(body) as {error?:{code?:unknown;message?:unknown}}
+      const error=parsed.error
+      const code=typeof error?.code==='string'?error.code.toLowerCase():''
+      const message=typeof error?.message==='string'?error.message.toLowerCase():''
+      policyRejected=code.includes('content_policy')||code.includes('similarity')||
+        /第三方内容相似性|third.party.{0,30}similarity|similarity.{0,30}third.party/.test(message)
+    }catch{/* Malformed provider error bodies remain ordinary rejections. */}
+    if(detectImagePolicy&&policyRejected)throw new ModelProviderError('policy_rejected',false,{
+      requestId:response.headers.get('x-request-id')||response.headers.get('request-id'),
+    })
     const kind = status === 429 ? 'rate_limited' : status === 408 || status >= 500 ? 'unavailable' : 'rejected'
     throw new ModelProviderError(kind, retryable && (kind === 'rate_limited' || kind === 'unavailable'), {
       requestId: response.headers.get('x-request-id') || response.headers.get('request-id'),
@@ -455,7 +489,7 @@ export class TokenBoxAdapter {
       sent.unsubscribe(onSent)
       scope.disable()
     }
-    await this.requireSuccessfulResponse(response, true)
+    await this.requireSuccessfulResponse(response, true, true)
     const data=await this.readJson<{data?:{b64_json?:unknown;url?:unknown;revised_prompt?:unknown}[];usage?:unknown}>(response)
     report('response_body_received')
     try{
