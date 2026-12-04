@@ -1316,16 +1316,16 @@ export default function ServerModeWorkspace() {
       }} refreshKey={directorRevision+authEpoch}/>
     const currentReference=referencedObject?.canvasId===canvas.document.id?referencedObject:null
     const assetSkillSourceReady=Boolean(assetSkillSource?.objectId)
-    const aiToolItems=<>
+    const aiToolItems=useMemo(()=><>
       {!assetSkillSourceReady&&canDirect&&<DropdownMenu.Label className="canvas-tool-menu-hint">{assetSkillHint}</DropdownMenu.Label>}
       {assetSkills.map(skill=><DropdownMenu.Item key={skill}
         disabled={!canDirect||!assetSkillSourceReady} onSelect={()=>void runCanvasAssetSkill(skill)}>
         {skillLabels[skill]}
       </DropdownMenu.Item>)}
-    </>
+    </>,[assetSkillSourceReady,canDirect,assetSkillHint,assetSkillSending,sending,projectId,canvas.document.id])
     const composerOptions={canvasImages:directorCanvasImages(canvas.objects),onUploadReferenceImage:(file:File)=>uploadDirectorReference(projectId,file),commandModels:canvasAgentModels,toolItems:aiToolItems,referencedObject:currentReference,projectId,onReference:(object:ReferencedObject)=>setReferencedObject({...object,canvasId:canvas.document.id}),onClearReference:()=>setReferencedObject(null)}
     const director=<div className="server-director-panel" aria-label="Game Director">
-          {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} canvasActions={directorCanvasActions} canvasSaveState={canvasSaveState} compact onNew={canDirect?startNewConversation:undefined} key={directorTarget.conversationId} active={directorTarget} userId={user.id} canWrite={canDirect} canManageProject={canManageProject}
+          {directorTarget?.projectId===projectId?<DirectorThread {...composerOptions} canvasActions={directorCanvasActions} canvasSaveState={canvasSaveState} compact onNew={canDirect?startNewConversation:undefined} active={directorTarget} userId={user.id} canWrite={canDirect} canManageProject={canManageProject}
             onSubmitted={()=>{setReferencedObject(null);setDirectorRevision(value=>value+1)}} onCompleted={refreshDirectorCanvas} onOpenExport={()=>navigate('export')} onOpenCanvas={()=>window.dispatchEvent(new CustomEvent('forge-open-playable-world'))} onProjectContextSynced={()=>{void refresh()}}/>
             :<><DirectorSessionBar onNew={canDirect?startNewConversation:undefined} disabled={sending||Boolean(retryCanvasChat)}/>
             <div className="canvas-agent-new">
