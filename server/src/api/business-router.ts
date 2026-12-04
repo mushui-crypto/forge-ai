@@ -69,6 +69,7 @@ import { findGameEngine } from '../../../src/game-engines/catalog.ts'
 import { gameStarterArchive } from '../modules/game-engines/starter.ts'
 import { listWorkflowTemplates, createWorkflowTemplate, useWorkflowTemplate, archiveWorkflowTemplate } from '../modules/workflow-runtime/templates.ts'
 import { createCharacterAnchor, deleteVisualAnchor, getVisualAnchors, upsertStyleAnchor } from '../modules/workflow-runtime/visual-anchors.ts'
+import { composeSpriteSheet, normalizeSequenceFrame, promptForSequenceFrame, SEQUENCE_LIMITS, validateSequenceRequest } from '../modules/workflow-runtime/sequence-frames.ts'
 
 import { BusinessApiError } from './business-error.ts'
 export { BusinessApiError } from './business-error.ts'
@@ -208,21 +209,21 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       recordRoute('business-route-setup')
       let readRole: ProjectRole = 'viewer'
       const actor={userId:auth.userId,email:auth.email},key=method==='GET'?undefined:idempotency(request)
-      const sequenceRoute = /^\/api\/v1\/projects\/[^/]+\/sequence-frames\/(generate|remove-background)$/.exec(path)
+      const sequenceRoute = /^\/api\/v1\/projects\/[^/]+\/sequence-frames\/(generate|remove-background|export-asset|infer-viewpoint)$/.exec(path)
       if (sequenceRoute) {
         if (method !== 'POST') throw new BusinessApiError(405,'METHOD_NOT_ALLOWED','POST is required.')
         await authorization.authorizeProject(pool, actor.userId, projectId, 'asset.write')
-        validateSequenceFrameInput(body, sequenceRoute[1] as 'generate'|'remove-background')
+        try { validateSequenceRequest(body, sequenceRoute[1] as 'generate'|'remove-background'|'export-asset'|'infer-viewpoint') } catch (error) { throw new BusinessApiError(422, 'VALIDATION', error instanceof Error ? error.message : 'Invalid sequence frame request.') }
         if (sequenceRoute[1] === 'generate') {
           try {
-            const result = await adapter.image({projectId,taskId:key!,prompt:`Generate a game sprite sequence frame for ${body.action} frame ${body.frameIndex}; preserve visual anchor ${body.anchorId}.`,source:'sequence-frame',invocationId:key!})
+            const result = await adapter.image({projectId,taskId:key!,prompt:promptForSequenceFrame({action:String(body.action),frameIndex:Number(body.frameIndex),anchorId:String(body.anchorId),perspective:typeof body.perspective==='string'?body.perspective:undefined,facing:typeof body.facing==='string'?body.facing:undefined,appearanceHint:typeof body.appearanceHint==='string'?body.appearanceHint:undefined}),source:'sequence-frame',invocationId:key!})
             if (!storage) throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。',true)
-            const generated = await sharp(result.bytes).png().toBuffer()
+            const normalized = await normalizeSequenceFrame(result.bytes, Number(body.frameWidth) || 128, Number(body.frameHeight) || 128)
             const client = await pool.connect()
             try {
-              const material = await storage.saveGenerated(client,{projectId,fileName:`sequence-frame-${body.action}-${body.frameIndex}.png`,mediaType:'image/png',bytes:generated,source:{operation:'sequence-frame-generate',requestId:result.requestId},owner:{type:'canvas_object',id:String(body.assetId)}})
+              const material = await storage.saveGenerated(client,{projectId,fileName:`sequence-frame-${body.action}-${body.frameIndex}.png`,mediaType:'image/png',bytes:normalized.bytes,source:{operation:'sequence-frame-generate',requestId:result.requestId},owner:{type:'canvas_object',id:String(body.assetId)}})
               await storage.markGeneratedCommitted(projectId,material.materialId).catch(()=>{})
-              return {status:201,data:{assetRef:`material:${material.materialId}`,materialId:material.materialId,requestId:result.requestId}}
+              return {status:201,data:{assetRef:`material:${material.materialId}`,materialId:material.materialId,requestId:result.requestId,frameWidth:normalized.frameWidth,frameHeight:normalized.frameHeight,pivot:normalized.pivot}}
             } finally { client.release() }
           } catch (error) { throw error instanceof ModelProviderError ? new BusinessApiError(503,'MODEL_UNAVAILABLE','图像模型暂时不可用，请重试。',true) : error }
         }
@@ -232,13 +233,35 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         try {
           const reference = await storage.readImage(client, projectId, sourceRef.replace(/^material:/,''))
           const edited = await adapter.image({projectId,taskId:key!,source:'sequence-frame.removeBackground',reference,prompt:'Remove only the background. Preserve the subject and return a PNG with a real transparent alpha channel.'})
-          const bytes = await sharp(edited.bytes).png().toBuffer()
-          const material = await storage.saveGenerated(client,{projectId,fileName:'sequence-frame-transparent.png',mediaType:'image/png',bytes,source:{operation:'sequence-frame-remove-background',requestId:edited.requestId},owner:{type:'canvas_object',id:String(body.assetId ?? sourceRef)}})
+          const normalized = await normalizeSequenceFrame(edited.bytes, Number(body.frameWidth) || 128, Number(body.frameHeight) || 128)
+          const material = await storage.saveGenerated(client,{projectId,fileName:'sequence-frame-transparent.png',mediaType:'image/png',bytes:normalized.bytes,source:{operation:'sequence-frame-remove-background',requestId:edited.requestId},owner:{type:'canvas_object',id:String(body.assetId ?? sourceRef)}})
           await storage.markGeneratedCommitted(projectId,material.materialId).catch(()=>{})
-          return {status:201,data:{assetRef:`material:${material.materialId}`,materialId:material.materialId,versionIncremented:false}}
+          return {status:201,data:{assetRef:`material:${material.materialId}`,materialId:material.materialId,versionIncremented:false,frameWidth:normalized.frameWidth,frameHeight:normalized.frameHeight,pivot:normalized.pivot}}
         } catch (error) {
           if (error instanceof ModelProviderError) throw new BusinessApiError(503,'BACKGROUND_REMOVAL_FAILED','未能生成带透明背景的图片，请重试。',true)
           throw error
+        } finally { client.release() }
+      }
+      if (sequenceRoute?.[1] === 'infer-viewpoint') {
+        const result = await adapter.structured({ projectId, taskId: key!, prompt: 'Classify this game asset as side or topdown perspective and left or right facing. Return JSON with perspective and facing.', context: `assetId=${String(body.assetId)} referenceMaterialId=${String(body.referenceMaterialId ?? '')}`, schema: { type: 'object', properties: { perspective: { enum: ['side','topdown'] }, facing: { enum: ['left','right'] }, reason: { type: 'string' } }, required: ['perspective','facing'] }, source: 'sequence-frame.infer-viewpoint', invocationId: key! })
+        const value = result.result
+        return { status: 200, data: { perspective: value.perspective === 'topdown' ? 'topdown' : 'side', facing: value.facing === 'left' ? 'left' : 'right', reason: typeof value.reason === 'string' ? value.reason.slice(0, 500) : undefined } }
+      }
+      if (sequenceRoute?.[1] === 'export-asset') {
+        if (!storage) throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。',true)
+        const actions = body.actions as Record<string, { frameIds?: unknown; frameCount?: unknown }>
+        const frames: Array<{bytes:Uint8Array;action:string;frameIndex:number}> = []
+        const client = await pool.connect()
+        try {
+          for (const [action, group] of Object.entries(actions)) {
+            if (!Array.isArray(group.frameIds) || group.frameIds.length !== group.frameCount || group.frameIds.length > SEQUENCE_LIMITS.maxFramesPerAction) throw new BusinessApiError(422,'VALIDATION','Invalid action frame count.')
+            for (let index = 0; index < group.frameIds.length; index++) { const ref = String(group.frameIds[index]); const image = await storage.readImage(client, projectId, ref.replace(/^material:/,'')); const normalized = await normalizeSequenceFrame(image.bytes, Number(body.frameWidth), Number(body.frameHeight)); frames.push({ bytes: normalized.bytes, action, frameIndex: index }) }
+          }
+          const sheet = await composeSpriteSheet(frames, Number(body.frameWidth), Number(body.frameHeight))
+          const material = await storage.saveGenerated(client,{projectId,fileName:`${String(body.name).trim()}.png`,mediaType:'image/png',bytes:sheet,source:{operation:'sequence-frame-export'},owner:{type:'canvas_object',id:String(body.assetId)}})
+          await storage.markGeneratedCommitted(projectId,material.materialId).catch(()=>{})
+          const asset = await new ServerModeService(createPostgresRepositories(pool), workflowNodeRegistry).createAsset(projectId,{name:String(body.name).trim(),type:'image',material:{id:material.materialId,uri:material.uri,mediaType:'image/png',mock:false},actual:{width:Number(body.frameWidth),height:Number(body.frameHeight),format:'png',sizeBytes:sheet.byteLength},source:{kind:'canvas'},specification:{usage:'sprite-sheet',visualStyle:'',target:{width:Number(body.frameWidth),height:Number(body.frameHeight),format:'png',engine:null},constraints:[],referenceAssetIds:[]},changeNote:'Exported sequence frame sprite sheet'})
+          return {status:201,data:{asset:asset.asset,version:asset.version,spriteSheetRef:`material:${material.materialId}`,manifest:{frameWidth:Number(body.frameWidth),frameHeight:Number(body.frameHeight),actions}}}
         } finally { client.release() }
       }
 
