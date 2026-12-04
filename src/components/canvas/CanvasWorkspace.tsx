@@ -43,7 +43,13 @@ import { AgentComposer } from './AgentComposer'
 import {WorkflowConnections,type OpenCanvasOutputPicker} from './WorkflowConnections'
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type ReactNode, type MouseEvent, type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { AlignLeft, AlignCenter, AlignRight, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceBetween, AlignStartHorizontal, AlignStartVertical, AlignVerticalSpaceBetween, FlipHorizontal2, FlipVertical2, RotateCwSquare, RotateCw } from 'lucide-react'
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Eye, EyeOff, Lock, Unlock, ChevronDown, ChevronRight, Circle, ClipboardPaste, Copy, Eraser, Expand, File, GitBranch, Group, ImageUp, Scan, ExternalLink, Hand, ImagePlus, Layers3, LayoutDashboard, LogIn, LogOut, Minus, MousePointer2, Move, PackagePlus, Palette, Pencil, Plus, Redo2, Ruler, Save, Sparkles, Square, Trash2, Type, Undo2, UserPlus, UserRound, Workflow, X } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Eye, EyeOff, Film, Lock, Unlock, ChevronDown, ChevronRight, Circle, ClipboardPaste, Copy, Eraser, Expand, File, GitBranch, Group, ImageUp, Scan, ExternalLink, Hand, ImagePlus, Layers3, LayoutDashboard, LogIn, LogOut, Minus, MousePointer2, Move, PackagePlus, Palette, Pencil, Play, Plus, Redo2, Ruler, Save, Sparkles, Square, Trash2, Type, Undo2, UserPlus, UserRound, Workflow, X } from 'lucide-react'
+import { SequenceFrameModal } from './SequenceFrameModal'
+import { createProductionSequenceFrameAdapter } from '@/server-mode/SequenceFramePanel'
+import { getMaterialDisplayUrl } from '@/app/service-access/material-preview'
+import { analyzeCharacterImageElement, inferCharacterPlayConfig } from '@/game/character-inference'
+import { computePlayableCameraFollow, extractWorldColliders, stepPlayableCharacter, type PlayableCharacterState, type PlayableInput } from '@/game/playable-world'
+import { createSequenceFrameJob, isSequenceFramesComplete, runSequenceFrameJob, type PersistedSequenceFrames, type SequenceFacing } from '@/game/sequence-frame-pipeline'
 import { Button } from '@/components/ui/button'
 import { InlineName } from '@/components/ui/inline-name'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
@@ -566,10 +572,198 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const [bindingBusy,setBindingBusy]=useState(false)
  const [view,setView]=useState<CanvasView>('canvas')
  const [canvasMode,setCanvasMode]=useState<'orchestration'|'playable'>('orchestration')
- useEffect(()=>{const open=()=>setCanvasMode('playable');window.addEventListener('forge-open-playable-world',open);return()=>window.removeEventListener('forge-open-playable-world',open)},[])
+ const [playableHeroId,setPlayableHeroId]=useState<string|null>(null)
+ const [playableRender,setPlayableRender]=useState<{x:number;y:number;facing:SequenceFacing;action:'idle'|'move'|'action';frameIndex:number}|null>(null)
+ const [playableAutoStatus,setPlayableAutoStatus]=useState<'idle'|'generating'|'ready'|'fallback'>('idle')
+ const [playableFrameUrls,setPlayableFrameUrls]=useState<Record<string,string>>({})
+ const [sequenceModalState,setSequenceModalState]=useState<{objectId:string;opener:HTMLElement|null}|null>(null)
+ const playableCharRef=useRef<PlayableCharacterState|null>(null)
+ const playableSpawnRef=useRef<{heroId:string;x:number;y:number;width:number;height:number;camera:{x:number;y:number}}|null>(null)
+ const playableKeysRef=useRef<Set<string>>(new Set())
+ const playableAutoPrepRef=useRef<string|null>(null)
  const [playEpoch,setPlayEpoch]=useState(0)
- const onRestartPlayable=()=>setPlayEpoch(value=>value+1)
- const playableObjects=objects.filter(object=>object.gameHtml||object.image||object.shape)
+ const playableHero=useMemo(()=>playableHeroId?objects.find(o=>o.id===playableHeroId)??null:null,[objects,playableHeroId])
+ const projectPlayContext=useMemo(()=>{
+  const textNotes=objects.filter(o=>o.text?.trim()).map(o=>`${o.name} ${o.text}`).join(' ')
+  return [project.name,project.genre,project.style,textNotes].filter(Boolean).join(' ')
+ },[objects,project.genre,project.name,project.style])
+ const resolveObjectPlayConfig=useCallback((object:CanvasObject)=>{
+  const imgEl=boardRef.current?.querySelector<HTMLImageElement>(`[data-canvas-object-id="${CSS.escape(object.id)}"] .canvas-image-fill img`)
+  const visual=analyzeCharacterImageElement(imgEl)
+  return inferCharacterPlayConfig({
+   projectContext:projectPlayContext,
+   layerName:object.name,
+   layerCaption:object.caption,
+   layerSource:object.source,
+   width:object.width,
+   height:object.height,
+   flippedX:object.flippedX,
+   persistedPerspective:object.playPerspective,
+   persistedFacing:object.playFacing,
+   visualFacingHint:visual.visualFacingHint,
+   visualPerspectiveHint:visual.visualPerspectiveHint,
+  })
+ },[projectPlayContext])
+ const playableConfig=useMemo(()=>playableHero?resolveObjectPlayConfig(playableHero):null,[playableHero,resolveObjectPlayConfig])
+ const startInPlacePlay=useCallback((hero:CanvasObject)=>{
+  const inferred=resolveObjectPlayConfig(hero)
+  setSequenceModalState(null)
+  setCropEditor(null)
+  setImageAction(null)
+  setSelected([hero.id])
+  playableSpawnRef.current={heroId:hero.id,x:hero.x,y:hero.y,width:hero.width,height:hero.height,camera:{...cameraRef.current}}
+  playableCharRef.current={x:hero.x,y:hero.y,width:hero.width,height:hero.height,vx:0,vy:0,grounded:false,facing:inferred.facing,action:'idle',actionTimer:0}
+  setPlayableRender({x:hero.x,y:hero.y,facing:inferred.facing,action:'idle',frameIndex:0})
+  setPlayableHeroId(hero.id)
+  setCanvasMode('playable')
+  setPlayEpoch(value=>value+1)
+  boardRef.current?.focus({preventScroll:true})
+  if(isSequenceFramesComplete(hero.sequenceFrames)){setPlayableAutoStatus('ready');return}
+  if(!server||server.directDraft||!canEdit){setPlayableAutoStatus('fallback');return}
+  if(playableAutoPrepRef.current===hero.id)return
+  playableAutoPrepRef.current=hero.id
+  setPlayableAutoStatus('generating')
+  void (async()=>{
+   try{
+    const adapter=createProductionSequenceFrameAdapter()
+    const anchorId=hero.material?.id??hero.id
+    const job=createSequenceFrameJob({id:`sequence-${hero.id}`,assetId:hero.id,kind:'character',anchorId,perspective:inferred.perspective,facing:inferred.facing,appearanceHint:hero.name,referenceMaterialId:hero.material?.id})
+    const done=await runSequenceFrameJob(job,{
+     frameWidth:128,frameHeight:128,
+     produce:input=>adapter.produce({...input,projectId:project.id,assetId:hero.id,anchorId,perspective:inferred.perspective,facing:inferred.facing,appearanceHint:hero.name,referenceMaterialId:hero.material?.id}),
+     removeBackground:(assetRef,meta)=>adapter.removeBackground({projectId:project.id,assetId:hero.id,assetRef,perspective:meta?.perspective??inferred.perspective,facing:meta?.facing??inferred.facing,appearanceHint:meta?.appearanceHint??hero.name,frameWidth:128,frameHeight:128}),
+    })
+    if(done.status==='succeeded'&&done.spec){
+     const persisted:PersistedSequenceFrames={anchorId,perspective:inferred.perspective,facing:inferred.facing,frameWidth:done.spec.frameWidth,frameHeight:done.spec.frameHeight,pivot:done.spec.pivot??{x:64,y:123},actions:done.spec.actions,updatedAt:new Date().toISOString()}
+     const latest=objectsRef.current.map(o=>o.id===hero.id?{...o,sequenceFrames:persisted,playPerspective:o.playPerspective??inferred.perspective,playFacing:o.playFacing??inferred.facing}:o)
+     objectsRef.current=latest;setObjects(latest)
+     setPlayableAutoStatus('ready')
+    }else setPlayableAutoStatus('fallback')
+   }catch{
+    setPlayableAutoStatus('fallback')
+   }finally{
+    if(playableAutoPrepRef.current===hero.id)playableAutoPrepRef.current=null
+   }
+  })()
+ },[canEdit,project.id,resolveObjectPlayConfig,server])
+ const exitInPlacePlay=useCallback(()=>{
+  const spawn=playableSpawnRef.current
+  if(spawn){
+   setCameraPosition(spawn.camera.x,spawn.camera.y)
+   const currentHero=objectsRef.current.find(o=>o.id===spawn.heroId)
+   if(currentHero&&(currentHero.x!==spawn.x||currentHero.y!==spawn.y||currentHero.width!==spawn.width||currentHero.height!==spawn.height)){
+    const restored=objectsRef.current.map(o=>o.id===spawn.heroId?{...o,x:spawn.x,y:spawn.y,width:spawn.width,height:spawn.height}:o)
+    objectsRef.current=restored;setObjects(restored)
+   }
+  }
+  const hadAutoReady=playableAutoStatus==='ready'
+  playableCharRef.current=null
+  playableSpawnRef.current=null
+  playableKeysRef.current.clear()
+  setPlayableRender(null)
+  setPlayableHeroId(null)
+  setCanvasMode('orchestration')
+  if(hadAutoReady)setMessage('序列帧已就绪，可点击右侧「序列帧 / 精灵图」图标查看与导出')
+ },[playableAutoStatus])
+ const restartInPlacePlay=useCallback(()=>{
+  const spawn=playableSpawnRef.current
+  if(spawn&&playableHero){
+   const inferred=resolveObjectPlayConfig(playableHero)
+   playableCharRef.current={x:spawn.x,y:spawn.y,width:spawn.width,height:spawn.height,vx:0,vy:0,grounded:false,facing:inferred.facing,action:'idle',actionTimer:0}
+   setPlayableRender({x:spawn.x,y:spawn.y,facing:inferred.facing,action:'idle',frameIndex:0})
+   setCameraPosition(spawn.camera.x,spawn.camera.y)
+  }
+  setPlayEpoch(value=>value+1)
+ },[playableHero,resolveObjectPlayConfig])
+ useEffect(()=>{
+  const open=()=>{
+   const target=objectsRef.current.find(o=>selected.includes(o.id)&&isImageLayer(o))??objectsRef.current.find(o=>isImageLayer(o))
+   if(target)startInPlacePlay(target)
+   else setCanvasMode('playable')
+  }
+  window.addEventListener('forge-open-playable-world',open)
+  return()=>window.removeEventListener('forge-open-playable-world',open)
+ },[selected,startInPlacePlay])
+ useEffect(()=>{
+  if(canvasMode!=='playable'||!playableHero?.sequenceFrames)return
+  const allRefs=Object.values(playableHero.sequenceFrames.actions).flatMap(a=>a.frameIds)
+  const missing=allRefs.filter(ref=>ref&&!playableFrameUrls[ref])
+  if(!missing.length)return
+  let cancelled=false
+  void Promise.all(missing.map(async ref=>{
+   if(!ref.startsWith('material:'))return [ref,ref] as const
+   try{return [ref,await getMaterialDisplayUrl({projectId:project.id,materialId:ref.slice('material:'.length),mediaType:'image/png'})] as const}
+   catch{return [ref,''] as const}
+  })).then(entries=>{
+   if(cancelled)return
+   setPlayableFrameUrls(prev=>{const next={...prev};for(const [r,u] of entries)if(u)next[r]=u;return next})
+  })
+  return()=>{cancelled=true}
+ },[canvasMode,playableFrameUrls,playableHero,project.id])
+ useEffect(()=>{
+  if(canvasMode!=='playable'||!playableHeroId||!playableConfig)return
+  const down=(e:KeyboardEvent)=>{
+   const target=e.target instanceof Element?e.target:null
+   if(target?.closest('input,textarea,select,[contenteditable=true]'))return
+   if(e.key==='Escape'){e.preventDefault();exitInPlacePlay();return}
+   const key=e.key.toLowerCase()
+   if(['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright',' ','j','enter'].includes(key)){
+    e.preventDefault()
+    playableKeysRef.current.add(key)
+   }
+  }
+  const up=(e:KeyboardEvent)=>{playableKeysRef.current.delete(e.key.toLowerCase())}
+  const blur=()=>{playableKeysRef.current.clear()}
+  window.addEventListener('keydown',down)
+  window.addEventListener('keyup',up)
+  window.addEventListener('blur',blur)
+  let raf=0,last=performance.now(),animClock=0
+  const tick=(now:number)=>{
+   const dt=Math.min(0.05,Math.max(0.001,(now-last)/1000))
+   last=now
+   animClock+=dt
+   const current=playableCharRef.current
+   const spawn=playableSpawnRef.current
+   if(current&&spawn){
+    const keys=playableKeysRef.current
+    const input:PlayableInput={
+     left:keys.has('a')||keys.has('arrowleft'),
+     right:keys.has('d')||keys.has('arrowright'),
+     up:keys.has('w')||keys.has('arrowup'),
+     down:keys.has('s')||keys.has('arrowdown'),
+     jump:keys.has(' ')||keys.has('w')||keys.has('arrowup'),
+     action:keys.has('j')||keys.has('enter')||(playableConfig.perspective==='topdown'&&keys.has(' ')),
+    }
+    const colliders=extractWorldColliders(objectsRef.current,playableHeroId)
+    const stepped=stepPlayableCharacter(current,input,colliders,{
+     perspective:playableConfig.perspective,
+     dt,
+     fallbackGroundY:spawn.y+spawn.height,
+    })
+    playableCharRef.current=stepped
+    const board=boardRef.current
+    if(board){
+     const followed=computePlayableCameraFollow({
+      heroX:stepped.x,heroY:stepped.y,heroWidth:stepped.width,heroHeight:stepped.height,
+      cameraX:cameraRef.current.x,cameraY:cameraRef.current.y,zoom:zoomRef.current,
+      viewportWidth:board.clientWidth,viewportHeight:board.clientHeight,dt,
+     })
+     if(followed)setCameraPosition(followed.x,followed.y)
+    }
+    const fps=stepped.action==='action'?12:stepped.action==='move'?10:5
+    setPlayableRender({x:stepped.x,y:stepped.y,facing:stepped.facing,action:stepped.action,frameIndex:Math.floor(animClock*fps)})
+   }
+   raf=requestAnimationFrame(tick)
+  }
+  raf=requestAnimationFrame(tick)
+  return()=>{
+   cancelAnimationFrame(raf)
+   window.removeEventListener('keydown',down)
+   window.removeEventListener('keyup',up)
+   window.removeEventListener('blur',blur)
+  }
+ },[canvasMode,exitInPlacePlay,playableConfig,playableHeroId])
+ const playableObjects=objects.filter(object=>object.gameHtml)
  const rulersVisible=view==='canvas'&&rulersOn
  const [leftPanelWidth,setLeftPanelWidth]=useState(280)
  const [rightPanelWidth,setRightPanelWidth]=useState(280)
@@ -1173,10 +1367,11 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const patch=(id:string,changes:Partial<CanvasObject>)=>commit(objectsRef.current.map(o=>o.id===id&&(!lockedIds.has(o.id)||Object.keys(changes).every(key=>key==='locked'||key==='hidden'))?{...o,...changes}:o))
  const startPanAt=(clientX:number,clientY:number)=>{flushPendingViewport();drag.current={mode:'pan',startX:clientX,startY:clientY,before:clone(objectsRef.current),ids:[],panX:cameraRef.current.x,panY:cameraRef.current.y,changed:false};setIsPanning(true)}
  const movePanTo=(clientX:number,clientY:number)=>{const current=drag.current;if(!current||current.mode!=='pan')return;const dx=clientX-current.startX,dy=clientY-current.startY;if(Math.abs(dx)+Math.abs(dy)<1)return;current.changed=true;userAdjustedViewportRef.current=true;setCameraPosition(current.panX+dx,current.panY+dy)}
- const startObjectDragAt=(id:string,clientX:number,clientY:number)=>{if(!canEdit||objectsRef.current.find(object=>object.id===id)?.locked)return;flushPendingViewport();const ids=(selected.includes(id)?selected:[id]).filter(key=>objectsRef.current.some(object=>object.id===key&&!object.locked&&!object.hidden));setSelected(ids);drag.current={mode:'move',startX:clientX,startY:clientY,before:clone(objectsRef.current),ids,panX:cameraRef.current.x,panY:cameraRef.current.y,changed:false}}
+ const startObjectDragAt=(id:string,clientX:number,clientY:number)=>{if(canvasMode==='playable'||!canEdit||objectsRef.current.find(object=>object.id===id)?.locked)return;flushPendingViewport();const ids=(selected.includes(id)?selected:[id]).filter(key=>objectsRef.current.some(object=>object.id===key&&!object.locked&&!object.hidden));setSelected(ids);drag.current={mode:'move',startX:clientX,startY:clientY,before:clone(objectsRef.current),ids,panX:cameraRef.current.x,panY:cameraRef.current.y,changed:false}}
  const moveObjectTo=(clientX:number,clientY:number)=>{const current=drag.current;if(!current||current.mode!=='move')return;const dx=clientX-current.startX,dy=clientY-current.startY;if(Math.abs(dx)+Math.abs(dy)<2)return;current.changed=true;const scale=zoomRef.current/100,next=current.before.map(object=>!current.ids.includes(object.id)?object:{...object,x:Math.round(object.x+dx/scale),y:Math.round(object.y+dy/scale)});objectsRef.current=next;setObjects(next)}
  const startDrag=(e:ReactPointerEvent,mode:'move'|'resize'|'pan',id?:string,resizeDirection=resizeCorners[3])=>{
   if(planEditBusy.current)return
+  if(canvasMode==='playable'&&mode!=='pan')return
   if(mode==='pan'?e.button!==0&&e.button!==1:e.button!==0)return
   if(mode==='pan'&&e.button===1)e.preventDefault()
   flushPendingViewport()
@@ -2368,7 +2563,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    </div></div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='recovering'&&<div className="canvas-toast" role="status">正在恢复项目操作 · 已处理 {canvas.recovery.recovered}</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='completed'&&canvas.recovery.recovered>0&&<div className="canvas-toast" role="status">恢复完成 · {canvas.recovery.recovered} 项</div>}{canvas.recovery.projectId===project.id&&canvas.recovery.phase==='failed'&&<div className="canvas-toast" role="alert"><strong>恢复失败，需要处理</strong>{canvas.recovery.failures.map((failure,index)=><div key={failure.operationId||index}><p>{failure.operationId||'恢复队列'}：{failure.message}</p>{failure.canRetainAgentAsset&&<Button className="ui-button" onClick={()=>void canvas.recovery.retainAgentAsset(failure.operationId)}>保留资产并结束关联</Button>}</div>)}<p>数据已保留，请检查素材与画布冲突后重试。</p><Button className="ui-button" onClick={canvas.recovery.retry}>重试恢复</Button></div>}
   {message&&<div className="canvas-toast" role="status">{message}</div>}
   </div>
-  <div className={`canvas-layout ${canvasMode==='playable'?'is-playable-world':''} ${inspectorOpen?'':'inspector-closed'} ${layersOpen?'':'layers-closed'}`}><div className="canvas-main"><ContextMenu.Root modal={false}><ContextMenu.Trigger asChild disabled={view!=='canvas'}><div className={`canvas-stage-scroll ${view==='compare'?'is-compare':''} ${isPanning?'is-panning':handMode?'is-hand-mode':drawingTool?'is-drawing-mode':''}${fileDragActive&&canImportImages?' is-file-drop-target':''}`} ref={boardRef} tabIndex={-1} onContextMenu={event=>{
+  <div className={`canvas-layout ${canvasMode==='playable'&&!playableHeroId?'is-playable-world':''} ${canvasMode==='playable'&&playableHeroId?'is-in-place-play':''} ${inspectorOpen?'':'inspector-closed'} ${layersOpen?'':'layers-closed'}`}><div className="canvas-main"><ContextMenu.Root modal={false}><ContextMenu.Trigger asChild disabled={view!=='canvas'||canvasMode==='playable'}><div className={`canvas-stage-scroll ${view==='compare'?'is-compare':''} ${isPanning?'is-panning':handMode?'is-hand-mode':drawingTool?'is-drawing-mode':''}${fileDragActive&&canImportImages?' is-file-drop-target':''}`} ref={boardRef} tabIndex={-1} onContextMenu={event=>{
    if(view!=='canvas')return
    const target=event.target as HTMLElement
    const planId=target.closest<HTMLElement>('[data-plan-node]')?.dataset.planNode
@@ -2636,9 +2831,18 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       setCropEditor({id:o.id,aspect:image.naturalWidth/image.naturalHeight})
       return true
      }
-     return <div key={o.id} className={`canvas-object ${o.width===0?'is-zero-width':''} ${o.height===0?'is-zero-height':''} ${o.container==='frame'?'canvas-frame':''} ${o.gameHtml?'canvas-game-object':''} ${outputDraft&&o.group==='note'?'canvas-note':''} ${textLayer?'canvas-object-text':''} ${textLayer&&autoHeightText(o)&&!workflowImage?'canvas-text-auto':''} ${imageLayer&&o.image?'canvas-object-image':''} ${o.shape?`canvas-object-${o.shape}`:''} ${selected.includes(o.id)?'selected':''} ${isAssetMarked(o)?'canvas-saved-asset':''} ${agentPreview&&agentIds.includes(o.id)?'agent-selected':''}`} data-canvas-object-id={o.id}
+     const isPlayingHero=canvasMode==='playable'&&o.id===playableHeroId&&!!playableRender
+     const renderX=isPlayingHero?playableRender.x:o.x
+     const renderY=isPlayingHero?playableRender.y:o.y
+     const heroBaseFacing=playableConfig?.facing??'right'
+     const heroFlipByPlay=isPlayingHero?(playableRender.facing!==heroBaseFacing):false
+     const effectiveFlipX=isPlayingHero?(Boolean(o.flippedX)!==heroFlipByPlay):Boolean(o.flippedX)
+     const heroActionFrames=isPlayingHero&&playableRender?o.sequenceFrames?.actions?.[playableRender.action]?.frameIds:undefined
+     const heroActiveFrameRef=isPlayingHero&&playableRender&&heroActionFrames?.length?heroActionFrames[playableRender.frameIndex%heroActionFrames.length]:undefined
+     const heroActiveFrameUrl=heroActiveFrameRef?playableFrameUrls[heroActiveFrameRef]:undefined
+     return <div key={o.id} className={`canvas-object ${o.width===0?'is-zero-width':''} ${o.height===0?'is-zero-height':''} ${o.container==='frame'?'canvas-frame':''} ${o.gameHtml?'canvas-game-object':''} ${outputDraft&&o.group==='note'?'canvas-note':''} ${textLayer?'canvas-object-text':''} ${textLayer&&autoHeightText(o)&&!workflowImage?'canvas-text-auto':''} ${imageLayer&&o.image?'canvas-object-image':''} ${o.shape?`canvas-object-${o.shape}`:''} ${selected.includes(o.id)?'selected':''} ${isAssetMarked(o)?'canvas-saved-asset':''} ${agentPreview&&agentIds.includes(o.id)?'agent-selected':''} ${isPlayingHero?`is-playing-hero is-playing-${playableRender.action}`:''} ${o.collisionMode==='background'?'is-collision-background':''}`} data-canvas-object-id={o.id}
       data-workflow-layer={presentation?.role}
-      data-text-valign={textLayer&&!autoHeightText(o)&&!workflowCard?o.textVerticalAlign:undefined} style={{left:o.x+50,top:o.y+68,width:workflowCard?viewObject.width:o.width,height:workflowCard||workflowImage||autoHeightText(o)?viewObject.height:o.height,opacity:o.opacity/100,transform:o.rotation||o.flippedX||o.flippedY?`rotate(${o.rotation??0}deg) scale(${o.flippedX?-1:1}, ${o.flippedY?-1:1})`:undefined,...(textLayer?{backgroundColor:ownsEditor?'transparent':textSurface??'transparent'}:transparentImage?{backgroundColor:'transparent'}:{})}} role={ownsEditor?'group':'button'} tabIndex={0} aria-label={`${title}，${o.gameHtml?'可玩游戏预览':o.result?'画布结果':'画布对象'}`} aria-pressed={ownsEditor?undefined:selected.includes(o.id)} onKeyDown={e=>{
+      data-text-valign={textLayer&&!autoHeightText(o)&&!workflowCard?o.textVerticalAlign:undefined} style={{left:renderX+50,top:renderY+68,width:workflowCard?viewObject.width:o.width,height:workflowCard||workflowImage||autoHeightText(o)?viewObject.height:o.height,opacity:o.opacity/100,transform:o.rotation||effectiveFlipX||o.flippedY?`rotate(${o.rotation??0}deg) scale(${effectiveFlipX?-1:1}, ${o.flippedY?-1:1})`:undefined,...(textLayer?{backgroundColor:ownsEditor?'transparent':textSurface??'transparent'}:transparentImage?{backgroundColor:'transparent'}:{})}} role={ownsEditor?'group':'button'} tabIndex={0} aria-label={`${title}，${o.gameHtml?'可玩游戏预览':o.result?'画布结果':'画布对象'}`} aria-pressed={ownsEditor?undefined:selected.includes(o.id)} onKeyDown={e=>{
       if(e.target!==e.currentTarget||(e.key!=='Enter'&&e.key!==' '))return
       e.preventDefault()
       if(e.key==='Enter'&&selected.includes(o.id)&&tool==='select'){
@@ -2693,7 +2897,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
         event.currentTarget.closest<HTMLElement>('.canvas-object')?.focus({preventScroll:true})
        }
       }:undefined}
-     >{o.text}</div>:o.image?(liveCropEditor?.id===o.id?
+     >{o.text}</div>:heroActiveFrameUrl?<img className="canvas-playable-sprite-frame" src={heroActiveFrameUrl} alt={title} draggable={false}/>:o.image?(liveCropEditor?.id===o.id?
       <ImageCropEditor key={o.material?.id??o.image} layer={o} aspect={liveCropEditor.aspect} zoom={zoom/100}
        onConfirm={imageCrop=>{if(o.imageFillMode!=='crop'||imageCrop!==o.imageCrop)patch(o.id,{imageFillMode:'crop',imageCrop});setCropEditor(null);boardRef.current?.focus({preventScroll:true})}}
        onCancel={()=>{setCropEditor(null);boardRef.current?.focus({preventScroll:true})}}/>
@@ -2737,7 +2941,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
          {needsReview&&sourceReview.loaded&&<Button size="sm" onClick={()=>{setSourceReview(null);setSourceDetailId(null)}}>已核对来源</Button>}
         </Popover.Content>
        </Popover.Portal>
-      </Popover.Root>}{canEdit&&tool==='select'&&selected.length===1&&selected[0]===o.id&&!lockedIds.has(o.id)&&liveCropEditor?.id!==o.id&&renderResizeHandles(o,outputBox)}{node&&badgeStatus&&!workflowImage&&presentation?.role!=='output'&&<span className={`canvas-node-run run-${badgeStatus}`} aria-label={`节点执行状态 ${node.nodeId}`}>{runStatusLabels[badgeStatus]??badgeStatus}</span>}</div>})}
+      </Popover.Root>}{canvasMode!=='playable'&&canEdit&&tool==='select'&&selected.length===1&&selected[0]===o.id&&!lockedIds.has(o.id)&&liveCropEditor?.id!==o.id&&renderResizeHandles(o,outputBox)}{node&&badgeStatus&&!workflowImage&&presentation?.role!=='output'&&<span className={`canvas-node-run run-${badgeStatus}`} aria-label={`节点执行状态 ${node.nodeId}`}>{runStatusLabels[badgeStatus]??badgeStatus}</span>}</div>})}
     {gameGenerating&&!objects.some(object=>object.gameHtml)&&<div className="canvas-game-loading canvas-game-object" role="status"><GameGenerationAnimation/></div>}{shapeDraft&&<div className={`canvas-object canvas-shape-preview ${shapeDraft.textMode==='canvas'?'canvas-text-preview':`canvas-object-${shapeDraft.shape}`}`} style={{left:shapeDraft.x+50,top:shapeDraft.y+68,width:shapeDraft.width,height:shapeDraft.height}}>{!shapeDraft.textMode&&<div className="canvas-shape" style={{backgroundColor:`color-mix(in srgb, ${shapeDraft.shapeFill} ${shapeDraft.shapeFillOpacity}%, transparent)`,borderColor:shapeDraft.shapeStroke,borderWidth:shapeDraft.shapeStrokeWidth,borderRadius:shapeDraft.shape==='ellipse'?'50%':shapeDraft.cornerRadius}}/>}</div>}{agentPreview&&<><div className="agent-preview-chip"><Sparkles size={13}/> Agent 建议 · 排列 {agentIds.length} 个对象</div>{agentTargets.map((o,i)=><div key={o.id} className="agent-target" style={{left:380+(i%2)*300,top:136+Math.floor(i/2)*260,width:o.width,height:o.height}}><span>{o.name}</span></div>)}</>}
     {textDraft&&textDraft.projectId===project.id&&textDraft.documentId===canvas.document?.id&&canEdit&&<textarea
      className="canvas-text-draft canvas-text-edit" aria-label="输入新图层文本" autoFocus
@@ -2768,7 +2972,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
        onKeyDown={event=>{if(event.key==='F2'){event.preventDefault();startLayerRename(object.id,'canvas')}}}>{renderLayerName(object,false)}</button>}
      </div>
     })}
-    {[...selectedObjects.filter(object=>object.container!=='group'),...(hoveredLayer&&hoveredLayer.container!=='group'&&!selected.includes(hoveredLayer.id)?[hoveredLayer]:[])].map(displayObject).map(object=><div key={object.id}
+    {canvasMode!=='playable'&&[...selectedObjects.filter(object=>object.container!=='group'),...(hoveredLayer&&hoveredLayer.container!=='group'&&!selected.includes(hoveredLayer.id)?[hoveredLayer]:[])].map(displayObject).map(object=><div key={object.id}
      className={`canvas-selection-outline${isAssetMarked(object)?' is-asset':''}${hoveredLayer?.id===object.id?' is-hovered':''}${selected.includes(object.id)?' is-selected':''}`}
      data-workflow-input={formalInputObjectIds.has(object.id)||undefined}
      data-workflow-output={['managed-output','enroll-output','output'].includes(workflowCardFor(object)?.role??'')||undefined} aria-hidden="true" style={{
@@ -2794,7 +2998,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      {canEdit&&tool==='select'&&multiSelection&&selectedObjects.every(object=>!object.container&&!lockedIds.has(object.id))&&renderResizeHandles()}
     </div>}
     {marqueeRect&&<div className="canvas-marquee" style={marqueeRect} aria-hidden="true"/>}
-    {selectedObject&&selectedBounds&&!marqueeRect&&!liveCropEditor&&<div className="canvas-selection-toolbar" style={{left:camera.x+(selectedBounds.x+50+selectedBounds.width)*zoom/100+8,top:camera.y+(selectedBounds.y+68)*zoom/100}} role="toolbar" aria-orientation="vertical" aria-label={`${selectedObject.name}快捷操作`}>
+    {canvasMode!=='playable'&&selectedObject&&selectedBounds&&!marqueeRect&&!liveCropEditor&&<div className="canvas-selection-toolbar" style={{left:camera.x+(selectedBounds.x+50+selectedBounds.width)*zoom/100+8,top:camera.y+(selectedBounds.y+68)*zoom/100}} role="toolbar" aria-orientation="vertical" aria-label={`${selectedObject.name}快捷操作`}>
      {multiSelection&&<button disabled={!canEdit} onClick={groupSelection} title="编组" aria-label="编组"><Group size={15}/></button>}
      {!textShortcut&&canShowOutputAction&&canEdit&&server?.onAddToOutput&&<button disabled={outputSelectionDisabled}
       onClick={event=>server.onAddToOutput?.(selectedObjects.map(object=>object.id),event.currentTarget)} title="添加到 Output Card" aria-label="添加到 Output Card"><PackagePlus size={15}/></button>}
@@ -2815,6 +3019,9 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
        {textImageId===textShortcut.id?<GenerationSpinner size={15}/>:<Sparkles size={15}/>}
       </button>}
      </>:imageShortcut?<>
+      <button type="button" onClick={()=>startInPlacePlay(imageShortcut)} title="画布试玩" aria-label="画布试玩"><Play size={15}/></button>
+      <button type="button" onClick={event=>setSequenceModalState({objectId:imageShortcut.id,opener:event.currentTarget})} title="序列帧 / 精灵图" aria-label="序列帧 / 精灵图"><Film size={15}/></button>
+      <span className="canvas-selection-toolbar-divider" aria-hidden="true"/>
       <button disabled={resourceDisabled||!assetCandidates.length||assetSaving} onClick={isAssetMarked(imageShortcut)?removeImageAsset:event=>openSave(event.currentTarget)} title={isAssetMarked(imageShortcut)?'移除资产':'添加为资产'} aria-label={isAssetMarked(imageShortcut)?'移除资产':'添加为资产'}>{isAssetMarked(imageShortcut)?<Trash2 size={15}/>:<Save size={15}/>}</button>
       <span className="canvas-selection-toolbar-divider" aria-hidden="true"/>
       <button disabled={!canUseImageAgent||removingBackground} onClick={event=>{
@@ -2907,8 +3114,34 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     </>}
    </ContextMenu.Content>
   </ContextMenu.Portal>
-  </ContextMenu.Root>{canvasMode==='playable'&&<section className="canvas-playable-world" aria-label="试玩世界"><header><strong>试玩世界</strong><button type="button" onClick={()=>setPlayEpoch(value=>value+1)}>重开</button></header><div className="canvas-playable-stage" key={playEpoch}>{playableObjects.filter(object=>object.gameHtml).map(object=><GamePrototypeFrame key={object.id} html={object.gameHtml||''} title={object.name}/>) }{!playableObjects.some(object=>object.gameHtml)&&<PlayableCanvasWorld onRestart={onRestartPlayable}/>}</div></section>}{focusedGameId&&objects.find(object=>object.id===focusedGameId)?.gameHtml&&<section className="canvas-game-focus" role="dialog" aria-modal="false" aria-labelledby="canvas-game-focus-title"><header><div><strong id="canvas-game-focus-title">{objects.find(object=>object.id===focusedGameId)?.name||'游戏预览'}</strong><span>可玩预览</span></div><button className="canvas-icon" onClick={()=>setFocusedGameId(null)} aria-label="关闭游戏预览" title="关闭游戏预览"><X size={17}/></button></header><div className="canvas-game-focus-frame"><GamePrototypeFrame html={objects.find(object=>object.id===focusedGameId)?.gameHtml||''} title={objects.find(object=>object.id===focusedGameId)?.name||'游戏原型'}/>{gameGenerating&&<div className="canvas-game-generating-overlay"><GameGenerationAnimation/></div>}</div></section>}<div className="canvas-topbar" role="toolbar" aria-label="工作区操作">
-   <div className="canvas-mode-switch" role="group" aria-label="画布模式"><button type="button" aria-pressed={canvasMode==='orchestration'} className={canvasMode==='orchestration'?'active':''} onClick={()=>setCanvasMode('orchestration')}>编排视图</button><button type="button" aria-pressed={canvasMode==='playable'} className={canvasMode==='playable'?'active':''} onClick={()=>setCanvasMode('playable')}>试玩世界</button></div>
+  </ContextMenu.Root>{canvasMode==='playable'&&playableHeroId&&playableHero&&playableConfig&&<div className="canvas-in-place-playbar" role="region" aria-label="画布试玩控制条">
+   <div className="canvas-playbar-meta">
+    <strong>{playableHero.name}</strong>
+    <span className="canvas-playbar-state">{playableRender?.action==='action'?'动作':playableRender?.action==='move'?'移动':'待机'}</span>
+    {playableAutoStatus==='generating'&&<span className="canvas-playbar-badge"><GenerationSpinner size={12}/> 自动去底补齐序列帧中…</span>}
+    {playableAutoStatus==='ready'&&<span className="canvas-playbar-badge is-ready">序列帧已就绪</span>}
+   </div>
+   <div className="canvas-playbar-controls">
+    <div className="canvas-playbar-toggle" role="group" aria-label="移动视角">
+     <button type="button" className={playableConfig.perspective==='side'?'active':''} onClick={()=>patch(playableHero.id,{playPerspective:'side'})}>横版</button>
+     <button type="button" className={playableConfig.perspective==='topdown'?'active':''} onClick={()=>patch(playableHero.id,{playPerspective:'topdown'})}>俯视角</button>
+    </div>
+    <button type="button" className="canvas-playbar-btn" onClick={()=>{
+     const nextFacing:SequenceFacing=playableConfig.facing==='left'?'right':'left'
+     patch(playableHero.id,{playFacing:nextFacing})
+     if(playableCharRef.current)playableCharRef.current={...playableCharRef.current,facing:nextFacing}
+    }} title="翻转角色默认朝向"><FlipHorizontal2 size={14}/>朝向：{playableConfig.facing==='left'?'左':'右'}</button>
+    <button type="button" className="canvas-playbar-btn" onClick={restartInPlacePlay}>重开</button>
+    <button type="button" className="canvas-playbar-btn is-exit" onClick={exitInPlacePlay}>退出试玩</button>
+   </div>
+   <span className="canvas-playbar-hint">WASD / 方向键移动 · {playableConfig.perspective==='side'?'空格跳跃 · J动作':'空格/J动作'} · Esc 退出</span>
+  </div>}{canvasMode==='playable'&&!playableHeroId&&<section className="canvas-playable-world" aria-label="试玩世界"><header><strong>试玩世界</strong><button type="button" onClick={()=>setPlayEpoch(value=>value+1)}>重开</button></header><div className="canvas-playable-stage" key={playEpoch}>{playableObjects.filter(object=>object.gameHtml).map(object=><GamePrototypeFrame key={object.id} html={object.gameHtml||''} title={object.name}/>) }{!playableObjects.some(object=>object.gameHtml)&&<PlayableCanvasWorld onRestart={()=>setPlayEpoch(value=>value+1)}/>}</div></section>}{focusedGameId&&objects.find(object=>object.id===focusedGameId)?.gameHtml&&<section className="canvas-game-focus" role="dialog" aria-modal="false" aria-labelledby="canvas-game-focus-title"><header><div><strong id="canvas-game-focus-title">{objects.find(object=>object.id===focusedGameId)?.name||'游戏预览'}</strong><span>可玩预览</span></div><button className="canvas-icon" onClick={()=>setFocusedGameId(null)} aria-label="关闭游戏预览" title="关闭游戏预览"><X size={17}/></button></header><div className="canvas-game-focus-frame"><GamePrototypeFrame html={objects.find(object=>object.id===focusedGameId)?.gameHtml||''} title={objects.find(object=>object.id===focusedGameId)?.name||'游戏原型'}/>{gameGenerating&&<div className="canvas-game-generating-overlay"><GameGenerationAnimation/></div>}</div></section>}<div className="canvas-topbar" role="toolbar" aria-label="工作区操作">
+   <div className="canvas-mode-switch" role="group" aria-label="画布模式"><button type="button" aria-pressed={canvasMode==='orchestration'} className={canvasMode==='orchestration'?'active':''} onClick={exitInPlacePlay}>编排视图</button><button type="button" aria-pressed={canvasMode==='playable'} className={canvasMode==='playable'?'active':''} onClick={()=>{
+    const target=selectedObjects.find(o=>isImageLayer(o))??objects.find(o=>isImageLayer(o))
+    if(target&&!objects.some(o=>o.gameHtml))startInPlacePlay(target)
+    else if(selectedObject&&isImageLayer(selectedObject))startInPlacePlay(selectedObject)
+    else setCanvasMode('playable')
+   }}>试玩世界</button></div>
    <DropdownMenu.Root modal={false}>
     <DropdownMenu.Trigger asChild><button><File size={15}/>文件<ChevronDown size={12}/></button></DropdownMenu.Trigger>
     <DropdownMenu.Portal><DropdownMenu.Content className="canvas-file-menu" align="start" sideOffset={8} collisionPadding={10}>
@@ -3347,7 +3580,35 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    }catch{setMessage('无法复制 Workflow 上下文')}
   }}>复制为 Workflow 上下文</Button>}
  </div>
- </>}</div>{selectedObject.material&&<div className="canvas-side-section"><Button className="ui-button primary canvas-wide" onClick={event=>openSave(event.currentTarget)}><Save size={15}/>保存为资产</Button><button className="canvas-secondary-link" onClick={()=>{setView('compare');setPanel('compare');if(window.innerWidth<=800){setInspectorOpen(false);setLayersOpen(false)}else openPanel('compare')}}>查看版本探索 <ArrowRight size={14}/></button></div>}</>:<p className="canvas-side-empty">选择画布对象以查看属性</p>}</>}
+ </>}</div>{!selectedWorkflowImage&&!selectedObject.container&&!readCanvasOutputDraft(selectedObject.domainContent)&&(()=>{
+   const inferred=isImageLayer(selectedObject)?resolveObjectPlayConfig(selectedObject):null
+   return <div className="canvas-side-section canvas-play-properties">
+    <h3>碰撞与试玩</h3>
+    <label className="canvas-field">图层碰撞
+     <Select label="图层碰撞" value={selectedObject.collisionMode??'solid'} disabled={!canEdit||lockedIds.has(selectedObject.id)}
+      options={[{value:'solid',label:'碰撞阻挡（默认）'},{value:'background',label:'纯背景（不碰撞）'}]}
+      onValueChange={value=>{if(value==='solid'||value==='background')patch(selectedObject.id,{collisionMode:value})}}/>
+    </label>
+    {inferred&&<>
+     <label className="canvas-field">试玩视角
+      <Select label="试玩视角" value={selectedObject.playPerspective??inferred.perspective} disabled={!canEdit||lockedIds.has(selectedObject.id)}
+       options={[{value:'side',label:`横版侧视${selectedObject.playPerspective?'':'（自动识别）'}`},{value:'topdown',label:`俯视角 45°${selectedObject.playPerspective?'':'（自动识别）'}`}]}
+       onValueChange={value=>{if(value==='side'||value==='topdown')patch(selectedObject.id,{playPerspective:value})}}/>
+     </label>
+     <div className="canvas-play-facing-row">
+      <span>默认朝向：{(selectedObject.playFacing??inferred.facing)==='left'?'朝左':'朝右'}</span>
+      <Button size="sm" variant="outline" disabled={!canEdit||lockedIds.has(selectedObject.id)}
+       onClick={()=>patch(selectedObject.id,{playFacing:(selectedObject.playFacing??inferred.facing)==='left'?'right':'left'})}>
+       <FlipHorizontal2 size={13}/> 朝向翻转
+      </Button>
+     </div>
+     <div className="canvas-play-inspector-actions">
+      <Button size="sm" className="ui-button primary" onClick={()=>startInPlacePlay(selectedObject)}><Play size={13}/> 画布试玩</Button>
+      <Button size="sm" variant="outline" disabled={canvasMode==='playable'} onClick={event=>setSequenceModalState({objectId:selectedObject.id,opener:event.currentTarget})}><Film size={13}/> 序列帧</Button>
+     </div>
+    </>}
+   </div>
+  })()}{selectedObject.material&&<div className="canvas-side-section"><Button className="ui-button primary canvas-wide" onClick={event=>openSave(event.currentTarget)}><Save size={15}/>保存为资产</Button><button className="canvas-secondary-link" onClick={()=>{setView('compare');setPanel('compare');if(window.innerWidth<=800){setInspectorOpen(false);setLayersOpen(false)}else openPanel('compare')}}>查看版本探索 <ArrowRight size={14}/></button></div>}</>:<p className="canvas-side-empty">选择画布对象以查看属性</p>}</>}
    {panel==='generate'&&<><div className="canvas-side-section"><h3>创作指令</h3><p className="canvas-instruction">{prompt||'输入创作指令以运行演示任务。'}</p><h3>参考素材</h3>{referenced.length?referenced.map(o=><p key={o.id}>{o.name} · 来自画布</p>):<p>未引用画布对象</p>}</div><div className="canvas-side-section canvas-form"><h3>生成设置</h3><label>生成类型<Select label="画布生成类型" value={generationType} onValueChange={setGenerationType} options={['角色概念','场景概念','道具概念'].map(value=>({value,label:value}))}/></label><label>模型<Select label="画布模型" defaultValue="演示模型" options={[{value:'演示模型',label:'演示模型'}]}/></label><label>画幅<Select label="画幅" value={frame} onValueChange={setFrame} options={['1024 × 1024','1024 × 768','768 × 1024'].map(value=>({value,label:value}))}/></label></div><div className="canvas-side-section"><h3>任务状态</h3><p>{progress!==null?<span className="generation-status-inline"><GenerationSpinner size={14}/>{`生成中 · ${progress}%`}</span>:'就绪'}</p>{progress!==null&&<div className="canvas-progress"><span style={{width:`${progress}%`}}/></div>}<p>任务由 Mock Agent 执行，输出关联到正式资产。</p>{progress===null&&selectedObject?.result&&<Button className="ui-button primary canvas-wide" onClick={event=>openSave(event.currentTarget)}>保存为资产</Button>}</div></>}
    {panel==='compare'&&<><div className="canvas-side-section"><div className="canvas-compare-images">{resultObjects.slice(0,2).map((o,i)=><button key={o.id} onClick={()=>setSelected([o.id])}><small>V0{i+1} {o.name}</small>{o.image&&<img src={o.image} alt=""/>}</button>)}</div><h3>当前选择</h3><p>{selectedObject?.name||'请选择画布结果'}</p>{selectedObject?.result&&<><p>来源：{selectedObject.source||'画布结果'}</p><Button className="ui-button primary canvas-wide" onClick={event=>openSave(event.currentTarget)}>保存为资产</Button></>}</div></>}
    {panel==='agent'&&server&&<div className="canvas-server-director">{server.director}</div>}
@@ -3461,5 +3722,29 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     await server.onAdoptCharacterDirection!({canvasId:selectedCanvasId,groupId:activeCharacterPreview.id,outputAssetId:activeCharacterPreview.payload.output_asset_id,direction,versionId})
    }:undefined}
    onClose={()=>setCharacterPreviewGroupId(null)}/></Suspense>}
+  {(()=>{
+   const modalTarget=sequenceModalState&&canvasMode==='orchestration'?objects.find(o=>o.id===sequenceModalState.objectId):null
+   if(!modalTarget)return null
+   const inferred=resolveObjectPlayConfig(modalTarget)
+   return <SequenceFrameModal
+    open
+    onOpenChange={open=>{if(!open)setSequenceModalState(null)}}
+    opener={sequenceModalState?.opener}
+    projectId={project.id}
+    objectId={modalTarget.id}
+    objectName={modalTarget.name}
+    anchorId={modalTarget.material?.id??modalTarget.id}
+    referenceMaterialId={modalTarget.material?.id}
+    fallbackImageUrl={modalTarget.image}
+    perspective={modalTarget.playPerspective??inferred.perspective}
+    facing={modalTarget.playFacing??inferred.facing}
+    sequenceFrames={modalTarget.sequenceFrames}
+    canEdit={canEdit&&!lockedIds.has(modalTarget.id)}
+    onChangePerspective={playPerspective=>patch(modalTarget.id,{playPerspective})}
+    onChangeFacing={playFacing=>patch(modalTarget.id,{playFacing})}
+    onSaveSequenceFrames={sequenceFrames=>patch(modalTarget.id,{sequenceFrames})}
+    onNotify={msg=>setMessage(msg)}
+   />
+  })()}
  </div>
 }

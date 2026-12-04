@@ -2,6 +2,8 @@ import { canvasHierarchy } from '../infrastructure/repository/canvas-hierarchy.t
 import type {CanvasObject as DomainCanvasObject} from '../infrastructure/repository/domain.ts'
 import type {Json} from '../infrastructure/repository/contract.ts'
 import type {MaterialRef} from '../infrastructure/material/material-storage.ts'
+import type {PersistedSequenceFrames, SequenceFacing, SequencePerspective} from '../game/sequence-frame-pipeline.ts'
+import type {CollisionMode} from '../game/playable-world.ts'
 
 /** The view model keeps the existing canvas vocabulary while persistence stays on the frozen domain contract. */
 export const canvasTextPurposes = [
@@ -40,7 +42,41 @@ function readImageCrop(value:unknown):ImageCrop|undefined{
  return {x,y,width,height,aspect}
 }
 
-export type CanvasObjectView={id:string;revision?:number;name:string;caption:string;group:'reference'|'concept'|'note'|'text';x:number;y:number;width:number;height:number;image?:string;legacyImage?:string;imageFillMode?:ImageFillMode;imageCrop?:ImageCrop;imageRatioLocked?:boolean;imageTileX?:number;imageTileY?:number;text?:string;gameHtml?:string;shape?:'rectangle'|'ellipse'|'pen';fillHidden?:boolean;fillRemoved?:boolean;strokeHidden?:boolean;strokeRemoved?:boolean;strokeOpacity?:number;strokePosition?:'inside'|'center'|'outside';shapeFill?:string;shapeFillOpacity?:number;shapeStroke?:string;shapeStrokeWidth?:number;cornerRadius?:number;pathPoints?:{x:number;y:number}[];textMode?:'canvas';textSizing?:'auto-height'|'fixed';textFontSize?:number;textFont?:typeof canvasTextFonts[number]['value'];textLineHeight?:number;textLetterSpacing?:number;textVerticalAlign?:typeof canvasTextVerticalAlignments[number];textFontWeight?:typeof canvasTextWeights[number];textAlign?:typeof canvasTextAlignments[number];textBackground?:string|null;textFillColor?:string;textFillOpacity?:number;textFillHidden?:boolean;textFillRemoved?:boolean;textPurpose?:CanvasTextPurpose;opacity:number;parentId?:string|null;container?:'group'|'frame';rotation?:number;flippedX?:boolean;flippedY?:boolean;hidden?:boolean;locked?:boolean;result?:boolean;source?:string;domainSource?:DomainCanvasObject['source'];domainKind?:DomainCanvasObject['kind'];domainContent?:Json;material?:MaterialRef;materialStatus?:'loading'|'ready'|'missing'|'invalid';references?:DomainCanvasObject['references']}
+function readSequenceFrames(value:unknown):PersistedSequenceFrames|undefined{
+ const r=record(value)
+ if(typeof r.anchorId!=='string'||!r.anchorId)return
+ const actionsRecord=record(r.actions)
+ const actions:PersistedSequenceFrames['actions']={}
+ for(const [key,entry] of Object.entries(actionsRecord)){
+  const e=record(entry)
+  if(Array.isArray(e.frameIds)){
+   const frameIds=e.frameIds.filter((id):id is string=>typeof id==='string'&&id.length>0)
+   actions[key]={frameIds,frameCount:typeof e.frameCount==='number'?e.frameCount:frameIds.length}
+  }
+ }
+ if(!Object.keys(actions).length)return
+ const pivot=record(r.pivot)
+ const frameWidth=typeof r.frameWidth==='number'&&Number.isFinite(r.frameWidth)?r.frameWidth:128
+ const frameHeight=typeof r.frameHeight==='number'&&Number.isFinite(r.frameHeight)?r.frameHeight:128
+ return {
+  anchorId:r.anchorId,
+  perspective:r.perspective==='topdown'?'topdown':'side',
+  facing:r.facing==='left'?'left':'right',
+  frameWidth,
+  frameHeight,
+  pivot:{
+   x:typeof pivot.x==='number'&&Number.isFinite(pivot.x)?pivot.x:Math.round(frameWidth/2),
+   y:typeof pivot.y==='number'&&Number.isFinite(pivot.y)?pivot.y:frameHeight-Math.max(2,Math.round(frameHeight*0.04)),
+  },
+  actions,
+  ...(typeof r.spriteSheetAssetId==='string'?{spriteSheetAssetId:r.spriteSheetAssetId}:{}),
+  ...(typeof r.spriteSheetMaterialId==='string'?{spriteSheetMaterialId:r.spriteSheetMaterialId}:{}),
+  ...(typeof r.spriteSheetRef==='string'?{spriteSheetRef:r.spriteSheetRef}:{}),
+  updatedAt:typeof r.updatedAt==='string'?r.updatedAt:new Date(0).toISOString(),
+ }
+}
+
+export type CanvasObjectView={id:string;revision?:number;name:string;caption:string;group:'reference'|'concept'|'note'|'text';x:number;y:number;width:number;height:number;image?:string;legacyImage?:string;imageFillMode?:ImageFillMode;imageCrop?:ImageCrop;imageRatioLocked?:boolean;imageTileX?:number;imageTileY?:number;text?:string;gameHtml?:string;shape?:'rectangle'|'ellipse'|'pen';fillHidden?:boolean;fillRemoved?:boolean;strokeHidden?:boolean;strokeRemoved?:boolean;strokeOpacity?:number;strokePosition?:'inside'|'center'|'outside';shapeFill?:string;shapeFillOpacity?:number;shapeStroke?:string;shapeStrokeWidth?:number;cornerRadius?:number;pathPoints?:{x:number;y:number}[];textMode?:'canvas';textSizing?:'auto-height'|'fixed';textFontSize?:number;textFont?:typeof canvasTextFonts[number]['value'];textLineHeight?:number;textLetterSpacing?:number;textVerticalAlign?:typeof canvasTextVerticalAlignments[number];textFontWeight?:typeof canvasTextWeights[number];textAlign?:typeof canvasTextAlignments[number];textBackground?:string|null;textFillColor?:string;textFillOpacity?:number;textFillHidden?:boolean;textFillRemoved?:boolean;textPurpose?:CanvasTextPurpose;opacity:number;parentId?:string|null;container?:'group'|'frame';rotation?:number;flippedX?:boolean;flippedY?:boolean;hidden?:boolean;locked?:boolean;result?:boolean;source?:string;playPerspective?:SequencePerspective;playFacing?:SequenceFacing;collisionMode?:CollisionMode;sequenceFrames?:PersistedSequenceFrames;domainSource?:DomainCanvasObject['source'];domainKind?:DomainCanvasObject['kind'];domainContent?:Json;material?:MaterialRef;materialStatus?:'loading'|'ready'|'missing'|'invalid';references?:DomainCanvasObject['references']}
 export function resolveSnapshotIds(objects:CanvasObjectView[],aliases:Record<string,string>):CanvasObjectView[]{
  return objects.map(object=>{
   const id=aliases[object.id]??object.id
@@ -74,7 +110,7 @@ export function canvasObjectView(object:DomainCanvasObject,image?:string,materia
    textSizing:content.textSizing==='auto-height'||content.textSizing==='fixed'?content.textSizing:undefined,
    textFillColor:isTextBackground(content.textFillColor)?content.textFillColor:undefined,
    textFillOpacity:typeof content.textFillOpacity==='number'&&Number.isFinite(content.textFillOpacity)?Math.min(100,Math.max(0,content.textFillOpacity)):undefined,
-   textFillHidden:content.textFillHidden===true||undefined,textFillRemoved:content.textFillRemoved===true||undefined,textPurpose:canvasTextPurposes.find(purpose=>purpose.value===content.textPurpose)?.value,opacity:typeof content.opacity==='number'?content.opacity:100,rotation:typeof content.rotation==='number'&&Number.isFinite(content.rotation)?content.rotation:undefined,hidden:content.hidden===true||undefined,locked:content.locked===true||undefined,result:content.result===true,source:typeof content.source==='string'?content.source:undefined,domainSource:object.source,domainKind:object.kind,domainContent:object.content,material,materialStatus:material?materialStatus??'loading':undefined,references:object.references}
+   textFillHidden:content.textFillHidden===true||undefined,textFillRemoved:content.textFillRemoved===true||undefined,textPurpose:canvasTextPurposes.find(purpose=>purpose.value===content.textPurpose)?.value,opacity:typeof content.opacity==='number'?content.opacity:100,rotation:typeof content.rotation==='number'&&Number.isFinite(content.rotation)?content.rotation:undefined,hidden:content.hidden===true||undefined,locked:content.locked===true||undefined,result:content.result===true,source:typeof content.source==='string'?content.source:undefined,playPerspective:content.playPerspective==='side'||content.playPerspective==='topdown'?content.playPerspective:undefined,playFacing:content.playFacing==='left'||content.playFacing==='right'?content.playFacing:undefined,collisionMode:content.collisionMode==='background'||content.collisionMode==='solid'?content.collisionMode:undefined,sequenceFrames:readSequenceFrames(content.sequenceFrames),domainSource:object.source,domainKind:object.kind,domainContent:object.content,material,materialStatus:material?materialStatus??'loading':undefined,references:object.references}
 }
 export function canvasObjectInput(view:CanvasObjectView):Omit<DomainCanvasObject,'id'|'projectId'|'documentId'|'revision'>{
  const base=view.domainContent&&typeof view.domainContent==='object'&&!Array.isArray(view.domainContent)?view.domainContent:{}
@@ -115,6 +151,14 @@ export function canvasObjectInput(view:CanvasObjectView):Omit<DomainCanvasObject
  }
  if(view.hidden!==undefined)content.hidden=view.hidden
  if(view.locked!==undefined)content.locked=view.locked
+ if(view.playPerspective)content.playPerspective=view.playPerspective
+ else delete content.playPerspective
+ if(view.playFacing)content.playFacing=view.playFacing
+ else delete content.playFacing
+ if(view.collisionMode)content.collisionMode=view.collisionMode
+ else delete content.collisionMode
+ if(view.sequenceFrames)content.sequenceFrames=view.sequenceFrames as unknown as Json
+ else delete content.sequenceFrames
  if(view.material)content.material=view.material
  const kind=view.domainKind??groups[view.group]
  const outputContent=view.domainContent!==undefined&&(view.domainContent===null||typeof view.domainContent!=='object'||Array.isArray(view.domainContent))?view.domainContent:content
