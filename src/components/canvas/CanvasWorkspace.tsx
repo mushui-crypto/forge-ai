@@ -501,6 +501,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const projectMetadata=[project.genre,project.style].filter(Boolean).join(' · ')
  const [objects,setObjects]=useState<CanvasObject[]>([])
  const [characterPreviewGroupId,setCharacterPreviewGroupId]=useState<string|null>(null)
+ const [aiToolsMenuOpen,setAiToolsMenuOpen]=useState(false)
+ const [actionsMenuOpen,setActionsMenuOpen]=useState(false)
  const [storageError,setStorageError]=useState('')
  const [selected,setSelected]=useState<string[]>([])
  const lastProjectId=useRef(project.id),lastDocumentId=useRef<string|null>(null)
@@ -3003,7 +3005,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     {marqueeRect&&<div className="canvas-marquee" style={marqueeRect} aria-hidden="true"/>}
     {canvasMode!=='playable'&&selectedObject&&selectedBounds&&!marqueeRect&&!liveCropEditor&&<div className="canvas-selection-toolbar" style={{left:camera.x+(selectedBounds.x+50+selectedBounds.width)*zoom/100+8,top:camera.y+(selectedBounds.y+68)*zoom/100}} role="toolbar" aria-orientation="vertical" aria-label={`${selectedObject.name}快捷操作`}>
      {!multiSelection&&imageShortcut&&imageShortcut.collisionMode!=='background'&&<button type="button" onClick={()=>startInPlacePlay(imageShortcut)} title="画布试玩" aria-label="画布试玩"><Play size={15}/></button>}
-     <DropdownMenu.Root modal={false}><DropdownMenu.Trigger asChild><button type="button" title="AI 工具" aria-label={selectedCharacterGroup?'打开八方向角色预览':'AI 工具'} onClick={()=>{if(selectedCharacterGroup)setCharacterPreviewGroupId(selectedCharacterGroup.id)}}><Sparkles size={15}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="canvas-file-menu canvas-selection-menu" sideOffset={8} collisionPadding={10}>
+     <DropdownMenu.Root modal={false} open={aiToolsMenuOpen} onOpenChange={setAiToolsMenuOpen}><DropdownMenu.Trigger asChild><button type="button" title="AI 工具" aria-label={selectedCharacterGroup?'打开八方向角色预览':'AI 工具'} onPointerEnter={event=>{if(event.pointerType==='mouse')setAiToolsMenuOpen(true)}} onPointerDown={event=>{if(event.pointerType==='mouse'&&aiToolsMenuOpen)event.preventDefault()}} onFocus={()=>setAiToolsMenuOpen(true)} onClick={()=>{if(selectedCharacterGroup)setCharacterPreviewGroupId(selectedCharacterGroup.id)}}><Sparkles size={15}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="canvas-file-menu canvas-selection-menu" side="right" sideOffset={8} collisionPadding={10}>
       {textShortcut&&(!server||server.onTextToImage)&&<DropdownMenu.Item disabled={server?!canConvertText:!canEdit||imageSubmitting||!textShortcut.text?.trim()} onSelect={()=>void generateFromText(textShortcut)}>{textImageId===textShortcut.id?<GenerationSpinner size={15}/>:<Sparkles size={15}/>}文本转图片</DropdownMenu.Item>}
       {imageShortcut&&<>
        <DropdownMenu.Item onSelect={event=>setSequenceModalState({objectId:imageShortcut.id,opener:event.currentTarget as HTMLElement})}><Film size={15}/>序列帧 / 精灵图</DropdownMenu.Item>
@@ -3013,7 +3015,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       {selectedCharacterGroup&&<DropdownMenu.Item onSelect={()=>setCharacterPreviewGroupId(selectedCharacterGroup.id)}><Scan size={15}/>角色八方向预览</DropdownMenu.Item>}
       {server?.aiToolItems}
      </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
-     <DropdownMenu.Root modal={false}><DropdownMenu.Trigger asChild><button type="button" title="操作" aria-label="操作"><Ellipsis size={15}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="canvas-file-menu canvas-selection-menu" sideOffset={8} collisionPadding={10}>
+     <DropdownMenu.Root modal={false} open={actionsMenuOpen} onOpenChange={setActionsMenuOpen}><DropdownMenu.Trigger asChild><button type="button" title="操作" aria-label="操作" onPointerEnter={event=>{if(event.pointerType==='mouse')setActionsMenuOpen(true)}} onPointerDown={event=>{if(event.pointerType==='mouse'&&actionsMenuOpen)event.preventDefault()}} onFocus={()=>setActionsMenuOpen(true)}><Ellipsis size={15}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="canvas-file-menu canvas-selection-menu" side="right" sideOffset={8} collisionPadding={10}>
       {multiSelection&&<DropdownMenu.Item disabled={!canEdit} onSelect={groupSelection}><Group size={15}/>编组</DropdownMenu.Item>}
       <DropdownMenu.Item disabled={resourceDisabled||assetSaving||(!textShortcut&&!imageShortcut)} onSelect={event=>openSave(event.currentTarget as HTMLElement)}><Save size={15}/>添加为资产</DropdownMenu.Item>
       {canShowOutputAction&&server?.onAddToOutput&&<DropdownMenu.Item disabled={outputSelectionDisabled} onSelect={event=>server.onAddToOutput?.(selectedObjects.map(object=>object.id),event.currentTarget as HTMLElement)}><PackagePlus size={15}/>添加到 Output Card</DropdownMenu.Item>}
