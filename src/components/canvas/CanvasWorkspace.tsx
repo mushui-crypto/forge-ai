@@ -626,17 +626,21 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   void (async()=>{
    try{
     const adapter=createProductionSequenceFrameAdapter()
+    let serverInferred: { perspective: 'side'|'topdown'; facing: 'left'|'right' } | null = null
+    try { serverInferred = await adapter.inferViewpoint?.({ projectId: project.id, assetId: hero.id, referenceMaterialId: hero.material?.id, context: hero.name }) ?? null } catch { serverInferred = null }
+    const productionPerspective = serverInferred?.perspective ?? inferred.perspective
+    const productionFacing = serverInferred?.facing ?? inferred.facing
     const anchorId=hero.material?.id??hero.id
-    const job=createSequenceFrameJob({id:`sequence-${hero.id}`,assetId:hero.id,kind:'character',anchorId,perspective:inferred.perspective,facing:inferred.facing,appearanceHint:hero.name,referenceMaterialId:hero.material?.id})
+    const job=createSequenceFrameJob({id:`sequence-${hero.id}`,assetId:hero.id,kind:'character',anchorId,perspective:productionPerspective,facing:productionFacing,appearanceHint:hero.name,referenceMaterialId:hero.material?.id})
     const done=await runSequenceFrameJob(job,{
      frameWidth:128,frameHeight:128,
-     produce:input=>adapter.produce({...input,projectId:project.id,assetId:hero.id,anchorId,perspective:inferred.perspective,facing:inferred.facing,appearanceHint:hero.name,referenceMaterialId:hero.material?.id}),
-     removeBackground:(assetRef,meta)=>adapter.removeBackground({projectId:project.id,assetId:hero.id,assetRef,perspective:meta?.perspective??inferred.perspective,facing:meta?.facing??inferred.facing,appearanceHint:meta?.appearanceHint??hero.name,frameWidth:128,frameHeight:128}),
+     produce:input=>adapter.produce({...input,projectId:project.id,assetId:hero.id,anchorId,perspective:productionPerspective,facing:productionFacing,appearanceHint:hero.name,referenceMaterialId:hero.material?.id}),
+     removeBackground:(assetRef,meta)=>adapter.removeBackground({projectId:project.id,assetId:hero.id,assetRef,perspective:meta?.perspective??productionPerspective,facing:meta?.facing??productionFacing,appearanceHint:meta?.appearanceHint??hero.name,frameWidth:128,frameHeight:128}),
     })
     if(done.status==='succeeded'&&done.spec){
      const persisted:PersistedSequenceFrames={anchorId,perspective:inferred.perspective,facing:inferred.facing,frameWidth:done.spec.frameWidth,frameHeight:done.spec.frameHeight,pivot:done.spec.pivot??{x:64,y:123},actions:done.spec.actions,updatedAt:new Date().toISOString()}
      const latest=objectsRef.current.map(o=>o.id===hero.id?{...o,sequenceFrames:persisted,playPerspective:o.playPerspective??inferred.perspective,playFacing:o.playFacing??inferred.facing}:o)
-     objectsRef.current=latest;setObjects(latest)
+     objectsRef.current=latest;setObjects(latest);canvas.persist(latest)
      setPlayableAutoStatus('ready')
     }else setPlayableAutoStatus('fallback')
    }catch{
@@ -645,7 +649,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     if(playableAutoPrepRef.current===hero.id)playableAutoPrepRef.current=null
    }
   })()
- },[canEdit,project.id,resolveObjectPlayConfig,server])
+ },[canEdit,canvas,project.id,resolveObjectPlayConfig,server])
  const exitInPlacePlay=useCallback(()=>{
   const spawn=playableSpawnRef.current
   if(spawn){
