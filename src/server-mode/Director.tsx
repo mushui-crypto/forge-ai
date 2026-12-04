@@ -530,7 +530,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     {readError&&<p className="server-error" role="status">{readError}</p>}
     {!detail&&!readError&&<p className="director-thread-loading" role="status"><GenerationSpinner size={14}/><span>正在读取对话…</span></p>}
     {detail&&<>
-      {resolvedExperience&&<DirectorExperienceRoutingCard experience={resolvedExperience} onOpenExport={onOpenExport} onOpenCanvas={onOpenCanvas}/>}
+      {resolvedExperience&&!compact&&<DirectorExperienceRoutingCard experience={resolvedExperience} onOpenExport={onOpenExport} onOpenCanvas={onOpenCanvas}/>}
       {!compact&&<h3>{detail.conversation.title}</h3>}
       {!compact&&<details><summary>对话累计 Token</summary><p>{usageText(invocations)}</p></details>}
       <div className="server-director-messages" ref={messagesRef} role="log" aria-label="对话消息" onScroll={event=>{
