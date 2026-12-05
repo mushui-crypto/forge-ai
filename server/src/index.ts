@@ -21,6 +21,7 @@ import { createStorageProviderFromEnvironment } from './modules/storage/provider
 import { MaterialDerivativeRunner } from './modules/storage/derivative-runner.ts'
 import { StorageService } from './modules/storage/service.ts'
 import { SequenceFrameJobRunner } from './modules/sequence-frames/jobs.ts'
+import { sequenceVisionFrom } from './modules/sequence-frames/vision.ts'
 import { getTokenBoxConfig, imageRequestTimeout } from '../tokenbox-gateway.mjs'
 import { createD2TextRuntime, type WorkflowTextProvider, type WorkflowImagePolicy } from './modules/workflow-runtime/d2-text.ts'
 import { MembershipService } from './modules/membership/service.ts'
@@ -135,7 +136,8 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
   const sequenceRunner=sequenceProvider&&pool?new SequenceFrameJobRunner(pool,{
     storage:new StorageService(sequenceProvider,pool),
     concurrency:Number(process.env.FORGE_SEQUENCE_FRAME_CONCURRENCY??4),
-    generate:input=>adapter.image({projectId:input.projectId,taskId:input.taskId,prompt:input.prompt,size:input.size,reference:input.reference,transparent:true,signal:input.signal,source:'sequence-frame.sheet',invocationId:input.taskId}),
+    generate:input=>adapter.image({projectId:input.projectId,taskId:input.taskId,prompt:input.prompt,size:input.size,references:input.references,transparent:true,signal:input.signal,source:'sequence-frame.sheet',invocationId:input.taskId}),
+    vision:sequenceVisionFrom(adapter),
     onError:error=>logWorkerError('sequence-frame.worker.error',error),
   }):undefined
   const sequenceLoop=sequenceRunner?startWorkerLoop(sequenceRunner,{intervalMs:1000,onError:error=>logWorkerError('sequence-frame.worker.error',error)}):undefined

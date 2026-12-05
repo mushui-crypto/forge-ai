@@ -23,16 +23,6 @@ export type SequenceFrameAdapter = {
     spriteSheetRef: string
     manifest: Record<string, unknown>
   }>
-  inferViewpoint?: (input: {
-    projectId: string
-    assetId: string
-    referenceMaterialId?: string
-    context?: string
-  }) => Promise<{
-    perspective: SequencePerspective
-    facing: SequenceFacing
-    reason?: string
-  }>
 }
 
 export function createProductionSequenceFrameAdapter(): SequenceFrameAdapter {
@@ -40,11 +30,6 @@ export function createProductionSequenceFrameAdapter(): SequenceFrameAdapter {
     exportAsset: async input =>
       apiClient.post(
         `/api/v1/projects/${encodeURIComponent(input.projectId)}/sequence-frames/export-asset` as `/api/v1/${string}`,
-        input
-      ),
-    inferViewpoint: async input =>
-      apiClient.post(
-        `/api/v1/projects/${encodeURIComponent(input.projectId)}/sequence-frames/infer-viewpoint` as `/api/v1/${string}`,
         input
       ),
   }

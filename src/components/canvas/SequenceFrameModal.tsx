@@ -14,8 +14,10 @@ import {
 } from '@/game/sequence-frame-pipeline'
 import {
   describeSequenceJobProgress,
+  describeSequencePlan,
   isSequenceJobActive,
   SEQUENCE_DIRECTION_LABELS,
+  SEQUENCE_PERSPECTIVE_LABELS,
   type SequenceJobView,
   type SequenceSheetAction,
 } from '@/game/sequence-frame-plan'
@@ -39,7 +41,12 @@ export type SequenceFrameModalProps = {
   referenceMaterialId?: string
   fallbackImageUrl?: string
   perspective: SequencePerspective
+  /** False when the character is not left-right symmetric: left-facing directions are drawn too (more images). */
+  mirrored?: boolean
+  /** Pixel-art project: frames scale without smoothing. */
+  pixelArt?: boolean
   facing: SequenceFacing
+  /** Frames for the current perspective only; switching perspective shows that perspective's frames or the empty state. */
   sequenceFrames?: PersistedSequenceFrames
   canEdit: boolean
   onChangePerspective: (perspective: SequencePerspective) => void
@@ -64,6 +71,8 @@ export function SequenceFrameModal({
   objectName,
   fallbackImageUrl,
   perspective,
+  mirrored = true,
+  pixelArt = false,
   facing,
   sequenceFrames,
   canEdit,
@@ -93,10 +102,29 @@ export function SequenceFrameModal({
   const sheetCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const jobActive = isSequenceJobActive(job)
   const busyAction = requesting ?? (jobActive ? 'job' : null)
-  const jobStatus = job && (jobActive || job.state === 'failed') ? describeSequenceJobProgress(job) : null
+  const jobStopped = job?.state === 'failed' || job?.state === 'cancelled'
+  const jobStatus = job && (jobActive || jobStopped) ? describeSequenceJobProgress(job) : null
   const directionList = sequenceFrames?.directions ?? []
   const shownDirection = directionList.length && !directionList.includes(activeDirection) ? directionList[0]! : activeDirection
 
+  const planText = describeSequencePlan(perspective, mirrored)
+  const frameClass = pixelArt ? ' is-pixel-art' : ''
+  const perspectiveToggle = (
+    <div className="canvas-sequence-meta-group" role="group" aria-label="视角">
+      {(['side', 'topdown'] as const).map(value => (
+        <button
+          key={value}
+          type="button"
+          aria-pressed={perspective === value}
+          className={perspective === value ? 'active' : ''}
+          disabled={!canEdit || Boolean(busyAction)}
+          onClick={() => onChangePerspective(value)}
+        >
+          {SEQUENCE_PERSPECTIVE_LABELS[value]}
+        </button>
+      ))}
+    </div>
+  )
   const currentFrameIds = sequenceFrames?.actions?.[`${shownDirection}:${activeAction}`]?.frameIds ?? sequenceFrames?.actions?.[activeAction]?.frameIds ?? []
   const sheetLayout = useMemo(
     () => (sequenceFrames ? computeSpriteSheetLayout(sequenceFrames, ACTIONS_ORDER) : null),
@@ -160,6 +188,7 @@ export function SequenceFrameModal({
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     ctx.clearRect(0, 0, canvas.width, canvas.height)
+    ctx.imageSmoothingEnabled = !pixelArt
 
     const loadImg = (src: string) =>
       new Promise<HTMLImageElement | null>(resolve => {
@@ -197,7 +226,7 @@ export function SequenceFrameModal({
     return () => {
       cancelled = true
     }
-  }, [open, viewTab, sheetLayout, frameUrls])
+  }, [open, viewTab, sheetLayout, frameUrls, pixelArt])
 
   const handleDownloadSpriteSheetPng = () => {
     if (!sheetDataUrl) return
@@ -223,7 +252,7 @@ export function SequenceFrameModal({
     request(only ? `rerun:${only.action}` : 'all', onGenerate && (() => onGenerate(only)))
 
   const handleSaveFormalAsset = async () => {
-    if (!sequenceFrames || savingAsset || !adapter.exportAsset) return
+    if (!sequenceFrames || !sheetLayout || savingAsset || !adapter.exportAsset) return
     setSavingAsset(true)
     setError('')
     try {
@@ -233,8 +262,9 @@ export function SequenceFrameModal({
         name: `${objectName} · 序列帧精灵图`,
         perspective,
         facing,
-        frameWidth: sequenceFrames.frameWidth,
-        frameHeight: sequenceFrames.frameHeight,
+        // Full-resolution 2.5D sets are shrunk to the cell size that fits the sprite sheet limits.
+        frameWidth: sheetLayout.frameWidth,
+        frameHeight: sheetLayout.frameHeight,
         actions: sequenceFrames.actions,
         appearanceHint: objectName,
       })
@@ -323,25 +353,6 @@ export function SequenceFrameModal({
         </div>
 
         <div className="canvas-sequence-meta-bar">
-          <div className="canvas-sequence-meta-group" role="group" aria-label="视角模式">
-            <span>视角</span>
-            <button
-              type="button"
-              className={perspective === 'side' ? 'active' : ''}
-              disabled={!canEdit || Boolean(busyAction)}
-              onClick={() => onChangePerspective('side')}
-            >
-              横版侧视
-            </button>
-            <button
-              type="button"
-              className={perspective === 'topdown' ? 'active' : ''}
-              disabled={!canEdit || Boolean(busyAction)}
-              onClick={() => onChangePerspective('topdown')}
-            >
-              俯视角 45°
-            </button>
-          </div>
           <div className="canvas-sequence-meta-group" role="group" aria-label="默认朝向">
             <span>朝向</span>
             <button
@@ -377,8 +388,8 @@ export function SequenceFrameModal({
           <div className="canvas-sequence-progress" role="status" aria-live="polite">
             <div className="canvas-sequence-progress-line">
               {jobActive && <GenerationSpinner size={12} />}
-              <span>{job?.state === 'failed' ? job.error ?? '部分序列帧未完成' : jobStatus.text}</span>
-              {job?.state === 'failed' && onResume && (
+              <span>{job?.state === 'failed' ? job.error ?? '部分序列帧未完成' : job?.state === 'cancelled' ? `已停止 · 已完成 ${jobStatus.progress.completed}/${jobStatus.progress.total}` : jobStatus.text}</span>
+              {jobStopped && onResume && (
                 <Button type="button" size="sm" variant="outline" disabled={!canEdit || Boolean(busyAction)} onClick={() => void request('resume', onResume)}>
                   <RefreshCw size={13} aria-hidden="true" />
                   继续生成
@@ -391,10 +402,11 @@ export function SequenceFrameModal({
 
         {!sequenceFrames ? (
           <div className="canvas-sequence-empty">
-            <p>该角色尚未生成对齐后的透明序列帧。</p>
-            <p className="canvas-sequence-empty-sub">
-              {perspective === 'topdown' ? '8 方向' : '左右 2 方向'}待机 / 行走 / 动作，按脚底对齐。
-            </p>
+            <p>该角色尚未生成{SEQUENCE_PERSPECTIVE_LABELS[perspective]}序列帧。</p>
+            <div className="canvas-sequence-plan">
+              <span>{planText}</span>
+              {perspectiveToggle}
+            </div>
             <Button
               type="button"
               className="ui-button primary"
@@ -487,7 +499,7 @@ export function SequenceFrameModal({
                   <img
                     src={activeUrl}
                     alt={`${objectName} ${activeAction} 第 ${frameCursor + 1} 帧`}
-                    className="canvas-sequence-stage-img"
+                    className={`canvas-sequence-stage-img${frameClass}`}
                   />
                 ) : (
                   <span className="canvas-sequence-loading">加载帧中…</span>
@@ -587,7 +599,7 @@ export function SequenceFrameModal({
                         }}
                         aria-label={`查看第 ${index + 1} 帧`}
                       >
-                        {thumb ? <img src={thumb} alt="" /> : <span>#{index + 1}</span>}
+                        {thumb ? <img src={thumb} alt="" className={frameClass.trim() || undefined} /> : <span>#{index + 1}</span>}
                       </button>
                       <div className="canvas-sequence-frame-footer">
                         <span>F{index + 1}</span>
@@ -603,6 +615,10 @@ export function SequenceFrameModal({
       <ModalFooter className="modal-actions">
         {sequenceFrames && (
           <>
+            <div className="canvas-sequence-plan is-footer">
+              <span>{planText}</span>
+              {perspectiveToggle}
+            </div>
             <Button
               type="button"
               variant="outline"

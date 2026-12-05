@@ -70,7 +70,9 @@ import { gameStarterArchive } from '../modules/game-engines/starter.ts'
 import { listWorkflowTemplates, createWorkflowTemplate, useWorkflowTemplate, archiveWorkflowTemplate } from '../modules/workflow-runtime/templates.ts'
 import { createCharacterAnchor, deleteVisualAnchor, getVisualAnchors, upsertStyleAnchor } from '../modules/workflow-runtime/visual-anchors.ts'
 import { composeSpriteSheet, normalizeSequenceFrame, promptForSequenceFrame, SEQUENCE_LIMITS, validateSequenceRequest, validateTransparentSequenceFrame } from '../modules/workflow-runtime/sequence-frames.ts'
-import { createSequenceJob, listSequenceJobs, parseSequenceTarget, readSequenceJob, resumeSequenceJob, SequenceJobError, validateCreateSequenceJob } from '../modules/sequence-frames/jobs.ts'
+import { cancelSequenceJob, createSequenceJob, listCompletedSequenceJobs, listSequenceJobs, parseSequenceTarget, readSequenceJob, resumeSequenceJob, SequenceJobError, validateCreateSequenceJob } from '../modules/sequence-frames/jobs.ts'
+import { inferSequenceViewpoint, readAssetProfile, readProjectViewpoint, saveProjectViewpoint } from '../modules/sequence-frames/profiles.ts'
+import { sequenceVisionFrom } from '../modules/sequence-frames/vision.ts'
 
 import { BusinessApiError } from './business-error.ts'
 export { BusinessApiError } from './business-error.ts'
@@ -219,21 +221,41 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         }
         return undefined
       }
-      const sequenceJobRoute=/^\/api\/v1\/projects\/[^/]+\/sequence-frames\/jobs(?:\/([^/]+)(\/resume)?)?$/.exec(path)
+      const sequenceViewRoute=/^\/api\/v1\/projects\/[^/]+\/sequence-frames\/viewpoint$/.test(path)
+      if(sequenceViewRoute){
+        recordRoute('/api/v1/projects/:projectId/sequence-frames/viewpoint')
+        if(method==='GET'){
+          await authorization.authorizeProject(readTransaction!,actor.userId,projectId,'asset.read',true)
+          const viewpoint=await readProjectViewpoint(readTransaction!,projectId)
+          await finishRead(true)
+          return {status:200,data:{viewpoint}}
+        }
+        if(method!=='POST')throw new BusinessApiError(405,'METHOD_NOT_ALLOWED','GET or POST is required.')
+        await authorization.authorizeProject(pool,actor.userId,projectId,'asset.write')
+        if(body.perspective!=='side'&&body.perspective!=='topdown')throw new BusinessApiError(422,'VALIDATION','Invalid perspective.')
+        return {status:200,data:{viewpoint:await saveProjectViewpoint(pool,{projectId,perspective:body.perspective,source:'manual',actorId:actor.userId})}}
+      }
+      const sequenceJobRoute=/^\/api\/v1\/projects\/[^/]+\/sequence-frames\/jobs(?:\/([^/]+)(\/resume|\/cancel)?)?$/.exec(path)
       if(sequenceJobRoute){
-        const [,jobId,resume]=sequenceJobRoute
+        const [,jobId,command]=sequenceJobRoute
         try{
-          if(method==='GET'&&!resume){
+          if(method==='GET'&&!command){
             recordRoute(jobId?'/api/v1/projects/:projectId/sequence-frames/jobs/:jobId':'/api/v1/projects/:projectId/sequence-frames/jobs')
             await authorization.authorizeProject(readTransaction!,actor.userId,projectId,'asset.read',true)
             const assetId=new URL(request.url||path,'http://localhost').searchParams.get('assetId')??undefined
-            const data=jobId?{job:await readSequenceJob(readTransaction!,projectId,decodeURIComponent(jobId))}:{jobs:await listSequenceJobs(readTransaction!,projectId,assetId)}
+            const data=jobId?{job:await readSequenceJob(readTransaction!,projectId,decodeURIComponent(jobId))}
+              :assetId?{jobs:[...await listSequenceJobs(readTransaction!,projectId,assetId),...await listCompletedSequenceJobs(readTransaction!,projectId,assetId)]}
+              :{jobs:await listSequenceJobs(readTransaction!,projectId)}
             await finishRead(true)
             return {status:200,data}
           }
-          if(method!=='POST'||(jobId&&!resume))throw new BusinessApiError(405,'METHOD_NOT_ALLOWED','POST is required.')
+          if(method!=='POST'||(jobId&&!command))throw new BusinessApiError(405,'METHOD_NOT_ALLOWED','POST is required.')
           await authorization.authorizeProject(pool,actor.userId,projectId,'asset.write')
-          if(resume){
+          if(command==='/cancel'){
+            recordRoute('/api/v1/projects/:projectId/sequence-frames/jobs/:jobId/cancel')
+            return {status:200,data:{job:await cancelSequenceJob(pool,projectId,decodeURIComponent(jobId!))}}
+          }
+          if(command){
             recordRoute('/api/v1/projects/:projectId/sequence-frames/jobs/:jobId/resume')
             const target=body.direction!==undefined||body.action!==undefined?parseSequenceTarget(body):undefined
             return {status:200,data:{job:await resumeSequenceJob(pool,projectId,decodeURIComponent(jobId!),target)}}
@@ -242,7 +264,9 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           if(!storage)throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。',true)
           const input=validateCreateSequenceJob(body)
           const referenceMaterialId=input.referenceMaterialId??await findAssetMaterial(input.assetId)
-          const result=await createSequenceJob(pool,{...input,referenceMaterialId,projectId,actorId:actor.userId,idempotencyKey:key!})
+          // Mirroring follows what the vision model saw in this character image; unknown keeps mirroring.
+          const profile=referenceMaterialId?await readAssetProfile(pool,projectId,input.assetId,referenceMaterialId.replace(/^material:/,'')):null
+          const result=await createSequenceJob(pool,{...input,referenceMaterialId,mirrored:profile?.symmetric??true,projectId,actorId:actor.userId,idempotencyKey:key!})
           return {status:result.created?201:200,data:result}
         }catch(error){
           if(error instanceof SequenceJobError)throw new BusinessApiError(error.status,error.code,error.message)
@@ -301,9 +325,12 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           throw error
         } finally { client.release() }
         } else if (sequenceRoute[1] === 'infer-viewpoint') {
-        const result = await adapter.structured({ projectId, taskId: key!, prompt: 'Classify this game asset as side or topdown perspective and left or right facing. Return JSON with perspective and facing.', context: `assetId=${String(body.assetId)} referenceMaterialId=${String(body.referenceMaterialId ?? '')}`, schema: { type: 'object', properties: { perspective: { enum: ['side','topdown'] }, facing: { enum: ['left','right'] }, reason: { type: 'string' } }, required: ['perspective','facing'] }, source: 'sequence-frame.infer-viewpoint', invocationId: key! })
-        const value = result.result
-        return { status: 200, data: { perspective: value.perspective === 'topdown' ? 'topdown' : 'side', facing: value.facing === 'left' ? 'left' : 'right', reason: typeof value.reason === 'string' ? value.reason.slice(0, 500) : undefined } }
+        // The vision model looks at the character image together with the project's game type; the project keeps the answer.
+        const assetId = String(body.assetId)
+        const materialId = typeof body.referenceMaterialId === 'string' && body.referenceMaterialId.trim() ? body.referenceMaterialId : await findAssetMaterial(assetId)
+        const viewpoint = await inferSequenceViewpoint(pool, { projectId, assetId, materialId, context: typeof body.context === 'string' ? body.context : undefined, actorId: actor.userId,
+          vision: sequenceVisionFrom(adapter), storage: storage ?? undefined, onError: error => console.warn(JSON.stringify({ event: 'sequence-frame.classify.failed', projectId, assetId, error: error instanceof Error ? error.name : 'unknown' })) })
+        return { status: 200, data: viewpoint }
       }
       else if (sequenceRoute[1] === 'export-asset') {
         if (!storage) throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。',true)
