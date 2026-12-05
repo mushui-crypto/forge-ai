@@ -230,11 +230,20 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
                 }
               }
               if (referenceMaterialId) reference = await storage.readImage(client, projectId, referenceMaterialId.replace(/^material:/, ''))
-              const result = await adapter.image({projectId,taskId:key!,prompt:promptForSequenceFrame({action:String(body.action),frameIndex:Number(body.frameIndex),anchorId:String(body.anchorId),perspective:typeof body.perspective==='string'?body.perspective:undefined,facing:typeof body.facing==='string'?body.facing:undefined,mode:typeof body.mode==='string'?body.mode:undefined,direction:typeof body.direction==='string'?body.direction:undefined,totalFrames:Number.isInteger(body.totalFrames)?Number(body.totalFrames):undefined,loopPhase:typeof body.loopPhase==='string'?body.loopPhase:undefined,referenceFrameRefs:Array.isArray(body.referenceFrameRefs)?body.referenceFrameRefs.filter((item):item is string=>typeof item==='string').slice(0,3):undefined,appearanceHint:typeof body.appearanceHint==='string'?body.appearanceHint:undefined}),source:'sequence-frame',invocationId:key!,...(reference ? { reference } : {})})
-              const normalized = await normalizeSequenceFrame(result.bytes, Number(body.frameWidth) || 128, Number(body.frameHeight) || 128)
+              const result = await adapter.image({projectId,taskId:key!,prompt:promptForSequenceFrame({action:String(body.action),frameIndex:Number(body.frameIndex),anchorId:String(body.anchorId),perspective:typeof body.perspective==='string'?body.perspective:undefined,facing:typeof body.facing==='string'?body.facing:undefined,mode:typeof body.mode==='string'?body.mode:undefined,direction:typeof body.direction==='string'?body.direction:undefined,totalFrames:Number.isInteger(body.totalFrames)?Number(body.totalFrames):undefined,loopPhase:typeof body.loopPhase==='string'?body.loopPhase:undefined,referenceFrameRefs:Array.isArray(body.referenceFrameRefs)?body.referenceFrameRefs.filter((item):item is string=>typeof item==='string').slice(0,3):undefined,appearanceHint:typeof body.appearanceHint==='string'?body.appearanceHint:undefined}),source:'sequence-frame',invocationId:key!,transparent:true,...(reference ? { reference } : {})})
+              let normalized
+              try {
+                await validateTransparentSequenceFrame(result.bytes)
+                normalized = await normalizeSequenceFrame(result.bytes, Number(body.frameWidth) || 128, Number(body.frameHeight) || 128)
+              } catch (error) {
+                if (!(error instanceof Error) || !/alpha channel|transparent subject/.test(error.message)) throw error
+                const fallback = await adapter.image({projectId,taskId:key!,prompt:'Remove only the background from this generated frame. Preserve the subject exactly and return a PNG with a real transparent alpha channel.',reference:{bytes:result.bytes,mediaType:'image/png'},source:'sequence-frame.removeBackground-fallback',invocationId:key!})
+                await validateTransparentSequenceFrame(fallback.bytes)
+                normalized = await normalizeSequenceFrame(fallback.bytes, Number(body.frameWidth) || 128, Number(body.frameHeight) || 128)
+              }
               const material = await storage.saveGenerated(client,{projectId,fileName:`sequence-frame-${body.action}-${body.frameIndex}.png`,mediaType:'image/png',bytes:normalized.bytes,source:{operation:'sequence-frame-generate',requestId:result.requestId},owner:{type:'canvas_object',id:String(body.assetId)}})
               await storage.markGeneratedCommitted(projectId,material.materialId).catch(()=>{})
-              return {status:201,data:{assetRef:`material:${material.materialId}`,materialId:material.materialId,requestId:result.requestId,frameWidth:normalized.frameWidth,frameHeight:normalized.frameHeight,pivot:normalized.pivot}}
+              return {status:201,data:{assetRef:`material:${material.materialId}`,materialId:material.materialId,requestId:result.requestId,transparent:true,frameWidth:normalized.frameWidth,frameHeight:normalized.frameHeight,pivot:normalized.pivot}}
             } finally { client.release() }
           } catch (error) {
             if(error instanceof ModelProviderError&&error.kind==='policy_rejected')throw new BusinessApiError(422,'IMAGE_POLICY_REJECTED','图片服务因第三方内容相似性限制拒绝了请求。请使用原创角色或素材，并调整描述后再试。')

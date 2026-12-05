@@ -11,7 +11,9 @@ import {
   type PersistedSequenceFrames,
   type SequenceAction,
   type SequenceFacing,
+  type SequenceDirection,
   type SequencePerspective,
+  SEQUENCE_DIRECTIONS,
 } from '@/game/sequence-frame-pipeline'
 
 const ACTION_LABELS: Record<'idle' | 'move' | 'action', string> = {
@@ -66,6 +68,7 @@ export function SequenceFrameModal({
   const adapter = useMemo(() => providedAdapter ?? createProductionSequenceFrameAdapter(), [providedAdapter])
   const [viewTab, setViewTab] = useState<'sequence' | 'spritesheet'>('sequence')
   const [activeAction, setActiveAction] = useState<'idle' | 'move' | 'action'>('idle')
+  const [activeDirection, setActiveDirection] = useState<SequenceDirection>('front')
   const [playing, setPlaying] = useState(true)
   const [fps, setFps] = useState(8)
   const [frameCursor, setFrameCursor] = useState(0)
@@ -76,9 +79,10 @@ export function SequenceFrameModal({
   const [savingAsset, setSavingAsset] = useState(false)
   const [error, setError] = useState('')
   const [frameUrls, setFrameUrls] = useState<Record<string, string>>({})
+  const [directionProgress, setDirectionProgress] = useState<Record<string, string>>({})
   const sheetCanvasRef = useRef<HTMLCanvasElement | null>(null)
 
-  const currentFrameIds = sequenceFrames?.actions?.[activeAction]?.frameIds ?? []
+  const currentFrameIds = sequenceFrames?.actions?.[`${activeDirection}:${activeAction}`]?.frameIds ?? sequenceFrames?.actions?.[activeAction]?.frameIds ?? []
   const sheetLayout = useMemo(
     () => (sequenceFrames ? computeSpriteSheetLayout(sequenceFrames, ACTIONS_ORDER) : null),
     [sequenceFrames]
@@ -188,7 +192,7 @@ export function SequenceFrameModal({
     link.click()
   }
 
-  const runGeneration = async (only?: { action?: SequenceAction; frameIndex?: number }) => {
+  const runGeneration = async (only?: { direction?: import('@/game/sequence-frame-pipeline').SequenceDirection; action?: SequenceAction; frameIndex?: number }) => {
     if (busyAction || !canEdit) return
     setBusyAction(only?.action ? `rerun:${only.action}` : 'all')
     setError('')
@@ -202,14 +206,20 @@ export function SequenceFrameModal({
         facing,
         appearanceHint: objectName,
         referenceMaterialId,
+        directions: [...SEQUENCE_DIRECTIONS],
       })
 
       // Hydrate existing frames when doing a local rerun so completed frames are preserved
       if (only && sequenceFrames) {
+        const legacySingleDirection = !sequenceFrames.directionActions && !sequenceFrames.directions?.length && !Object.keys(sequenceFrames.actions ?? {}).some(key => key.includes(':'))
+        const legacyDirection = sequenceFrames.direction ?? 'front'
         for (const task of baseJob.tasks) {
-          const existingIds = sequenceFrames.actions?.[task.action]?.frameIds
+          const existingIds = sequenceFrames.directionActions?.[task.direction ?? 'front']?.[task.action]?.frameIds
+            ?? sequenceFrames.actions?.[`${task.direction}:${task.action}`]?.frameIds
+            ?? (legacySingleDirection && (task.direction ?? 'front') === legacyDirection ? sequenceFrames.actions?.[task.action]?.frameIds : undefined)
           const existingRef = existingIds?.[task.frameIndex]
           const isTarget =
+            (only.direction === undefined || (task.direction ?? 'front') === only.direction) &&
             (only.action === undefined || task.action === only.action) &&
             (only.frameIndex === undefined || task.frameIndex === only.frameIndex)
           if (existingRef && !isTarget) {
@@ -245,6 +255,7 @@ export function SequenceFrameModal({
             frameWidth: meta?.frameWidth ?? 128,
             frameHeight: meta?.frameHeight ?? 128,
           }),
+        onProgress: progress => setDirectionProgress(Object.fromEntries(Object.entries(progress.directionStatuses ?? {}).map(([direction, status]) => [direction, status]))),
       })
 
       if (done.status === 'succeeded' && done.spec) {
@@ -256,8 +267,10 @@ export function SequenceFrameModal({
           frameHeight: done.spec.frameHeight,
           pivot: done.spec.pivot ?? { x: Math.round(done.spec.frameWidth / 2), y: done.spec.frameHeight - 5 },
           actions: done.spec.actions,
+          ...(done.spec.directionActions ? { directionActions: done.spec.directionActions } : {}),
           ...(done.spec.mode ? { mode: done.spec.mode } : {}),
           ...(done.spec.direction ? { direction: done.spec.direction } : {}),
+          ...(done.spec.directions ? { directions: done.spec.directions } : {}),
           updatedAt: new Date().toISOString(),
         }
         onSaveSequenceFrames(persisted)
@@ -314,6 +327,7 @@ export function SequenceFrameModal({
       frameHeight: sequenceFrames.frameHeight,
       pivot: sequenceFrames.pivot,
       actions: sequenceFrames.actions,
+      ...(sequenceFrames.directionActions ? { directionActions: sequenceFrames.directionActions } : {}),
       exportedAt: new Date().toISOString(),
     }
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
@@ -423,6 +437,7 @@ export function SequenceFrameModal({
             {error}
           </p>
         )}
+        {Object.keys(directionProgress).length > 0 && <div className="canvas-sequence-direction-progress" aria-label="方向生成进度">{Object.entries(directionProgress).map(([direction, status]) => <span key={direction}>{direction} · {status}</span>)}</div>}
 
         {!sequenceFrames ? (
           <div className="canvas-sequence-empty">
@@ -572,9 +587,10 @@ export function SequenceFrameModal({
             </div>
 
             <div className="canvas-sequence-actions-pane">
+              {sequenceFrames.directions?.length ? <div className="canvas-sequence-tabs" role="tablist" aria-label="方向"><span>方向</span>{sequenceFrames.directions.map(direction => <button key={direction} type="button" role="tab" aria-selected={activeDirection === direction} className={activeDirection === direction ? 'active' : ''} onClick={() => setActiveDirection(direction)}>{direction}</button>)}</div> : null}
               <div className="canvas-sequence-tabs" role="tablist" aria-label="动作序列">
                 {ACTIONS_ORDER.map(action => {
-                  const count = sequenceFrames.actions?.[action]?.frameIds?.length ?? 0
+                  const count = sequenceFrames.actions?.[`${activeDirection}:${action}`]?.frameIds?.length ?? sequenceFrames.actions?.[action]?.frameIds?.length ?? 0
                   return (
                     <button
                       key={action}
@@ -597,7 +613,7 @@ export function SequenceFrameModal({
                   size="sm"
                   variant="outline"
                   disabled={!canEdit || Boolean(busyAction)}
-                  onClick={() => void runGeneration({ action: activeAction })}
+                  onClick={() => void runGeneration({ direction: activeDirection, action: activeAction })}
                 >
                   <RefreshCw size={13} aria-hidden="true" />
                   {busyAction === `rerun:${activeAction}` ? '重跑中…' : '局部重跑该动作'}
@@ -628,7 +644,7 @@ export function SequenceFrameModal({
                         <button
                           type="button"
                           disabled={!canEdit || Boolean(busyAction)}
-                          onClick={() => void runGeneration({ action: activeAction, frameIndex: index })}
+                          onClick={() => void runGeneration({ direction: activeDirection, action: activeAction, frameIndex: index })}
                           title="重抽此帧"
                           aria-label={`重抽第 ${index + 1} 帧`}
                         >

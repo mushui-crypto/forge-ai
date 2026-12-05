@@ -17,7 +17,7 @@ type Context = {
   skill: Skill; runId: string; assetId: string; intent: string; bytes: Buffer; signal: AbortSignal;
   visionModel: string; imageModel: string; stage: (status: string) => void;
   vision: (prompt: string, image: Buffer) => Promise<string>;
-  edit: (prompt: string, reference: Buffer) => Promise<ImageResult>;
+  edit: (prompt: string, reference: Buffer, options?: {transparent?: boolean}) => Promise<ImageResult>;
   checkpointScope?:readonly string[]
   maxConcurrency?:number
   checkpoints?:MultiviewCheckpoints
@@ -108,8 +108,21 @@ export async function runImageSkill(ctx: Context) {
         index===2||index===6?'Keep every marking attached to the same physical side; do not mirror the character.':''
       const targetCamera=targetCameraFor(spec)
       const prompt=`Create exactly ONE full-body game character view at ${index*45} degrees around the character's vertical axis: ${labels[index]}. Treat the supplied ${guide.direction?`accepted ${guide.direction} view as an angle-specific edit reference for the SAME model`:'source image as the character identity reference'} and keep the fixed neutral standing pose; do not copy the reference angle or create a new design. Shared Character Reference Specification (immutable across all views): ${JSON.stringify(spec)}. Fixed output camera shared by all eight directions: ${JSON.stringify(targetCamera)}. Match the same proportions, part lengths, shoulder/hip/limb structure, pose, camera position, elevation and focal/projection model. Rotate only around the vertical axis. Preserve the character's own left/right asymmetry on its physical side; never mirror or exchange armor, weapons, accessories, or colors. ${directionLabel} Keep occluded landmarks honestly occluded; do not redesign hidden structure. Full figure centered on a fixed ${edge}x${edge} transparent canvas, same body height and floor contact as every other direction. Return one view only, not a sheet, no labels or guides. Use a solid pure magenta #ff00ff background for deterministic removal; no ground plane or cast shadow. ${attempt>1?'Repair only this direction using the same shared target camera, character proportions and pose. Correct the following detected issue without changing already-correct identity or pose: '+(defect??'alignment deviation')+'.':''}`
-      const output=await edit(prompt,guide.bytes,`${directions[index]}:${attempt}`)
-      const normalized=await normalizeSprite(output,edge)
+      let output:Buffer
+      try {
+        output=(await ctx.edit(prompt,guide.bytes,{transparent:true})).bytes
+      } catch (error) {
+        if(error instanceof Error && error.message==='ASSET_SPRITE_ALPHA')throw error
+        throw error
+      }
+      let normalized:Awaited<ReturnType<typeof normalizeSprite>>
+      try { normalized=await normalizeSprite(output,edge) }
+      catch(error) {
+        if(!(error instanceof Error)||error.message!=='ASSET_SPRITE_ALPHA')throw error
+        const fallbackPrompt=prompt.replace('Use a solid pure magenta #ff00ff background for deterministic removal;','Use a solid pure magenta #ff00ff background for deterministic removal;')
+        const fallback=(await ctx.edit(fallbackPrompt,guide.bytes,{transparent:false})).bytes
+        normalized=await normalizeSprite(fallback,edge)
+      }
       candidates.set(index,{...normalized,attempt,prompt,reference_direction:guide.direction})
       reusedIndices.delete(index)
       save()
@@ -507,7 +520,7 @@ async function sheet(images:Buffer[],edge:number,columns:number){
 }
 async function normalizeSprite(bytes:Buffer,edge:number){
   const measured=await inspectSpriteAlpha(bytes),{data,info,sourceBounds}=measured
-  if(1-measured.visibleFraction<.05)throw Error('ASSET_SPRITE_ALPHA')
+  if(!measured.hasTransparentEdge||1-measured.visibleFraction<.05)throw Error('ASSET_SPRITE_ALPHA')
   const margin=Math.round(edge*.06),size=edge-margin*2
   const cut=await sharp(data,{raw:{width:info.width,height:info.height,channels:4}})
     .extract({left:sourceBounds.x,top:sourceBounds.y,width:sourceBounds.width,height:sourceBounds.height}).resize(size,size,{fit:'inside'}).png().toBuffer({resolveWithObject:true})

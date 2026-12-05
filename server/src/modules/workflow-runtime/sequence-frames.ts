@@ -6,6 +6,8 @@ export type SequenceFacing = 'left' | 'right'
 export type SequenceAction = 'idle' | 'move' | 'run' | 'action' | 'default' | 'interact'
 export type SequenceMode = '2d' | '2.5d'
 export type SequenceDirection = 'front' | 'front_right' | 'right' | 'back_right' | 'back' | 'back_left' | 'left' | 'front_left'
+export type SequenceActionFrames = { frameIds: string[]; frameCount: number }
+export type SequenceDirectionActions = Partial<Record<SequenceAction, SequenceActionFrames>>
 
 export function validateSequenceRequest(input: Record<string, unknown>, operation: 'generate'|'remove-background'|'export-asset'|'infer-viewpoint') {
   const text = (key: string, max = 128) => { const value = input[key]; if (typeof value !== 'string' || !value || value.length > max) throw new Error(`Invalid ${key}.`); return value }
@@ -65,16 +67,38 @@ export async function validateTransparentSequenceFrame(bytes: Uint8Array) {
   const image = sharp(bytes, { limitInputPixels: SEQUENCE_LIMITS.maxInputPixels, sequentialRead: true, failOn: 'warning' })
   const metadata = await image.metadata()
   if (!metadata.hasAlpha) throw new Error('Sequence frame is missing an alpha channel.')
-  const { channels } = await image.stats()
-  const alpha = channels.at(-1)
-  if (!alpha || alpha.min >= 255 || alpha.max === 0) throw new Error('Sequence frame has no usable transparent subject.')
+  const { data, info } = await image.ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+  let alphaMin = 255
+  let alphaMax = 0
+  let edgePixels = 0
+  let transparentEdgePixels = 0
+  const cornerAlpha = [
+    data[3],
+    data[(info.width - 1) * info.channels + 3],
+    data[((info.height - 1) * info.width) * info.channels + 3],
+    data[((info.height * info.width) - 1) * info.channels + 3],
+  ]
+  for (let y = 0; y < info.height; y++) for (let x = 0; x < info.width; x++) {
+    const alpha = data[(y * info.width + x) * info.channels + 3] ?? 255
+    alphaMin = Math.min(alphaMin, alpha)
+    alphaMax = Math.max(alphaMax, alpha)
+    if (x === 0 || y === 0 || x === info.width - 1 || y === info.height - 1) {
+      edgePixels++
+      if (alpha <= 16) transparentEdgePixels++
+    }
+  }
+  const edgeTransparency = edgePixels > 0 ? transparentEdgePixels / edgePixels : 0
+  if (alphaMax === 0 || alphaMin >= 255 || cornerAlpha.some(alpha => alpha > 16) || edgeTransparency < 0.5)
+    throw new Error('Sequence frame has no usable transparent subject or transparent edge.')
   return bytes
 }
 
 export async function composeSpriteSheet(frames: Array<{ bytes: Uint8Array; action: string; frameIndex: number }>, frameWidth: number, frameHeight: number) {
   const actions = new Map<string, typeof frames>()
   for (const frame of frames) { const group = actions.get(frame.action) ?? []; group.push(frame); actions.set(frame.action, group) }
-  if (actions.size > SEQUENCE_LIMITS.maxActions || [...actions.values()].some(group => group.length > SEQUENCE_LIMITS.maxFramesPerAction)) throw new Error('Sequence frame count exceeds limits.')
+  const isDirectionalLayout = actions.size > SEQUENCE_LIMITS.maxActions && [...actions.keys()].every(action => action.includes(':'))
+  const maxRows = isDirectionalLayout ? SEQUENCE_LIMITS.maxActions * 8 : SEQUENCE_LIMITS.maxActions
+  if (actions.size > maxRows || [...actions.values()].some(group => group.length > SEQUENCE_LIMITS.maxFramesPerAction)) throw new Error('Sequence frame count exceeds limits.')
   const columns = Math.max(...[...actions.values()].map(group => group.length), 1)
   const rows = actions.size
   if (columns * frameWidth > SEQUENCE_LIMITS.maxSheetWidth || rows * frameHeight > SEQUENCE_LIMITS.maxSheetHeight) throw new Error('Sprite sheet exceeds limits.')

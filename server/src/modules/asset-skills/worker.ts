@@ -108,8 +108,8 @@ createServer(async (req, res) => {
             })
             return (await slots.run(signal,()=>authorizations?authorizations.call('vision',model.modelId,6000,signal,dispatch):dispatch())).text
           }
-          const edit=(prompt:string,reference:{bytes:Uint8Array;mediaType:string})=>{
-            const dispatch=()=>provider.image({projectId:'asset-worker',taskId:key,prompt,reference,signal,source:`asset.${skill}.image`})
+          const edit=(prompt:string,reference:{bytes:Uint8Array;mediaType:string},options?:{transparent?:boolean})=>{
+            const dispatch=()=>provider.image({projectId:'asset-worker',taskId:key,prompt,reference,transparent:options?.transparent,signal,source:`asset.${skill}.image`})
             return slots.run(signal,()=>authorizations?authorizations.call('image',imageModel.modelId,0,signal,dispatch):dispatch())
           }
           const result=await (skill==='character-layer-separation'?separateCharacter({...shared,model:model.modelId,vision}):input.direction&&repairBundle?
@@ -119,7 +119,7 @@ createServer(async (req, res) => {
             runImageSkill({...shared,checkpointScope,
               maxConcurrency:maxModelConcurrency,checkpoints,skill,vision,visionModel:model.modelId,imageModel:imageModel.modelId,
               tolerances:skill==='character-multiview'?readCharacterConsistencyTolerances():undefined,
-              edit:(prompt,reference)=>edit(prompt,{bytes:reference,mediaType:'image/png'})}))
+              edit:(prompt,reference,options)=>edit(prompt,{bytes:reference,mediaType:'image/png'},options)}))
           signal.throwIfAborted()
           job.result=result
           job.status=typeof result.manifest.status==='string'?result.manifest.status:'failed'
