@@ -24,6 +24,11 @@ export type SequenceFrameAdapter = {
     retry: number
     perspective?: SequencePerspective
     facing?: SequenceFacing
+    mode?: '2d' | '2.5d'
+    direction?: string
+    totalFrames?: number
+    loopPhase?: string
+    referenceFrameRefs?: string[]
     appearanceHint?: string
     referenceMaterialId?: string
   }) => Promise<{ assetRef: string }>
@@ -78,6 +83,11 @@ export function createProductionSequenceFrameAdapter(): SequenceFrameAdapter {
           retry: input.retry,
           ...(input.perspective ? { perspective: input.perspective } : {}),
           ...(input.facing ? { facing: input.facing } : {}),
+          ...(input.mode ? { mode: input.mode } : {}),
+          ...(input.direction ? { direction: input.direction } : {}),
+          ...(input.totalFrames ? { totalFrames: input.totalFrames } : {}),
+          ...(input.loopPhase ? { loopPhase: input.loopPhase } : {}),
+          ...(input.referenceFrameRefs?.length ? { referenceFrameRefs: input.referenceFrameRefs } : {}),
           ...(input.appearanceHint ? { appearanceHint: input.appearanceHint } : {}),
           ...(input.referenceMaterialId ? { referenceMaterialId: input.referenceMaterialId } : {}),
         }

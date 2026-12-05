@@ -3,6 +3,8 @@ export type SequenceAssetKind = 'character' | 'prop' | 'obstacle'
 export type SequenceAction = 'idle' | 'move' | 'action' | 'default' | 'interact'
 export type SequencePerspective = 'side' | 'topdown'
 export type SequenceFacing = 'left' | 'right'
+export type SequenceMode = '2d' | '2.5d'
+export type SequenceDirection = 'front' | 'front_right' | 'right' | 'back_right' | 'back' | 'back_left' | 'left' | 'front_left'
 export type SpritePivot = { x: number; y: number }
 export type FrameStatus = 'pending' | 'running' | 'succeeded' | 'failed'
 export type FrameTask = {
@@ -15,6 +17,7 @@ export type FrameTask = {
   frameWidth?: number
   frameHeight?: number
   pivot?: SpritePivot
+  validationErrors?: string[]
 }
 export type SequenceFrameSpec = {
   frameCount: number
@@ -27,6 +30,8 @@ export type SequenceFrameSpec = {
   perspective?: SequencePerspective
   facing?: SequenceFacing
   pivot?: SpritePivot
+  mode?: SequenceMode
+  direction?: SequenceDirection
 }
 export type PersistedSequenceFrames = {
   anchorId: string
@@ -40,6 +45,8 @@ export type PersistedSequenceFrames = {
   spriteSheetMaterialId?: string
   spriteSheetRef?: string
   updatedAt: string
+  mode?: SequenceMode
+  direction?: SequenceDirection
 }
 export type SequenceFrameJob = {
   id: string
@@ -50,6 +57,8 @@ export type SequenceFrameJob = {
   facing?: SequenceFacing
   appearanceHint?: string
   referenceMaterialId?: string
+  mode?: SequenceMode
+  direction?: SequenceDirection
   status: FrameStatus
   tasks: FrameTask[]
   spec: SequenceFrameSpec | null
@@ -77,6 +86,8 @@ export function createSequenceFrameJob(input: {
   appearanceHint?: string
   referenceMaterialId?: string
   frameCounts?: Partial<Record<SequenceAction, number>>
+  mode?: SequenceMode
+  direction?: SequenceDirection
 }): SequenceFrameJob {
   const tasks = ACTIONS[input.kind].flatMap(action =>
     Array.from({ length: Math.max(1, input.frameCounts?.[action] ?? DEFAULT_FRAMES[action]) }, (_, frameIndex) => ({
@@ -97,6 +108,8 @@ export function createSequenceFrameJob(input: {
     ...(input.facing ? { facing: input.facing } : {}),
     ...(input.appearanceHint ? { appearanceHint: input.appearanceHint } : {}),
     ...(input.referenceMaterialId ? { referenceMaterialId: input.referenceMaterialId } : {}),
+    ...(input.mode ? { mode: input.mode } : {}),
+    ...(input.direction ? { direction: input.direction } : {}),
     status: 'pending',
     tasks,
     spec: null,
@@ -115,6 +128,8 @@ export function confirmAnchorAndCreateJob(input: {
   appearanceHint?: string
   referenceMaterialId?: string
   frameCounts?: Partial<Record<SequenceAction, number>>
+  mode?: SequenceMode
+  direction?: SequenceDirection
 }): SequenceFrameJob | null {
   return input.anchorConfirmed ? createSequenceFrameJob(input) : null
 }
@@ -128,7 +143,26 @@ export type FrameProducer = (input: {
   facing?: SequenceFacing
   appearanceHint?: string
   referenceMaterialId?: string
+  mode?: SequenceMode
+  direction?: SequenceDirection
+  totalFrames?: number
+  loopPhase?: string
+  referenceFrameRefs?: string[]
 }) => Promise<{ assetRef: string }>
+
+export type SequenceBatchProducer = (input: {
+  anchorId: string
+  action: SequenceAction
+  frameCount: number
+  frameIndices: number[]
+  retry: number
+  perspective?: SequencePerspective
+  facing?: SequenceFacing
+  mode?: SequenceMode
+  direction?: SequenceDirection
+  appearanceHint?: string
+  referenceMaterialId?: string
+}) => Promise<Array<{ frameIndex: number; assetRef: string }>>
 
 export type BackgroundRemovalResult =
   | string
@@ -156,7 +190,9 @@ export async function runSequenceFrameJob(
   job: SequenceFrameJob,
   deps: {
     produce: FrameProducer
+    produceSequence?: SequenceBatchProducer
     removeBackground: BackgroundRemover
+    validateFrame?: (input: { assetRef: string; frameWidth: number; frameHeight: number; pivot?: SpritePivot; action: SequenceAction; frameIndex: number }) => string[]
     frameWidth: number
     frameHeight: number
     only?: { action?: SequenceAction; frameIndex?: number }
@@ -171,20 +207,58 @@ export async function runSequenceFrameJob(
       task.status !== 'succeeded'
   )
 
+  const pendingByAction = new Map<SequenceAction, FrameTask[]>()
   for (const task of selected) {
+    const group = pendingByAction.get(task.action) ?? []
+    group.push(task)
+    pendingByAction.set(task.action, group)
+  }
+
+  for (const [action, actionTasks] of pendingByAction) {
+    let batchResults: Map<number, string> | undefined
+    if (deps.produceSequence && actionTasks.length > 1) {
+      try {
+        const result = await deps.produceSequence({
+          anchorId: next.anchorId,
+          action,
+          frameCount: actionTasks.length,
+          frameIndices: actionTasks.map(task => task.frameIndex),
+          retry: next.revision,
+          perspective: next.perspective,
+          facing: next.facing,
+          mode: next.mode,
+          direction: next.direction,
+          appearanceHint: next.appearanceHint,
+          referenceMaterialId: next.referenceMaterialId,
+        })
+        batchResults = new Map(result.map(item => [item.frameIndex, item.assetRef]))
+      } catch {
+        batchResults = undefined
+      }
+    }
+    for (const task of actionTasks) {
     task.status = 'running'
     task.error = null
     try {
-      const produced = await deps.produce({
-        anchorId: next.anchorId,
-        action: task.action,
-        frameIndex: task.frameIndex,
-        retry: next.revision,
-        perspective: next.perspective,
-        facing: next.facing,
-        appearanceHint: next.appearanceHint,
-        referenceMaterialId: next.referenceMaterialId,
-      })
+      const produced = batchResults?.has(task.frameIndex)
+        ? { assetRef: batchResults.get(task.frameIndex)! }
+        : await deps.produce({
+          anchorId: next.anchorId,
+          action: task.action,
+          frameIndex: task.frameIndex,
+          retry: next.revision,
+          perspective: next.perspective,
+          facing: next.facing,
+          mode: next.mode,
+          direction: next.direction,
+          appearanceHint: next.appearanceHint,
+          referenceMaterialId: next.referenceMaterialId,
+          totalFrames: actionTasks.length,
+          loopPhase: `${task.frameIndex}/${actionTasks.length}`,
+          referenceFrameRefs: next.tasks
+            .filter(candidate => candidate.action === task.action && candidate.status === 'succeeded' && candidate.assetRef)
+            .map(candidate => candidate.assetRef!),
+        })
       const removed = await deps.removeBackground(produced.assetRef, {
         action: task.action,
         frameIndex: task.frameIndex,
@@ -204,14 +278,26 @@ export async function runSequenceFrameJob(
         task.frameHeight = removed.frameHeight ?? deps.frameHeight
         task.pivot = removed.pivot
       }
+      const validationErrors = deps.validateFrame?.({
+        assetRef: task.assetRef!,
+        frameWidth: task.frameWidth!,
+        frameHeight: task.frameHeight!,
+        pivot: task.pivot,
+        action: task.action,
+        frameIndex: task.frameIndex,
+      }) ?? []
+      if (validationErrors.length > 0) {
+        task.validationErrors = validationErrors
+        throw new Error(`Frame validation failed: ${validationErrors.join(', ')}`)
+      }
       task.status = 'succeeded'
     } catch (error) {
       task.status = 'failed'
       task.error = error instanceof Error ? error.message : String(error)
       next.status = 'failed'
       next.revision += 1
-      return next
     }
+  }
   }
 
   if (next.tasks.every(task => task.status === 'succeeded')) {
@@ -234,11 +320,13 @@ export async function runSequenceFrameJob(
       version: (job.spec?.version ?? 0) + 1,
       ...(next.perspective ? { perspective: next.perspective } : {}),
       ...(next.facing ? { facing: next.facing } : {}),
+      ...(next.mode ? { mode: next.mode } : {}),
+      ...(next.direction ? { direction: next.direction } : {}),
       pivot: firstPivot,
     }
     next.status = 'succeeded'
   } else {
-    next.status = 'pending'
+    next.status = next.tasks.some(task => task.status === 'failed') ? 'failed' : 'pending'
   }
   next.revision += 1
   return next

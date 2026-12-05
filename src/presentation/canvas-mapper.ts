@@ -2,7 +2,7 @@ import { canvasHierarchy } from '../infrastructure/repository/canvas-hierarchy.t
 import type {CanvasObject as DomainCanvasObject} from '../infrastructure/repository/domain.ts'
 import type {Json} from '../infrastructure/repository/contract.ts'
 import type {MaterialRef} from '../infrastructure/material/material-storage.ts'
-import type {PersistedSequenceFrames, SequenceFacing, SequencePerspective} from '../game/sequence-frame-pipeline.ts'
+import type {PersistedSequenceFrames, SequenceFacing, SequenceMode, SequenceDirection, SequencePerspective} from '../game/sequence-frame-pipeline.ts'
 import type {CollisionMode} from '../game/playable-world.ts'
 
 /** The view model keeps the existing canvas vocabulary while persistence stays on the frozen domain contract. */
@@ -69,6 +69,8 @@ function readSequenceFrames(value:unknown):PersistedSequenceFrames|undefined{
    y:typeof pivot.y==='number'&&Number.isFinite(pivot.y)?pivot.y:frameHeight-Math.max(2,Math.round(frameHeight*0.04)),
   },
   actions,
+  ...(r.mode==='2d'||r.mode==='2.5d'?{mode:r.mode as SequenceMode}:{}),
+  ...(typeof r.direction==='string'?{direction:r.direction as SequenceDirection}:{}),
   ...(typeof r.spriteSheetAssetId==='string'?{spriteSheetAssetId:r.spriteSheetAssetId}:{}),
   ...(typeof r.spriteSheetMaterialId==='string'?{spriteSheetMaterialId:r.spriteSheetMaterialId}:{}),
   ...(typeof r.spriteSheetRef==='string'?{spriteSheetRef:r.spriteSheetRef}:{}),

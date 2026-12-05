@@ -4,6 +4,8 @@ export const SEQUENCE_LIMITS = { maxInputPixels: 16_777_216, maxActions: 5, maxF
 export type SequencePerspective = 'side' | 'topdown'
 export type SequenceFacing = 'left' | 'right'
 export type SequenceAction = 'idle' | 'move' | 'run' | 'action' | 'default' | 'interact'
+export type SequenceMode = '2d' | '2.5d'
+export type SequenceDirection = 'front' | 'front_right' | 'right' | 'back_right' | 'back' | 'back_left' | 'left' | 'front_left'
 
 export function validateSequenceRequest(input: Record<string, unknown>, operation: 'generate'|'remove-background'|'export-asset'|'infer-viewpoint') {
   const text = (key: string, max = 128) => { const value = input[key]; if (typeof value !== 'string' || !value || value.length > max) throw new Error(`Invalid ${key}.`); return value }
@@ -14,8 +16,40 @@ export function validateSequenceRequest(input: Record<string, unknown>, operatio
   return input
 }
 
-export function promptForSequenceFrame(input: { action: string; frameIndex: number; anchorId: string; perspective?: string; facing?: string; appearanceHint?: string }) {
-  return `Generate one game sprite frame for ${input.action} frame ${input.frameIndex}. Preserve the original character appearance and visual anchor ${input.anchorId}. Keep a consistent ${input.perspective === 'topdown' ? 'top-down' : 'side-view'} camera and face ${input.facing === 'left' ? 'left' : 'right'}. ${input.appearanceHint ?? ''} Return a single centered subject with clean edges.`
+export function promptForSequenceFrame(input: {
+  action: string
+  frameIndex: number
+  anchorId: string
+  perspective?: string
+  facing?: string
+  appearanceHint?: string
+  mode?: SequenceMode | string
+  direction?: SequenceDirection | string
+  totalFrames?: number
+  loopPhase?: string
+  referenceFrameRefs?: string[]
+}) {
+  const mode = input.mode ?? (input.perspective === 'topdown' ? '2.5d' : '2d')
+  const totalFrames = input.totalFrames ?? 1
+  const phase = input.loopPhase ?? `${input.frameIndex}/${totalFrames}`
+  const camera = mode === '2.5d'
+    ? 'fixed 45-50 degree tilted orthographic projection, one explicit direction only'
+    : 'pure 2D fixed orthographic horizontal side view, one facing only, in-place stepping cycle'
+  const modeRules = mode === '2.5d'
+    ? 'Use one direction row only. Organize output as direction/action/frame. Do not include other directions. Symmetric directions may be mirrored at runtime.'
+    : 'Use a single facing. Runtime may mirror the opposite facing. Keep a 6 or 8 frame loop, one shared grid and one shared foot baseline.'
+  const references = input.referenceFrameRefs?.length ? ` Match neighboring keyframes when possible. Reference frames: ${input.referenceFrameRefs.join(', ')}.` : ''
+  return [
+    `Generate frame ${input.frameIndex} of ${totalFrames} for the ${input.action} animation.`,
+    `Current loop phase ${phase}.`,
+    `Preserve visual anchor ${input.anchorId} and character identity.`,
+    `Mode ${mode}. ${camera}. ${modeRules}`,
+    `Direction ${input.direction ?? input.facing ?? 'right'}.`,
+    'Use a unified canvas size, character scale, subject bounds and foot-bottom baseline across every frame.',
+    'Transparent background with no ground, floor, cast shadow, labels or guides. Keep the complete subject inside the canvas.',
+    `${input.appearanceHint ?? ''}${references}`,
+    'Return one clean sprite frame.'
+  ].join(' ')
 }
 
 export async function normalizeSequenceFrame(bytes: Uint8Array, width: number, height: number) {

@@ -256,6 +256,8 @@ export function SequenceFrameModal({
           frameHeight: done.spec.frameHeight,
           pivot: done.spec.pivot ?? { x: Math.round(done.spec.frameWidth / 2), y: done.spec.frameHeight - 5 },
           actions: done.spec.actions,
+          ...(done.spec.mode ? { mode: done.spec.mode } : {}),
+          ...(done.spec.direction ? { direction: done.spec.direction } : {}),
           updatedAt: new Date().toISOString(),
         }
         onSaveSequenceFrames(persisted)
