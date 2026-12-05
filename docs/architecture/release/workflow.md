@@ -16,7 +16,7 @@ R3裸 FROM sha256:ID 被 BuildKit 当作 registry 引用，失败在维护前；
 
 仅在获授权的Linux发布主机，由单一可信操作者执行；依赖Bash、GNU timeout/flock/sha256sum、Python3、Docker Compose。Docker daemon、本地专用base tag及同网受信容器属于信任边界。没有内部旁路写入是前提，公网门禁不是网络隔离；发现内部写流量应停止。命令超时不表示daemon操作已取消，需核实操作是否仍运行，保持维护。
 
-将 profile.example.sh 复制到受控私有目录，填入明确非秘密配置并审核原站点完整片段。用 shell 的 set -a/source/set +a 导出配置；不要提交实例配置、解析后的Compose环境、token或备份。原站点文件必须是已审单站点完整片段，其他站点不能包含于此；生成器拒绝未知/重复片段。脚本假定生产 compose.yaml + compose.override.yaml、app/db 服务，已有启动器及内部Worker；其他布局先适配复审，不能猜测。
+将 profile.example.sh 复制到受控私有目录，填入明确非秘密配置并审核原站点完整片段。用 shell 的 set -a/source/set +a 导出配置；不要提交实例配置、解析后的Compose环境、token或备份。原站点文件必须是已审单站点完整片段，其他站点不能包含于此；生成器拒绝未知/重复片段。脚本假定生产 compose.yaml + compose.override.yaml 及 app/db 服务。设置 `RELEASE_WORKER_MODE=required` 时必须提供并验证内部 Worker；只有确认部署未配置 Worker URL/服务时才可设置为 `absent`，此时签核明确记录跳过 Worker 检查，不代表 Worker 功能可用。未知或部分配置应停止发布并先核清布局。
 
 从目标提交的干净隔离checkout以锁文件构建dist，导出dist/src/server和精确五行 Dockerfile.release（见dockerfile.py期望）。使用 freeze.py TARGET_SHA EXPORT_DIR MANIFEST_DIR 验证src/server与Git全部路径/字节并生成两份清单；dist必须另外保留锁文件、构建命令和日志证据，hash相同本身不证明构建来源。归档使用这同一目录的普通文件列表，避免macOS AppleDouble；归档必须精确匹配archive-manifest.json，未知文件、重复项、链接、越界路径均拒绝。私有设置 RELEASE_PROVENANCE、RELEASE_ARCHIVE_MANIFEST、RELEASE_ARCHIVE_SHA；另逐项冻结脚本、配置、归档和清单摘要交独立复核。不要覆盖或复用失败stage；先保留历史，再用新空目录。
 
@@ -31,7 +31,7 @@ RELEASE_APPROVED_SHA必须精确等于审核目标，仅是防误执行闸门，
 5. 停机pg_dump，使用源PG不可变镜像、network none空白临时容器完整pg_restore，逐行比较恢复账本；EXIT清理自建容器及匿名卷。失败保持停机与门禁，禁止把目录可读当可恢复。
 6. 再核候选内容，用同一不可变候选运行迁移器（--rm），不down migration、不覆盖业务库；启动同ID后检查实际运行身份。
 7. 仓库版ready最多10次，curl与sleep的合计预算为10×2s+9×1s=29s；这不是整个函数的硬截止时间，每轮最多两次Docker inspect仍分别受900s CLI超时约束，最多20次共18000s，因此配置的命令/等待预算合计最多18029s，另加Python、本地执行和调度开销；只重试连接失败/502/503，容器退出、身份变化、其他HTTP或200错误JSON立即失败。不会扩大原900s Docker CLI上限，ready不自动回退或开放。
-8. 在门禁保持时，提取该不可变镜像dist，执行probe.py PUBLIC_ROOT EXTRACTED_DIST INTERNAL_WORKER_URL；仅GET，匿名Worker health须401、Bearer须200并与私有RELEASE_WORKER_EXPECTED完整JSON精确一致。签核者须确认其中configured及三Skill符合真实Worker合同；token仅环境传入不输出。核所有根页引用JS/CSS逐字hash。历史资源/私有隔离只用既有合法会话，未验项明确记录，不能以mock替代。
+8. 在门禁保持时，提取该不可变镜像dist并执行只读探针。默认 `RELEASE_WORKER_MODE=required`，运行 `probe.py PUBLIC_ROOT EXTRACTED_DIST INTERNAL_WORKER_URL`；匿名Worker health须401、Bearer须200并与私有 `RELEASE_WORKER_EXPECTED` 完整JSON精确一致，token仅环境传入不输出。仅在已确认 Worker 未配置时，显式设 `RELEASE_WORKER_MODE=absent` 并运行 `probe.py PUBLIC_ROOT EXTRACTED_DIST`，探针须打印跳过原因。两种模式均核所有根页引用JS/CSS逐字hash。历史资源/私有隔离只用既有合法会话，未验项明确记录，不能以mock替代。
 9. RELEASE_READ_ONLY_SIGNOFF=yes reopen.sh RECOVERY_DIR核恢复摘要、当前已知身份及expected.id、真实门禁、zero及health，再恢复原site/reload，检查GET200、原安全POST405。恢复后探测失败可能入口已开放，应如实记录。
 10. rollback.sh RECOVERY_DIR也必须真实门禁、完整zero、停机后二次zero，才允许旧Worker启动；零/未知不能交给旧Worker消费，保留兼容Worker和维护。仅应用回退，不整库还原Receipt/AssetVersion/业务对象；再次只读签核后单独reopen。
 

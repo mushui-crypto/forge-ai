@@ -14,7 +14,7 @@ ready(){
   fi
   code=$(curl --silent --show-error --connect-timeout 1 --max-time 2 -o "$body" -w '%{http_code}' "$RELEASE_HEALTH_URL") || code=000
   if [[ $code == 200 ]]; then
-   if python3 -c 'import json,sys;sys.exit(0 if json.load(open(sys.argv[1])).get("status")=="ok" else 1)' "$body"; then
+   if python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));s=d.get("status") or (d.get("data") or {}).get("status");sys.exit(0 if s=="ok" else 1)' "$body"; then
     rm -f "$body"; return 0
    fi
    rm -f "$body"; die 'ready: invalid health body'
