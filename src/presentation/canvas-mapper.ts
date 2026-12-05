@@ -42,6 +42,7 @@ function readImageCrop(value:unknown):ImageCrop|undefined{
  return {x,y,width,height,aspect}
 }
 
+const sequenceDirections=new Set<string>(['front','front_right','right','back_right','back','back_left','left','front_left'])
 function readSequenceFrames(value:unknown):PersistedSequenceFrames|undefined{
  const r=record(value)
  if(typeof r.anchorId!=='string'||!r.anchorId)return
@@ -71,6 +72,14 @@ function readSequenceFrames(value:unknown):PersistedSequenceFrames|undefined{
   actions,
   ...(r.mode==='2d'||r.mode==='2.5d'?{mode:r.mode as SequenceMode}:{}),
   ...(typeof r.direction==='string'?{direction:r.direction as SequenceDirection}:{}),
+  ...(()=>{
+   // Directional frames are keyed "direction:action"; keep the direction list so playback and the viewer survive a reload.
+   const listed=Array.isArray(r.directions)?r.directions.filter((value):value is SequenceDirection=>typeof value==='string'&&sequenceDirections.has(value)):[]
+   const derived=[...new Set(Object.keys(actions).map(key=>key.split(':')[0]!).filter(value=>sequenceDirections.has(value)))] as SequenceDirection[]
+   const directions=listed.length?listed:derived
+   return directions.length?{directions}:{}
+  })(),
+  ...(typeof r.jobId==='string'&&r.jobId.length<=128?{jobId:r.jobId}:{}),
   ...(typeof r.spriteSheetAssetId==='string'?{spriteSheetAssetId:r.spriteSheetAssetId}:{}),
   ...(typeof r.spriteSheetMaterialId==='string'?{spriteSheetMaterialId:r.spriteSheetMaterialId}:{}),
   ...(typeof r.spriteSheetRef==='string'?{spriteSheetRef:r.spriteSheetRef}:{}),

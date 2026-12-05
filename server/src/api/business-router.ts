@@ -70,6 +70,7 @@ import { gameStarterArchive } from '../modules/game-engines/starter.ts'
 import { listWorkflowTemplates, createWorkflowTemplate, useWorkflowTemplate, archiveWorkflowTemplate } from '../modules/workflow-runtime/templates.ts'
 import { createCharacterAnchor, deleteVisualAnchor, getVisualAnchors, upsertStyleAnchor } from '../modules/workflow-runtime/visual-anchors.ts'
 import { composeSpriteSheet, normalizeSequenceFrame, promptForSequenceFrame, SEQUENCE_LIMITS, validateSequenceRequest, validateTransparentSequenceFrame } from '../modules/workflow-runtime/sequence-frames.ts'
+import { createSequenceJob, listSequenceJobs, parseSequenceTarget, readSequenceJob, resumeSequenceJob, SequenceJobError, validateCreateSequenceJob } from '../modules/sequence-frames/jobs.ts'
 
 import { BusinessApiError } from './business-error.ts'
 export { BusinessApiError } from './business-error.ts'
@@ -209,6 +210,45 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       recordRoute('business-route-setup')
       let readRole: ProjectRole = 'viewer'
       const actor={userId:auth.userId,email:auth.email},key=method==='GET'?undefined:idempotency(request)
+      const findAssetMaterial=async(assetId:string)=>{
+        const repositories=createPostgresRepositories(pool)
+        for(const document of await repositories.canvases.listDocuments(projectId)){
+          const owner=(await repositories.canvases.listObjects(projectId,String(document.id))).map(row=>row.payload as Record<string,unknown>).find(object=>object.id===assetId)
+          const material=owner?.material as Record<string,unknown>|undefined
+          if(typeof material?.id==='string'&&material.id.trim())return material.id
+        }
+        return undefined
+      }
+      const sequenceJobRoute=/^\/api\/v1\/projects\/[^/]+\/sequence-frames\/jobs(?:\/([^/]+)(\/resume)?)?$/.exec(path)
+      if(sequenceJobRoute){
+        const [,jobId,resume]=sequenceJobRoute
+        try{
+          if(method==='GET'&&!resume){
+            recordRoute(jobId?'/api/v1/projects/:projectId/sequence-frames/jobs/:jobId':'/api/v1/projects/:projectId/sequence-frames/jobs')
+            await authorization.authorizeProject(readTransaction!,actor.userId,projectId,'asset.read',true)
+            const assetId=new URL(request.url||path,'http://localhost').searchParams.get('assetId')??undefined
+            const data=jobId?{job:await readSequenceJob(readTransaction!,projectId,decodeURIComponent(jobId))}:{jobs:await listSequenceJobs(readTransaction!,projectId,assetId)}
+            await finishRead(true)
+            return {status:200,data}
+          }
+          if(method!=='POST'||(jobId&&!resume))throw new BusinessApiError(405,'METHOD_NOT_ALLOWED','POST is required.')
+          await authorization.authorizeProject(pool,actor.userId,projectId,'asset.write')
+          if(resume){
+            recordRoute('/api/v1/projects/:projectId/sequence-frames/jobs/:jobId/resume')
+            const target=body.direction!==undefined||body.action!==undefined?parseSequenceTarget(body):undefined
+            return {status:200,data:{job:await resumeSequenceJob(pool,projectId,decodeURIComponent(jobId!),target)}}
+          }
+          recordRoute('/api/v1/projects/:projectId/sequence-frames/jobs')
+          if(!storage)throw new BusinessApiError(503,'STORAGE_UNAVAILABLE','图片存储暂不可用。',true)
+          const input=validateCreateSequenceJob(body)
+          const referenceMaterialId=input.referenceMaterialId??await findAssetMaterial(input.assetId)
+          const result=await createSequenceJob(pool,{...input,referenceMaterialId,projectId,actorId:actor.userId,idempotencyKey:key!})
+          return {status:result.created?201:200,data:result}
+        }catch(error){
+          if(error instanceof SequenceJobError)throw new BusinessApiError(error.status,error.code,error.message)
+          throw error
+        }
+      }
       const sequenceRoute = /^\/api\/v1\/projects\/[^/]+\/sequence-frames\/(generate|remove-background|export-asset|infer-viewpoint)$/.exec(path)
       if (sequenceRoute) {
         if (method !== 'POST') throw new BusinessApiError(405,'METHOD_NOT_ALLOWED','POST is required.')
@@ -220,15 +260,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
             const client = await pool.connect()
             try {
               let reference: { bytes: Uint8Array; mediaType: string } | undefined
-              let referenceMaterialId = typeof body.referenceMaterialId === 'string' && body.referenceMaterialId.trim() ? body.referenceMaterialId : undefined
-              if (!referenceMaterialId) {
-                const repositories = createPostgresRepositories(pool)
-                for (const document of await repositories.canvases.listDocuments(projectId)) {
-                  const owner = (await repositories.canvases.listObjects(projectId, String(document.id))).map(row => row.payload as Record<string, unknown>).find(object => object.id === body.assetId)
-                  const material = owner?.material as Record<string, unknown> | undefined
-                  if (typeof material?.id === 'string' && material.id.trim()) { referenceMaterialId = material.id; break }
-                }
-              }
+              const referenceMaterialId = typeof body.referenceMaterialId === 'string' && body.referenceMaterialId.trim() ? body.referenceMaterialId : await findAssetMaterial(String(body.assetId))
               if (referenceMaterialId) reference = await storage.readImage(client, projectId, referenceMaterialId.replace(/^material:/, ''))
               const result = await adapter.image({projectId,taskId:key!,prompt:promptForSequenceFrame({action:String(body.action),frameIndex:Number(body.frameIndex),anchorId:String(body.anchorId),perspective:typeof body.perspective==='string'?body.perspective:undefined,facing:typeof body.facing==='string'?body.facing:undefined,mode:typeof body.mode==='string'?body.mode:undefined,direction:typeof body.direction==='string'?body.direction:undefined,totalFrames:Number.isInteger(body.totalFrames)?Number(body.totalFrames):undefined,loopPhase:typeof body.loopPhase==='string'?body.loopPhase:undefined,referenceFrameRefs:Array.isArray(body.referenceFrameRefs)?body.referenceFrameRefs.filter((item):item is string=>typeof item==='string').slice(0,3):undefined,appearanceHint:typeof body.appearanceHint==='string'?body.appearanceHint:undefined}),source:'sequence-frame',invocationId:key!,transparent:true,...(reference ? { reference } : {})})
               let normalized

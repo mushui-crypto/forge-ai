@@ -2,19 +2,23 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Film, Grid, Pause, Play, RefreshCw, Save } from 'lucide-react'
 import { ModalDialog, ModalHeader, ModalBody, ModalFooter } from '@/components/ui/modal'
 import { Button } from '@/components/ui/button'
+import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import { getMaterialDisplayUrl } from '@/app/service-access/material-preview'
 import { createProductionSequenceFrameAdapter, type SequenceFrameAdapter } from '@/server-mode/SequenceFramePanel'
 import {
   computeSpriteSheetLayout,
-  createSequenceFrameJob,
-  runSequenceFrameJob,
   type PersistedSequenceFrames,
-  type SequenceAction,
   type SequenceFacing,
   type SequenceDirection,
   type SequencePerspective,
-  SEQUENCE_DIRECTIONS,
 } from '@/game/sequence-frame-pipeline'
+import {
+  describeSequenceJobProgress,
+  isSequenceJobActive,
+  SEQUENCE_DIRECTION_LABELS,
+  type SequenceJobView,
+  type SequenceSheetAction,
+} from '@/game/sequence-frame-plan'
 
 const ACTION_LABELS: Record<'idle' | 'move' | 'action', string> = {
   idle: '待机 (Idle)',
@@ -42,6 +46,12 @@ export type SequenceFrameModalProps = {
   onChangeFacing: (facing: SequenceFacing) => void
   onSaveSequenceFrames: (next: PersistedSequenceFrames) => void
   onNotify?: (message: string) => void
+  /** Latest server job for this object; generation runs on the server and survives closing the page. */
+  job?: SequenceJobView
+  /** Starts a full job, or redraws one action in one direction. */
+  onGenerate?: (only?: { direction: SequenceDirection; action: SequenceSheetAction }) => Promise<unknown>
+  /** Re-queues the failed sheets of the current job. */
+  onResume?: () => Promise<unknown>
   adapter?: SequenceFrameAdapter
 }
 
@@ -52,8 +62,6 @@ export function SequenceFrameModal({
   projectId,
   objectId,
   objectName,
-  anchorId,
-  referenceMaterialId,
   fallbackImageUrl,
   perspective,
   facing,
@@ -63,6 +71,9 @@ export function SequenceFrameModal({
   onChangeFacing,
   onSaveSequenceFrames,
   onNotify,
+  job,
+  onGenerate,
+  onResume,
   adapter: providedAdapter,
 }: SequenceFrameModalProps) {
   const adapter = useMemo(() => providedAdapter ?? createProductionSequenceFrameAdapter(), [providedAdapter])
@@ -75,14 +86,18 @@ export function SequenceFrameModal({
   const [showPivot, setShowPivot] = useState(true)
   const [showSheetGrid, setShowSheetGrid] = useState(true)
   const [sheetDataUrl, setSheetDataUrl] = useState<string>('')
-  const [busyAction, setBusyAction] = useState<string | null>(null)
+  const [requesting, setRequesting] = useState<string | null>(null)
   const [savingAsset, setSavingAsset] = useState(false)
   const [error, setError] = useState('')
   const [frameUrls, setFrameUrls] = useState<Record<string, string>>({})
-  const [directionProgress, setDirectionProgress] = useState<Record<string, string>>({})
   const sheetCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const jobActive = isSequenceJobActive(job)
+  const busyAction = requesting ?? (jobActive ? 'job' : null)
+  const jobStatus = job && (jobActive || job.state === 'failed') ? describeSequenceJobProgress(job) : null
+  const directionList = sequenceFrames?.directions ?? []
+  const shownDirection = directionList.length && !directionList.includes(activeDirection) ? directionList[0]! : activeDirection
 
-  const currentFrameIds = sequenceFrames?.actions?.[`${activeDirection}:${activeAction}`]?.frameIds ?? sequenceFrames?.actions?.[activeAction]?.frameIds ?? []
+  const currentFrameIds = sequenceFrames?.actions?.[`${shownDirection}:${activeAction}`]?.frameIds ?? sequenceFrames?.actions?.[activeAction]?.frameIds ?? []
   const sheetLayout = useMemo(
     () => (sequenceFrames ? computeSpriteSheetLayout(sequenceFrames, ACTIONS_ORDER) : null),
     [sequenceFrames]
@@ -133,7 +148,7 @@ export function SequenceFrameModal({
 
   useEffect(() => {
     setFrameCursor(0)
-  }, [activeAction])
+  }, [activeAction, shownDirection])
 
   // Stitch live sprite sheet onto offscreen canvas whenever frames or urls update
   useEffect(() => {
@@ -192,99 +207,20 @@ export function SequenceFrameModal({
     link.click()
   }
 
-  const runGeneration = async (only?: { direction?: import('@/game/sequence-frame-pipeline').SequenceDirection; action?: SequenceAction; frameIndex?: number }) => {
-    if (busyAction || !canEdit) return
-    setBusyAction(only?.action ? `rerun:${only.action}` : 'all')
+  const request = async (label: string, run: (() => Promise<unknown>) | undefined) => {
+    if (!run || busyAction || !canEdit) return
+    setRequesting(label)
     setError('')
     try {
-      const baseJob = createSequenceFrameJob({
-        id: `sequence-${objectId}`,
-        assetId: objectId,
-        kind: 'character',
-        anchorId,
-        perspective,
-        facing,
-        appearanceHint: objectName,
-        referenceMaterialId,
-        directions: [...SEQUENCE_DIRECTIONS],
-      })
-
-      // Hydrate existing frames when doing a local rerun so completed frames are preserved
-      if (only && sequenceFrames) {
-        const legacySingleDirection = !sequenceFrames.directionActions && !sequenceFrames.directions?.length && !Object.keys(sequenceFrames.actions ?? {}).some(key => key.includes(':'))
-        const legacyDirection = sequenceFrames.direction ?? 'front'
-        for (const task of baseJob.tasks) {
-          const existingIds = sequenceFrames.directionActions?.[task.direction ?? 'front']?.[task.action]?.frameIds
-            ?? sequenceFrames.actions?.[`${task.direction}:${task.action}`]?.frameIds
-            ?? (legacySingleDirection && (task.direction ?? 'front') === legacyDirection ? sequenceFrames.actions?.[task.action]?.frameIds : undefined)
-          const existingRef = existingIds?.[task.frameIndex]
-          const isTarget =
-            (only.direction === undefined || (task.direction ?? 'front') === only.direction) &&
-            (only.action === undefined || task.action === only.action) &&
-            (only.frameIndex === undefined || task.frameIndex === only.frameIndex)
-          if (existingRef && !isTarget) {
-            task.assetRef = existingRef
-            task.status = 'succeeded'
-          }
-        }
-      }
-
-      const done = await runSequenceFrameJob(baseJob, {
-        only,
-        frameWidth: sequenceFrames?.frameWidth ?? 128,
-        frameHeight: sequenceFrames?.frameHeight ?? 128,
-        produce: input =>
-          adapter.produce({
-            ...input,
-            projectId,
-            assetId: objectId,
-            anchorId,
-            perspective,
-            facing,
-            appearanceHint: objectName,
-            referenceMaterialId,
-          }),
-        removeBackground: (assetRef, meta) =>
-          adapter.removeBackground({
-            projectId,
-            assetId: objectId,
-            assetRef,
-            perspective: meta?.perspective ?? perspective,
-            facing: meta?.facing ?? facing,
-            appearanceHint: meta?.appearanceHint ?? objectName,
-            frameWidth: meta?.frameWidth ?? 128,
-            frameHeight: meta?.frameHeight ?? 128,
-          }),
-        onProgress: progress => setDirectionProgress(Object.fromEntries(Object.entries(progress.directionStatuses ?? {}).map(([direction, status]) => [direction, status]))),
-      })
-
-      if (done.status === 'succeeded' && done.spec) {
-        const persisted: PersistedSequenceFrames = {
-          anchorId,
-          perspective,
-          facing,
-          frameWidth: done.spec.frameWidth,
-          frameHeight: done.spec.frameHeight,
-          pivot: done.spec.pivot ?? { x: Math.round(done.spec.frameWidth / 2), y: done.spec.frameHeight - 5 },
-          actions: done.spec.actions,
-          ...(done.spec.directionActions ? { directionActions: done.spec.directionActions } : {}),
-          ...(done.spec.mode ? { mode: done.spec.mode } : {}),
-          ...(done.spec.direction ? { direction: done.spec.direction } : {}),
-          ...(done.spec.directions ? { directions: done.spec.directions } : {}),
-          updatedAt: new Date().toISOString(),
-        }
-        onSaveSequenceFrames(persisted)
-        onNotify?.('序列帧已更新并关联到角色')
-      } else {
-        const failedTask = done.tasks.find(t => t.status === 'failed')
-        setError(failedTask?.error || '部分序列帧生成失败，可单独重试')
-      }
+      await run()
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '序列帧生成失败，请重试')
+      setError(reason instanceof Error ? reason.message : '序列帧任务创建失败，请重试')
     } finally {
-      setBusyAction(null)
+      setRequesting(null)
     }
   }
+  const runGeneration = (only?: { direction: SequenceDirection; action: SequenceSheetAction }) =>
+    request(only ? `rerun:${only.action}` : 'all', onGenerate && (() => onGenerate(only)))
 
   const handleSaveFormalAsset = async () => {
     if (!sequenceFrames || savingAsset || !adapter.exportAsset) return
@@ -437,22 +373,36 @@ export function SequenceFrameModal({
             {error}
           </p>
         )}
-        {Object.keys(directionProgress).length > 0 && <div className="canvas-sequence-direction-progress" aria-label="方向生成进度">{Object.entries(directionProgress).map(([direction, status]) => <span key={direction}>{direction} · {status}</span>)}</div>}
+        {jobStatus && (
+          <div className="canvas-sequence-progress" role="status" aria-live="polite">
+            <div className="canvas-sequence-progress-line">
+              {jobActive && <GenerationSpinner size={12} />}
+              <span>{job?.state === 'failed' ? job.error ?? '部分序列帧未完成' : jobStatus.text}</span>
+              {job?.state === 'failed' && onResume && (
+                <Button type="button" size="sm" variant="outline" disabled={!canEdit || Boolean(busyAction)} onClick={() => void request('resume', onResume)}>
+                  <RefreshCw size={13} aria-hidden="true" />
+                  继续生成
+                </Button>
+              )}
+            </div>
+            <progress value={jobStatus.progress.percent} max={100} aria-label="序列帧生成进度" />
+          </div>
+        )}
 
         {!sequenceFrames ? (
           <div className="canvas-sequence-empty">
             <p>该角色尚未生成对齐后的透明序列帧。</p>
             <p className="canvas-sequence-empty-sub">
-              将锁定原图外观、{perspective === 'topdown' ? '俯视角 45°' : '横版侧视'}与{facing === 'left' ? '朝左' : '朝右'}朝向，生成 idle / move / action 并按脚底中心点对齐裁切。
+              {perspective === 'topdown' ? '8 方向' : '左右 2 方向'}待机 / 行走 / 动作，按脚底对齐。
             </p>
             <Button
               type="button"
               className="ui-button primary"
-              disabled={!canEdit || Boolean(busyAction)}
+              disabled={!canEdit || !onGenerate || Boolean(busyAction)}
               onClick={() => void runGeneration()}
             >
               <RefreshCw size={14} className={busyAction ? 'animate-spin' : ''} aria-hidden="true" />
-              {busyAction ? '正在生成与对齐序列帧…' : '生成全套序列帧'}
+              {busyAction ? '序列帧生成中…' : '生成全套序列帧'}
             </Button>
           </div>
         ) : viewTab === 'spritesheet' && sheetLayout ? (
@@ -587,10 +537,10 @@ export function SequenceFrameModal({
             </div>
 
             <div className="canvas-sequence-actions-pane">
-              {sequenceFrames.directions?.length ? <div className="canvas-sequence-tabs" role="tablist" aria-label="方向"><span>方向</span>{sequenceFrames.directions.map(direction => <button key={direction} type="button" role="tab" aria-selected={activeDirection === direction} className={activeDirection === direction ? 'active' : ''} onClick={() => setActiveDirection(direction)}>{direction}</button>)}</div> : null}
+              {directionList.length > 1 ? <div className="canvas-sequence-tabs" role="tablist" aria-label="方向"><span>方向</span>{directionList.map(direction => <button key={direction} type="button" role="tab" aria-selected={shownDirection === direction} className={shownDirection === direction ? 'active' : ''} onClick={() => setActiveDirection(direction)}>{SEQUENCE_DIRECTION_LABELS[direction] ?? direction}</button>)}</div> : null}
               <div className="canvas-sequence-tabs" role="tablist" aria-label="动作序列">
                 {ACTIONS_ORDER.map(action => {
-                  const count = sequenceFrames.actions?.[`${activeDirection}:${action}`]?.frameIds?.length ?? sequenceFrames.actions?.[action]?.frameIds?.length ?? 0
+                  const count = sequenceFrames.actions?.[`${shownDirection}:${action}`]?.frameIds?.length ?? sequenceFrames.actions?.[action]?.frameIds?.length ?? 0
                   return (
                     <button
                       key={action}
@@ -612,8 +562,8 @@ export function SequenceFrameModal({
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={!canEdit || Boolean(busyAction)}
-                  onClick={() => void runGeneration({ direction: activeDirection, action: activeAction })}
+                  disabled={!canEdit || !onGenerate || Boolean(busyAction)}
+                  onClick={() => void runGeneration({ direction: shownDirection, action: activeAction })}
                 >
                   <RefreshCw size={13} aria-hidden="true" />
                   {busyAction === `rerun:${activeAction}` ? '重跑中…' : '局部重跑该动作'}
@@ -641,15 +591,6 @@ export function SequenceFrameModal({
                       </button>
                       <div className="canvas-sequence-frame-footer">
                         <span>F{index + 1}</span>
-                        <button
-                          type="button"
-                          disabled={!canEdit || Boolean(busyAction)}
-                          onClick={() => void runGeneration({ direction: activeDirection, action: activeAction, frameIndex: index })}
-                          title="重抽此帧"
-                          aria-label={`重抽第 ${index + 1} 帧`}
-                        >
-                          <RefreshCw size={11} />
-                        </button>
                       </div>
                     </div>
                   )
@@ -665,7 +606,7 @@ export function SequenceFrameModal({
             <Button
               type="button"
               variant="outline"
-              disabled={!canEdit || Boolean(busyAction)}
+              disabled={!canEdit || !onGenerate || Boolean(busyAction)}
               onClick={() => void runGeneration()}
             >
               <RefreshCw size={14} aria-hidden="true" />
