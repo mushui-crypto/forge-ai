@@ -8,6 +8,28 @@ export type SequenceDirection = 'front' | 'front_right' | 'right' | 'back_right'
 export type SequenceActionFrames = { frameIds: string[]; frameCount: number }
 export type SequenceDirectionActions = Record<SequenceDirection, Partial<Record<SequenceAction, SequenceActionFrames>>>
 export const SEQUENCE_DIRECTIONS: readonly SequenceDirection[] = ['front','front_right','right','back_right','back','back_left','left','front_left']
+
+export function selectSequenceDirection(input: {
+  directions?: readonly SequenceDirection[]
+  perspective?: SequencePerspective
+  facing?: SequenceFacing
+  vx?: number
+  vy?: number
+}): SequenceDirection {
+  const available = input.directions?.length ? input.directions : ['front'] as SequenceDirection[]
+  if (input.perspective !== 'topdown') return available[0] ?? 'front'
+  const vx = input.vx ?? 0
+  const vy = input.vy ?? 0
+  const horizontal = Math.abs(vx) > 8 ? (vx > 0 ? 'right' : 'left') : undefined
+  const vertical = Math.abs(vy) > 8 ? (vy > 0 ? 'front' : 'back') : undefined
+  const candidate = vertical && horizontal
+    ? `${vertical}_${horizontal}` as SequenceDirection
+    : vertical ?? horizontal ?? (input.facing ?? 'right')
+  if (available.includes(candidate)) return candidate
+  const nearest = vertical ?? horizontal ?? (input.facing ?? 'right')
+  if (available.includes(nearest as SequenceDirection)) return nearest as SequenceDirection
+  return available[0] ?? 'front'
+}
 export type SpritePivot = { x: number; y: number }
 export type FrameStatus = 'pending' | 'running' | 'succeeded' | 'failed'
 export type FrameTask = {

@@ -49,7 +49,7 @@ import { createProductionSequenceFrameAdapter } from '@/server-mode/SequenceFram
 import { getMaterialDisplayUrl } from '@/app/service-access/material-preview'
 import { analyzeCharacterImageElement, inferCharacterPlayConfig } from '@/game/character-inference'
 import { computePlayableCameraFollow, extractWorldColliders, stepPlayableCharacter, type PlayableCharacterState, type PlayableInput } from '@/game/playable-world'
-import { createSequenceFrameJob, isSequenceFramesComplete, runSequenceFrameJob, SEQUENCE_DIRECTIONS, type PersistedSequenceFrames, type SequenceFacing } from '@/game/sequence-frame-pipeline'
+import { createSequenceFrameJob, isSequenceFramesComplete, runSequenceFrameJob, selectSequenceDirection, SEQUENCE_DIRECTIONS, type PersistedSequenceFrames, type SequenceFacing } from '@/game/sequence-frame-pipeline'
 import { Button } from '@/components/ui/button'
 import { InlineName } from '@/components/ui/inline-name'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
@@ -2858,7 +2858,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      const heroBaseFacing=playableConfig?.facing??'right'
      const heroFlipByPlay=isPlayingHero?(playableRender.facing!==heroBaseFacing):false
      const effectiveFlipX=isPlayingHero?(Boolean(o.flippedX)!==heroFlipByPlay):Boolean(o.flippedX)
-   const heroDirection=playableHero?.sequenceFrames?.directions?.[0] ?? playableHero?.sequenceFrames?.direction ?? 'front'
+   const heroDirection=selectSequenceDirection({directions:o.sequenceFrames?.directions, perspective:playableConfig?.perspective, facing:playableRender?.facing, vx:playableCharRef.current?.vx, vy:playableCharRef.current?.vy})
    const heroActionFrames=isPlayingHero&&playableRender?(o.sequenceFrames?.actions?.[`${heroDirection}:${playableRender.action}`]?.frameIds ?? o.sequenceFrames?.actions?.[playableRender.action]?.frameIds):undefined
      const heroActiveFrameRef=isPlayingHero&&playableRender&&heroActionFrames?.length?heroActionFrames[playableRender.frameIndex%heroActionFrames.length]:undefined
      const heroActiveFrameUrl=heroActiveFrameRef?playableFrameUrls[heroActiveFrameRef]:undefined

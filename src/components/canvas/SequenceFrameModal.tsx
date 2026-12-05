@@ -211,8 +211,12 @@ export function SequenceFrameModal({
 
       // Hydrate existing frames when doing a local rerun so completed frames are preserved
       if (only && sequenceFrames) {
+        const legacySingleDirection = !sequenceFrames.directionActions && !sequenceFrames.directions?.length && !Object.keys(sequenceFrames.actions ?? {}).some(key => key.includes(':'))
+        const legacyDirection = sequenceFrames.direction ?? 'front'
         for (const task of baseJob.tasks) {
-          const existingIds = sequenceFrames.actions?.[`${task.direction}:${task.action}`]?.frameIds ?? sequenceFrames.actions?.[task.action]?.frameIds
+          const existingIds = sequenceFrames.directionActions?.[task.direction ?? 'front']?.[task.action]?.frameIds
+            ?? sequenceFrames.actions?.[`${task.direction}:${task.action}`]?.frameIds
+            ?? (legacySingleDirection && (task.direction ?? 'front') === legacyDirection ? sequenceFrames.actions?.[task.action]?.frameIds : undefined)
           const existingRef = existingIds?.[task.frameIndex]
           const isTarget =
             (only.direction === undefined || (task.direction ?? 'front') === only.direction) &&
