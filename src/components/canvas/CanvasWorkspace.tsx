@@ -49,7 +49,7 @@ import { createProductionSequenceFrameAdapter } from '@/server-mode/SequenceFram
 import { getMaterialDisplayUrl } from '@/app/service-access/material-preview'
 import { analyzeCharacterImageElement, inferCharacterPlayConfig } from '@/game/character-inference'
 import { computePlayableCameraFollow, extractWorldColliders, stepPlayableCharacter, type PlayableCharacterState, type PlayableInput } from '@/game/playable-world'
-import { createSequenceFrameJob, isSequenceFramesComplete, runSequenceFrameJob, type PersistedSequenceFrames, type SequenceFacing } from '@/game/sequence-frame-pipeline'
+import { createSequenceFrameJob, isSequenceFramesComplete, runSequenceFrameJob, SEQUENCE_DIRECTIONS, type PersistedSequenceFrames, type SequenceFacing } from '@/game/sequence-frame-pipeline'
 import { Button } from '@/components/ui/button'
 import { InlineName } from '@/components/ui/inline-name'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
@@ -637,7 +637,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     const productionPerspective = serverInferred?.perspective ?? inferred.perspective
     const productionFacing = serverInferred?.facing ?? inferred.facing
     const anchorId=hero.material?.id??hero.id
-    const job=createSequenceFrameJob({id:`sequence-${hero.id}`,assetId:hero.id,kind:'character',anchorId,perspective:productionPerspective,facing:productionFacing,appearanceHint:hero.name,referenceMaterialId:hero.material?.id})
+    const job=createSequenceFrameJob({id:`sequence-${hero.id}`,assetId:hero.id,kind:'character',anchorId,perspective:productionPerspective,facing:productionFacing,appearanceHint:hero.name,referenceMaterialId:hero.material?.id,directions:[...SEQUENCE_DIRECTIONS]})
     const done=await runSequenceFrameJob(job,{
      frameWidth:128,frameHeight:128,
      produce:input=>adapter.produce({...input,projectId:project.id,assetId:hero.id,anchorId,perspective:productionPerspective,facing:productionFacing,appearanceHint:hero.name,referenceMaterialId:hero.material?.id}),

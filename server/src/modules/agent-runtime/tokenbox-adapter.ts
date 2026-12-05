@@ -22,6 +22,8 @@ type DispatchContext = {
 }
 
 let inFlight = 0
+type QueueEntry = { resolve: () => void; reject: (error: ModelProviderError) => void; signal?: AbortSignal; timer?: ReturnType<typeof setTimeout> }
+const waiters: QueueEntry[] = []
 
 function dispatchLimit(env: NodeJS.ProcessEnv) {
   const limit = Number(env.FORGE_AI_MAX_CONCURRENT ?? '4')
@@ -49,9 +51,23 @@ export class TokenBoxAdapter {
   private async dispatch<T extends {requestId: string | null; usage: ModelProviderError['usage']}>(input: DispatchContext, source: string, model: string, run: () => Promise<T>): Promise<T> {
     const limit = dispatchLimit(this.env)
     if (!limit) throw new ModelProviderError('disabled')
-    if (inFlight >= limit) throw new ModelProviderError('overloaded')
     if (input.signal?.aborted) throw new ModelProviderError('rejected')
-    inFlight++
+    const maxQueue=Number(this.env.FORGE_AI_MAX_QUEUE ?? '32')
+    const queueTimeout=Number(this.env.FORGE_AI_QUEUE_TIMEOUT_MS ?? '120000')
+    const acquire=async()=>{
+      if(inFlight<limit){inFlight++;return}
+      if(!Number.isSafeInteger(maxQueue)||maxQueue<0||waiters.length>=maxQueue)throw new ModelProviderError('overloaded',true)
+      await new Promise<void>((resolve,reject)=>{
+        const entry:QueueEntry={resolve,reject,signal:input.signal}
+        const cancel=()=>{const index=waiters.indexOf(entry);if(index>=0)waiters.splice(index,1);clearTimeout(entry.timer);reject(new ModelProviderError('rejected',true))}
+        if(input.signal?.aborted){cancel();return}
+        input.signal?.addEventListener('abort',cancel,{once:true})
+        if(Number.isSafeInteger(queueTimeout)&&queueTimeout>0)entry.timer=setTimeout(()=>{const index=waiters.indexOf(entry);if(index>=0)waiters.splice(index,1);reject(new ModelProviderError('overloaded',true))},queueTimeout)
+        waiters.push(entry)
+      })
+      inFlight++
+    }
+    await acquire()
     const context = {event:'model.invocation', source:input.source ?? source, projectId:input.projectId,
       taskId:input.taskId, invocationId:input.invocationId, model, provider:'tokenbox'}
     const startedAt=Date.now()
@@ -73,6 +89,12 @@ export class TokenBoxAdapter {
       }
     } finally {
       inFlight--
+      while(waiters.length&&inFlight<limit){
+        const next=waiters.shift()!
+        clearTimeout(next.timer)
+        if(next.signal?.aborted){next.reject(new ModelProviderError('rejected',true));continue}
+        next.resolve();break
+      }
     }
   }
 
@@ -430,10 +452,10 @@ export class TokenBoxAdapter {
     }
   }
 
-  private async requestImage(input:{projectId:string;taskId:string;prompt:string;size?:string;reference?:{bytes:Uint8Array;mediaType:string};references?:readonly {bytes:Uint8Array;mediaType:string}[];signal?:AbortSignal}){
+  private async requestImage(input:{projectId:string;taskId:string;prompt:string;size?:string;reference?:{bytes:Uint8Array;mediaType:string};references?:readonly {bytes:Uint8Array;mediaType:string}[];transparent?:boolean;signal?:AbortSignal}){
     const config=getTokenBoxConfig(this.env)
     if(!config.image.configured)throw new ModelProviderError('not_configured')
-    const fields={model:config.image.modelId,prompt:input.prompt,n:1,size:input.size??'1024x1024',response_format:'b64_json'}
+    const fields={model:config.image.modelId,prompt:input.prompt,n:1,size:input.size??'1024x1024',response_format:'b64_json',...(input.transparent?{background:'transparent',output_format:'png'}:{})}
     const headers:Record<string,string>={authorization:`Bearer ${config.image.key}`,accept:'application/json'}
     let body:BodyInit
     const references=input.references??(input.reference?[input.reference]:[])

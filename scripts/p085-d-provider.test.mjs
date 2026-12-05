@@ -101,6 +101,30 @@ test('P08.5-D image adapter accepts provider base64 or HTTPS URL bytes server-si
   assert.deepEqual([...urlImage.bytes],[0x89,0x50,0x4e,0x47])
 })
 
+test('TokenBox adapter queues bounded dispatches and forwards transparent PNG options',async()=>{
+  const {TokenBoxAdapter,ModelProviderError}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
+  let release
+  let calls=0
+  let transparentBody
+  const adapter=new TokenBoxAdapter({...env,FORGE_AI_MAX_CONCURRENT:'1',FORGE_AI_MAX_QUEUE:'1',FORGE_AI_QUEUE_TIMEOUT_MS:'1000'},async(_url,init)=>{
+    calls++
+    if(calls===1)transparentBody=JSON.parse(init.body)
+    if(calls===1)await new Promise(resolve=>{release=resolve})
+    return new Response(JSON.stringify({data:[{b64_json:'aGk='}]}),{status:200})
+  })
+  const first=adapter.image({projectId:'p',taskId:'first',prompt:'x',transparent:true})
+  await new Promise(resolve=>setTimeout(resolve,10))
+  let captured
+  const second=adapter.image({projectId:'p',taskId:'second',prompt:'y',transparent:true})
+  const full=adapter.image({projectId:'p',taskId:'full',prompt:'z'})
+  await assert.rejects(full,error=>error instanceof ModelProviderError&&error.kind==='overloaded'&&error.retryable)
+  release()
+  await Promise.all([first,second])
+  assert.equal(calls,2)
+  assert.equal(transparentBody.background,'transparent')
+  assert.equal(transparentBody.output_format,'png')
+})
+
 test('structured timeout diagnostics distinguish response, first content and idle stream', async () => {
   const {TokenBoxAdapter}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
   const started=setInterval(()=>{},1000)

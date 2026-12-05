@@ -5,6 +5,7 @@ export type SequencePerspective = 'side' | 'topdown'
 export type SequenceFacing = 'left' | 'right'
 export type SequenceMode = '2d' | '2.5d'
 export type SequenceDirection = 'front' | 'front_right' | 'right' | 'back_right' | 'back' | 'back_left' | 'left' | 'front_left'
+export const SEQUENCE_DIRECTIONS: readonly SequenceDirection[] = ['front','front_right','right','back_right','back','back_left','left','front_left']
 export type SpritePivot = { x: number; y: number }
 export type FrameStatus = 'pending' | 'running' | 'succeeded' | 'failed'
 export type FrameTask = {
@@ -18,6 +19,7 @@ export type FrameTask = {
   frameHeight?: number
   pivot?: SpritePivot
   validationErrors?: string[]
+  direction?: SequenceDirection
 }
 export type SequenceFrameSpec = {
   frameCount: number
@@ -63,6 +65,8 @@ export type SequenceFrameJob = {
   tasks: FrameTask[]
   spec: SequenceFrameSpec | null
   revision: number
+  directions?: SequenceDirection[]
+  directionStatuses?: Record<SequenceDirection, FrameStatus>
 }
 
 const ACTIONS: Record<SequenceAssetKind, readonly SequenceAction[]> = {
@@ -88,17 +92,20 @@ export function createSequenceFrameJob(input: {
   frameCounts?: Partial<Record<SequenceAction, number>>
   mode?: SequenceMode
   direction?: SequenceDirection
+  directions?: SequenceDirection[]
 }): SequenceFrameJob {
-  const tasks = ACTIONS[input.kind].flatMap(action =>
+  const directions = input.directions?.length ? input.directions : [input.direction ?? 'front']
+  const tasks = directions.flatMap(direction => ACTIONS[input.kind].flatMap(action =>
     Array.from({ length: Math.max(1, input.frameCounts?.[action] ?? DEFAULT_FRAMES[action]) }, (_, frameIndex) => ({
-      id: `${input.id}:${action}:${frameIndex}`,
+      id: `${input.id}:${direction}:${action}:${frameIndex}`,
+      direction,
       action,
       frameIndex,
       status: 'pending' as const,
       error: null,
       assetRef: null,
     }))
-  )
+  ))
   return {
     id: input.id,
     assetId: input.assetId,
@@ -114,6 +121,8 @@ export function createSequenceFrameJob(input: {
     tasks,
     spec: null,
     revision: 1,
+    directions,
+    directionStatuses: Object.fromEntries(directions.map(direction => [direction, 'pending'])) as Record<SequenceDirection, FrameStatus>,
   }
 }
 
@@ -148,7 +157,7 @@ export type FrameProducer = (input: {
   totalFrames?: number
   loopPhase?: string
   referenceFrameRefs?: string[]
-}) => Promise<{ assetRef: string }>
+}) => Promise<{ assetRef: string; transparent?: boolean }>
 
 export type SequenceBatchProducer = (input: {
   anchorId: string
@@ -196,6 +205,7 @@ export async function runSequenceFrameJob(
     frameWidth: number
     frameHeight: number
     only?: { action?: SequenceAction; frameIndex?: number }
+    onProgress?: (job: SequenceFrameJob) => void
   }
 ): Promise<SequenceFrameJob> {
   const next: SequenceFrameJob = structuredClone(job)
@@ -207,14 +217,21 @@ export async function runSequenceFrameJob(
       task.status !== 'succeeded'
   )
 
-  const pendingByAction = new Map<SequenceAction, FrameTask[]>()
+  const pendingByAction = new Map<string, FrameTask[]>()
   for (const task of selected) {
-    const group = pendingByAction.get(task.action) ?? []
+    const group = pendingByAction.get(`${task.direction ?? next.direction ?? 'front'}:${task.action}`) ?? []
     group.push(task)
-    pendingByAction.set(task.action, group)
+    pendingByAction.set(`${task.direction ?? next.direction ?? 'front'}:${task.action}`, group)
   }
 
-  for (const [action, actionTasks] of pendingByAction) {
+  const orderedGroups = [...pendingByAction.entries()].sort((a,b) => {
+    const [directionA] = a[0].split(':'); const [directionB] = b[0].split(':')
+    return (next.directions ?? [next.direction ?? 'front']).indexOf(directionA as SequenceDirection) - (next.directions ?? [next.direction ?? 'front']).indexOf(directionB as SequenceDirection)
+  })
+  for (const [, actionTasks] of orderedGroups) {
+    const action = actionTasks[0]!.action
+    const direction = actionTasks[0]!.direction ?? next.direction
+    if (direction && next.directionStatuses) { next.directionStatuses[direction] = 'running'; deps.onProgress?.(structuredClone(next)) }
     let batchResults: Map<number, string> | undefined
     if (deps.produceSequence && actionTasks.length > 1) {
       try {
@@ -227,7 +244,7 @@ export async function runSequenceFrameJob(
           perspective: next.perspective,
           facing: next.facing,
           mode: next.mode,
-          direction: next.direction,
+          direction,
           appearanceHint: next.appearanceHint,
           referenceMaterialId: next.referenceMaterialId,
         })
@@ -250,7 +267,7 @@ export async function runSequenceFrameJob(
           perspective: next.perspective,
           facing: next.facing,
           mode: next.mode,
-          direction: next.direction,
+          direction,
           appearanceHint: next.appearanceHint,
           referenceMaterialId: next.referenceMaterialId,
           totalFrames: actionTasks.length,
@@ -259,7 +276,7 @@ export async function runSequenceFrameJob(
             .filter(candidate => candidate.action === task.action && candidate.status === 'succeeded' && candidate.assetRef)
             .map(candidate => candidate.assetRef!),
         })
-      const removed = await deps.removeBackground(produced.assetRef, {
+      const removed = produced.transparent ? { assetRef: produced.assetRef, frameWidth: deps.frameWidth, frameHeight: deps.frameHeight } : await deps.removeBackground(produced.assetRef, {
         action: task.action,
         frameIndex: task.frameIndex,
         perspective: next.perspective,
@@ -291,13 +308,24 @@ export async function runSequenceFrameJob(
         throw new Error(`Frame validation failed: ${validationErrors.join(', ')}`)
       }
       task.status = 'succeeded'
+      deps.onProgress?.(structuredClone(next))
     } catch (error) {
       task.status = 'failed'
       task.error = error instanceof Error ? error.message : String(error)
       next.status = 'failed'
       next.revision += 1
+      deps.onProgress?.(structuredClone(next))
     }
   }
+    if (direction && next.directionStatuses) {
+      const directionTasks = next.tasks.filter(task => (task.direction ?? next.direction ?? 'front') === direction)
+      const failed = directionTasks.some(task => task.status === 'failed')
+      const complete = directionTasks.length > 0 && directionTasks.every(task => task.status === 'succeeded')
+      if (failed || complete) {
+        next.directionStatuses[direction] = failed ? 'failed' : 'succeeded'
+        deps.onProgress?.(structuredClone(next))
+      }
+    }
   }
 
   if (next.tasks.every(task => task.status === 'succeeded')) {

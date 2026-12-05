@@ -12,6 +12,7 @@ import {
   type SequenceFrameJob,
   type SequenceFrameSpec,
   type SequencePerspective,
+  SEQUENCE_DIRECTIONS,
 } from '@/game/sequence-frame-pipeline'
 
 export type SequenceFrameAdapter = {
@@ -73,7 +74,7 @@ export type SequenceFrameAdapter = {
 export function createProductionSequenceFrameAdapter(): SequenceFrameAdapter {
   return {
     produce: async input =>
-      apiClient.post<{ assetRef: string }>(
+      apiClient.post<{ assetRef: string; transparent?: boolean }>(
         `/api/v1/projects/${encodeURIComponent(input.projectId)}/sequence-frames/generate` as `/api/v1/${string}`,
         {
           assetId: input.assetId,
@@ -180,6 +181,7 @@ export function SequenceFramePanel({
             frameWidth: meta?.frameWidth ?? 128,
             frameHeight: meta?.frameHeight ?? 128,
           }),
+        onProgress: progress => setJob(progress),
       })
       setJob(result)
       if (result.status === 'succeeded' && result.spec) {
@@ -203,6 +205,7 @@ export function SequenceFramePanel({
       facing,
       appearanceHint,
       referenceMaterialId,
+      directions: [...SEQUENCE_DIRECTIONS],
     })
     setJob(next)
     void execute(next)
@@ -234,6 +237,7 @@ export function SequenceFramePanel({
           : '保留已完成帧，可局部重抽'}
       </p>
       {error && <p role="alert">{error}</p>}
+      {job.directionStatuses && <div aria-label="方向进度">{Object.entries(job.directionStatuses).map(([direction, status]) => <span key={direction}>{direction} · {status}</span>)}</div>}
       {groups.map(action => {
         const tasks = job.tasks.filter(task => task.action === action)
         return (

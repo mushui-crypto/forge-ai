@@ -12,6 +12,7 @@ import {
   type SequenceAction,
   type SequenceFacing,
   type SequencePerspective,
+  SEQUENCE_DIRECTIONS,
 } from '@/game/sequence-frame-pipeline'
 
 const ACTION_LABELS: Record<'idle' | 'move' | 'action', string> = {
@@ -76,6 +77,7 @@ export function SequenceFrameModal({
   const [savingAsset, setSavingAsset] = useState(false)
   const [error, setError] = useState('')
   const [frameUrls, setFrameUrls] = useState<Record<string, string>>({})
+  const [directionProgress, setDirectionProgress] = useState<Record<string, string>>({})
   const sheetCanvasRef = useRef<HTMLCanvasElement | null>(null)
 
   const currentFrameIds = sequenceFrames?.actions?.[activeAction]?.frameIds ?? []
@@ -202,6 +204,7 @@ export function SequenceFrameModal({
         facing,
         appearanceHint: objectName,
         referenceMaterialId,
+        directions: [...SEQUENCE_DIRECTIONS],
       })
 
       // Hydrate existing frames when doing a local rerun so completed frames are preserved
@@ -245,6 +248,7 @@ export function SequenceFrameModal({
             frameWidth: meta?.frameWidth ?? 128,
             frameHeight: meta?.frameHeight ?? 128,
           }),
+        onProgress: progress => setDirectionProgress(Object.fromEntries(Object.entries(progress.directionStatuses ?? {}).map(([direction, status]) => [direction, status]))),
       })
 
       if (done.status === 'succeeded' && done.spec) {
@@ -423,6 +427,7 @@ export function SequenceFrameModal({
             {error}
           </p>
         )}
+        {Object.keys(directionProgress).length > 0 && <div className="canvas-sequence-direction-progress" aria-label="方向生成进度">{Object.entries(directionProgress).map(([direction, status]) => <span key={direction}>{direction} · {status}</span>)}</div>}
 
         {!sequenceFrames ? (
           <div className="canvas-sequence-empty">
