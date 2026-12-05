@@ -5,6 +5,7 @@ type WorkerErrorEvent =
   | 'storage.derivative-worker.error'
   | 'project.deletion.worker-error'
   | 'server.shutdown.worker-error'
+  | 'sequence-frame.worker.error'
 
 /** Existing worker stderr contract; messages, stacks and thrown payloads are omitted. */
 export function logWorkerError(event: WorkerErrorEvent, error: unknown): void {

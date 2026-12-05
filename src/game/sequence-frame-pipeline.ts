@@ -17,7 +17,7 @@ export function selectSequenceDirection(input: {
   vy?: number
 }): SequenceDirection {
   const available = input.directions?.length ? input.directions : ['front'] as SequenceDirection[]
-  if (input.perspective !== 'topdown') return available[0] ?? 'front'
+  if (input.perspective !== 'topdown') return input.facing && available.includes(input.facing) ? input.facing : available[0] ?? 'front'
   const vx = input.vx ?? 0
   const vy = input.vy ?? 0
   const horizontal = Math.abs(vx) > 8 ? (vx > 0 ? 'right' : 'left') : undefined
@@ -77,6 +77,8 @@ export type PersistedSequenceFrames = {
   mode?: SequenceMode
   direction?: SequenceDirection
   directions?: SequenceDirection[]
+  /** Server sequence job that produced these frames. */
+  jobId?: string
 }
 export type SequenceFrameJob = {
   id: string
