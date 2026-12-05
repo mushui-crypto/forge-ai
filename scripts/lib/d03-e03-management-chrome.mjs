@@ -44,13 +44,13 @@ export async function checkProductionProposals({waitFor,evaluate,click,request,r
       await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:name,code,windowsVirtualKeyCode:number,nativeVirtualKeyCode:number,...(name==='Enter'?{text:'\r',unmodifiedText:'\r'}:{text:' ',unmodifiedText:' '})})
       await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:name,code,windowsVirtualKeyCode:number,nativeVirtualKeyCode:number})
     }
-    const control=label=>`[...document.querySelectorAll('.production-proposal-review button')].find(el=>el.textContent===${JSON.stringify(label)}&&!el.disabled)`
+    const control=label=>`[...document.querySelectorAll('.production-proposal-review button,.production-proposal-dialog button')].find(el=>el.textContent===${JSON.stringify(label)}&&!el.disabled)`
     await open()
     await cdp('Page.bringToFront')
     await waitFor(`!!${control('采纳建议')}`)
     await evaluate(`${control('采纳建议')}.focus()`)
     await key('Enter','Enter',13)
-    await waitFor("document.querySelector('.production-proposal-dialog')?.open")
+    await waitFor("!!document.querySelector('.production-proposal-dialog[data-state=open]')")
     assert.equal(await evaluate("document.activeElement.textContent==='取消'"),true)
     await shot('e04-confirm-desktop')
     await evaluate(`${control('确认采纳建议')}.focus()`)
@@ -65,7 +65,7 @@ export async function checkProductionProposals({waitFor,evaluate,click,request,r
     await waitFor("document.querySelector('.production-proposal-review [role=status]')?.textContent.startsWith('基准已变化')")
     assert.equal(await evaluate("[...document.querySelectorAll('.production-proposal-review button')].find(el=>el.textContent==='采纳建议').disabled"),true)
     await click('拒绝建议')
-    await waitFor("document.querySelector('.production-proposal-dialog')?.open")
+    await waitFor("!!document.querySelector('.production-proposal-dialog[data-state=open]')")
     assert.equal(await evaluate("(()=>{const r=document.querySelector('.production-proposal-dialog').getBoundingClientRect();return r.left>=0&&r.right<=window.innerWidth})()"),true)
     await shot('e04-reject-390')
     await click('确认拒绝建议')

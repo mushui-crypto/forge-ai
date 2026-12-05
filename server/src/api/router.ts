@@ -1,3 +1,4 @@
+import type { RecordRequestRoute } from './request-route.ts'
 import { isAgentTraceEnabled } from '../config/env.ts'
 import { isSiteAdmin, siteAgentTrace, siteTracePath } from './site-agent-trace.ts'
 import { randomUUID } from 'node:crypto'
@@ -8,7 +9,8 @@ import { IdentityError, IdentityService, type IssuedSession } from '../modules/i
 import { resolveAuthContext } from '../middleware/auth.ts'
 import { MembershipService } from '../modules/membership/service.ts'
 import { apiFailure, apiSuccess } from '../shared/api-response.ts'
-import { BusinessApiError, createBusinessApiHandler, isBusinessPath } from './business-router.ts'
+import { createBusinessApiHandler, isBusinessPath } from './business-router.ts'
+import { BusinessApiError } from './business-error.ts'
 import type { ObjectStorageProvider } from '../modules/storage/provider.ts'
 
 const REQUEST_ID = /^[\w.-]{1,100}$/
@@ -92,13 +94,29 @@ function requestIp(request: IncomingMessage, environment: ServerConfig['environm
 }
 function safeUserAgent(request: IncomingMessage): string | undefined { return typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : undefined }
 function csrfHeader(request: IncomingMessage): string | undefined { const value = request.headers['x-csrf-token']; return typeof value === 'string' ? value : undefined }
+function parseJsonObject(text: string, contentType: string | undefined): Record<string, unknown> {
+  if (!text.trim()) return {}
+  if (!contentType?.toLowerCase().startsWith('application/json')) {
+    throw new IdentityError('VALIDATION', 'A JSON request body is required.', 415)
+  }
+  let parsed: unknown
+  try { parsed = JSON.parse(text) } catch { /* Invalid JSON and non-objects share the same public error. */ }
+  if (!isRecord(parsed)) throw new IdentityError('VALIDATION', 'Request body must be a valid JSON object.', 400)
+  return parsed
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) }
+
+function sendApiError(response: ServerResponse, error: IdentityError | BusinessApiError, requestId: string): void {
+  if (error.retryAfterSeconds) response.setHeader('retry-after', String(error.retryAfterSeconds))
+  const retryable = error instanceof IdentityError ? error.status >= 500 : error.retryable
+  send(response, error.status, apiFailure(error.code, error.message, requestId, retryable), requestId)
+}
 
 function writeIdentityError(response: ServerResponse, error: unknown, requestId: string): void {
   if (error instanceof IdentityError) {
-    if (error.retryAfterSeconds) response.setHeader('retry-after', String(error.retryAfterSeconds))
     if (error.code === 'LOGIN_REJECTED' || error.code === 'RATE_LIMITED') console.warn(JSON.stringify({ event: 'auth.login.rejected', requestId, reason: error.code }))
-    send(response, error.status, apiFailure(error.code, error.message, requestId, error.status >= 500), requestId)
+    sendApiError(response, error, requestId)
     return
   }
   console.error(JSON.stringify({ event: 'auth.operation.failed', requestId, errorType: error instanceof Error ? error.name : 'UnknownError' }))
@@ -114,6 +132,12 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
     const requestUrl = new URL(request.url || '/', 'http://localhost')
     if (requestUrl.pathname !== '/api/v1' && !requestUrl.pathname.startsWith('/api/v1/')) return false
 
+    let route = "unmatched"
+    const traceRoute = /^\/api\/v1\/projects\/[^/]+\/agent-traces(?:\/|$)/.test(requestUrl.pathname)
+      ? '/api/v1/projects/:projectId/agent-traces'
+      : requestUrl.pathname === siteTracePath || requestUrl.pathname.startsWith(siteTracePath + '/') ? siteTracePath : undefined
+    const recordRoute: RecordRequestRoute = template => { route = traceRoute ?? template }
+    if (traceRoute) recordRoute(traceRoute)
     const startedAt = performance.now()
     const requestId = requestIdFor(request)
     response.setHeader('x-request-id', requestId)
@@ -121,21 +145,23 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
     const origin = request.headers.origin
     if (origin) {
       if (!config.corsOrigins.has(origin)) {
+        recordRoute("cors")
         send(response, 403, apiFailure('CORS_ORIGIN_DENIED', 'This browser origin is not allowed.', requestId), requestId)
-        logRequest(request, response, requestId, startedAt)
+        logRequest(request, response, requestId, startedAt, route)
         return true
       }
       response.setHeader('access-control-allow-origin', origin)
       response.setHeader('access-control-allow-credentials', 'true')
     }
     if (request.method === 'OPTIONS') {
+      recordRoute("preflight")
       response.writeHead(204, {
-        'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+        'access-control-allow-methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
         'access-control-allow-headers': 'Content-Type, X-Request-Id, X-CSRF-Token, Idempotency-Key',
         'access-control-max-age': '600', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY',
       })
       response.end()
-      logRequest(request, response, requestId, startedAt)
+      logRequest(request, response, requestId, startedAt, route)
       return true
     }
 
@@ -144,22 +170,25 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
     const maxBodyBytes=directorText?Math.max(config.maxBodyBytes,256*1024):draftImage?Math.max(config.maxBodyBytes,3*1024*1024):config.maxBodyBytes
     const declaredLength = Number(request.headers['content-length'] || 0)
     if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+      recordRoute("body-limit")
       send(response, 413, apiFailure('PAYLOAD_TOO_LARGE', 'Request body exceeds the configured limit.', requestId), requestId)
-      logRequest(request, response, requestId, startedAt)
+      logRequest(request, response, requestId, startedAt, route)
       return true
     }
     let bodyText = ''
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       const body = await readBoundedBody(request, maxBodyBytes)
       if (body === null) {
+        recordRoute("body-limit")
         send(response, 413, apiFailure('PAYLOAD_TOO_LARGE', 'Request body exceeds the configured limit.', requestId), requestId)
-        logRequest(request, response, requestId, startedAt)
+        logRequest(request, response, requestId, startedAt, route)
         return true
       }
       bodyText = body
     }
 
     if (requestUrl.pathname === '/api/v1/health' || requestUrl.pathname === '/api/v1/system/info') {
+      recordRoute(requestUrl.pathname === '/api/v1/health' ? '/api/v1/health' : '/api/v1/system/info')
       if (request.method !== 'GET') {
         response.setHeader('allow', 'GET, OPTIONS')
         send(response, 405, apiFailure('METHOD_NOT_ALLOWED', 'This endpoint accepts GET requests only.', requestId), requestId)
@@ -168,23 +197,20 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
       } else {
         send(response, 200, apiSuccess({ name: SERVICE_NAME, apiVersion: 'v1' }, requestId), requestId)
       }
-      logRequest(request, response, requestId, startedAt)
+      logRequest(request, response, requestId, startedAt, route)
       return true
     }
 
     if (requestUrl.pathname === AUTH_PREFIX || requestUrl.pathname.startsWith(`${AUTH_PREFIX}/`)) {
+      recordRoute("auth-storage")
       if (!identity) {
         send(response, 503, apiFailure('SERVICE_UNAVAILABLE', 'Authentication storage is not configured.', requestId, true), requestId)
-        logRequest(request, response, requestId, startedAt)
+        logRequest(request, response, requestId, startedAt, route)
         return true
       }
       try {
-        let body: Record<string, unknown> = {}
-        if (bodyText.trim()) {
-          if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) throw new IdentityError('VALIDATION', 'A JSON request body is required.', 415)
-          try { const parsed: unknown = JSON.parse(bodyText); if (!isRecord(parsed)) throw new Error('Expected object'); body = parsed }
-          catch { throw new IdentityError('VALIDATION', 'Request body must be a valid JSON object.', 400) }
-        }
+        recordRoute("body-parse")
+        const body = parseJsonObject(bodyText, request.headers['content-type'])
         const method = request.method || 'GET'
         const pathname = requestUrl.pathname
         const cookies = parseCookies(request)
@@ -192,40 +218,41 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
         const csrfCookie = cookies.get(CSRF_COOKIE)
         const csrfToken = csrfHeader(request)
         const needsOrigin = ['POST', 'DELETE', 'PATCH', 'PUT'].includes(method)
+        recordRoute('auth-origin')
         if (needsOrigin && !trustedMutationOrigin(request, config.corsOrigins)) throw new IdentityError('CSRF', 'Request origin could not be verified.', 403)
 
         if (pathname === siteTracePath || pathname.startsWith(siteTracePath + '/')) {
-          const data = await siteAgentTrace(pool!, identity, token, requestUrl, method, requestId)
+          const data = await siteAgentTrace(pool!, identity, token, requestUrl, method, requestId, recordRoute)
           if (data === null) throw new IdentityError('NOT_FOUND', '执行记录不可用。', 404)
           send(response, 200, apiSuccess(data, requestId), requestId)
-        } else if (method === 'POST' && pathname === `${AUTH_PREFIX}/register`) {
+        } else if (method === 'POST' && pathname === `${AUTH_PREFIX}/register`) {recordRoute("/api/v1/auth/register");
           if (!config.registrationEnabled) throw new IdentityError('REGISTRATION_DISABLED', 'Registration is currently unavailable.', 403)
           const issued = await identity.register(body.email, body.password, body.displayName, (client, user) =>
             memberships!.insertDefaultProject(client, { userId: user.id }))
           setIssuedCookies(response, issued, config.environment)
           send(response, 201, apiSuccess({ user: issued.user, csrfToken: issued.csrfToken, expiresAt: issued.expiresAt }, requestId), requestId)
-        } else if (method === 'POST' && pathname === `${AUTH_PREFIX}/login`) {
+        } else if (method === 'POST' && pathname === `${AUTH_PREFIX}/login`) {recordRoute("/api/v1/auth/login");
           const issued = await identity.login(body.email, body.password, requestIp(request, config.environment), safeUserAgent(request))
           setIssuedCookies(response, issued, config.environment)
           send(response, 200, apiSuccess({ user: issued.user, csrfToken: issued.csrfToken, expiresAt: issued.expiresAt }, requestId), requestId)
-        } else if (method === 'POST' && pathname === `${AUTH_PREFIX}/logout`) {
+        } else if (method === 'POST' && pathname === `${AUTH_PREFIX}/logout`) {recordRoute("/api/v1/auth/logout");
           const session = await identity.authenticate(token)
           if (session && (!identity.verifyCsrf(session, csrfToken) || csrfToken !== csrfCookie)) throw new IdentityError('CSRF', 'A valid CSRF token is required.', 403)
           if (session) await identity.logout(session.id)
           clearCookies(response, config.environment)
           send(response, 200, apiSuccess({ loggedOut: true }, requestId), requestId)
-        } else if (method === 'GET' && pathname === `${AUTH_PREFIX}/me`) {
+        } else if (method === 'GET' && pathname === `${AUTH_PREFIX}/me`) {recordRoute("/api/v1/auth/me");
           const session = await identity.authenticate(token)
           if (!session) throw new IdentityError('UNAUTHENTICATED', 'Sign in is required.', 401)
           response.setHeader('set-cookie', `${CSRF_COOKIE}=${encodeURIComponent(session.csrfToken)}; ${cookieAttributes(config.environment, (Date.parse(session.expiresAt) - Date.now()) / 1000, false)}`)
           send(response, 200, apiSuccess({ user: session.user, csrfToken: session.csrfToken, expiresAt: session.expiresAt }, requestId), requestId)
-        } else if (method === 'GET' && pathname === `${AUTH_PREFIX}/site-admin`) {
+        } else if (method === 'GET' && pathname === `${AUTH_PREFIX}/site-admin`) {recordRoute("/api/v1/auth/site-admin");
           response.setHeader('cache-control', 'no-store')
           const session = await identity.authenticate(token)
           if (!session) throw new IdentityError('UNAUTHENTICATED', '请先登录。', 401)
           if (!isSiteAdmin(session.user.id)) {
             send(response, 403, apiFailure('FORBIDDEN', '需要站点管理员权限。', requestId), requestId)
-            logRequest(request, response, requestId, startedAt)
+            logRequest(request, response, requestId, startedAt, route)
             return true
           }
           const page = Number(requestUrl.searchParams.get('page') ?? 1)
@@ -236,12 +263,12 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
             pool!.query('SELECT id, email, display_name, status, created_at FROM identity_users ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2', [limit, (page - 1) * limit]),
           ])
           send(response, 200, apiSuccess({ counts: counts.rows[0], users: users.rows, page, limit, registrationEnabled: config.registrationEnabled, agentTraceEnabled: isAgentTraceEnabled() }, requestId), requestId)
-        } else if (method === 'GET' && pathname === `${AUTH_PREFIX}/sessions`) {
+        } else if (method === 'GET' && pathname === `${AUTH_PREFIX}/sessions`) {recordRoute("/api/v1/auth/sessions");
           const session = await identity.authenticate(token)
           const auth = resolveAuthContext(session)
           if (!auth) throw new IdentityError('UNAUTHENTICATED', 'Sign in is required.', 401)
           send(response, 200, apiSuccess({ sessions: await identity.listSessions(auth.userId, auth.sessionId) }, requestId), requestId)
-        } else if (method === 'DELETE' && pathname.startsWith(`${AUTH_PREFIX}/sessions/`)) {
+        } else if (method === 'DELETE' && pathname.startsWith(`${AUTH_PREFIX}/sessions/`)) {recordRoute("/api/v1/auth/sessions/:sessionId");
           const session = await identity.authenticate(token)
           if (!session) throw new IdentityError('UNAUTHENTICATED', 'Sign in is required.', 401)
           const auth = resolveAuthContext(session)!
@@ -252,12 +279,13 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
           if (targetId === auth.sessionId) clearCookies(response, config.environment)
           send(response, 200, apiSuccess({ revoked: true }, requestId), requestId)
         } else {
+          recordRoute('unmatched')
           const allowed = pathname === `${AUTH_PREFIX}/me` || pathname === `${AUTH_PREFIX}/sessions` ? 'GET, OPTIONS' : pathname.startsWith(`${AUTH_PREFIX}/sessions/`) ? 'DELETE, OPTIONS' : 'POST, GET, DELETE, OPTIONS'
           response.setHeader('allow', allowed)
           send(response, 405, apiFailure('METHOD_NOT_ALLOWED', 'This method is not allowed for the authentication endpoint.', requestId), requestId)
         }
       } catch (error) { writeIdentityError(response, error, requestId) }
-      logRequest(request, response, requestId, startedAt)
+      logRequest(request, response, requestId, startedAt, route)
       return true
     }
 
@@ -265,15 +293,11 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
     const businessPath = isBusinessPath(requestUrl.pathname)&&(!rootProjectPath||['GET','PATCH'].includes(request.method||'GET'))
     if (businessPath||requestUrl.pathname==='/api/v1/canvas-drafts'||requestUrl.pathname.startsWith('/api/v1/canvas-drafts/')) {
       try {
-        let body: Record<string, unknown> = {}
-        if (bodyText.trim()) {
-          if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) throw new IdentityError('VALIDATION', 'A JSON request body is required.', 415)
-          try { const parsed: unknown = JSON.parse(bodyText); if (!isRecord(parsed)) throw new Error(); body = parsed }
-          catch { throw new IdentityError('VALIDATION', 'Request body must be a valid JSON object.', 400) }
-        }
-        const result = await businessApi(request, requestUrl.pathname, body, requestId)
+        recordRoute("body-parse")
+        const body = parseJsonObject(bodyText, request.headers['content-type'])
+        const result = await businessApi(request, requestUrl.pathname, body, requestId, recordRoute)
         if (result) {
-          if (result.error) send(response, result.status, apiFailure(result.error.code, result.error.message, requestId, result.error.retryable), requestId)
+          if (result.error) sendApiError(response, result.error, requestId)
           else if(result.file){
             response.writeHead(result.status,{'cache-control':'no-store','x-content-type-options':'nosniff','x-frame-options':'DENY','content-security-policy':"sandbox; default-src 'none'",'referrer-policy':'no-referrer','x-request-id':requestId,...result.file.headers})
             response.end(result.file.bytes)
@@ -281,67 +305,65 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
           else send(response, result.status, apiSuccess(result.data, requestId), requestId)
         }
       } catch (error) {
-        if (error instanceof IdentityError) send(response, error.status, apiFailure(error.code, error.message, requestId, error.status >= 500), requestId)
-        else { const businessError = error instanceof BusinessApiError ? error : new BusinessApiError(503, 'SERVICE_UNAVAILABLE', 'The project service is temporarily unavailable.', true); send(response, businessError.status, apiFailure(businessError.code, businessError.message, requestId, businessError.retryable), requestId) }
+        const failure = error instanceof IdentityError || error instanceof BusinessApiError
+          ? error : new BusinessApiError(503, 'SERVICE_UNAVAILABLE', 'The project service is temporarily unavailable.', true)
+        sendApiError(response, failure, requestId)
       }
-      logRequest(request, response, requestId, startedAt)
+      logRequest(request, response, requestId, startedAt, route)
       return true
     }
 
     if (requestUrl.pathname === PROJECTS_PREFIX || requestUrl.pathname.startsWith(`${PROJECTS_PREFIX}/`) || requestUrl.pathname.startsWith('/api/v1/invitations/')) {
+      recordRoute("membership-storage")
       if (!identity || !memberships) {
         send(response,503,apiFailure('SERVICE_UNAVAILABLE','Membership storage is not configured.',requestId,true),requestId)
-        logRequest(request,response,requestId,startedAt);return true
+        logRequest(request,response,requestId,startedAt,route);return true
       }
       try {
         const method=request.method||'GET', pathname=requestUrl.pathname
-        let body:Record<string,unknown>={}
-        if(bodyText.trim()){
-          if(!String(request.headers['content-type']||'').toLowerCase().startsWith('application/json'))throw new IdentityError('VALIDATION','A JSON request body is required.',415)
-          try{const value:unknown=JSON.parse(bodyText);if(!isRecord(value))throw new Error();body=value}catch{throw new IdentityError('VALIDATION','Request body must be a valid JSON object.',400)}
-        }
+        recordRoute('body-parse')
+        const body = parseJsonObject(bodyText, request.headers['content-type'])
+        recordRoute('membership-auth')
         const cookies=parseCookies(request), session=await identity.authenticate(cookies.get(cookieName(config.environment))), auth=resolveAuthContext(session)
         if(!session||!auth)throw new IdentityError('UNAUTHENTICATED','Sign in is required.',401)
         if(['POST','PATCH','DELETE','PUT'].includes(method)){
+          recordRoute('membership-csrf')
           if(!trustedMutationOrigin(request,config.corsOrigins))throw new IdentityError('CSRF','Request origin could not be verified.',403)
           const csrf=csrfHeader(request)
           if(!identity.verifyCsrf(session,csrf)||csrf!==cookies.get(CSRF_COOKIE))throw new IdentityError('CSRF','A valid CSRF token is required.',403)
         }
+        recordRoute('membership-decode')
         const actor={userId:auth.userId,email:auth.email}, parts=pathname.split('/').filter(Boolean).map(part=>decodeURIComponent(part))
         let result:unknown,status=200
-        if(pathname===PROJECTS_PREFIX&&method==='GET')result={projects:await memberships.listProjects(actor)}
-        else if(pathname===`${PROJECTS_PREFIX}/default`&&method==='POST')result=await memberships.ensureDefaultProject(actor)
-        else if(pathname===PROJECTS_PREFIX&&method==='POST'){const key=request.headers['idempotency-key'];if(key!==undefined&&(typeof key!=='string'||key.length<8||key.length>160))throw new IdentityError('VALIDATION','A valid Idempotency-Key header is required.',422);result=await memberships.createProject(actor,body.name,typeof key==='string'?key:undefined);status=201}
-        else if(parts[2]==='projects'&&parts.length===4&&method==='DELETE'){result=await memberships.deleteProject(actor,parts[3]!,requestId);status=202}
-        else if(parts[2]==='projects'&&parts[4]==='members'&&parts.length===5&&method==='GET')result={members:await memberships.listMembers(actor,parts[3]!)}
-        else if(parts[2]==='projects'&&parts[4]==='members'&&parts[5]==='invitations'&&parts.length===6&&method==='GET')result={invitations:await memberships.listInvitations(actor,parts[3]!)}
-        else if(parts[2]==='projects'&&parts[4]==='members'&&parts[5]==='invitations'&&parts.length===6&&method==='POST'){result=await memberships.invite(actor,parts[3]!,body.email,body.role);status=201}
-        else if(parts[2]==='projects'&&parts[4]==='members'&&parts[5]==='invitations'&&parts.length===8&&parts[7]==='resend'&&method==='POST')result=await memberships.resend(actor,parts[3]!,parts[6]!)
-        else if(parts[2]==='projects'&&parts[4]==='members'&&parts[5]==='invitations'&&parts.length===7&&method==='DELETE')result=await memberships.revoke(actor,parts[3]!,parts[6]!)
-        else if(parts[2]==='projects'&&parts[4]==='members'&&parts[6]==='role'&&parts.length===7&&method==='PATCH')result={membership:await memberships.changeRole(actor,parts[3]!,parts[5]!,body.role)}
-        else if(parts[2]==='projects'&&parts[4]==='members'&&parts[5]==='me'&&parts.length===6&&method==='DELETE')result=await memberships.leave(actor,parts[3]!)
-        else if(parts[2]==='projects'&&parts[4]==='members'&&parts.length===6&&method==='DELETE')result=await memberships.remove(actor,parts[3]!,parts[5]!)
-        else if(parts[2]==='projects'&&parts[4]==='ownership'&&parts[5]==='transfer'&&parts.length===6&&method==='POST')result=await memberships.transfer(actor,parts[3]!,String(body.membershipId||''))
-        else if(parts[2]==='projects'&&parts[4]==='ownership'&&parts[5]==='history'&&parts.length===6&&method==='GET')result={transfers:await memberships.history(actor,parts[3]!)}
-        else if(parts[2]==='invitations'&&parts.length===4&&method==='POST'&&parts[3]==='accept'){result=await memberships.respond(actor,body.token,true)}
-        else if(parts[2]==='invitations'&&parts.length===4&&method==='POST'&&parts[3]==='decline')result=await memberships.respond(actor,body.token,false)
-        else throw new IdentityError('NOT_FOUND','API route not found.',404)
+        if(pathname===PROJECTS_PREFIX&&method==='GET'){recordRoute("/api/v1/projects");result={projects:await memberships.listProjects(actor)}}
+        else if(pathname===`${PROJECTS_PREFIX}/default`&&method==='POST'){recordRoute("/api/v1/projects/default");result=await memberships.ensureDefaultProject(actor)}
+        else if(pathname===PROJECTS_PREFIX&&method==='POST'){recordRoute("/api/v1/projects");const key=request.headers['idempotency-key'];if(key!==undefined&&(typeof key!=='string'||key.length<8||key.length>160))throw new IdentityError('VALIDATION','A valid Idempotency-Key header is required.',422);result=await memberships.createProject(actor,body.name,typeof key==='string'?key:undefined);status=201}
+        else if(parts[2]==='projects'&&parts.length===4&&method==='DELETE'){recordRoute("/api/v1/projects/:projectId");result=await memberships.deleteProject(actor,parts[3]!,requestId);status=202}
+        else if(parts[2]==='projects'&&parts[4]==='members'&&parts.length===5&&method==='GET'){recordRoute("/api/v1/projects/:projectId/members");result={members:await memberships.listMembers(actor,parts[3]!)}}
+        else if(parts[2]==='projects'&&parts[4]==='members'&&parts[5]==='invitations'&&parts.length===6&&method==='GET'){recordRoute("/api/v1/projects/:projectId/members/invitations");result={invitations:await memberships.listInvitations(actor,parts[3]!)}}
+        else if(parts[2]==='projects'&&parts[4]==='members'&&parts[5]==='invitations'&&parts.length===6&&method==='POST'){recordRoute("/api/v1/projects/:projectId/members/invitations");result=await memberships.invite(actor,parts[3]!,body.email,body.role);status=201}
+        else if(parts[2]==='projects'&&parts[4]==='members'&&parts[5]==='invitations'&&parts.length===8&&parts[7]==='resend'&&method==='POST'){recordRoute("/api/v1/projects/:projectId/members/invitations/:invitationId/resend");result=await memberships.resend(actor,parts[3]!,parts[6]!)}
+        else if(parts[2]==='projects'&&parts[4]==='members'&&parts[5]==='invitations'&&parts.length===7&&method==='DELETE'){recordRoute("/api/v1/projects/:projectId/members/invitations/:invitationId");result=await memberships.revoke(actor,parts[3]!,parts[6]!)}
+        else if(parts[2]==='projects'&&parts[4]==='members'&&parts[6]==='role'&&parts.length===7&&method==='PATCH'){recordRoute("/api/v1/projects/:projectId/members/:membershipId/role");result={membership:await memberships.changeRole(actor,parts[3]!,parts[5]!,body.role)}}
+        else if(parts[2]==='projects'&&parts[4]==='members'&&parts[5]==='me'&&parts.length===6&&method==='DELETE'){recordRoute("/api/v1/projects/:projectId/members/me");result=await memberships.leave(actor,parts[3]!)}
+        else if(parts[2]==='projects'&&parts[4]==='members'&&parts.length===6&&method==='DELETE'){recordRoute("/api/v1/projects/:projectId/members/:membershipId");result=await memberships.remove(actor,parts[3]!,parts[5]!)}
+        else if(parts[2]==='projects'&&parts[4]==='ownership'&&parts[5]==='transfer'&&parts.length===6&&method==='POST'){recordRoute("/api/v1/projects/:projectId/ownership/transfer");result=await memberships.transfer(actor,parts[3]!,String(body.membershipId||''))}
+        else if(parts[2]==='projects'&&parts[4]==='ownership'&&parts[5]==='history'&&parts.length===6&&method==='GET'){recordRoute("/api/v1/projects/:projectId/ownership/history");result={transfers:await memberships.history(actor,parts[3]!)}}
+        else if(parts[2]==='invitations'&&parts.length===4&&method==='POST'&&parts[3]==='accept'){recordRoute("/api/v1/invitations/accept");result=await memberships.respond(actor,body.token,true)}
+        else if(parts[2]==='invitations'&&parts.length===4&&method==='POST'&&parts[3]==='decline'){recordRoute("/api/v1/invitations/decline");result=await memberships.respond(actor,body.token,false)}
+        else {recordRoute('unmatched');throw new IdentityError('NOT_FOUND','API route not found.',404)}
         send(response,status,apiSuccess(result,requestId),requestId)
       }catch(error){writeIdentityError(response,error,requestId)}
-      logRequest(request,response,requestId,startedAt);return true
+      logRequest(request,response,requestId,startedAt,route);return true
     }
 
     response.setHeader('allow', 'GET, OPTIONS')
     send(response, request.method === 'GET' ? 404 : 405, apiFailure(request.method === 'GET' ? 'NOT_FOUND' : 'METHOD_NOT_ALLOWED', request.method === 'GET' ? 'API route not found.' : 'This endpoint accepts GET requests only.', requestId), requestId)
-    logRequest(request, response, requestId, startedAt)
+    logRequest(request, response, requestId, startedAt, route)
     return true
   }
 }
 
-function logRequest(request: IncomingMessage, response: ServerResponse, requestId: string, startedAt: number): void {
-  const pathname = new URL(request.url || '/', 'http://localhost').pathname
-  const route = /^\/api\/v1\/projects\/[^/]+\/agent-traces(?:\/|$)/.test(pathname)
-    ? '/api/v1/projects/:projectId/agent-traces'
-    : pathname.startsWith(siteTracePath + '/') ? siteTracePath : pathname
+function logRequest(request: IncomingMessage, response: ServerResponse, requestId: string, startedAt: number, route: string): void {
   console.info(JSON.stringify({ event: 'http.request', requestId, method: request.method || 'UNKNOWN', route, status: response.statusCode, durationMs: Math.round(performance.now() - startedAt) }))
 }

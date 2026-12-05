@@ -1,11 +1,53 @@
 name: CI
 on:
-  push:
   pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_docker:
+        description: Run the costly isolated release Docker regressions
+        required: true
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
-  checks:
+  release-workflow-fast:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Required release syntax and safety regressions (no Docker)
+        run: bash scripts/release/workflow/ci-fast.sh
+  release-workflow-docker:
+    # Deliberately opt-in, not evidence of Docker validation on ordinary PR runs.
+    if: github.event_name == 'workflow_dispatch' && inputs.release_docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Isolated release BuildKit, Caddy and PostgreSQL regressions
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          docker info >/dev/null
+          node_image=node@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee
+          caddy_image=caddy@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+          pg_image=postgres@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac
+          docker pull "$node_image"
+          docker pull "$caddy_image"
+          docker pull "$pg_image"
+          bash scripts/release/workflow/ci-docker.sh \
+            "$(docker image inspect "$node_image" -f '{{.Id}}')" \
+            "$(docker image inspect "$caddy_image" -f '{{.Id}}')" \
+            "$(docker image inspect "$pg_image" -f '{{.Id}}')"
+  static-checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -16,5 +58,172 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
-      # Add the test command here when meaningful automated tests exist.
+      - name: Item29 dependency classification and direct boundaries
+        run: |
+          node --test scripts/item29-dependency-snapshot.test.mjs
+          node scripts/item29-dependency-snapshot.mjs /tmp/item29-snapshot.json --check
+      - name: API and object storage CORS contract
+        run: node --experimental-strip-types --test scripts/storage-cors-contract.test.mjs
+      - name: Script syntax and phase-09 regression contracts
+        run: node --test scripts/phase09-preflight.test.mjs scripts/check-script-syntax.test.mjs scripts/phase09-regression.test.mjs scripts/d1-cleanup-exit.test.mjs
+      - name: Phase-09 checkpoint Node context and independent pre-fix baseline
+        run: node --test scripts/phase09-execution-context.test.mjs
+      - name: Shared export bytes and import boundaries
+        run: node --experimental-strip-types --test scripts/export-file-builder.test.mjs scripts/export-import-boundary.test.mjs scripts/h1-export.test.mjs
+      - name: Shared value identity, Local receipts and canvas dependency closure
+        run: node --experimental-strip-types --test scripts/value-identity.test.mjs scripts/value-identity-boundary.test.mjs scripts/instant-canvas-history.test.mjs scripts/infrastructure-b03.test.mjs scripts/canvas-c3.test.mjs
+      - name: Workflow byte identity and read dependency boundaries
+        run: node --experimental-strip-types --test scripts/workflow-byte-integrity.test.mjs scripts/workflow-byte-boundary.test.mjs
+      - name: Frozen Agent tool inputs and pure import boundaries
+        run: node --experimental-strip-types --test scripts/agent-tool-input.test.mjs scripts/agent-tool-import-boundary.test.mjs scripts/p08-agent-runtime.test.mjs scripts/p085-d-server-tool-contract.test.mjs scripts/p085-d-next-step.test.mjs
+      - name: Frozen resource HTTP behavior and ownership boundaries
+        run: node --experimental-strip-types --test scripts/resource-handler.test.mjs scripts/resource-handler-boundary.test.mjs scripts/project-agent-trace-handler.test.mjs scripts/canvas-output-handler.test.mjs scripts/request-route-metadata.test.mjs
+  unit-and-db-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        ports:
+          - 127.0.0.1:54330:5432
+        env:
+          POSTGRES_DB: forge_ai_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Canvas value identity PostgreSQL receipt compatibility
+        env:
+          DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
+        run: node --experimental-strip-types --test scripts/value-identity-receipts.integration.mjs
+      - name: Phase-09 real PostgreSQL preflight
+        env:
+          DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
+        run: node --test scripts/phase09-preflight.integration.mjs
+      - name: Server Agent plan and recovery integration
+        env:
+          DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
+        run: node --experimental-strip-types --test --test-concurrency=1 scripts/p085-d-agent-api.test.mjs scripts/p085-d-runtime.test.mjs
+      - name: Workflow output read transaction and authorization
+        env:
+          DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
+        run: node --experimental-strip-types --test scripts/workflow-execution-read-model.test.mjs scripts/workflow-outputs-transaction.test.mjs scripts/workflow-byte-integrity.integration.mjs
+      - name: Resource HTTP, storage, read transactions and Chrome selection
+        timeout-minutes: 15
+        env:
+          DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
+        run: |
+          storage=$(docker run -d -p 127.0.0.1:9000:9000 -e RUSTFS_ACCESS_KEY=forge-local-s3 -e RUSTFS_SECRET_KEY=forge-local-only-secret rustfs/rustfs@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74 /data)
+          trap 'docker rm -fv "$storage" >/dev/null' EXIT
+          curl -fsS --retry 30 --retry-all-errors http://127.0.0.1:9000/health
+          node --experimental-strip-types --test --test-concurrency=1 scripts/resource-read-transaction.test.mjs scripts/p085-d-asset-api.test.mjs scripts/p085-e-storage.test.mjs scripts/p085-c4-business.test.mjs scripts/pr03-material-derivatives.integration.mjs scripts/material-reference-coverage.test.mjs scripts/resource-upload-selection-browser.test.mjs scripts/item35-real-storage-lifecycle.integration.mjs
+      - name: Unit and browser contract tests
+        run: node --experimental-strip-types --test scripts/modal-component-guard.test.mjs scripts/item23-resource-pagination.test.mjs scripts/item24-upload-owner.test.mjs scripts/item24-upload-browser.test.mjs scripts/item35-image-recovery-browser.test.mjs scripts/item35-thumbnail-consumers-browser.test.mjs scripts/item35-vite-startup.test.mjs scripts/fixture-keyboard.test.mjs scripts/browser-failure-evidence.test.mjs scripts/browser-document-evidence.test.mjs
+        env:
+          FORGE_W01_EVIDENCE_DIR: ${{ runner.temp }}/item43-evidence
+      - name: Retain sanitized browser failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: item43-interaction-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/item43-evidence/interaction-*.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Production task inputs and board framing
+        env:
+          DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
+        run: node --experimental-strip-types --test scripts/production-upstream-budget.test.mjs scripts/production-upstream-runner.test.mjs scripts/plan-context-and-board-fit.test.mjs
+      - name: Metered worker conflict and lost receipt
+        run: node --experimental-strip-types --test --test-name-pattern='metered conflicts' scripts/asset-skill-concurrency-queue.test.mjs
+      - name: Agent canvas contracts and Director integration
+        env:
+          DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
+        run: node --experimental-strip-types --test scripts/direct-asset-skill.test.mjs scripts/agent-canvas-contract.test.mjs scripts/ani01e-r1-replay.test.mjs scripts/director-live-stream.test.mjs scripts/agent-multi-image-recovery.test.mjs
+      - name: Canvas layer hierarchy and drag targets in Chrome
+        run: node --experimental-strip-types --test scripts/canvas-layer-hierarchy.test.mjs scripts/canvas-layer-hierarchy-browser.mjs
+  browser-e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        ports:
+          - 127.0.0.1:54330:5432
+        env:
+          POSTGRES_DB: forge_ai_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-playwright-
+      - run: npm ci
+      - name: Workspace startup browser regression
+        run: node scripts/workspace-startup-browser.mjs
+      - name: Agent canvas selection and follow-ups in Chrome
+        run: |
+          node --experimental-strip-types scripts/agent-canvas-browser.mjs
+          node --experimental-strip-types scripts/direct-asset-skill-browser.mjs
+      - name: Production board browser regressions
+        run: node --experimental-strip-types scripts/plan-context-and-board-fit-browser.mjs
+      - name: Persisted canvas deletion and undo in Chrome
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 54330
+          PGUSER: postgres
+        run: |
+          fixture_db="forge_canvas_history_$(openssl rand -hex 8)"
+          createdb "$fixture_db"
+          FORGE_CANVAS_HISTORY_FIXTURE_DATABASE="postgresql://postgres@127.0.0.1:54330/$fixture_db" node --experimental-strip-types scripts/pp-v12-canvas-edit-browser.mjs
+      - name: IndexedDB and project canvas history with RustFS in Chrome
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 54330
+          PGUSER: postgres
+        run: |
+          fixture_id=$(openssl rand -hex 8)
+          fixture_db="forge_canvas_history_$fixture_id"
+          createdb "$fixture_db"
+          export FORGE_CANVAS_HISTORY_FIXTURE_DATABASE="postgresql://postgres@127.0.0.1:54330/$fixture_db"
+          export FORGE_S3_BUCKET="forge-canvas-history-$fixture_id"
+          export FORGE_S3_ACCESS_KEY_ID=$(openssl rand -hex 10) FORGE_S3_SECRET_ACCESS_KEY=$(openssl rand -hex 24)
+          storage=$(docker run -d -p 127.0.0.1::9000 -e RUSTFS_ACCESS_KEY="$FORGE_S3_ACCESS_KEY_ID" -e RUSTFS_SECRET_KEY="$FORGE_S3_SECRET_ACCESS_KEY" rustfs/rustfs@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74 /data)
+          trap 'docker rm -fv "$storage" >/dev/null' EXIT
+          export FORGE_S3_ENDPOINT="http://$(docker port "$storage" 9000/tcp)"
+          curl -fsS --retry 30 --retry-all-errors "$FORGE_S3_ENDPOINT/health"
+          node --experimental-strip-types scripts/canvas-history-browser.mjs
+      - name: Modal layout, nested focus and menu layering in Chrome
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 54330
+          PGUSER: postgres
+        run: |
+          fixture_db="forge_modal_fixture_$(openssl rand -hex 8)"
+          createdb "$fixture_db"
+          FORGE_MODAL_FIXTURE_DATABASE="postgresql://postgres@127.0.0.1:54330/$fixture_db" node --experimental-strip-types scripts/modal-system-browser.mjs
       - run: npm run build
+      - name: Private Output and W01 W02 W03 browser contracts
+        timeout-minutes: 15
+        env:
+          DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
+          FORGE_S3_ENDPOINT: http://127.0.0.1:9000
+          FORGE_S3_BUCKET: forge-private-output-fixture
+          FORGE_S3_ACCESS_KEY_ID: forge-local-s3
+          FORGE_S3_SECRET_ACCESS_KEY: forge-local-only-secret
+          FORGE_S3_FORCE_PATH_STYLE: 'true'
+        run: |
+          storage=$(docker run -d -p 127.0.0.1:9000:9000 -e RUSTFS_ACCESS_KEY=forge-local-s3 -e RUSTFS_SECRET_KEY=forge-local-only-secret rustfs/rustfs@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74 /data)
+          trap 'docker rm -fv "$storage" >/dev/null' EXIT
+          curl -fsS --retry 30 --retry-all-errors "$FORGE_S3_ENDPOINT/health"
+          node --experimental-strip-types scripts/private-output-acceptance.mjs

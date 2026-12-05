@@ -19,15 +19,7 @@ try{
   await installDirectorFixture(browser,realReply)
   await browser.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
   const address=new URL('?view=canvas&project=project&canvas=canvas',vite.resolvedUrls.local[0]).href
-  async function reload(){
-    const previous=await browser.evaluate('performance.timeOrigin')
-    await browser.call('Page.reload')
-    await browser.wait(`performance.timeOrigin!==${previous} && document.readyState!=='loading'`,'new fixture document')
-  }
-  async function navigate(url){
-    await browser.call('Page.navigate',{url})
-    await browser.wait(`location.href===${JSON.stringify(url)} && document.readyState!=='loading'`,'fixture navigation')
-  }
+  const {reload,navigate}=browser
   await navigate(address)
   const run='.server-director-thread.is-compact [data-run-id="run"]'
   const query=selector=>`document.querySelector(${JSON.stringify(selector)})`
@@ -68,6 +60,7 @@ try{
       fits:root.scrollWidth<=root.clientWidth,
     }
   })()`
+  await browser.wait(`Boolean(${reply}?.querySelector('pre code')) && !document.querySelector('.director-typewriter-caret')`,'streamed markdown finished revealing')
   const streamedStyles=await browser.evaluate(readingStyles)
   assert.deepEqual(streamedStyles,{
     body:['14px','400','24.5px'],list:['14px','400','24.5px'],
@@ -95,8 +88,9 @@ try{
   await browser.wait(`${reply}?.textContent.includes('强化盾反')`,'conversation is available through history')
   await capture('02-complete')
   await browser.evaluate("directorFixture.change('reply'); true")
-  await browser.wait(`Boolean(${runNode}?.querySelector('[aria-label=取消]'))`,'existing cancel control')
-  await browser.activate('取消',run+' [aria-label=取消]')
+  const composerControls='.server-director-thread.is-compact .canvas-agent-composer .director-run-controls'
+  await browser.wait(`Boolean(${query(composerControls+' [aria-label=取消]')}) && !${runNode}?.querySelector('.director-run-controls')`,'composer cancel control')
+  await browser.activate('取消',composerControls+' [aria-label=取消]')
   await browser.wait(`Boolean(${runNode}?.querySelector('.director-reply-incomplete'))`,'cancelled request retains incomplete text')
   assert.equal(await browser.evaluate('directorFixture.writes'),1)
   assert.match(await browser.evaluate(`${runNode}.textContent`),/执行中断/)
@@ -112,7 +106,7 @@ try{
   await browser.capture('recovery-narrow',evidence,run+' .director-recovery')
   await browser.call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
   await capture('03-interrupted')
-  await browser.click('继续生成',run+' button')
+  await browser.activate('继续生成')
   await browser.wait("document.querySelector('[data-run-id=next]')?.textContent.includes('正在续写')",'continuation in the same message')
   assert.equal(await browser.evaluate("document.querySelectorAll('.director-run-status').length"),1)
   await reload()
@@ -154,7 +148,7 @@ try{
   await browser.evaluate("directorFixture.change('paused'); true")
   await reload()
   await browser.wait(`Boolean(${runNode}) && ${runNode}.querySelector('[role=status]')?.textContent === '已暂停'`,'paused status')
-  assert.equal(await browser.evaluate(`Boolean(${runNode}.querySelector('[aria-label="继续"]'))`),true)
+  assert.equal(await browser.evaluate(`Boolean(${query(composerControls+' [aria-label="继续"]')}) && !${runNode}.querySelector('.director-run-controls')`),true)
   await browser.evaluate("directorFixture.change('partial-delivery'); true")
   await browser.wait(`${runNode}?.querySelector('[role=status]')?.textContent === '部分产物已交付'`,'partial run keeps verified result')
   assert.match(await browser.evaluate(`${runNode}.textContent`),/废土设计/)
@@ -215,12 +209,18 @@ try{
   await browser.wait(`!${menu}`,'escape closes commands')
   await replaceInput('/i')
   await browser.wait(`Boolean(${menu})`,'commands reopen')
+  // Let the popover finish mounting its outside-pointer listener before the next input.
+  await browser.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
   await browser.clickSelector('.director-session-bar > span')
   await browser.wait(`!${menu}`,'outside click closes commands')
   await replaceInput('/模型')
   await browser.wait(`${menu}?.querySelectorAll('[role=option]').length===1`,'Chinese command filter')
-  await browser.evaluate(`${inputNode}.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true})); true`)
-  await key('Enter',13)
+  await browser.evaluate(`(()=>{
+    const input=${inputNode}
+    input.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}))
+    input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',isComposing:true,bubbles:true,cancelable:true}))
+    return true
+  })()`)
   assert.equal(await browser.evaluate('directorFixture.submissions.length'),0)
   assert.equal(await browser.evaluate(`Boolean(${params})`),false)
   await browser.evaluate(`${inputNode}.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true})); true`)
@@ -236,15 +236,24 @@ try{
   await key('Enter',13)
   await browser.wait(`Boolean(${params})`,'image options via keyboard')
   assert.match(await browser.evaluate(`${inputNode}.value`),/画盾牌/)
+  assert.match(await browser.evaluate(`${params}.querySelector('[aria-label^="图片比例"]').textContent`),/自动/)
   await browser.clickSelector('[aria-label="移除创作工具"]')
   assert.equal(await browser.evaluate(`Boolean(${params})`),false)
   assert.match(await browser.evaluate(`${inputNode}.value`),/画盾牌/)
   await replaceInput('/image')
   await browser.wait(`Boolean(${menu})`,'image command reopens')
   await key('Enter',13)
+  await browser.wait(`!${menu} && document.activeElement===${inputNode}`,'image command consumed and composer focused')
+  await browser.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))')
   for(const [label,option] of [['生成图片数量','2 张'],['图片分辨率','2K'],['图片比例','4:3']]){
-    await browser.clickSelector(`.canvas-agent-options [aria-label^="${label}："]`)
-    await browser.click(option,'.canvas-agent-option-popover button')
+    const trigger=`.canvas-agent-options [aria-label^="${label}："]`
+    await browser.activate(label,trigger)
+    await browser.wait(`document.querySelector(${JSON.stringify(trigger)})?.getAttribute('aria-expanded')==='true'`,`${label} expanded`)
+    const options=`.canvas-agent-option-popover[aria-label="${label}"] button`
+    await browser.wait(`Array.from(document.querySelectorAll(${JSON.stringify(options)})).some(b=>b.textContent===${JSON.stringify(option)})`,`${label} options open`)
+    await browser.click(option,options)
+    await browser.wait(`!document.querySelector(${JSON.stringify(options)}) && document.activeElement===document.querySelector(${JSON.stringify(trigger)})`,`${label} closed and restored focus`)
+    await browser.wait(`document.querySelector('.canvas-agent-options [aria-label="${label}：${option}"]') !== null`,`${label} selection persisted`)
   }
   await browser.wait("!document.querySelector('.canvas-agent-option-popover')",'image options closed')
   await replaceInput('请生成盾牌图片')
@@ -272,11 +281,11 @@ try{
   await reload()
   await browser.wait(`Boolean(${inputNode}) && !${params}`,'reload resets unsubmitted command')
   await browser.wait(`${reply}?.textContent.includes('强化盾反')`,'restored reply and delivery')
-  await browser.click('复制',run+' button')
+  await browser.clickSelector(run+' [data-action=copy]')
   const markdown=await browser.evaluate('directorFixture.clipboard')
   assert.match(markdown,/^## 战士角色方案/)
   assert.ok(markdown.endsWith('- 最终建议：强化盾反。'))
-  await browser.click('完整阅读',run+' button')
+  await browser.clickSelector(run+' [data-action=read]')
   await browser.wait("document.querySelector('[role=dialog] .director-reply h2')?.textContent==='战士角色方案'",'full dialog reuses Markdown')
   await browser.click('关闭','[role=dialog] button')
   await browser.wait("!document.querySelector('[role=dialog]')",'reading closes')
@@ -284,13 +293,13 @@ try{
   await browser.wait("document.querySelector('[role=dialog] .director-reply h2')?.textContent==='已保存的正文'",'delivery reads the canvas text')
   await browser.click('关闭','[role=dialog] button')
   await browser.wait("!document.querySelector('[role=dialog]')",'delivery reading closes')
-  await browser.click('引用回复',run+' button')
+  await browser.clickSelector(run+' [data-action=quote]')
   await browser.wait("document.body.textContent.includes('已引用回复')",'reply reference chip')
   await replaceInput('继续完善')
   await key('Enter',13)
   await browser.wait("directorFixture.submissions.at(-1)?.quotedReplyId==='final'",'quote submits only the message reference')
   assert.equal(await browser.evaluate("directorFixture.submissions.at(-1).prompt"),'继续完善')
-  await browser.click('添加到画布',run+' button')
+  await browser.clickSelector(run+' [data-action=add-to-canvas]')
   await browser.wait("Boolean(directorFixture.canvasPatch?.upsert?.length)",'explicit add commits through Canvas')
   assert.equal(await browser.evaluate('directorFixture.canvasPatch.upsert.at(-1).content.text'),markdown)
   await browser.evaluate("directorFixture.change('artifact'); true")
@@ -328,13 +337,13 @@ try{
     await browser.evaluate("directorFixture.change('r4-real'); true")
     await reload()
     await browser.wait(`${reply}?.textContent.includes(${JSON.stringify(tailLine)})`,'persisted R4 reply renders through the end after refresh')
-    await browser.click('复制',run+' button')
+    await browser.clickSelector(run+' [data-action=copy]')
     assert.equal(await browser.evaluate('directorFixture.clipboard'),realReply,'copy preserves the exact persisted R4 body')
-    await browser.click('完整阅读',run+' button')
+    await browser.clickSelector(run+' [data-action=read]')
     await browser.wait(`document.querySelector('[role=dialog] .director-reply')?.textContent.includes(${JSON.stringify(tailLine)})`,'full reader displays the end of the actual R4 reply')
     await browser.click('关闭','[role=dialog] button')
     await browser.wait("!document.querySelector('[role=dialog]')",'actual R4 reader closes')
-    await browser.click('引用回复',run+' button')
+    await browser.clickSelector(run+' [data-action=quote]')
     await browser.wait("document.body.textContent.includes('已引用回复')",'actual R4 reply creates a reference chip')
     assert.equal(await browser.evaluate(`${inputNode}.value`),'','quoting references the message without copying its full body into the composer')
   }

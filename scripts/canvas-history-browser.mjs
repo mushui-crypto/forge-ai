@@ -141,8 +141,11 @@ try {
     localStorage.setItem('forge-ui-current-project-v1',result.value.projectId)
     return result.value
   })
-  await run(()=>{location.hash='canvas'})
-  await reload()
+  const mountLocal=()=>run(async id=>{
+    const {mountLocalCanvas}=await import('/scripts/lib/local-canvas-history-fixture.tsx')
+    mountLocalCanvas(id)
+  },seeded.projectId)
+  await mountLocal()
   await find('[aria-label="添加画布文本"]').catch(async error=>{
     console.error(await run(()=>({url:location.href,body:document.body.innerText.slice(0,600),current:localStorage.getItem('forge-ui-current-project-v1')})))
     throw error
@@ -160,7 +163,26 @@ try {
   const text=first.objects[0]
   assert.equal(text.content.text,'History local text')
   assert.ok(first.document.revision>original.document.revision)
+  await run(async()=>{
+    const {appRuntime}=await import('/src/app/bootstrap/runtime.ts')
+    const {canvas}=(await appRuntime.connectExisting()).value
+    const apply=canvas.apply.bind(canvas)
+    window.localHistoryWrites=0
+    canvas.apply=async input=>{
+      window.localHistoryWrites++
+      if(window.localHistoryWrites===1)await new Promise(resolve=>{window.releaseLocalSave=resolve})
+      return apply(input)
+    }
+  })
   await move(text.id)
+  await wait(()=>!!window.releaseLocalSave,'first local save in flight')
+  await key('z','KeyZ',2)
+  assert.equal(await run(s=>parseFloat(document.querySelector(s).style.left),layerSelector(text.id)),text.position.x+50)
+  await key('y','KeyY',2)
+  assert.equal(await run(s=>parseFloat(document.querySelector(s).style.left),layerSelector(text.id)),text.position.x+51)
+  await run(()=>window.releaseLocalSave())
+  await wait(()=>document.querySelector('.canvas-workspace').dataset.saveState==='Saved','local undo/redo saved')
+  assert.equal(await run(()=>window.localHistoryWrites),1)
   const moved=await snapshot(readLocal,data=>data.objects[0]?.position.x===text.position.x+1,'Local move')
   await history('撤销')
   await snapshot(readLocal,data=>data.objects[0]?.position.x===text.position.x,'Local undo move')
@@ -180,6 +202,7 @@ try {
   await key('Z','KeyZ',10)
   assert.deepEqual(await readLocal(),branch)
   await reload()
+  await mountLocal()
   await find(layerSelector(text.id))
   const localReload=await snapshot(readLocal,data=>data.objects.length===2,'Local refresh')
   assert.deepEqual(localReload,branch)
@@ -239,7 +262,7 @@ try {
   },url,method,body)
   const register=async()=>{
     const response=await api('/api/v1/auth/register','POST',{email:`canvas-${randomUUID()}@example.test`,
-      password:'Fixture-Canvas-History-42!',displayName:'Canvas Fixture'})
+      password:randomUUID(),displayName:'Canvas Fixture'})
     assert.equal(response.status,201,JSON.stringify(response.error))
     return response.data.user
   }
@@ -279,11 +302,7 @@ try {
   assert.equal(bound.status,200,JSON.stringify(bound.error))
   const boundImage=bound.data.objects.find(object=>object.id===image.id)
   const openServer=async()=>{
-    await call('Page.navigate',{url:`${origin}/?mode=server&fixture=${randomUUID()}`})
-    await wait(name=>!!document.querySelector('#workspace-projects-title')||[...document.querySelectorAll('.home-project-card strong')].some(el=>el.innerText===name),'project list hydrated',project.name)
-    if(!await run(()=>!!document.querySelector('#workspace-projects-title')))await button('项目','.server-global-nav')
-    await wait(name=>[...document.querySelectorAll('.workspace-project-tile strong')].some(el=>el.innerText===name),'project tile',project.name)
-    await run(name=>[...document.querySelectorAll('.workspace-project-tile')].find(tile=>tile.querySelector('strong').innerText===name)?.click(),project.name)
+    await call('Page.navigate',{url:`${origin}/?view=canvas&project=${project.id}&canvas=${canvas.id}`})
     await find(layerSelector(old.id))
   }
   const readServer=async()=>{
@@ -324,9 +343,8 @@ try {
   assert.equal(await run(()=>window.historyFixtureWrites.length),1)
   assert.equal((await readServer()).document.revision,serverRestored.document.revision)
   await run(()=>{window.historyFixtureArm=false;window.historyFixtureRelease()})
-  const serverMove=await snapshot(readServer,data=>data.objects.find(object=>object.id===old.id)?.position.x===old.position.x+1,'Server pending undo ignored')
-  await history('撤销')
-  await snapshot(readServer,data=>data.objects.find(object=>object.id===old.id)?.position.x===old.position.x,'Server undo move')
+  const serverMove=await snapshot(readServer,data=>data.document.revision===serverRestored.document.revision+2&&
+    data.objects.find(object=>object.id===old.id)?.position.x===old.position.x,'Server undo during pending move')
   await history('重做')
   await snapshot(readServer,data=>data.document.revision>serverMove.document.revision&&data.objects.find(object=>object.id===old.id)?.position.x===old.position.x+1,'Server redo move')
   await remove(image.id)
@@ -344,9 +362,9 @@ try {
   const remote=await api(path,'PATCH',{expectedRevision:restoredImage.document.revision,upsert:[remoteLayer],deleteIds:[],objectIds:restoredImage.document.objectIds})
   assert.equal(remote.status,200)
   await history('重做')
-  await wait(()=>[...document.querySelectorAll('button')].some(b=>b.innerText==='重新读取画布'),'Server history conflict')
+  await wait(()=>[...document.querySelectorAll('button')].some(b=>b.innerText==='放弃修改并重新读取'),'Server history conflict')
   assert.deepEqual(await readServer(),remote.data,'History conflict must not write over remote changes')
-  await button('重新读取画布')
+  await button('放弃修改并重新读取')
   await wait(selector=>Number.parseFloat(document.querySelector(selector)?.style.left)===117,'Server read latest coordinates',layerSelector(old.id))
   const afterConflict=await snapshot(readServer,data=>data.document.revision===remote.data.document.revision,'Server conflict reload')
   assert.deepEqual(afterConflict,remote.data)
@@ -375,7 +393,7 @@ try {
   const refused=await api(path,'PATCH',{expectedRevision:serverReload.document.revision,upsert:[old],deleteIds:[]})
   assert.equal(refused.status,404,'The business route hides write-protected Canvas resources')
   assert.deepEqual(await readServer(),serverReload)
-  console.log('PASS Server identity, pending-save gate, image reference, conflict recovery and viewer write denial')
+  console.log('PASS Server identity, pending-save undo, image reference, conflict recovery and viewer write denial')
 } finally {
   socket?.close()
   browser?.kill()

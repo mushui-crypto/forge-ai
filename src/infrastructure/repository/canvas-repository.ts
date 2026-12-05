@@ -2,7 +2,8 @@ import {contractError,fail,ok,type AsyncResult} from '../result/result.ts'
 import type {MaterialRef,MaterialStorage} from '../material/material-storage.ts'
 import type {Page,WriteBatch} from './contract.ts'
 import type {Asset,AssetVersion,CanvasDocument,CanvasObject} from './domain.ts'
-import {allStores,boundary,createRow,err,isDate,isJson,isObject,isString,lookupReceipt,lookupRevision,projectScope,replay,requireAllocated,requireJournal,requireProject,same,type AggregateRow,type RepositoryConfig} from './shared.ts'
+import {allStores,boundary,createRow,err,isDate,isJson,isString,lookupReceipt,lookupRevision,projectScope,replay,requireAllocated,requireJournal,requireProject,type AggregateRow,type RepositoryConfig} from './shared.ts'
+import {isObject,same} from '../../shared/value-identity.ts'
 type CanvasData={document:CanvasDocument;objects:CanvasObject[]}
 type AssetData={asset:Asset;versions:AssetVersion[]}
 type TaskData={runs:{id:string}[]}

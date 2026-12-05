@@ -1,3 +1,6 @@
+import {hashWorkflowValue as sha,workflowSnapshotHash as snapshotHash,verifyWorkflowExecutionSnapshot} from './snapshot-integrity.ts'
+export {verifyWorkflowExecutionSnapshot} from './snapshot-integrity.ts'
+import {authorizeWorkflowActor} from '../authorization/policy.ts'
 import { freezeBoundImages, type BoundImageTarget } from './bound-images.ts'
 import {isMultiReferenceGenerator,validateMultiReferenceSources} from './multi-reference.ts'
 import { prepareCanvasProjection } from './canvas-projection.ts'
@@ -8,17 +11,16 @@ import { CanvasExecutionGuardError, checkCanvasExecution, type CanvasExecutionGu
 import { recoverWorkflowCheckpoint } from './state.ts'
 import type { NodeRegistry } from '../../../../src/infrastructure/repository/workflow-node-registry.ts'
 import type { ExecutorBinding } from './executor.ts'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import type { WorkflowExecution, WorkflowDefinition } from '../../../../src/infrastructure/repository/domain.ts'
 import { readWorkflowDefinition } from '../../../../src/infrastructure/repository/workflow-graph.ts'
 import { createPostgresRepositories, withTransaction, PersistenceError, type DbExecutor } from '../../persistence/postgres.ts'
-import { IdentityError } from '../identity/service.ts'
 import { claimNextLease, hasCurrentLease, renewLease } from '../worker/lease.ts'
 
 export type WorkflowJobState='queued'|'running'|'waiting_approval'|'completed'|'failed'|'cancelled'|'outcome_unknown'
 export type WorkflowJob=Record<string,unknown>&{id:string;project_id:string;execution_id:string;actor_id:string;idempotency_key:string;request_hash:string;state:WorkflowJobState;attempt:number;lease_owner:string|null;lease_expires_at:Date|string|null;fencing_token:number|string;recovery_state:'ready'|'outcome_unknown';cancel_requested_at:Date|string|null;cancel_requested_by:string|null}
-export type WorkflowExecutionSnapshot={canvasOutput?:CanvasOutputExecutionV1;canvasInputs?:CanvasInput[];canvasImageTargets?:BoundImageTarget[];schemaVersion:1;workflowId:string;projectId:string;definitionRevision:number;definitionSchemaVersion:1|2;registryManifestVersions:string[];normalizedGraph:unknown;inputAssetVersionRefs:{assetId:string;versionId:string}[];inputBindings:{nodeId:string;portId:string;assetId:string;versionId:string}[];createdAt:string;executionPlan?:{scope:unknown;selectedNodeIds:string[];bindings:ExecutorBinding[]}}
+export type WorkflowExecutionSnapshot={actorSessionId?:string;canvasOutput?:CanvasOutputExecutionV1;canvasInputs?:CanvasInput[];canvasImageTargets?:BoundImageTarget[];schemaVersion:1;workflowId:string;projectId:string;definitionRevision:number;definitionSchemaVersion:1|2;registryManifestVersions:string[];normalizedGraph:unknown;inputAssetVersionRefs:{assetId:string;versionId:string}[];inputBindings:{nodeId:string;portId:string;assetId:string;versionId:string}[];createdAt:string;executionPlan?:{scope:unknown;selectedNodeIds:string[];bindings:ExecutorBinding[]}}
 export type CreateWorkflowJobInput={jobId:string;actorId:string;idempotencyKey:string;execution:WorkflowExecution;canvasOutput?:CanvasOutputExecutionV1;canvasGuard?:CanvasExecutionGuard;fixtureExternalInputs?:boolean;requestFingerprint?:unknown;inputBindings?:WorkflowExecutionSnapshot['inputBindings'];task?:Record<string,unknown>;plan?:Record<string,unknown>;taskRun?:Record<string,unknown>;registry?:NodeRegistry;scope?:unknown;session?:{id:string;userId:string;tokenHash:string}}
 type JobIntent = {
   projectId: string
@@ -28,8 +30,6 @@ type JobIntent = {
 }
 
 export type CreatedWorkflowJob={job:WorkflowJob;execution:WorkflowExecution;executionSnapshot:WorkflowExecutionSnapshot;replayed:boolean}
-function canonical(value:unknown):string {if(Array.isArray(value))return `[${value.map(canonical).join(',')}]`;if(value&&typeof value==='object')return `{${Object.entries(value).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>`${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;return JSON.stringify(value)??'null'}
-function sha(value:unknown):string{return createHash('sha256').update(canonical(value)).digest('hex')}
 function safePayload(value:unknown,depth=0):boolean {if(depth>64)return false;if(value===null||typeof value==='boolean')return true;if(typeof value==='number')return Number.isFinite(value);if(typeof value==='string')return !/^(data:|blob:|javascript:)|\bBearer\s+|\bsk-[a-z0-9]{8,}/i.test(value);if(Array.isArray(value))return value.every(item=>safePayload(item,depth+1));if(!value||typeof value!=='object'||Object.getPrototypeOf(value)!==Object.prototype)return false;return Object.entries(value).every(([key,item])=>!/(apikey|accesstoken|authorization|providersecret|password|credential|privatekey)/i.test(key.replace(/[^a-z]/gi,''))&&safePayload(item,depth+1))}
 function safeReason(reason:string|null|undefined):string|null {if(!reason)return null;return /bearer\s+|sk-[a-z0-9]{8,}|api[_ -]?key|access[_ -]?token|authorization/i.test(reason)?'Workflow execution requires operator review.':reason.slice(0,240)}
 function assert(condition:boolean,message:string):asserts condition {if(!condition)throw new PersistenceError('VALIDATION',message)}
@@ -42,33 +42,37 @@ function validateJobInput(input: CreateWorkflowJobInput) {
 }
 function safeSnapshot(execution:WorkflowExecution,inputBindings:WorkflowExecutionSnapshot['inputBindings']=[],registry?:NodeRegistry,scope?:unknown):WorkflowExecutionSnapshot {const parsed=readWorkflowDefinition(execution.definitionSnapshot,registry);if(!parsed.ok)throw new PersistenceError(parsed.error.code==='UNSUPPORTED_SCHEMA'?'UNSUPPORTED_SCHEMA':'VALIDATION','Workflow definition snapshot is invalid.');assert(execution.workflowDefinitionId===execution.definitionSnapshot.id&&execution.workflowRevision===execution.definitionSnapshot.revision,'Execution and Definition snapshot identity mismatch.');assert(execution.contextSnapshot.projectId===execution.projectId&&safePayload(execution.definitionSnapshot)&&safePayload(execution.contextSnapshot),'Execution snapshot contains invalid or sensitive data.');const graph=parsed.value.definition;return {schemaVersion:1,workflowId:execution.workflowDefinitionId,projectId:execution.projectId,definitionRevision:execution.workflowRevision,definitionSchemaVersion:parsed.value.sourceSchemaVersion,registryManifestVersions:[...new Set(graph.nodes.map(node=>node.registryVersion))].sort(),normalizedGraph:graph,inputAssetVersionRefs:execution.contextSnapshot.assets.map(({asset,version})=>({assetId:asset.id,versionId:version.id})).sort((a,b)=>a.assetId.localeCompare(b.assetId)||a.versionId.localeCompare(b.versionId)),inputBindings:[...inputBindings].sort((a,b)=>a.nodeId.localeCompare(b.nodeId)||a.portId.localeCompare(b.portId)),createdAt:execution.createdAt,...(registry?{executionPlan:{scope:scope??null,selectedNodeIds:execution.nodeRuns.map(n=>n.nodeId),bindings:graph.nodes.filter(n=>execution.nodeRuns.some(r=>r.nodeId===n.id)).map(n=>{const m=registry.resolve(n.type,n.nodeSchemaVersion,n.registryVersion);assert(!!m?.executorId&&!!m.adapterVersion,'Executor binding missing.');return {nodeId:n.id,type:n.type,nodeSchemaVersion:n.nodeSchemaVersion,registryVersion:n.registryVersion,executorId:m!.executorId!,executorVersion:m!.adapterVersion!,manifest:m!}})}}:{})}}
 function requestHash(input:CreateWorkflowJobInput):string {const e=input.execution;if(input.requestFingerprint!==undefined)return sha({projectId:e.projectId,actorId:input.actorId,fingerprint:input.requestFingerprint});return sha({projectId:e.projectId,actorId:input.actorId,workflowId:e.workflowDefinitionId,definitionRevision:e.workflowRevision,taskRunId:e.taskRunId,definitionSnapshot:e.definitionSnapshot,contextSnapshot:e.contextSnapshot,nodeRuns:e.nodeRuns.map(n=>({nodeId:n.nodeId,status:n.status,attempts:n.attempts,inputRefs:n.inputRefs,outputRefs:n.outputRefs,error:n.error})).sort((a,b)=>a.nodeId.localeCompare(b.nodeId))})}
-function snapshotHash(execution:Pick<WorkflowExecution,'id'|'projectId'|'definitionSnapshot'|'contextSnapshot'>,snapshot:WorkflowExecutionSnapshot):string{return sha({executionId:execution.id,projectId:execution.projectId,definitionSnapshot:execution.definitionSnapshot,contextSnapshot:execution.contextSnapshot,executionSnapshot:snapshot})}
-export function verifyWorkflowExecutionSnapshot(execution:Pick<WorkflowExecution,'id'|'projectId'|'definitionSnapshot'|'contextSnapshot'>,snapshot:WorkflowExecutionSnapshot,expectedHash:string):boolean {try{return snapshotHash(execution,snapshot)===expectedHash}catch{return false}}
 async function addEvent(tx:DbExecutor,projectId:string,jobId:string,event:string,actorId:string|null,payload:unknown):Promise<void>{await tx.query('INSERT INTO server_workflow_job_events(id,project_id,job_id,event_type,actor_id,payload) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),projectId,jobId,event,actorId,payload])}
+
+// Both the replay lookup and the eventual insert recheck admission in their own transaction.
+async function lockAndFindWorkflowJob(client: PoolClient, { projectId, actorId, idempotencyKey, session }: JobIntent): Promise<WorkflowJob | undefined> {
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))', [projectId, `${actorId}:${idempotencyKey}`])
+  if (session) {
+    assert(session.userId === actorId, 'Workflow actor and session must match.')
+    const active = await client.query(`SELECT s.id FROM identity_sessions s
+      JOIN identity_users u ON u.id=s.user_id AND u.status='active'
+      WHERE s.id=$1 AND s.user_id=$2 AND s.token_hash=$3 AND s.revoked_at IS NULL
+      AND s.idle_expires_at>now() AND s.expires_at>now() FOR SHARE OF s,u`, [session.id, session.userId, session.tokenHash])
+    if (!active.rowCount) throw new PersistenceError('VALIDATION', 'The authenticated session is no longer active.')
+  }
+  await authorizeWorkflowActor(client, projectId, actorId, session?.id)
+  const prior = await client.query<WorkflowJob>('SELECT * FROM server_workflow_jobs WHERE project_id=$1 AND actor_id=$2 AND idempotency_key=$3', [projectId, actorId, idempotencyKey])
+  return prior.rows[0]
+}
 
 /** Workflow-specific durable rows with PostgreSQL transactions and the same fenced lease coordinator used by Agent jobs. */
 export class WorkflowPersistence {
   private readonly pool:Pool
   private readonly leaseSeconds:number
   constructor(pool:Pool,leaseSeconds=30){this.pool=pool;this.leaseSeconds=leaseSeconds}
-  async findExisting(projectId:string,actorId:string,idempotencyKey:string,fingerprint:unknown,session?:{id:string;userId:string;tokenHash:string}):Promise<CreatedWorkflowJob|null>{
+  async findExisting(projectId:string,actorId:string,idempotencyKey:string,fingerprint:unknown,session?: JobIntent['session']):Promise<CreatedWorkflowJob|null>{
     assert(safePayload(fingerprint),'Workflow idempotency fingerprint contains unsupported or sensitive values.')
     return withTransaction(this.pool,async({client})=>{
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[projectId,`${actorId}:${idempotencyKey}`])
-      if(session){
-        const active=await client.query(`SELECT s.id FROM identity_sessions s JOIN identity_users u ON u.id=s.user_id AND u.status='active' WHERE s.id=$1 AND s.user_id=$2 AND s.token_hash=$3 AND s.revoked_at IS NULL AND s.idle_expires_at>now() AND s.expires_at>now() FOR SHARE OF s,u`,[session.id,session.userId,session.tokenHash])
-        if(!active.rowCount)throw new PersistenceError('VALIDATION','The authenticated session is no longer active.')
-      }
-      const membership=await client.query<{role:string;deleting:boolean}>(
-        `SELECT m.role,p.payload ? 'deletion' AS deleting FROM project_memberships m JOIN projects p ON p.id=m.project_id
-         WHERE m.project_id=$1 AND m.user_id=$2 AND m.status='active' FOR SHARE OF m,p`,[projectId,actorId])
-      if(!membership.rowCount||!['owner','editor'].includes(membership.rows[0]!.role))throw new PersistenceError('NOT_FOUND','Workflow execution is not available in this project.')
-      if(membership.rows[0]!.deleting)throw new IdentityError('PROJECT_DELETION_PENDING','项目正在删除或等待重试。',409)
-      const prior=await client.query<WorkflowJob>('SELECT * FROM server_workflow_jobs WHERE project_id=$1 AND actor_id=$2 AND idempotency_key=$3',[projectId,actorId,idempotencyKey])
-      if(!prior.rowCount)return null
+      const prior=await lockAndFindWorkflowJob(client,{projectId,actorId,idempotencyKey,session})
+      if(!prior)return null
       const expected=sha({projectId,actorId,fingerprint})
-      if(prior.rows[0]!.request_hash!==expected)throw new PersistenceError('CONFLICT','Workflow idempotency key conflicts with a different request.')
-      return this.loadCreated(client,prior.rows[0]!,true)
+      if(prior.request_hash!==expected)throw new PersistenceError('CONFLICT','Workflow idempotency key conflicts with a different request.')
+      return this.loadCreated(client,prior,true)
     })
   }
   async createExecutionJob(
@@ -100,30 +104,18 @@ export class WorkflowPersistence {
   ): Promise<CreatedWorkflowJob> {
     return withTransaction(this.pool, async ({client}) => {
       const {projectId,actorId,idempotencyKey,session}=intent
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[projectId,`${actorId}:${idempotencyKey}`])
-      if(session){
-        const active=await client.query(`SELECT s.id FROM identity_sessions s
-          JOIN identity_users u ON u.id=s.user_id AND u.status='active'
-          WHERE s.id=$1 AND s.user_id=$2 AND s.token_hash=$3 AND s.revoked_at IS NULL
-          AND s.idle_expires_at>now() AND s.expires_at>now() FOR SHARE OF s,u`,[session.id,session.userId,session.tokenHash])
-        if(!active.rowCount)throw new PersistenceError('VALIDATION','The authenticated session is no longer active.')
-      }
-      const membership=await client.query<{role:string;deleting:boolean}>(
-        `SELECT m.role,p.payload ? 'deletion' AS deleting FROM project_memberships m JOIN projects p ON p.id=m.project_id
-         WHERE m.project_id=$1 AND m.user_id=$2 AND m.status='active' FOR SHARE OF m,p`,[projectId,actorId])
-      if(!membership.rowCount||!['owner','editor'].includes(membership.rows[0]!.role))
-        throw new PersistenceError('NOT_FOUND','Workflow execution is not available in this project.')
-      if(membership.rows[0]!.deleting)throw new IdentityError('PROJECT_DELETION_PENDING','项目正在删除或等待重试。',409)
-      const prior=await client.query<WorkflowJob>('SELECT * FROM server_workflow_jobs WHERE project_id=$1 AND actor_id=$2 AND idempotency_key=$3',[projectId,actorId,idempotencyKey])
-      if(prior.rows[0]){
-        if(prior.rows[0].request_hash!==hash)throw new PersistenceError('CONFLICT','Idempotency key conflicts with a different request.')
-        return this.loadCreated(client,prior.rows[0],true)
+      const prior=await lockAndFindWorkflowJob(client,intent)
+      if(prior){
+        if(prior.request_hash!==hash)throw new PersistenceError('CONFLICT','Idempotency key conflicts with a different request.')
+        return this.loadCreated(client,prior,true)
       }
 
       const input=await prepare(client),execution=input.execution
       assert(!!input.jobId&&input.actorId===actorId&&input.idempotencyKey===idempotencyKey&&execution.projectId===projectId,'Workflow job identity is inconsistent.')
       if(input.canvasOutput)validateJobInput(input)
       const snapshot=safeSnapshot(execution,input.inputBindings,input.registry,input.scope)
+      const privateScope=await client.query("SELECT 1 FROM projects WHERE id=$1 AND payload ? 'canvasDraftOwnerId'",[projectId])
+      if(privateScope.rowCount)snapshot.actorSessionId=session!.id
       if(input.canvasOutput){
         snapshot.canvasOutput=input.canvasOutput
         const media=new Map(input.canvasOutput.inputs.flatMap(binding=>

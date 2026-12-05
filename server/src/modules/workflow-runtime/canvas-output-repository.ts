@@ -78,10 +78,11 @@ function fail(status:number,code:string,message:string):never {
   throw new CanvasExecutionGuardError(status,code,message)
 }
 
+/** Parent-resource check only. Callers authorize the actor through the shared project policy. */
 export async function requireProjectCanvasOutput(db:DbExecutor,projectId:string,canvasId:string) {
-  const {rowCount}=await db.query(`SELECT 1 FROM canvas_documents c JOIN projects p ON p.id=c.project_id
-    WHERE c.project_id=$1 AND c.id=$2 AND p.payload->>'canvasDraftOwnerId' IS NULL`,[projectId,canvasId])
-  if(!rowCount)fail(404,'NOT_FOUND','此画布不支持正式 Workflow Output。')
+  const {rowCount}=await db.query(`SELECT 1 FROM canvas_documents c
+    WHERE c.project_id=$1 AND c.id=$2`,[projectId,canvasId])
+  if(!rowCount)fail(404,'NOT_FOUND','画布不可用。')
 }
 
 /** Scoped state and history. Mutating operations use the caller's transaction. */

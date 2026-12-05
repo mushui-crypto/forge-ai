@@ -9,3 +9,11 @@
 7. 遵循 `docs/architecture/README.md` 的现状、提案和品牌规范；提案不是当前实现。适用时运行类型检查、Lint、测试和生产构建，报告真实结果。
 8. 未经授权不公开或上传仓库，不直接推送远程 main；不提前开发完整后端、微服务或复杂基础设施。
 9. 页面 UI 相关任务持续应用可用的前端设计 skill（当前优先使用 impeccable）做体验检查与打磨；改动前阅读对应 skill，并结合现有 Industrial Creative 规范审视信息层级、可读性、控件状态、键盘与窄屏体验。Skill 是持续质量基线，不代表每次都重做界面；优先做有证据的小幅优化并保护已验收交互。
+
+## PP V1.1 Linux 验收
+
+从仓库根目录运行 `npm run test:pp-v11:linux`。入口调用 `scripts/pp-v11-linux-acceptance.sh`，运行媒体安全、图片生成、Workflow Output Phase B、正式批次和 Asset Worker 集成测试。
+
+使用 Docker Desktop 的 LinuxKit 或 Linux Docker Engine。Docker daemon 需要支持 cgroup v2、私有 cgroup namespace、特权容器和可委派的 `memory` / `pids` 控制器，并允许挂载当前仓库路径。测试容器限额为 1.5 GiB，宿主还需为 PostgreSQL、RustFS 和镜像构建留出资源。宿主需有 Bash、Git、OpenSSL 和 shasum。首次构建需要能访问镜像仓库及 npm registry。
+
+默认日志写入 `docs/architecture/pp-v11/evidence/linux-*`，可通过 `FORGE_V11_LINUX_EVIDENCE_DIR` 指定私有输出目录。此入口使用独立容器和内部网络，适用于可运行特权容器的测试宿主。Linux 验收脚本固定 Node 22 Bookworm、PostgreSQL 17 Alpine 和 RustFS 的镜像 digest。测试镜像安装 procps，用 ps 核验解码进程的内存，npm ci 使用 package-lock.json。更新时用 docker buildx imagetools inspect 核对上游 manifest digest 和目标架构，更新脚本和 Dockerfile 中的对应引用，再从干净工作区运行本节入口。环境、架构、内核和测试镜像 ID 见输出目录中的 environment.txt。

@@ -122,8 +122,10 @@ export function useProjectWorkflowNodes({data,port,canEdit,authEpoch,prepare,ref
   useEffect(()=>{
     void reload()
     const focus=()=>void reload()
+    const visibility=()=>{if(!document.hidden)void reload(true)}
     window.addEventListener('focus',focus)
-    return ()=>{window.removeEventListener('focus',focus);activeRead.current?.abort()}
+    document.addEventListener('visibilitychange',visibility)
+    return ()=>{window.removeEventListener('focus',focus);document.removeEventListener('visibilitychange',visibility);activeRead.current?.abort()}
   },[reload,bindingKey,canvasInputRevision,authEpoch])
   useEffect(()=>{
     if(!active)return

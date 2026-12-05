@@ -15,7 +15,6 @@ const before=await fingerprint(),baseline=JSON.parse(await readFile(`${directory
 const report={startedAt:new Date().toISOString(),scope:'D1 non-media targeted evidence only; no full regression or media qualification',d1Status:'Implementation Complete / Acceptance Blocked',c0204Status:'Blocked',media:'fail-closed; not exercised',before,checks:[]}
 for(const[name,command,args]of [
   ['nonmedia',process.execPath,['--experimental-strip-types','--test','scripts/p09-d1-nonmedia.test.mjs']],
-  ['syntax',process.execPath,['--check','scripts/p09-d1-nonmedia.test.mjs']],
   ['typecheck','npm',['run','typecheck']],
   ['lint','npm',['run','lint']],
   ['diff-check','git',['diff','--check']],

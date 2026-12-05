@@ -88,13 +88,17 @@ test('P08.5-D TokenBox request-byte cap rejects oversized UTF-8 payload before p
   assert.equal(called,false)
 })
 
-test('P08.5-D image adapter only accepts provider base64 bytes and keeps the request server-side',async()=>{
+test('P08.5-D image adapter accepts provider base64 or HTTPS URL bytes server-side',async()=>{
   const {TokenBoxAdapter,ModelProviderError}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
   let captured
   const adapter=new TokenBoxAdapter(env,async(url,init)=>{captured={url,init};return new Response(JSON.stringify({data:[{b64_json:Buffer.from([0x89,0x50,0x4e,0x47]).toString('base64')}]}),{status:200})})
   const image=await adapter.image({projectId:'p',taskId:'t',prompt:'concept art'})
   assert.equal(captured.url,'http://tokenbox.test/v1/images/generations');assert.equal(captured.init.headers.authorization,'Bearer server-image-test-key');assert.deepEqual([...image.bytes],[0x89,0x50,0x4e,0x47])
-  await assert.rejects(()=>new TokenBoxAdapter(env,async()=>new Response(JSON.stringify({data:[{url:'https://public.invalid/image.png'}]}),{status:200})).image({projectId:'p',taskId:'t',prompt:'x'}),error=>error instanceof ModelProviderError&&error.kind==='invalid_response')
+  const urlAdapter=new TokenBoxAdapter(env,async(url)=>url.endsWith('/images/generations')
+    ?new Response(JSON.stringify({data:[{url:'https://public.invalid/image.png'}]}),{status:200})
+    :new Response(Uint8Array.from([0x89,0x50,0x4e,0x47]),{status:200,headers:{'content-type':'image/png'}}))
+  const urlImage=await urlAdapter.image({projectId:'p',taskId:'t',prompt:'x'})
+  assert.deepEqual([...urlImage.bytes],[0x89,0x50,0x4e,0x47])
 })
 
 test('structured timeout diagnostics distinguish response, first content and idle stream', async () => {

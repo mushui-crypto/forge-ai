@@ -1,9 +1,9 @@
 import type {PoolClient} from 'pg'
-import {EXPORT_MAX_BYTES,safeName,zip} from '../../../../src/services/export/file-builder.ts'
+import {EXPORT_MAX_BYTES,safeName,zip} from '../../../../src/shared/export-file-builder.ts'
 import type {ObjectStorageProvider} from '../storage/provider.ts'
 import {StorageError} from '../storage/service.ts'
 import {outputDigest} from './outputs.ts'
-import {mediaSha} from './output-staging.ts'
+import {byteSha256} from '../../shared/byte-sha256.ts'
 
 import {decodeOutputImage} from './media.ts'
 import type {CardRef as Selection} from './output-card-canvas.ts'
@@ -52,7 +52,7 @@ export async function resolveCardExport(client:PoolClient,projectId:string,items
   for(const row of snapshots){
     const size=Number(row.size_bytes)
     const text=row.media_type==='text/plain'&&typeof row.inline_text==='string'?Buffer.from(row.inline_text):undefined
-    if(text?text.length!==size||mediaSha(text)!==row.sha256:!row.storage_key||row.material_sha!==row.sha256||
+    if(text?text.length!==size||byteSha256(text)!==row.sha256:!row.storage_key||row.material_sha!==row.sha256||
       Number(row.material_size)!==size||!['verified','referenced'].includes(row.storage_state))throw unavailable()
     sources.push({executionId:null,outputId:row.id,mime:row.media_type,size,text,key:row.storage_key,sha:row.sha256,simulation:row.simulation})
   }
@@ -65,7 +65,7 @@ async function readBytes(source:Source,storage?:ObjectStorageProvider|null) {
   if(source.text)return source.text
   if(!storage?.readObject||!source.key)throw unavailable()
   const bytes=await storage.readObject(source.key,source.size).catch(()=>{throw unavailable()})
-  if(bytes.byteLength!==source.size||mediaSha(bytes)!==source.sha)throw unavailable()
+  if(bytes.byteLength!==source.size||byteSha256(bytes)!==source.sha)throw unavailable()
   return Buffer.from(bytes)
 }
 
@@ -105,7 +105,7 @@ export async function buildCardDownload(sources:Source[],archiveName:string|null
     'content-type':mediaType,
     'content-disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(fileName),
     'content-length':String(bytes.byteLength),
-    'x-forge-sha256':mediaSha(bytes),
+    'x-forge-sha256':byteSha256(bytes),
     'x-forge-simulation':String(simulation),
   }}
 }

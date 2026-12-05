@@ -161,7 +161,7 @@ export class StorageService {
   async get(client:PoolClient,projectId:string,materialId:string):Promise<{material:ServerMaterial;storageKey:string}>{const result=await client.query<{payload:ServerMaterial;storage_key:string;storage_state:string}>("SELECT payload,storage_key,payload->>'storageState' storage_state FROM material_metadata WHERE project_id=$1 AND material_id=$2",[projectId,materialId]);const row=result.rows[0];if(!row||!row.storage_key)throw new StorageError(404,'NOT_FOUND','Material not found.');if(row.storage_state==='deletion_pending'||row.storage_state==='deleted')throw new StorageError(404,'NOT_FOUND','Material is unavailable.');return {material:row.payload,storageKey:row.storage_key}}
   async readImage(client:PoolClient,projectId:string,materialId:string){
     const {material,storageKey}=await this.get(client,projectId,materialId)
-    if(!this.provider.readObject||!['image/png','image/jpeg','image/webp'].includes(material.mediaType))throw new StorageError(422,'CONTENT_MISMATCH','Unsupported image reference.')
+    if(!this.provider.readObject||!['verified','referenced'].includes(material.storageState)||!['image/png','image/jpeg','image/webp'].includes(material.mediaType))throw new StorageError(422,'CONTENT_MISMATCH','Unsupported image reference.')
     return {bytes:await this.provider.readObject(storageKey,maxUploadBytes()),mediaType:material.mediaType}
   }
   async readGeneratedBundle(client:PoolClient,projectId:string,materialId:string){

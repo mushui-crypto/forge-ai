@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { ServerModeService } from '../server-mode/service.ts'
 import { MediaAdmission } from './media-admission.ts'
-import { mediaPolicy, mediaSha } from './output-staging.ts'
+import { mediaPolicy } from './output-staging.ts'
+import {byteSha256} from '../../shared/byte-sha256.ts'
 import { reserveOutputQuota } from './output-quota.ts'
 import { committedInlineText, outputDigest } from './outputs.ts'
 import { PROMOTION_MEDIA_MAX_BYTES, verifyPromotionMedia } from './promotion-worker.ts'
@@ -46,7 +47,7 @@ export async function promoteOutput(input:PromotionInput,transaction:PromotionTr
   const release=await admission.acquire().catch(()=>{throw new StorageError(503,'MEDIA_WORKER_BUSY','Media verification admission is full.')})
   try{
     const bytes=await storage.readObject(source.key,PROMOTION_MEDIA_MAX_BYTES).catch(()=>{throw invalidMedia()})
-    if(bytes.byteLength!==source.byteLength||mediaSha(bytes)!==source.sha256)throw invalidMedia()
+    if(bytes.byteLength!==source.byteLength||byteSha256(bytes)!==source.sha256)throw invalidMedia()
     const taskId=randomUUID()
     const correlation={requestId:input.requestId,taskId}
     console.info(JSON.stringify({event:'media.promotion.worker.dispatch',...correlation,
@@ -176,7 +177,7 @@ async function commitPromotion(client:PoolClient,input:PromotionInput,service:Se
     if(row.data_type!=='text@1')throw new StorageError(422,'UNSUPPORTED_TYPE','Only Text and PNG/JPEG Outputs can be promoted.')
     const value=committedInlineText(row)
     if(value===undefined)throw new StorageError(422,'INVALID_OUTPUT','Text Output content is unavailable.')
-    const bytes=Buffer.from(value,'utf8'),materialId=randomUUID(),sha256=createHash('sha256').update(bytes).digest('hex')
+    const bytes=Buffer.from(value,'utf8'),materialId=randomUUID(),sha256=byteSha256(bytes)
     material={projectId:input.projectId,materialId,uri:`forge-material:///p/${Buffer.from(input.projectId).toString('base64url')}/${materialId}`,originalFileName:`${input.name.trim().replace(/[^\p{L}\p{N}_-]+/gu,'-').slice(0,80)||'material'}.txt`,mediaType:'text/plain',sizeBytes:bytes.byteLength,sha256,actual:{width:null,height:null,format:'txt',sizeBytes:bytes.byteLength},mock:row.simulation,state:'pinned',storageState:'referenced',createdAt:at,content:value}
     await client.query('INSERT INTO material_metadata(id,project_id,material_id,uri,sha256,size_bytes,payload) VALUES($1,$2,$1,$3,$4,$5,$6)',[materialId,input.projectId,material.uri,sha256,bytes.byteLength,material])
   }
@@ -194,8 +195,14 @@ async function commitPromotion(client:PoolClient,input:PromotionInput,service:Se
         constraints:[],referenceAssetIds:[]}})
 
   await client.query('INSERT INTO asset_version_materials(id,project_id,version_id,material_id,snapshot,created_at) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),input.projectId,created.version.id,materialId,material,at])
-  await client.query("INSERT INTO material_references(id,project_id,material_id,owner_type,owner_id,payload) VALUES($1,$2,$3,'asset_version',$4,$5)",[randomUUID(),input.projectId,materialId,created.version.id,{versionId:created.version.id,outputId:input.outputId,batchId:row.batch_id,executionId:input.executionId,nodeRunId:row.node_run_id,attempt:row.attempt,simulation:row.simulation}])
-  const result={...created,material,sourceOutput:{executionId:input.executionId,batchId:row.batch_id,outputId:input.outputId,nodeRunId:row.node_run_id,attempt:row.attempt,portId:row.port_id,itemIndex:row.item_index,simulation:row.simulation}}
+  const origin = {
+    executionId: input.executionId, batchId: row.batch_id, outputId: input.outputId,
+    nodeRunId: row.node_run_id, attempt: row.attempt,
+  }
+  const simulation = row.simulation
+  await client.query("INSERT INTO material_references(id,project_id,material_id,owner_type,owner_id,payload) VALUES($1,$2,$3,'asset_version',$4,$5)",
+    [randomUUID(), input.projectId, materialId, created.version.id, {versionId: created.version.id, ...origin, simulation}])
+  const result = {...created, material, sourceOutput: {...origin, portId: row.port_id, itemIndex: row.item_index, simulation}}
   await client.query(`INSERT INTO command_receipts(id,project_id,scope_kind,service,operation_name,idempotency_key,payload_hash,result_snapshot,committed_at,payload) VALUES($1,$2,'project',$3,$4,$5,$6,$7,$8,$9)`,[randomUUID(),input.projectId,command.service,command.operation,command.key,command.hash,result,at,{semantic:command.semantic,actorId:input.actorId,...(verified?{sourceDigest:verified.digest}: {})}])
   await auditPromotion(client,input)
   return result

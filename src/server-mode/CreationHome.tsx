@@ -1,3 +1,4 @@
+import {ModalDialog, ModalHeader, ModalBody, ModalFooter} from '@/components/ui/modal'
 import {EmptyState} from '@/components/ui/empty-state'
 import homeAgentsSelectedIcon from '@/assets/home-agents-selected.svg'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
@@ -5,7 +6,7 @@ import { demoCover } from './demo-covers'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useMaterialResource } from '@/app/service-access/material-preview'
 import { Dialog, Popover } from 'radix-ui'
-import { ArrowRight, Box, ClipboardCheck, ArrowDownToLine, Grid2X2, Layers3, Sparkles, Workflow, Check, ChevronDown, FolderKanban, Image, FileText, AudioLines, Film, PenLine, Plus, X } from 'lucide-react'
+import { ArrowRight, Box, ClipboardCheck, ArrowDownToLine, Grid2X2, Layers3, Sparkles, Workflow, Check, ChevronDown, FolderKanban, Image, FileText, AudioLines, Film, PenLine, Plus } from 'lucide-react'
 import { classifyProjectAsset, type ProjectAssetCategory } from '@/presentation/project-asset-categories'
 import { apiClient, ApiClientError } from '@/api/client'
 import { Button } from '@/components/ui/button'
@@ -59,7 +60,6 @@ export function ProjectCover({entry,className}:{entry:WorkspaceEntry;className:s
 function AssetCover({asset,className}:{asset:LibraryAsset;className:string}){
   const previewRef=useRef<HTMLDivElement>(null)
   const [visible,setVisible]=useState(false)
-  const [failedUrls,setFailedUrls]=useState<string[]>([])
   useEffect(()=>{
     if(!previewRef.current||visible)return
     if(typeof IntersectionObserver==='undefined'){setVisible(true);return}
@@ -72,10 +72,10 @@ function AssetCover({asset,className}:{asset:LibraryAsset;className:string}){
   const material=asset.currentMaterial??(asset.materialId?{id:asset.materialId,mediaType:asset.materialMediaType??null,mock:asset.materialMock===true}:null)
   const supported=Boolean(material&&!material.mock&&['image/png','image/jpeg','image/webp'].includes(material.mediaType??''))
   const preview=useMaterialResource(asset.projectId,supported?material!.id:undefined,'thumbnail',visible&&supported)
-  const cover=preview.url&&!failedUrls.includes(preview.url)?preview.url:undefined
+  const cover=preview.url
   const Icon=assetPreviewIcons[classifyProjectAsset(asset)]??Image
-  return <div ref={previewRef} className={className+' home-card-preview'} aria-hidden="true">
-    {cover?<img className="concept-image" src={cover} alt="" loading="lazy" decoding="async" onError={()=>{if(cover===preview.url)preview.retry();setFailedUrls(urls=>[...urls,cover])}}/>:
+  return <div ref={previewRef} className={className+' home-card-preview'}>
+    {preview.imageFailed?<button type="button" aria-label="重新加载图片" onClick={event=>{event.stopPropagation();preview.retry()}}>重试</button>:cover?<img className="concept-image" src={cover} alt="" loading="lazy" decoding="async" onError={preview.reportImageError} onLoad={preview.reportImageLoad}/>:
       <div className="home-card-placeholder"><Icon size={28}/></div>}
   </div>
 }
@@ -180,42 +180,45 @@ export function NewProjectDialog({ open, onOpenChange, onCreate, opener }: {
     onOpenChange(value)
   }
 
-  return <Dialog.Root open={open} onOpenChange={changeOpen}>
-    <Dialog.Portal>
-      <Dialog.Overlay className="server-project-overlay"/>
-      <Dialog.Content className="server-card server-project-dialog" aria-describedby={undefined}
-        onOpenAutoFocus={event => { event.preventDefault(); nameInput.current?.focus() }}
-        onCloseAutoFocus={event => restoreDialogFocus(event, opener)}>
-        <div className="server-card-head"><Dialog.Title asChild><h2>新建项目</h2></Dialog.Title>
-          <Dialog.Close asChild><Button type="button" className="ui-button" aria-label="关闭" disabled={busy}><X size={15}/></Button></Dialog.Close>
-        </div>
-        <form className="server-form" onSubmit={async event => {
-          event.preventDefault()
-          if (busy || !name.trim()) return
-          setBusy(true)
-          setError('')
-          try {
-            await onCreate(name.trim())
-            setName('')
-            onOpenChange(false)
-          } catch (reason) {
-            setError(reason instanceof Error ? reason.message : '创建项目失败。')
-          } finally {
-            setBusy(false)
-          }
-        }}>
-          <label>项目名称<input ref={nameInput} value={name} onChange={event => setName(event.target.value)} maxLength={120} required disabled={busy}/></label>
-          {error && <p role="alert" className="server-error">{error}</p>}
-          <Button className="ui-button primary" disabled={busy || !name.trim()}>{busy ? '正在创建…' : '创建项目'}</Button>
-        </form>
-      </Dialog.Content>
-    </Dialog.Portal>
-  </Dialog.Root>
+  return <ModalDialog open={open} onOpenChange={changeOpen} size="md" busy={busy} contentClassName="server-project-dialog"
+    onOpenAutoFocus={event => { event.preventDefault(); nameInput.current?.focus() }}
+    onCloseAutoFocus={event => restoreDialogFocus(event, opener)}>
+    <ModalHeader title="新建项目" closeLabel="关闭"/>
+    <form className="server-form" onSubmit={async event => {
+      event.preventDefault()
+      if (busy || !name.trim()) return
+      setBusy(true)
+      setError('')
+      try {
+        await onCreate(name.trim())
+        setName('')
+        onOpenChange(false)
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : '创建项目失败。')
+      } finally {
+        setBusy(false)
+      }
+    }}>
+      <ModalBody className="server-form">
+        <label>项目名称<input ref={nameInput} className="workspace-field" placeholder="输入项目名称" value={name} onChange={event => setName(event.target.value)} maxLength={120} required disabled={busy}/></label>
+      </ModalBody>
+      <ModalFooter error={error}>
+        <Dialog.Close asChild><Button type="button" variant="outline" disabled={busy}>取消</Button></Dialog.Close>
+        <Button type="submit" variant="brand" disabled={busy || !name.trim()}>{busy ? '正在创建…' : '创建项目'}</Button>
+      </ModalFooter>
+    </form>
+  </ModalDialog>
 }
 
 const homeTools = [
   ['canvas','画布',Grid2X2], ['library','资产库',Box], ['workflows','Workflow',Workflow],
   ['agent','任务记录',FileText], ['reviews','审核',ClipboardCheck], ['exports','导出',ArrowDownToLine], ['community','创作者社区',Layers3],
+] as const
+
+const homePromptTemplates = [
+  { label: '2D 横版动作闯关', prompt: '我想做一个暗黑奇幻风格的 2D 横版动作闯关游戏，主角手持长矛在废墟钟楼探索，请先帮我梳理核心玩法、视觉风格与首阶段资产清单。' },
+  { label: '俯视角像素收集', prompt: '我想做一个俯视角像素风地牢收集游戏，玩家在随机房间躲避机关并收集遗物，请帮我制定基础设定、美术规范与首批资产计划。' },
+  { label: '轻量叙事解谜', prompt: '我想做一个手绘悬疑风格的轻量叙事解谜游戏，通过场景线索和角色对白推进剧情，请帮我生成世界观设定、视觉方向与开发计划。' },
 ] as const
 
 export function CreationHome({ projects, entries, projectId, assets, prompt, onPrompt, onSelect, onCreate, onEntry, onAsset, onSend, onTools, sending, sendDisabled, retrying, draftBusy }: {
@@ -237,6 +240,7 @@ export function CreationHome({ projects, entries, projectId, assets, prompt, onP
   draftBusy: boolean
 }) {
   const [mode,setMode]=useState<'agents'|'tools'>('agents')
+  const textareaRef=useRef<HTMLTextAreaElement>(null)
   const recentEntries=entries.slice(0,3)
   const recentAssets=[...assets].sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt)).slice(0,4)
   const canSend=!sending&&!sendDisabled&&!!prompt.trim()
@@ -256,11 +260,14 @@ export function CreationHome({ projects, entries, projectId, assets, prompt, onP
           </button>)}
         </div>
         {mode==='agents'?<div key="agents" className="home-composer"><form id="home-mode-panel" role="tabpanel" aria-labelledby="home-agents-tab" className="home-agent-panel" onSubmit={event=>{event.preventDefault();if(canSend)onSend()}}>
-          <textarea aria-label="创作需求" maxLength={12000} rows={3} value={prompt} readOnly={sending||retrying} onChange={event=>onPrompt(event.target.value)} onKeyDown={event=>{if((event.metaKey||event.ctrlKey)&&event.key==='Enter'&&canSend){event.preventDefault();onSend()}}}/>
+          <textarea ref={textareaRef} aria-label="创作需求" placeholder="描述你想做的游戏世界、角色设定或玩法机制，例如：做一个暗黑奇幻风格的 2D 横版动作闯关原型…" maxLength={12000} rows={3} value={prompt} readOnly={sending||retrying} onChange={event=>onPrompt(event.target.value)} onKeyDown={event=>{if((event.metaKey||event.ctrlKey)&&event.key==='Enter'&&canSend){event.preventDefault();onSend()}}}/>
+          <div className="home-prompt-templates" role="group" aria-label="开局模板">
+            {homePromptTemplates.map(item=><button key={item.label} type="button" className="home-template-chip" disabled={sending||retrying} onClick={()=>{onPrompt(item.prompt);textareaRef.current?.focus()}}>{item.label}</button>)}
+          </div>
           <div className="home-composer-footer">
             <ProjectPicker projects={projects} projectId={projectId} onSelect={onSelect} onCreate={onCreate}/>
             <span><Sparkles size={16}/>Game Director</span>
-            <Button className="ui-button primary home-submit" aria-label={retrying?'重试发送':'发送创作需求'} disabled={!canSend}>{sending?<span role="status">…</span>:<ArrowRight size={18}/>}</Button>
+            <Button className="ui-button primary home-submit" aria-label={sending?'发送中…':retrying?'重试发送':'发送创作需求'} title={sending?'发送中…':retrying?'重试发送':'发送创作需求'} disabled={!canSend}>{sending?<span role="status">…</span>:<ArrowRight size={18}/>}</Button>
           </div>
         </form></div>:<div key="tools" id="home-mode-panel" role="tabpanel" aria-labelledby="home-tools-tab" className="home-tool-grid">
           {homeTools.map(([tab,label,Icon])=>(tab!=='agent'||projects.some(project=>project.id===projectId&&!project.deletionState))&&<button key={tab} onClick={()=>onTools(tab)}><span><Icon size={18}/></span><strong>{label}</strong><ArrowRight size={15}/></button>)}
@@ -284,10 +291,10 @@ export function CreationHome({ projects, entries, projectId, assets, prompt, onP
     {recentAssets.length>0&&<section className="home-section" aria-labelledby="home-assets-title">
       <div className="home-section-heading"><h2 id="home-assets-title">最近创作</h2><button onClick={()=>onTools('library')}>查看全部 <ArrowRight size={14}/></button></div>
       <div className="asset-grid home-asset-grid">
-        {recentAssets.map(asset=><button type="button" className="asset-card" key={asset.id} onClick={()=>onAsset(asset)}>
+        {recentAssets.map(asset=><article className="asset-card" key={asset.id} onClick={()=>onAsset(asset)}>
           <AssetCover asset={asset} className="home-asset-preview"/>
-          <div className="asset-card-info"><div><strong>{asset.name}</strong><small>{asset.type}</small></div></div>
-        </button>)}
+          <div className="asset-card-info"><div><button type="button" onClick={event=>{event.stopPropagation();onAsset(asset)}}><strong>{asset.name}</strong></button><small>{asset.type}</small></div></div>
+        </article>)}
       </div>
     </section>}
   </div>
@@ -307,14 +314,14 @@ export function GlobalAssetLibrary({ assets, projects, loaded, hasMore, loadingM
     <div className="workspace-page-heading"><h1 id="asset-library-title">资产库</h1></div>
     <div className="server-global-assets">
     {!loaded ? <p role="status">正在加载资产…</p> : sorted.length === 0 ? <EmptyState title="暂无资产"/> : sorted.map(asset =>
-      <button className="server-creation-item server-library-card" key={`${asset.projectId}:${asset.id}`} type="button" onClick={() => onAsset(asset)}>
+      <article className="server-creation-item server-library-card" key={`${asset.projectId}:${asset.id}`} onClick={() => onAsset(asset)}>
         <AssetCover asset={asset} className="server-library-cover"/>
         <span className="server-library-meta">
-          <strong title={asset.name}>{asset.name}</strong>
+          <button type="button" onClick={event=>{event.stopPropagation();onAsset(asset)}}><strong title={asset.name}>{asset.name}</strong></button>
           <small>{asset.type} · {projects.find(project => project.id === asset.projectId)?.name}</small>
           <time dateTime={asset.updatedAt}>{new Date(asset.updatedAt).toLocaleDateString()}</time>
         </span>
-      </button>)}
+      </article>)}
     </div>
     {hasMore&&<div className="workspace-page-actions"><Button variant="outline" className="ui-button" onClick={onLoadMore} disabled={loadingMore}>{loadingMore?'正在加载…':'加载更多资产'}</Button></div>}
   </section>

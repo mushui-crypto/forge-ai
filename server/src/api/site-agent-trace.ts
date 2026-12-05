@@ -1,3 +1,4 @@
+import type { RecordRequestRoute } from './request-route.ts'
 import { isAgentTraceEnabled } from '../config/env.ts'
 import type { Pool } from 'pg'
 import { listGlobalTraces, readTrace, safeTraceId, traceFilters } from '../modules/agent-runtime/trace-read.ts'
@@ -14,7 +15,8 @@ export function isSiteAdmin(userId: string) {
   return (process.env.FORGE_SITE_ADMIN_USER_IDS ?? '').split(',').some(id => id.trim() === userId)
 }
 
-export async function siteAgentTrace(pool: Pool, identity: IdentityService, token: string | undefined, url: URL, method: string, requestId: string) {
+export async function siteAgentTrace(pool: Pool, identity: IdentityService, token: string | undefined, url: URL, method: string, requestId: string, recordRoute: RecordRequestRoute=()=>{}) {
+  recordRoute(siteTracePath)
   const session = await identity.authenticate(token)
   const access = url.pathname === siteTracePath + '/access'
   const detail = url.pathname !== siteTracePath && !access

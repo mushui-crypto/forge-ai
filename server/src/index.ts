@@ -10,6 +10,7 @@ import { apiFailure } from './shared/api-response.ts'
 import { createPostgresPool } from './persistence/postgres.ts'
 import { IdentityService } from './modules/identity/service.ts'
 import { startWorkerLoop } from './modules/worker/poll-loop.ts'
+import { logWorkerError } from './modules/worker/error-log.ts'
 import { WorkflowScheduler } from './modules/workflow-runtime/scheduler.ts'
 import {WorkflowExecutionApi} from './modules/workflow-runtime/api.ts'
 import { ServerAgentRunner } from './modules/agent-runtime/runner.ts'
@@ -97,7 +98,7 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
     generate:input=>adapter.image({...input,source:'workflow.image',invocationId:input.taskId})}:undefined)):undefined
   const ownsPool = !injectedPool
   const pool: Pool | undefined = injectedPool || (config.databaseUrl ? createPostgresPool(config.databaseUrl) : undefined)
-  const derivativeProvider=ownsPool&&pool&&config.environment!=='test'?createStorageProviderFromEnvironment():null
+  const derivativeProvider=ownsPool&&pool&&config.environment!=='test'?createStorageProviderFromEnvironment(config.corsOrigins):null
   const productionBatchEnabled=process.env.FORGE_PRODUCTION_BATCH_ENABLED==='true'
   const identity=pool?new IdentityService(pool,config):undefined
   const integration=d2?{registry:d2.registry,projectId,model:textModel,imageModel:testImage?.model??imageModel?.modelId,
@@ -108,27 +109,27 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
     simulation:integration.simulation,multiImageFixture:integration.multiImageFixture}:undefined
   const api=createForgeApi(config,pool,undefined,integration,adapter,Boolean(testAdapter),derivativeProvider??undefined,productionBatchEnabled)
   const runtimeEnabled = Boolean(pool)&&workerEnabled&&(ownsPool||Boolean(productionBatchEnabled&&testAdapter&&config.environment==='test'))
-  const runner = runtimeEnabled && pool&&identity ? new ServerAgentRunner(pool, identity,{provider:adapter,environment:config.environment}) : undefined
+  const runner = runtimeEnabled && pool&&identity ? new ServerAgentRunner(pool, identity,{provider:adapter,environment:config.environment,allowedOrigins:config.corsOrigins}) : undefined
   if(productionBatchEnabled&&(!runtimeEnabled||!pool||!identity))throw new Error('Production Batch requires the server Agent worker and database.')
   const batchRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,workflowOptions):undefined
   const batchCoordinator=productionBatchEnabled&&pool&&identity&&batchRuntime?new ProductionBatchCoordinator(pool,batchRuntime,{productionEnabled:true,
     dispatchAgent:input=>new DirectorService(pool,identity).submit({projectId:input.scope.projectId,canvasId:input.canvasId,
       prompt:'执行当前选中的制作任务。',productionTask:{planId:input.scope.planId,taskId:input.scope.taskId,revision:input.scope.planRevision},
       productionBatch:{batchId:input.batchId,taskId:input.scope.taskId},actorId:input.actorId,session:input.session,key:input.key,requestId:input.requestId})}):undefined
-  const batchLoop=batchCoordinator?startWorkerLoop(batchCoordinator,{intervalMs:400,onError:error=>console.error(JSON.stringify({event:'production.batch.worker.error',errorType:error instanceof Error?error.name:'UnknownError'}))}):undefined
-  const workflowRunner = (runtimeEnabled||Boolean(d2&&testText)) && pool ? new WorkflowScheduler(pool,{executors:d2?.executors,concurrency:Number(process.env.FORGE_WORKFLOW_CONCURRENCY??4)}) : undefined
+  const batchLoop=batchCoordinator?startWorkerLoop(batchCoordinator,{intervalMs:400,onError:error=>logWorkerError('production.batch.worker.error',error)}):undefined
+  const workflowRunner = (runtimeEnabled||Boolean(d2&&testText)) && pool ? new WorkflowScheduler(pool,{executors:d2?.executors,allowedOrigins:config.corsOrigins,concurrency:Number(process.env.FORGE_WORKFLOW_CONCURRENCY??4)}) : undefined
   const derivativeRunner=derivativeProvider&&pool?new MaterialDerivativeRunner(pool,derivativeProvider):undefined
   let workerTimer: ReturnType<typeof setTimeout> | undefined
   const pump = () => {
     if (!runner || runner.isStopped) return
-    void runner.runOnce().catch(error => console.error(JSON.stringify({ event:'agent.worker.error', errorType:error instanceof Error?error.name:'UnknownError' }))).finally(() => {
+    void runner.runOnce().catch(error => logWorkerError('agent.worker.error',error)).finally(() => {
       if(!runner.isStopped){workerTimer=setTimeout(pump, 500);workerTimer.unref()}
     })
   }
-  const workflowLoop = workflowRunner ? startWorkerLoop(workflowRunner, { onError: error => console.error(JSON.stringify({ event: 'workflow.worker.error', errorType: error instanceof Error ? error.name : 'UnknownError' })) }) : undefined
-  const derivativeLoop=derivativeRunner?startWorkerLoop(derivativeRunner,{onError:error=>console.error(JSON.stringify({event:'storage.derivative-worker.error',errorType:error instanceof Error?error.name:'UnknownError'}))}):undefined
+  const workflowLoop = workflowRunner ? startWorkerLoop(workflowRunner, { onError: error => logWorkerError('workflow.worker.error',error) }) : undefined
+  const derivativeLoop=derivativeRunner?startWorkerLoop(derivativeRunner,{onError:error=>logWorkerError('storage.derivative-worker.error',error)}):undefined
   const projectDeletion = pool ? new MembershipService(pool) : undefined
-  const deletionStorage = projectDeletion ? createStorageProviderFromEnvironment() : undefined
+  const deletionStorage = projectDeletion ? createStorageProviderFromEnvironment(config.corsOrigins) : undefined
   let deletingProject: Promise<boolean> | undefined
   let deletionStopped = false
   const deletionLoop = projectDeletion ? startWorkerLoop({
@@ -136,9 +137,7 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
     runOnce() { return deletingProject = projectDeletion.processProjectDeletion(deletionStorage ?? undefined) },
     stop() { deletionStopped = true },
     async waitForIdle() { await deletingProject?.catch(() => false); deletionStorage?.close() },
-  }, {intervalMs:2000, onError:error=>console.error(JSON.stringify({
-    event:'project.deletion.worker-error', errorType:error instanceof Error?error.name:'UnknownError',
-  }))}) : undefined
+  }, {intervalMs:2000, onError:error=>logWorkerError('project.deletion.worker-error',error)}) : undefined
   const publicDir = path.join(root, 'dist')
   const serveStatic = staticHandler(publicDir)
   const server: Server = createServer(async (request, response) => {
@@ -167,7 +166,7 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
     if(workerTimer)clearTimeout(workerTimer)
     runner?.stop()
     workerShutdown=Promise.all([runner?.waitForIdle(),workflowLoop?.stop(),batchLoop?.stop(),derivativeLoop?.stop(),deletionLoop?.stop()]).then(()=>{derivativeProvider?.close?.();return ownsPool?pool?.end():undefined})
-    void workerShutdown.catch(error=>console.error(JSON.stringify({event:'server.shutdown.worker-error',errorType:error instanceof Error?error.name:'UnknownError'})))
+    void workerShutdown.catch(error=>logWorkerError('server.shutdown.worker-error',error))
   })
   return Object.assign(server,{waitForWorkerShutdown:()=>workerShutdown})
 }

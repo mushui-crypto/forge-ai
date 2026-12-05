@@ -2,7 +2,8 @@ import {contractError,fail,ok,type AsyncResult} from '../result/result.ts'
 import type {Page,WriteBatch} from './contract.ts'
 import type {TaskRun,WorkflowDefinition,PersistedWorkflowDefinition,WorkflowExecution,WorkflowStartOperation,WorkflowTransitionOperation} from './domain.ts'
 import { guardWorkflowWriterVersion, validateWorkflowDraft as validateVersionedGraph } from './workflow-graph.ts'
-import {allStores,boundary,createRow,err,isDate,isJson,isString,lookupReceipt,lookupRevision,projectScope,replay,requireAllocated,requireJournal,requireProject,same,type AggregateRow,type RepositoryConfig} from './shared.ts'
+import {allStores,boundary,createRow,err,isDate,isJson,isString,lookupReceipt,lookupRevision,projectScope,replay,requireAllocated,requireJournal,requireProject,type AggregateRow,type RepositoryConfig} from './shared.ts'
+import {same} from '../../shared/value-identity.ts'
 
 type DefinitionData={revisions:PersistedWorkflowDefinition[]}
 type TaskData={runs:TaskRun[]}

@@ -1,3 +1,4 @@
+import {useModalDepth, modalMenuStyle} from '@/components/ui/modal'
 import {isWorkflowImageSize,workflowImageSizes,type WorkflowImageSize} from '@/infrastructure/repository/workflow-image-sizes'
 import {useEffect,useLayoutEffect,useRef,useState,type PointerEvent,type ReactNode} from 'react'
 import {Copy,Maximize,Minus,Plus,Redo2,Trash2,Undo2} from 'lucide-react'
@@ -40,6 +41,7 @@ const keyFor=(item:NodeManifest)=>manifestKey(item.typeId,item.nodeSchemaVersion
 const nodeLabels:Record<string,string>={'asset.text@1':'文本输入','asset.image@1':'图片输入',
   'ai.text.generate@1':'Output · 文本','ai.image.generate@1':'Output · 图片','ai.image.describe@1':'Output · 文本','output.canvas@1':'画布输出'}
 const portLabels:Record<string,string>={'text@1':'文本','material.image@1':'图片','json@1':'JSON','boolean@1':'布尔值'}
+const peerPortLabels:Record<string,string>={prompt:'提示词',reference:'参考图',text:'文本',image:'图片'}
 const isInputManifest=(item:NodeManifest)=>item.category==='asset'&&item.inputs.length===0
 const isGenerationManifest=(item:NodeManifest)=>item.category==='ai'
 const isLegacyOutput=(node:Node)=>node.type.startsWith('output.')
@@ -343,14 +345,14 @@ function DraftGraph({nodes,edges,workflowOutputs,selected,highlighted,onHighligh
   </div>
 }
 
-export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTarget,inDialog=false,onSaved,onCancel,discardFallbackFocus,renderCreation}:{
+export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTarget,onSaved,onCancel,discardFallbackFocus,renderCreation}:{
   root:`/api/v1/${string}`;definition?:WorkflowDefinitionV2
   canvasTarget?:{id:string;revision:number}
-  inDialog?:boolean
   boundCanvasId?:string;onSaved:(value:WorkflowDefinitionV2 & {canvasId?:string})=>void;onCancel:()=>void
   discardFallbackFocus?:()=>HTMLElement|null
-  renderCreation?:(slots:{cancel:ReactNode;graph:ReactNode;inspector:ReactNode})=>ReactNode
+  renderCreation?:(slots:{cancel:ReactNode;requestCancel:(opener:HTMLElement)=>void;graph:ReactNode;inspector:ReactNode})=>ReactNode
 }){
+  const depth = useModalDepth()
   const manifests=useWorkflowRead<{manifests:NodeManifest[];models?:{text:string[];image:string[];vision:string[]}}>(`${root}/node-manifests`)
   const canvasPath=canvasTarget
     ?`${root.slice(0,-'/workflows'.length)}/canvases/${encodeURIComponent(canvasTarget.id)}` as `/api/v1/${string}`
@@ -422,8 +424,8 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
   const creating=!definition
   const visualEditor=Boolean(renderCreation&&!boundCanvasId)
   const incompatibleEdges=incompatibleInputConnections(nodes,edges)
-  const inputIssue=nodes.some(node=>node.previewInputMode)?'Video 和 File 暂不可用于保存，请切换为 Text 或 Image。':
-    incompatibleEdges.size?`${incompatibleEdges.size} 条连线类型不匹配。请切回原输入类型或调整连线。`:''
+  const inputIssue=nodes.some(node=>node.previewInputMode)?'视频和文件输入暂不支持保存，请切换为文本或图片。':
+    incompatibleEdges.size?`${incompatibleEdges.size} 条连线类型不匹配，请调整输入类型或重新连线。`:''
   const outputIssue=workflowOutputs.some(output=>!output.name.trim())?'请输入流程结果名称。':''
   useLayoutEffect(()=>{
     if(!visualEditor)return
@@ -671,7 +673,9 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
     {manifests.loading&&<p role="status">正在读取节点目录…</p>}
     {manifests.error&&<p role="alert">{manifests.error} <Button variant="outline" onClick={manifests.retry}>重试</Button></p>}
   </>
-  const nameField=!boundCanvasId&&<label>Workflow 名称<input className="workspace-field" autoFocus={creating} value={name} maxLength={160} onChange={event=>setName(event.target.value)}/></label>
+  const nameField=!boundCanvasId&&<label>Workflow 名称<input className="workspace-field" autoFocus={creating} placeholder="输入流程名称" value={name} maxLength={160}
+    onFocus={event=>{if(creating&&event.currentTarget.value==='未命名 Workflow')event.currentTarget.select()}}
+    onChange={event=>setName(event.target.value)}/></label>
   const addNodeMenu=(label:string,level:number,after?:string,{generationOnly=false,withLabel=false}={})=>{
     const anchor=nodes.find(node=>node.id===after)
     const anchorManifest=anchor&&registry.find(item=>keyFor(item)===nodeKey(anchor))
@@ -690,7 +694,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
     return groups.length?<DropdownMenu.Root><DropdownMenu.Trigger asChild>
       <Button type="button" className={withLabel?undefined:'workflow-graph-plus'} variant="outline"
         size={withLabel?'sm':'icon-lg'} title={label} aria-label={label} disabled={busy}><Plus size={16}/>{withLabel&&label}</Button>
-    </DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className={`select-content${inDialog ? ' select-content-modal' : ''}`} sideOffset={6} collisionPadding={12}>
+    </DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content style={modalMenuStyle(depth)} className={`select-content${depth ? ' select-content-modal' : ''}`} sideOffset={6} collisionPadding={12}>
       {groups.map(group=><DropdownMenu.Group key={group.label} aria-label={group.label}>
         <DropdownMenu.Label className="workflow-node-menu-label">{group.label}</DropdownMenu.Label>
         {group.items.map(item=><DropdownMenu.Item className="select-item" key={keyFor(item)} onSelect={()=>addNode(item,fromResult&&isInputManifest(item)?level-1:level,after)}>
@@ -810,7 +814,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
             onChange={event=>{const name=event.target.value;setNodes(current=>current.map(item=>item.id===node.id?{...item,name}:item))}}/></label>}
           {visualEditor&&<>
             {managed?<div className="workflow-inspector-field"><span>生成类型</span>
-              <span className="workspace-field-display">{imageGenerator?'Image':'Text'}{instance?.typeLocked?' · 已锁定':''}</span>
+              <span className="workspace-field-display">{imageGenerator?'图片':'文本'}{instance?.typeLocked?' · 已锁定':''}</span>
               {bindingIssue?<small role={canvasOutputs.loading?'status':'alert'}>{bindingIssue}</small>:
                 instance&&!instance.typeLocked?<small className="d02-meta">首次成功前，可在画布 Output 中切换类型。</small>:null}
               {requiresBinding&&canvasOutputs.error&&<Button type="button" size="sm" variant="outline" onClick={canvasOutputs.retry}>重新读取 Output</Button>}
@@ -822,19 +826,23 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
                 ]}
                 onValueChange={value=>{const next=typeOptions.find(item=>keyFor(item)===value);if(next)changeNodeType(node,next)}}/>
             </div>}
-            {([['输入端口',node.inputs],['输出端口',node.outputs]] as const).map(([label,ports])=>
+            {([['输入端口',node.inputs],['输出端口',node.outputs]] as const)
+              .filter(([,ports])=>ports.length>0)
+              .map(([label,ports])=>
               <section className="workflow-inspector-field" key={label} aria-label={label}>
                 <span>{label}</span>
                 <div className="workflow-inspector-ports">
-                {ports.length?ports.map((port,index)=>{
+                {ports.map((port,index)=>{
                   const input=label==='输入端口'
                   const connected=portConnections(node.id,input,port.id)
                   const marked=!input&&workflowOutputs.some(output=>sameEndpoint(output,{nodeId:node.id,portId:port.id}))
+                  const portTypeLabel=!input&&previewType?'暂不可连接':portLabels[port.dataType]??port.dataType
+                  const showTypeLabel=portTypeLabel!==port.name||port.required
                   return <div className="workflow-inspector-port workspace-field-display" key={port.id}
                     onMouseEnter={()=>highlight(node.id,connected.map(({peer})=>peer.nodeId))}
                     onMouseLeave={()=>highlight('',[])}>
                   <span className="workflow-node-number">{index+1}</span><strong>{input?port.name:previewType??port.name}</strong>
-                  <small>{!input&&previewType?'暂不可连接':portLabels[port.dataType]??port.dataType}{port.required?' · 必填':''}</small>
+                  {showTypeLabel&&<small>{portTypeLabel}{port.required?' · 必填':''}</small>}
                   {!input&&!previewType&&(marked?<small className="workflow-port-output-action" data-marked="true">已作为流程结果</small>:
                     <Button type="button" size="sm" variant="outline" className="workflow-port-output-action" disabled={busy}
                       aria-label={`将 ${port.name} 作为流程结果`} onClick={()=>markWorkflowOutput(node,port)}>作为流程结果</Button>)}
@@ -844,10 +852,10 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
                     return <small className="workflow-inspector-port-link" key={edgeId}
                       onMouseEnter={()=>highlight(node.id,[peer.nodeId])}
                       onMouseLeave={()=>highlight(node.id,connected.map(({peer})=>peer.nodeId))}>
-                      {input?'来自':'连接到'} <span className="workflow-node-number">{nodeNumber(peerIndex)}</span> {displayNodeTitle(peerNode)} · {peer.portId}
+                      {input?'来自':'连接到'} <span className="workflow-node-number">{nodeNumber(peerIndex)}</span> {displayNodeTitle(peerNode)} · {peer.portId?(peerPortLabels[peer.portId]??peer.portId):'依赖'}
                     </small>
                   })}
-                </div>}):<span className="workflow-inspector-port-empty workspace-field-display">—</span>}
+                </div>})}
                 </div>
               </section>)}
           </>}
@@ -876,7 +884,9 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
                     '可以只接参考图。想指定怎么改，就再接一条文本。':hasImage?'只接图片时，默认提取生图提示词。想指定读图任务，就再接一条文本。':'接入文本后，这里会显示提示词或来源。'}</span>}
                 {promptNode&&typeof prompt==='string'&&<small>来源：{promptNode.name||nodeTitle(promptNode)}</small>}
               </label>}
-          {!fixed&&!assetImage&&!inputMode&&Object.entries(config?.configSchema.properties??{}).filter(([key])=>key!=='size').map(([key,rule])=>key==='model'?
+          {!fixed&&!assetImage&&!inputMode&&Object.entries(config?.configSchema.properties??{}).filter(([key])=>key!=='size').map(([key,rule])=>{
+            const paramLabel=({text:visualEditor?'提示词':'文本 / 提示词',instruction:'提取要求',assetId:'图片资产',versionId:'图片版本'} as Record<string,string>)[key]??key
+            return key==='model'?
             <div className={resolutionManifest?'workflow-model-resolution':undefined} key={key}>
               <div className="workflow-inspector-field"><span>模型</span>
               <Select label="模型" appearance="workspace"
@@ -894,15 +904,17 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
               </div>}
             </div>:<label key={key}
             className={visualEditor&&['text','instruction'].includes(key)?'workflow-inspector-field workflow-inspector-prompt':undefined}>
-            <span>{({text:visualEditor?'提示词':'文本 / 提示词',instruction:'提取要求',assetId:'图片资产 ID',versionId:'图片版本 ID'} as Record<string,string>)[key]??key}{rule.required?' *':''}</span>
-            {rule.type==='boolean'?<select value={typeof parameters[key]==='boolean'?String(parameters[key]):''} onChange={event=>setParam(key,event.target.value?event.target.value==='true':undefined)}>
-              {!rule.required&&<option value="">未设置</option>}<option value="true">是</option><option value="false">否</option></select>:
+            <span>{paramLabel}{rule.required?' *':''}</span>
+            {rule.type==='boolean'?<Select label={paramLabel} appearance="workspace" value={typeof parameters[key]==='boolean'?String(parameters[key]):'__unset__'}
+              disabled={busy}
+              options={[...(!rule.required?[{value:'__unset__',label:'未设置'}]:[]),{value:'true',label:'是'},{value:'false',label:'否'}]}
+              onValueChange={value=>setParam(key,value==='__unset__'?undefined:value==='true')}/>:
               key==='text'||key==='instruction'?<textarea className={visualEditor?'workspace-field workflow-prompt-textarea':undefined} rows={4}
                 placeholder={key==='instruction'?'默认提取可复用的生图提示词':undefined}
                 value={String(parameters[key]??'')} onChange={event=>setParam(key,event.target.value)}/>:
               <input className={visualEditor?'workspace-field':undefined} type={rule.type==='number'?'number':'text'} step="any" value={String(parameters[key]??'')} onChange={event=>
                 setParam(key,event.target.value===''&&!rule.required?undefined:rule.type==='number'?event.target.valueAsNumber:event.target.value)}/>}
-          </label>)}
+          </label>})}
           {resolutionUnavailable&&<p className="d02-meta" role="status">当前模型或节点版本不支持修改此 Output 的分辨率。</p>}
           </div>
         </section>
@@ -910,12 +922,22 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
       {visualEditor&&addNodeMenu('添加节点',0,undefined,{withLabel:true})}
       {visualEditor&&<WorkflowPortOutputSettings outputs={outputSettings} disabled={busy} onRename={renameWorkflowOutput} onRemove={removeWorkflowOutput}/>}
       </div>
+  const saveDisabledReason=busy?'正在保存…':
+    uploads.size?'正在上传图片，请稍候…':
+    !name.trim()?'请输入 Workflow 名称':
+    !nodes.length?'请至少保留一个节点':
+    inputIssue?inputIssue:
+    outputIssue?outputIssue:
+    conflict?'服务器已有更新，请关闭后重新读取':
+    !compatible?'当前流程包含不兼容的节点版本':
+    !changed?'当前内容尚未修改':undefined
   const saveButton=<Button variant={visualEditor?'brand':'default'}
-    disabled={busy||Boolean(uploads.size)||Boolean(inputIssue)||Boolean(outputIssue)||!changed||conflict||!compatible||!name.trim()||!nodes.length} onClick={()=>void save()}>
+    disabled={Boolean(saveDisabledReason)} title={saveDisabledReason} onClick={()=>void save()}>
     {busy?'正在保存…':canvasTarget?'保存到画布':creating?'保存为 Workflow':boundCanvasId?'保存到画布':'保存 Workflow'}
   </Button>
   if(visualEditor&&renderCreation)return <>{renderCreation({
     cancel,
+    requestCancel,
     graph:<fieldset disabled={busy} className="d02-editor workflow-create-content">
       <div className="workflow-create-save">{nameField}{saveButton}</div>
       {graph}

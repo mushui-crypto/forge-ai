@@ -73,7 +73,20 @@ export class ServerModeService {
     const current = await this.canvas(projectId, canvasId)
     if (current.document.revision !== expectedRevision) throw new IdentityError('EMAIL_UNAVAILABLE', 'Canvas revision conflict.', 409)
     const upsert = input.upsert as CanvasObject[], removed = new Set(input.deleteIds as string[])
-    if (upsert.some(object => !object || typeof object.id !== 'string' || object.projectId !== projectId || object.documentId !== canvasId || !object.position || !object.size || !Number.isFinite(object.size.width) || object.size.width < 0 || !Number.isFinite(object.size.height) || object.size.height < 0 || !Array.isArray(object.references)) || new Set(upsert.map(object => object.id)).size !== upsert.length || [...removed].some(objectId => !current.objects.some(object => object.id === objectId)) || upsert.some(object => removed.has(object.id))) return invalid('Canvas objects must belong to this project and document.')
+    const playableValid = (object: CanvasObject) => {
+      const content = object.content as Record<string, unknown>
+      if (content.playPerspective !== undefined && !['side', 'topdown'].includes(String(content.playPerspective))) return false
+      if (content.playFacing !== undefined && !['left', 'right'].includes(String(content.playFacing))) return false
+      if (content.collisionMode !== undefined && !['background', 'solid', 'none', 'platform'].includes(String(content.collisionMode))) return false
+      const frames = content.sequenceFrames
+      if (frames !== undefined) {
+        if (!frames || typeof frames !== 'object' || Array.isArray(frames) || JSON.stringify(frames).length > 256_000) return false
+        const value = frames as Record<string, unknown>
+        if (!['side', 'topdown'].includes(String(value.perspective)) || !['left', 'right'].includes(String(value.facing)) || !Number.isInteger(value.frameWidth) || !Number.isInteger(value.frameHeight) || Number(value.frameWidth) < 1 || Number(value.frameWidth) > 2048 || Number(value.frameHeight) < 1 || Number(value.frameHeight) > 2048 || !value.actions || typeof value.actions !== 'object') return false
+      }
+      return true
+    }
+    if (upsert.some(object => !object || typeof object.id !== 'string' || object.projectId !== projectId || object.documentId !== canvasId || !object.position || !object.size || !Number.isFinite(object.size.width) || object.size.width < 0 || !Number.isFinite(object.size.height) || object.size.height < 0 || !Array.isArray(object.references) || !playableValid(object)) || new Set(upsert.map(object => object.id)).size !== upsert.length || [...removed].some(objectId => !current.objects.some(object => object.id === objectId)) || upsert.some(object => removed.has(object.id))) return invalid('Canvas objects must belong to this project and document.')
     const objects = new Map(current.objects.filter(object => !removed.has(object.id)).map(object => [object.id, object]))
     for (const object of upsert) {
       const previous = objects.get(object.id)
@@ -99,7 +112,10 @@ export class ServerModeService {
       }
     }
     if(!validCanvasHierarchy([...objects.values()]))return invalid('Canvas hierarchy contains an invalid parent or cycle.')
-    const order=input.objectIds??[...objects.keys()]
+    const order=input.objectIds??[
+      ...current.document.objectIds.filter(id=>!removed.has(id)),
+      ...upsert.filter(object=>!previousObjects.has(object.id)).map(object=>object.id),
+    ]
     if(!Array.isArray(order)||order.length!==objects.size||new Set(order).size!==objects.size||order.some(id=>typeof id!=='string'||!objects.has(id)))return invalid('Canvas object order is invalid.')
     const at = now(), next: CanvasDocument = { ...current.document, revision: expectedRevision + 1, objectIds: order, updatedAt: at }
     const saved = await this.repos().canvases.apply(projectId, next as unknown as Record<string, unknown>, [...objects.values()] as unknown as Record<string, unknown>[], [...removed], expectedRevision)

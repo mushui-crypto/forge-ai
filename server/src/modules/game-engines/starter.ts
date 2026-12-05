@@ -1,7 +1,7 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { zip } from '../../../../src/services/export/file-builder.ts'
+import { zip } from '../../../../src/shared/export-file-builder.ts'
 import type { GameEngine, GameEngineId } from '../../../../src/game-engines/catalog.ts'
 
 const templateRoot = fileURLToPath(new URL('../../../game-engine-templates/', import.meta.url))

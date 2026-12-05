@@ -1,11 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {randomUUID} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
 import {resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {readWorkflowDefinition,guardWorkflowWriterVersion} from '../src/infrastructure/repository/workflow-graph.ts'
 import {createPostgresPool,createPostgresRepositories,migratePostgres,PersistenceError} from '../server/src/persistence/postgres.ts'
 import {WorkflowPersistence,verifyWorkflowExecutionSnapshot} from '../server/src/modules/workflow-runtime/persistence.ts'
+import {hashWorkflowValue,workflowSnapshotHash} from '../server/src/modules/workflow-runtime/snapshot-integrity.ts'
 const v1=(id,projectId,revision=1)=>({id,projectId,revision,name:'workflow',nodes:[{id:`node-${id}`,type:'legacy.demo',parameters:{label:'safe'}}],edges:[],createdAt:new Date().toISOString()})
 
 test('writer version guard permits v1 revisions and refuses v2 downgrade or unknown schemas',async t=>{
@@ -44,6 +45,21 @@ test('Workflow snapshot, queue, idempotency, leases, fencing, and recovery in Po
  const input={jobId:randomUUID(),actorId,idempotencyKey:'b02-once',execution}
  const [first,replay]=await Promise.all([runtime.createExecutionJob(input),runtime.createExecutionJob({...input,jobId:randomUUID()})])
  assert.equal(first.replayed,false);assert.equal(replay.replayed,true);assert.equal(first.job.id,replay.job.id);assert.equal(first.execution.id,replay.execution.id)
+ await t.test('Workflow creation locks the admitted session and user; revoked sessions cannot replay a job',async()=>{
+  const session={id:randomUUID(),userId:actorId,tokenHash:createHash('sha256').update(randomUUID()).digest('hex')}
+  await pool.query("INSERT INTO identity_sessions(id,user_id,token_hash,csrf_token,idle_expires_at,expires_at) VALUES($1,$2,$3,$4,now()+interval '1 hour',now()+interval '2 hours')",[session.id,actorId,session.tokenHash,randomUUID()])
+  const probe=new Error('end lock probe before writing')
+  await assert.rejects(runtime.createExecutionJob({...input,session,idempotencyKey:'lock-probe'},undefined,async()=>{
+   for(const [sql,id] of [['SELECT id FROM identity_sessions WHERE id=$1 FOR UPDATE NOWAIT',session.id],['SELECT id FROM identity_users WHERE id=$1 FOR UPDATE NOWAIT',actorId]]){
+    await assert.rejects(pool.query(sql,[id]),error=>error.code==='55P03')
+   }
+   throw probe
+  }),error=>error===probe||error.cause===probe)
+  await pool.query('UPDATE identity_sessions SET revoked_at=now() WHERE id=$1',[session.id])
+  const inactive=error=>error instanceof PersistenceError&&error.code==='VALIDATION'&&error.message==='The authenticated session is no longer active.'
+  await assert.rejects(runtime.findExisting(projectId,actorId,input.idempotencyKey,{},session),inactive)
+  await assert.rejects(runtime.createExecutionJob({...input,session}),inactive)
+ })
  const initialSnapshot=await runtime.getSnapshot(projectId,execution.id)
  const revisedDefinition={...definition,revision:2,name:'edited after run'};await repos.workflows.saveDefinition(projectId,revisedDefinition,1)
  const stableSnapshot=await runtime.getSnapshot(projectId,execution.id);assert.equal(stableSnapshot.snapshot.definitionRevision,1);assert.equal(stableSnapshot.contentHash,initialSnapshot.contentHash)
@@ -130,4 +146,16 @@ test('Definition storage boundary blocks v1 overwrite of v2 and unknown persiste
  await pool.query('UPDATE workflow_definitions SET payload=jsonb_set(payload,\'{schemaVersion}\',\'99\'::jsonb) WHERE project_id=$1 AND id=$2',[projectId,unknown.id])
  await pool.query('UPDATE workflow_definition_revisions SET payload=jsonb_set(payload,\'{schemaVersion}\',\'99\'::jsonb) WHERE project_id=$1 AND definition_id=$2 AND revision=1',[projectId,unknown.id])
  await assert.rejects(()=>repos.workflows.saveDefinition(projectId,{...unknown,revision:2},1),e=>e instanceof PersistenceError&&e.code==='UNSUPPORTED_SCHEMA')
+})
+
+test('recorded snapshot digest survives JSONB key reordering and rejects tampering', () => {
+  const execution = { id: 'e', projectId: 'p', definitionSnapshot: { '2': '二', '10': 'ten' }, contextSnapshot: { tags: ['é', null] } }
+  const stored = { workflowId: 'w', schemaVersion: 1 }
+  const digest = '0c4fdd427a45d176488ea4c9534a95ffa95d4a673af0f2b11a4b160cf2ba6edd'
+  assert.equal(workflowSnapshotHash(execution, stored), digest)
+  assert.equal(verifyWorkflowExecutionSnapshot(execution, stored, digest), true)
+  assert.equal(verifyWorkflowExecutionSnapshot(execution, { ...stored, workflowId: 'changed' }, digest), false)
+  assert.equal(verifyWorkflowExecutionSnapshot(execution, 1n, digest), false)
+  const bytes = '{"array":[,null],"missing":null}'
+  assert.equal(hashWorkflowValue({ missing: undefined, array: [, undefined] }), createHash('sha256').update(bytes).digest('hex'))
 })

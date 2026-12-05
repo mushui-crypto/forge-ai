@@ -1,3 +1,4 @@
+import {ModalDialog, ModalHeader, ModalBody, ModalFooter} from '@/components/ui/modal'
 import {useState} from 'react'
 import {Dialog} from 'radix-ui'
 import {apiClient} from '@/api/client'
@@ -41,28 +42,24 @@ export function ProductionFixtureDialog({path,taskTitle,options,opener,onClose,o
     finally{setPending(false)}
   }
 
-  return <Dialog.Root open onOpenChange={open=>{if(!open&&!pending)onClose()}}>
-    <Dialog.Portal>
-      <Dialog.Overlay className="server-project-overlay"/>
-      <Dialog.Content className="server-card server-project-dialog production-run-dialog" onCloseAutoFocus={event=>restoreDialogFocus(event,opener)}>
-        <Dialog.Title>确认 Fixture 执行</Dialog.Title>
-        <Dialog.Description>{taskTitle} · Workflow v{options.definitionRevision} · 零费用</Dialog.Description>
-        <form className="server-form" onSubmit={event=>{event.preventDefault();void submit()}}>
-          {!options.ports.length&&<p>此 Workflow 无需额外素材。</p>}
-          {options.ports.map(port=><label key={portKey(port)}>{port.nodeId} / {port.name}{port.required?'（必需）':''}
-            <select value={selected[portKey(port)]??''} disabled={pending||!!confirmed} onChange={event=>setSelected({...selected,[portKey(port)]:event.target.value})}>
-              <option value="">选择固定素材版本</option>{options.versions.map(asset=><option key={asset.versionId} value={asset.versionId}>{asset.name} · v{asset.versionNumber}</option>)}
-            </select>
-          </label>)}
-          {confirmed&&<p role="status">预检通过 · {confirmed.nodeCount} 个节点 · 费用 {confirmed.cost}</p>}
-          {error&&<p className="server-error" role="alert">{error}</p>}
-          <div className="production-action-row">
-            <Dialog.Close asChild><Button type="button" variant="outline" className="ui-button" disabled={pending}>关闭</Button></Dialog.Close>
-            {confirmed&&<Button type="button" variant="outline" className="ui-button" disabled={pending} onClick={()=>{setConfirmed(null);setError('')}}>重新预检</Button>}
-            <Button type="submit" className="ui-button primary" disabled={pending||missing}>{pending?'处理中…':confirmed?'确认并运行':'执行预检'}</Button>
-          </div>
-        </form>
-      </Dialog.Content>
-    </Dialog.Portal>
-  </Dialog.Root>
+  return <ModalDialog open onOpenChange={open=>{if(!open&&!pending)onClose()}} size="md" busy={pending} contentClassName="server-project-dialog production-run-dialog" onCloseAutoFocus={event=>restoreDialogFocus(event,opener)}>
+    <ModalHeader title="确认 Fixture 执行" description={<>{taskTitle} · Workflow v{options.definitionRevision} · 零费用</>}/>
+    <form className="server-form" onSubmit={event=>{event.preventDefault();void submit()}}>
+      <ModalBody className="server-form">
+        {!options.ports.length&&<p>此 Workflow 无需额外素材。</p>}
+        {options.ports.map(port=><label key={portKey(port)}>{port.nodeId} / {port.name}{port.required?'（必需）':''}
+          <select value={selected[portKey(port)]??''} disabled={pending||!!confirmed} onChange={event=>setSelected({...selected,[portKey(port)]:event.target.value})}>
+            <option value="">选择固定素材版本</option>{options.versions.map(asset=><option key={asset.versionId} value={asset.versionId}>{asset.name} · v{asset.versionNumber}</option>)}
+          </select>
+        </label>)}
+        {confirmed&&<p role="status">预检通过 · {confirmed.nodeCount} 个节点 · 费用 {confirmed.cost}</p>}
+        {error&&<p className="server-error" role="alert">{error}</p>}
+      </ModalBody>
+      <ModalFooter>
+        <Dialog.Close asChild><Button type="button" variant="outline" className="ui-button" disabled={pending}>关闭</Button></Dialog.Close>
+        {confirmed&&<Button type="button" variant="outline" className="ui-button" disabled={pending} onClick={()=>{setConfirmed(null);setError('')}}>重新预检</Button>}
+        <Button type="submit" className="ui-button primary" disabled={pending||missing}>{pending?'处理中…':confirmed?'确认并运行':'执行预检'}</Button>
+      </ModalFooter>
+    </form>
+  </ModalDialog>
 }

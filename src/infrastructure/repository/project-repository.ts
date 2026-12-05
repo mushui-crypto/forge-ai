@@ -2,7 +2,8 @@ import {StorageFailure} from '../database/database.ts'
 import {contractError,fail,ok,type AsyncResult} from '../result/result.ts'
 import type {CommandReceipt,GlobalCommandReceipt,Page,WriteBatch} from './contract.ts'
 import type {Project,ProjectContext,GameSpecification} from './domain.ts'
-import {allStores,boundary,createRow,err,isDate,isString,lookupReceipt,lookupRevision,projectScope,replay,requireAllocated,requireJournal,same,validateReceipt,type AggregateRow,type RepositoryConfig} from './shared.ts'
+import {allStores,boundary,createRow,err,isDate,isString,lookupReceipt,lookupRevision,projectScope,replay,requireAllocated,requireJournal,validateReceipt,type AggregateRow,type RepositoryConfig} from './shared.ts'
+import {same} from '../../shared/value-identity.ts'
 type ProjectData={project:Project;context:ProjectContext;gameSpec:GameSpecification|null}
 type Directory={revision:number;entries:{projectId:string;createOperationId:string}[]}
 type DirRow={id:'directory';data:Directory;receipts:GlobalCommandReceipt[];receiptRevisions:Record<string,number>}

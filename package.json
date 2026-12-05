@@ -13,7 +13,7 @@
     "preview": "vite preview",
     "perf:bundle": "node scripts/perf-bundle-report.mjs",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src server/src vite.config.ts",
+    "lint": "node scripts/check-script-syntax.mjs && eslint src server/src vite.config.ts",
     "test": "node --experimental-strip-types --test scripts/*.test.mjs",
     "db:setup": "node scripts/postgres.mjs setup",
     "db:up": "node scripts/postgres.mjs up",
@@ -63,7 +63,8 @@
     "test:browser:p09-c02-03": "node --experimental-strip-types scripts/p09-c02-03-browser.mjs",
     "test:regression:p09-c02-03": "node scripts/p09-c02-03-regression.mjs",
     "test:p09-e1a": "node --experimental-strip-types --test scripts/p09-e1a-text-export.test.mjs",
-    "test:browser:p09-e1a": "node --experimental-strip-types scripts/p09-e1a-browser.mjs"
+    "test:browser:p09-e1a": "node --experimental-strip-types scripts/p09-e1a-browser.mjs",
+    "test:pp-v11:linux": "bash scripts/pp-v11-linux-acceptance.sh"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1165.0",

@@ -1,6 +1,65 @@
+import type { PersistedWorkflowDefinition } from '../infrastructure/repository/domain.ts'
+
 export type ApiMeta = { requestId: string }
 export type ApiErrorBody = { code: string; message: string; retryable: boolean }
 export type ApiEnvelope<T> = { data: T | null; error: ApiErrorBody | null; meta: ApiMeta }
+
+export type WorkflowTemplateGenrePreset = {
+  id: string
+  label: string
+  description: string
+  promptSuffix: string
+  recommendedSize?: string
+}
+
+export type WorkflowTemplateSummary = {
+  id: string
+  scope: 'builtin' | 'user'
+  name: string
+  description: string
+  category: string
+  genrePresets: WorkflowTemplateGenrePreset[]
+  nodeCount: number
+  createdAt: string
+  updatedAt: string
+}
+
+export type VisualAnchorKind = 'style' | 'character'
+
+export type VisualAnchor = {
+  id: string
+  projectId: string
+  kind: VisualAnchorKind
+  name: string
+  promptHint?: string | null
+  assetId?: string | null
+  versionId?: string | null
+  materialId?: string | null
+  imageUrl?: string | null
+  createdAt?: string
+  updatedAt?: string
+}
+
+export type ProjectVisualAnchors = {
+  styleAnchor: VisualAnchor | null
+  characterAnchors: VisualAnchor[]
+}
+
+export type UpsertStyleAnchorBody = {
+  name: string
+  promptHint?: string
+  assetId?: string
+  versionId?: string
+  materialId?: string
+}
+
+export type CreateCharacterAnchorBody = {
+  name: string
+  promptHint?: string
+  assetId?: string
+  versionId?: string
+  materialId?: string
+}
 
 export class ApiClientError extends Error {
   readonly code: string
@@ -39,6 +98,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
       if (!path.startsWith('/api/v1/')) throw new TypeError('API paths must use the /api/v1 prefix.')
       const timeout = AbortSignal.timeout(requestTimeoutMs)
       const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+      function checkInterruption(error: unknown) {
+        if (signal?.aborted) throw error
+        if (timeout.aborted) throw new ApiClientError({ code: 'REQUEST_TIMEOUT', message: 'The API request timed out.', status: 0, retryable: true })
+      }
       let response: Response
       try {
         const headers: Record<string, string> = { accept: 'application/json' }
@@ -61,14 +124,17 @@ export function createApiClient(options: ApiClientOptions = {}) {
         })
       } catch (error) {
         if (error instanceof ApiClientError) throw error
-        if (signal?.aborted) throw error
-        if (timeout.aborted) throw new ApiClientError({ code: 'REQUEST_TIMEOUT', message: 'The API request timed out.', status: 0, retryable: true })
+        checkInterruption(error)
         throw new ApiClientError({ code: 'NETWORK_ERROR', message: 'The API could not be reached.', status: 0, retryable: true })
       }
 
       let envelope: ApiEnvelope<T>
       try { envelope = await response.json() as ApiEnvelope<T> }
-      catch { throw new ApiClientError({ code: 'INVALID_RESPONSE', message: 'The API returned an invalid response.', status: response.status, requestId: response.headers.get('x-request-id') }) }
+      catch (error) {
+        // A write may have committed: keep its existing invalid-receipt recovery path.
+        if (method === 'GET') checkInterruption(error)
+        throw new ApiClientError({ code: 'INVALID_RESPONSE', message: 'The API returned an invalid response.', status: response.status, requestId: response.headers.get('x-request-id') })
+      }
       if (!envelope || typeof envelope !== 'object' || !('data' in envelope) || !('error' in envelope) || !('meta' in envelope)) {
         throw new ApiClientError({ code: 'INVALID_RESPONSE', message: 'The API returned an invalid response.', status: response.status, requestId: response.headers.get('x-request-id') })
       }
@@ -102,8 +168,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
     return attempt
   }
   return {
-    async download(path: `/api/v1/${string}`, signal?: AbortSignal, mediaType = 'text/plain'): Promise<{blob: Blob; fileName: string; simulation: boolean}> {
-      const response = await fetcher(`${baseUrl}${path}`, {credentials:'same-origin', signal:signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs)})
+    async download(path: `/api/v1/${string}`, signal?: AbortSignal, mediaType = 'text/plain', options?: {timeoutMs:number}): Promise<{blob: Blob; fileName: string; simulation: boolean}> {
+      const deadline = AbortSignal.timeout(options?.timeoutMs ?? timeoutMs)
+      const response = await fetcher(`${baseUrl}${path}`, {credentials:'same-origin', signal:signal ? AbortSignal.any([signal, deadline]) : deadline})
       if(!response.ok){
         const envelope = await response.json().catch(()=>null) as ApiEnvelope<unknown>|null
         throw new ApiClientError({code:envelope?.error?.code??'DOWNLOAD_FAILED',message:envelope?.error?.message??'文件下载失败，请重试。',status:response.status,retryable:envelope?.error?.retryable})
@@ -116,6 +183,76 @@ export function createApiClient(options: ApiClientOptions = {}) {
     post<T>(path: `/api/v1/${string}`, body?: unknown, key?: string, options?: {timeoutMs:number}): Promise<T> { return write<T>('POST', path, body, key, options?.timeoutMs) },
     patch<T>(path: `/api/v1/${string}`, body: unknown, key?: string): Promise<T> { return write<T>('PATCH', path, body, key) },
     delete<T>(path: `/api/v1/${string}`, body?: unknown): Promise<T> { return write<T>('DELETE', path, body) },
+    listWorkflowTemplates(signal?: AbortSignal): Promise<{ items: WorkflowTemplateSummary[] }> {
+      return request<{ items: WorkflowTemplateSummary[] }>('GET', '/api/v1/workflow-templates', undefined, signal)
+    },
+    saveWorkflowTemplate(
+      projectId: string,
+      body: { definitionId: string; name?: string; description?: string },
+    ): Promise<{ template: WorkflowTemplateSummary }> {
+      return write<{ template: WorkflowTemplateSummary }>(
+        'POST',
+        `/api/v1/projects/${encodeURIComponent(projectId)}/workflow-templates`,
+        body,
+      )
+    },
+    useWorkflowTemplate(
+      projectId: string,
+      templateId: string,
+      body?: { name?: string; genrePresetId?: string },
+    ): Promise<{ definition: PersistedWorkflowDefinition }> {
+      return write<{ definition: PersistedWorkflowDefinition }>(
+        'POST',
+        `/api/v1/projects/${encodeURIComponent(projectId)}/workflow-templates/${encodeURIComponent(templateId)}/use`,
+        body ?? {},
+      )
+    },
+    deleteWorkflowTemplate(templateId: string): Promise<{ deleted: true }> {
+      return write<{ deleted: true }>(
+        'DELETE',
+        `/api/v1/workflow-templates/${encodeURIComponent(templateId)}`,
+      )
+    },
+    getProjectVisualAnchors(
+      projectId: string,
+      signal?: AbortSignal,
+    ): Promise<ProjectVisualAnchors> {
+      return request<ProjectVisualAnchors>(
+        'GET',
+        `/api/v1/projects/${encodeURIComponent(projectId)}/visual-anchors`,
+        undefined,
+        signal,
+      )
+    },
+    setProjectStyleAnchor(
+      projectId: string,
+      body: UpsertStyleAnchorBody,
+    ): Promise<{ anchor: VisualAnchor }> {
+      return write<{ anchor: VisualAnchor }>(
+        'PUT',
+        `/api/v1/projects/${encodeURIComponent(projectId)}/visual-anchors/style`,
+        body,
+      )
+    },
+    createProjectCharacterAnchor(
+      projectId: string,
+      body: CreateCharacterAnchorBody,
+    ): Promise<{ anchor: VisualAnchor }> {
+      return write<{ anchor: VisualAnchor }>(
+        'POST',
+        `/api/v1/projects/${encodeURIComponent(projectId)}/visual-anchors/characters`,
+        body,
+      )
+    },
+    deleteProjectVisualAnchor(
+      projectId: string,
+      anchorId: string,
+    ): Promise<{ deleted: true }> {
+      return write<{ deleted: true }>(
+        'DELETE',
+        `/api/v1/projects/${encodeURIComponent(projectId)}/visual-anchors/${encodeURIComponent(anchorId)}`,
+      )
+    },
   }
 }
 

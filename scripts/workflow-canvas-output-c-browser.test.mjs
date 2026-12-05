@@ -215,9 +215,7 @@ test(previewRatios?'Image Output preserves generated image proportions on the ca
     await wait('Boolean(document.querySelector(".canvas-world"))','formal project Canvas opened')
   }
   async function reloadCanvas(){
-    await evaluate('window.phaseCBeforeReload=true')
-    await call('Page.reload',{ignoreCache:true})
-    await wait('!window.phaseCBeforeReload && document.readyState!=="loading"','reloaded canvas document')
+    await chrome.reload()
     await openCanvas()
   }
   async function openWorkflowPanel(){
@@ -645,7 +643,7 @@ test(previewRatios?'Image Output preserves generated image proportions on the ca
     assert.equal(await evaluate(query(textField)+'?.offsetHeight'),112)
     await chrome.capture('phase-c-input-text',evidence,node(A.id))
     assert.equal(await evaluate(query(edge(A.id,B.objectId))+'.dataset.edgeId'),horizontal[0])
-    assert.ok(!await evaluate(query(edge(A.id,B.objectId))+'.dataset.invalid'))
+    await wait(query(edge(A.id,B.objectId))+'&&!'+query(edge(A.id,B.objectId))+'.dataset.invalid','edge revalidates after input type change')
     await edit(A.id,'Reject fixture request')
     await button(B.objectId,'生成')
     await waitServer(async()=>(await output(B.id)).executionState==='failed','rejected fixture status')

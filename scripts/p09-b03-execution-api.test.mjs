@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {createServer} from 'node:http'
+import {once} from 'node:events'
+import {createApiHandler} from '../server/src/api/router.ts'
 import {randomUUID} from 'node:crypto'
 import {createPostgresPool,migratePostgres,createPostgresRepositories} from '../server/src/persistence/postgres.ts'
 import {IdentityService} from '../server/src/modules/identity/service.ts'
@@ -54,7 +57,7 @@ const call=(handler,path,{method='GET',actor,body={},key=randomUUID()}={})=>hand
   const afterUnsupported=await pool.query('SELECT count(*)::int n FROM server_workflow_jobs WHERE project_id=$1',[projectId])
   await t.test('Unavailable production node capability leaves no Execution or Job',()=>assert.equal(afterUnsupported.rows[0].n,beforeConcurrent.rows[0].n+2))
   const list=await call(handler,`/api/v1/projects/${projectId}/workflows/executions?status=pending&limit=1`,{actor:viewer})
-  await t.test('Viewer can list paged execution summaries with status filtering',()=>{assert.equal(list.status,200,JSON.stringify(list.error));assert.equal(list.data.items.length,1);assert.ok(list.data.nextCursor)})
+  await t.test('Viewer can list paged execution summaries with status filtering',()=>{assert.equal(list.status,200,JSON.stringify(list.error));assert.equal(list.data.readModelVersion,1);assert.equal(list.data.items.length,1);assert.ok(list.data.nextCursor)})
   const nextPage=await call(handler,`/api/v1/projects/${projectId}/workflows/executions?status=pending&limit=1&cursor=${encodeURIComponent(list.data.nextCursor)}`,{actor:viewer})
   await t.test('List cursor is stable and advances within the same filter',()=>{assert.equal(nextPage.status,200);assert.equal(nextPage.data.items.length,1);assert.notEqual(nextPage.data.items[0].id,list.data.items[0].id)})
   const wrongCursor=await call(handler,`/api/v1/projects/${projectId}/workflows/executions?status=failed&limit=1&cursor=${encodeURIComponent(list.data.nextCursor)}`,{actor:viewer})
@@ -62,13 +65,13 @@ const call=(handler,path,{method='GET',actor,body={},key=randomUUID()}={})=>hand
   const invalidLimit=await call(handler,`/api/v1/projects/${projectId}/workflows/executions?limit=101`,{actor:viewer})
   await t.test('List rejects out of range page sizes',()=>{assert.equal(invalidLimit.status,400);assert.equal(invalidLimit.error.code,'INVALID_LIMIT')})
   const detail=await call(handler,`/api/v1/projects/${projectId}/workflows/executions/${executionId}`,{actor:viewer})
-  await t.test('Viewer detail is a summary without definition parameters or execution context',()=>{assert.equal(detail.status,200);assert.equal(detail.data.execution.id,executionId);assert.equal(Object.hasOwn(detail.data,'definition'),false);assert.equal(Object.hasOwn(detail.data,'context'),false)})
+  await t.test('Viewer detail is a summary without definition parameters or execution context',()=>{assert.equal(detail.status,200);assert.equal(detail.data.readModelVersion,1);assert.equal(detail.data.execution.id,executionId);assert.equal(Object.hasOwn(detail.data,'definition'),false);assert.equal(Object.hasOwn(detail.data,'context'),false)})
   const privilegedDetail=await call(handler,`/api/v1/projects/${projectId}/workflows/executions/${executionId}`,{actor:owner})
   await t.test('Owner can read the protected Definition and Context projection',()=>{assert.equal(privilegedDetail.status,200);assert.equal(privilegedDetail.data.definition.id,definitionId);assert.equal(privilegedDetail.data.context.projectId,projectId)})
   const nodes=await call(handler,`/api/v1/projects/${projectId}/workflows/executions/${executionId}/nodes?limit=10`,{actor:viewer})
-  await t.test('NodeRun endpoint is project scoped and returns safe node summaries',()=>{assert.equal(nodes.status,200);assert.equal(nodes.data.items.length,1);assert.equal(nodes.data.items[0].nodeId,'text-node');assert.equal(Object.hasOwn(nodes.data.items[0],'parameters'),false)})
+  await t.test('NodeRun endpoint is project scoped and returns safe node summaries',()=>{assert.equal(nodes.status,200);assert.equal(nodes.data.readModelVersion,1);assert.equal(nodes.data.items.length,1);assert.equal(nodes.data.items[0].nodeId,'text-node');assert.equal(Object.hasOwn(nodes.data.items[0],'parameters'),false)})
   const events=await call(handler,`/api/v1/projects/${projectId}/workflows/executions/${executionId}/logs?limit=10`,{actor:viewer})
-  await t.test('Log endpoint exposes event metadata without raw payloads',()=>{assert.equal(events.status,200);assert.equal(events.data.items[0].type,'queued');assert.equal(Object.hasOwn(events.data.items[0],'payload'),false)})
+  await t.test('Log endpoint exposes event metadata without raw payloads',()=>{assert.equal(events.status,200);assert.equal(events.data.readModelVersion,1);assert.equal(events.data.items[0].type,'queued');assert.equal(Object.hasOwn(events.data.items[0],'payload'),false)})
   const project2=randomUUID(),context2=randomUUID(),other=await user(identity,'other'),otherAt=now()
   await repos.projects.save({id:project2,name:'Other B03 project',currentContextId:context2,currentGameSpecId:null,revision:1,createdAt:otherAt,updatedAt:otherAt});await repos.contexts.save(project2,{id:context2,projectId:project2,revision:1,description:'',visualStyle:'',constraints:[],createdAt:otherAt});await pool.query("INSERT INTO project_memberships(id,project_id,user_id,role,status) VALUES($1,$2,$3,'owner','active')",[randomUUID(),project2,other.user.id])
   const otherExecution=await call(handler,`/api/v1/projects/${project2}/workflows/executions/${executionId}`,{actor:other})
@@ -113,6 +116,24 @@ const call=(handler,path,{method='GET',actor,body={},key=randomUUID()}={})=>hand
   await t.test('Retry request schema requires the explicit output reuse choice',()=>{assert.equal(badRetry.status,400);assert.equal(badRetry.error.code,'INVALID_REQUEST')})
   const eventAfterCancel=await call(handler,`/api/v1/projects/${projectId}/workflows/executions/${executionId}/logs?limit=100`,{actor:viewer})
   await t.test('Cancellation history is append only and visible as safe metadata',()=>{assert.equal(eventAfterCancel.status,200);assert.ok(eventAfterCancel.data.items.some(item=>item.type==='cancelled'))})
-  const limitedHandler=createBusinessApiHandler(pool,identity,config,{registry:fake,maxStarts:1}),limitKey=`rate:${randomUUID()}`,firstLimited=await call(limitedHandler,`/api/v1/projects/${projectId}/workflows/executions`,{method:'POST',actor:owner,body:createBody,key:limitKey}),limited=await call(limitedHandler,`/api/v1/projects/${projectId}/workflows/executions`,{method:'POST',actor:owner,body:createBody,key:`rate:${randomUUID()}`})
-  await t.test('Creation rate limit returns a retryable 429 before queueing the next request',()=>{assert.equal(firstLimited.status,202);assert.equal(limited.status,429);assert.equal(limited.error.code,'RATE_LIMITED');assert.equal(limited.error.retryable,true)})
+  await t.test('Workflow start limit sends the remaining delay and queues only the accepted request',async()=>{
+    const windowMs=31_000,path=`/api/v1/projects/${projectId}/workflows/executions`
+    const server=createServer(createApiHandler({...config,maxBodyBytes:65536},pool,{registry:fake,maxStarts:1,windowMs}))
+    server.listen(0,'127.0.0.1')
+    try{
+      await once(server,'listening')
+      const submit=()=>fetch(`http://127.0.0.1:${server.address().port}${path}`,{method:'POST',
+        headers:{origin,cookie:cookieFor(owner),'x-csrf-token':owner.csrfToken,'content-type':'application/json','idempotency-key':randomUUID()},
+        body:JSON.stringify(createBody)})
+      const countJobs=async()=>(await pool.query('SELECT count(*)::int n FROM server_workflow_jobs WHERE project_id=$1',[projectId])).rows[0].n
+      const before=await countJobs(),start=Date.now(),accepted=await submit()
+      assert.equal(accepted.status,202);assert.equal(accepted.headers.get('retry-after'),null)
+      const limited=await submit(),body=await limited.json()
+      assert.equal(limited.status,429);assert.equal(body.error.code,'RATE_LIMITED');assert.equal(body.error.retryable,true)
+      assert.equal(await countJobs(),before+1)
+      const delay=limited.headers.get('retry-after')
+      assert.match(delay??'',/^[1-9]\d*$/)
+      assert.ok(Number(delay)>=Math.max(1,Math.ceil((windowMs-(Date.now()-start))/1000))&&Number(delay)<=Math.ceil(windowMs/1000))
+    }finally{await new Promise(resolve=>server.close(resolve))}
+  })
  })

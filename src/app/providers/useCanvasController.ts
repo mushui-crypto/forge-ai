@@ -3,7 +3,8 @@ import {useCallback,useEffect,useMemo,useRef,useState} from 'react'
 import {useServiceAccess} from './ServiceProvider.tsx'
 import {useRecovery} from './RecoveryProvider.tsx'
 import type {CanvasObjectView} from '../../presentation/canvas-mapper.ts'
-import {canvasObjectInput,canvasObjectView} from '../../presentation/canvas-mapper.ts'
+import {same} from '../../shared/value-identity.ts'
+import {canvasObjectInput,canvasObjectView,resolveSnapshotIds} from '../../presentation/canvas-mapper.ts'
 import type {CanvasDocument,CanvasObject,Task,PersistedWorkflowDefinition} from '../../infrastructure/repository/domain.ts'
 import type { WorkflowBinding, WorkflowBindingProjection } from '../../infrastructure/repository/workflow-binding.ts'
 import type {MaterialRef} from '../../infrastructure/material/material-storage.ts'
@@ -26,6 +27,7 @@ export function useCanvasController(projectId:string){
  const loadingUrls=useRef(new Map<string,Promise<MaterialView>>()),urlGeneration=useRef(0)
  const saveAttempt=useRef<{payload:string;key:string;assetRevision?:number;parentVersionId?:string}|null>(null)
  const loadGeneration=useRef(0)
+ const queuedHistory=useRef(false)
  const saveSequence=useRef(0),idAliases=useRef<Record<string,string>>({}),saveBlocked=useRef(false)
 
  const releaseAllUrls=useCallback(()=>{urlGeneration.current++;for(const url of objectUrls.current.values())URL.revokeObjectURL(url);objectUrls.current.clear();loadingUrls.current.clear()},[])
@@ -86,7 +88,7 @@ export function useCanvasController(projectId:string){
 
  useEffect(()=>{
   alive.current=true
-  if(projectRef.current!==projectId){releaseAllUrls();projectRef.current=projectId;documentRef.current=null;objectsRef.current=[];setObjects([]);setMaterials([]);setDocument(null);setAgentTasks([]);setObjectIdMap({})}
+  if(projectRef.current!==projectId){queuedHistory.current=false;idAliases.current={};releaseAllUrls();projectRef.current=projectId;documentRef.current=null;objectsRef.current=[];setObjects([]);setMaterials([]);setDocument(null);setAgentTasks([]);setObjectIdMap({})}
   void load()
   return()=>{alive.current=false;loadGeneration.current++}
  },[load,projectId,releaseAllUrls])
@@ -96,20 +98,22 @@ export function useCanvasController(projectId:string){
 
  const persist=useCallback((next:CanvasObjectView[],intent:CanvasPersistIntent='edit')=>{
   if(!projectId){objectsRef.current=next;setObjects(next);setSaveState('Saved');setError('');return}
+  if(saveBlocked.current)return
+  queuedHistory.current||=intent==='history'
   const sequence=++saveSequence.current
   objectsRef.current=next;setObjects(next);setSaveState('Pending')
   queue.current=queue.current.then(async()=>{
-   if(projectRef.current!==projectId||!alive.current)return
+   if(projectRef.current!==projectId||!alive.current||sequence!==saveSequence.current||saveBlocked.current)return
+   const hasHistoryIntent=queuedHistory.current
+   queuedHistory.current=false
    const api=accessRef.current,docRef=documentRef.current;if(!api||!docRef)return
-   if(saveBlocked.current){setSaveState('Error');return}
    setSaveState('Saving')
    try{
     let doc=docRef
     const server=await api.canvas.getDocument({projectId,documentId:doc.id});if(!server.ok)throw server.error
     const canonical=server.value.objects.map(item=>canvasObjectView(item)),byId=new Map(canonical.map(item=>[item.id,item])),domainById=new Map(server.value.objects.map(item=>[item.id,item]))
-    const resolveId=(id:string)=>idAliases.current[id]??id
-    const desired=next.map(item=>({...item,id:resolveId(item.id)}))
-    if(intent==='history'||desired.some(item=>item.container||item.parentId)||canonical.some(item=>item.container||item.parentId)){
+    const desired=resolveSnapshotIds(next,idAliases.current)
+    if(hasHistoryIntent||desired.some(item=>item.container||item.parentId)||canonical.some(item=>item.container||item.parentId)){
      const wanted=new Set(desired.map(item=>item.id))
      const upsert=desired.map(item=>{
       const old=domainById.get(item.id)
@@ -117,13 +121,16 @@ export function useCanvasController(projectId:string){
       const previous=item.domainContent&&typeof item.domainContent==='object'&&!Array.isArray(item.domainContent)?{...item.domainContent}:{}
       const current=view?.domainContent
       // A restored object reads its own binding from the history snapshot.
-      if(old||intent!=='history')delete previous.workflowBinding
+      if(old||!hasHistoryIntent)delete previous.workflowBinding
       if(current&&typeof current==='object'&&!Array.isArray(current)&&current.workflowBinding)previous.workflowBinding=current.workflowBinding
       const content=item.domainContent===undefined||item.domainContent&&typeof item.domainContent==='object'&&!Array.isArray(item.domainContent)?previous:item.domainContent
-      const references=item.references?.map(reference=>reference.objectId?{...reference,objectId:resolveId(reference.objectId)}:reference)
-      return {...canvasObjectInput({...item,references,parentId:item.parentId?resolveId(item.parentId):null,domainContent:content}),id:item.id,projectId,documentId:doc.id,revision:old?.revision??item.revision??1}
+      return {...canvasObjectInput({...item,domainContent:content}),id:item.id,projectId,documentId:doc.id,revision:old?.revision??item.revision??1}
      })
-     const saved=await api.canvas.apply({projectId,documentId:doc.id,expectedRevision:doc.revision,actorId:'local-user',idempotencyKey:`canvas-hierarchy:${crypto.randomUUID()}`,change:{upsert,removeObjectIds:canonical.filter(item=>!wanted.has(item.id)).map(item=>item.id)}})
+     const unchanged=same(desired.map(item=>item.id),server.value.document.objectIds)&&upsert.every((object,i)=>{
+      const old=canonical[i]
+      return old?.id===object.id&&same(canvasObjectInput(canvasObjectView(object)),canvasObjectInput(old))
+     })
+     const saved=unchanged?server:await api.canvas.apply({projectId,documentId:doc.id,expectedRevision:doc.revision,actorId:'local-user',idempotencyKey:`canvas-hierarchy:${crypto.randomUUID()}`,change:{upsert,removeObjectIds:canonical.filter(item=>!wanted.has(item.id)).map(item=>item.id)}})
      if(!saved.ok)throw saved.error
      const aliases:Record<string,string>={}
      desired.forEach((item,index)=>{const id=saved.value.document.objectIds[index];if(item.id!==id){idAliases.current[item.id]=id;aliases[item.id]=id}})
@@ -160,7 +167,7 @@ export function useCanvasController(projectId:string){
   const result=await api.canvas.importMaterial({projectId,documentId:doc.id,expectedRevision:doc.revision,mode:replacing?'replace':'create',objectId:replacing?.id??null,object:canvasObjectInput(nextView),bytes:input.bytes,fileName:input.fileName,mediaType:input.bytes.type||null,mock:false,actorId:'local-user',idempotencyKey:`canvas-material:${projectId}:${crypto.randomUUID()}`})
   if(!result.ok){if(result.error.recoveryId){setRecoveryWarning('图片已暂存，导入操作等待恢复。');recovery.retry()}return{ok:false as const,message:result.error.message,recoveryId:result.error.recoveryId}}
   const mapped=await mapObjects(api,result.value.objects,projectId);trimUrls(mapped,materials);documentRef.current=result.value.document;objectsRef.current=mapped;setDocument(result.value.document);setObjects(mapped);setSaveState('Saved');setError('');setRecoveryWarning('')
-  return{ok:true as const,objectId:result.value.object.id,materialId:result.value.material.id}
+  return{ok:true as const,objectId:result.value.object.id,materialId:result.value.material.id,object:mapped.find(object=>object.id===result.value.object.id)!}
  },[mapObjects,materials,projectId,recovery,trimUrls])
 
  const addMaterialReference=useCallback((choice:CanvasMaterialChoice,position:{x:number;y:number})=>{

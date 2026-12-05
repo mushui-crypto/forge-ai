@@ -5,7 +5,7 @@ import { withTransaction } from '../../persistence/postgres.ts'
 import { claimNextLease, hasCurrentLease, renewLease } from '../worker/lease.ts'
 
 export type AgentJobState='queued'|'running'|'paused'|'completed'|'failed'|'cancelled'|'outcome_unknown'
-export type AgentJob={id:string;project_id:string;task_id:string;task_run_id:string;session_id:string;actor_id:string;payload_hash:string;state:AgentJobState;attempts:number;lease_owner:string|null;lease_expires_at:Date|string|null;fencing_token:number|string}
+export type AgentJob={id:string;project_id:string;task_id:string;task_run_id:string;session_id:string;actor_id:string;payload_hash:string;state:AgentJobState;control_requested:'pause'|'cancel'|null;attempts:number;lease_owner:string|null;lease_expires_at:Date|string|null;fencing_token:number|string}
 
 /** Durable PG queue primitives. Execution remains injected so provider/tool policies stay explicit. */
 export class AgentJobQueue {
@@ -18,14 +18,14 @@ export class AgentJobQueue {
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,'queued') ON CONFLICT(project_id,idempotency_key) DO NOTHING RETURNING *`,[input.id,input.projectId,input.taskId,input.taskRunId,input.sessionId,input.actorId,input.idempotencyKey,input.payloadHash])
     let job=inserted.rows[0]
     if(!job){const existing=await client.query<AgentJob>('SELECT * FROM server_agent_jobs WHERE project_id=$1 AND idempotency_key=$2 FOR UPDATE',[input.projectId,input.idempotencyKey]);job=existing.rows[0];if(!job||job.task_id!==input.taskId||job.task_run_id!==input.taskRunId||job.payload_hash!==input.payloadHash||job.actor_id!==input.actorId)throw Object.assign(new Error('Agent job idempotency key conflicts with a different execution.'),{status:409,code:'IDEMPOTENCY_CONFLICT'})}
-    if(inserted.rowCount)await this.event(client,input.projectId,job.id,'queued',input.actorId,{taskId:input.taskId,taskRunId:input.taskRunId})
+    if(inserted.rowCount)await AgentJobQueue.event(client,input.projectId,job.id,'queued',input.actorId,{taskId:input.taskId,taskRunId:input.taskRunId})
     return job
   }
 
   async claim(workerId:string,projectId?:string):Promise<AgentJob|null>{return withTransaction(this.pool,async({client})=>{
     const claimed=await claimNextLease<AgentJob>(client,'agent',workerId,this.leaseSeconds,projectId)
     if(!claimed)return null
-    await this.event(client,claimed.project_id,claimed.id,'claimed',claimed.actor_id,{workerId,attempt:claimed.attempts})
+    await AgentJobQueue.event(client,claimed.project_id,claimed.id,'claimed',claimed.actor_id,{workerId,attempt:claimed.attempts})
     return claimed
   })}
 
@@ -52,24 +52,28 @@ export class AgentJobQueue {
         await client.query(`UPDATE server_agent_jobs SET state='queued',lease_owner=NULL,lease_expires_at=NULL,last_error=NULL,updated_at=now() WHERE id=$1`,[job.id])
         await client.query(`UPDATE task_runs SET status='pending',completed_at=NULL,payload=jsonb_set(jsonb_set(payload,'{status}','"pending"'::jsonb,true),'{completedAt}','null'::jsonb,true) WHERE project_id=$1 AND id=$2 AND status IN ('running','paused')`,[job.project_id,job.task_run_id])
         await client.query(`INSERT INTO server_agent_recovery_records(id,project_id,job_id,reason,previous_state,recovered_state,payload) VALUES($1,$2,$3,$4,'running','queued',$5)`,[randomUUID(),job.project_id,job.id,reason,{taskRunId:job.task_run_id,attempt:job.attempts,retrySafe:true,providerReplay:false,completedStepsSkipped:completedSteps}])
-        await this.event(client,job.project_id,job.id,'requeued',null,{reason,attempt:job.attempts,completedStepsSkipped:completedSteps})
+        await AgentJobQueue.event(client,job.project_id,job.id,'requeued',null,{reason,attempt:job.attempts,completedStepsSkipped:completedSteps})
         continue
       }
-      await client.query(`UPDATE server_agent_jobs SET state='outcome_unknown',lease_owner=NULL,lease_expires_at=NULL,last_error='Worker lease expired; execution was not replayed.',updated_at=now() WHERE id=$1`,[job.id])
+      await client.query(`UPDATE server_agent_jobs SET state='outcome_unknown',control_requested=NULL,lease_owner=NULL,lease_expires_at=NULL,last_error='Worker lease expired; execution was not replayed.',updated_at=now() WHERE id=$1`,[job.id])
       await client.query(`UPDATE task_runs SET status='paused',payload=jsonb_set(payload,'{status}','"paused"'::jsonb,true),completed_at=NULL WHERE project_id=$1 AND id=$2 AND status IN ('pending','running')`,[job.project_id,job.task_run_id])
       await client.query(`UPDATE agent_invocations SET status='outcome_unknown',completed_at=now(),payload=jsonb_set(payload,'{status}','"outcome_unknown"'::jsonb,true) WHERE project_id=$1 AND task_run_id=$2 AND status='pending'`,[job.project_id,job.task_run_id])
       await client.query(`INSERT INTO server_agent_recovery_records(id,project_id,job_id,reason,previous_state,recovered_state,payload) VALUES($1,$2,$3,'lease_expired','running','outcome_unknown',$4)`,[randomUUID(),job.project_id,job.id,{taskRunId:job.task_run_id,attempt:job.attempts,automaticReplay:false}])
-      await this.event(client,job.project_id,job.id,'outcome_unknown',null,{reason:'lease_expired',taskRunId:job.task_run_id})
+      await AgentJobQueue.event(client,job.project_id,job.id,'outcome_unknown',null,{reason:'lease_expired',taskRunId:job.task_run_id})
     }
     return expired.rowCount??0
   })}
 
   async setControl(projectId:string,jobId:string,actorId:string,action:'pause'|'resume'|'cancel'):Promise<AgentJob>{return withTransaction(this.pool,({client})=>this.setControlInTransaction(client,projectId,jobId,actorId,action))}
 
-  async setControlInTransaction(client:PoolClient,projectId:string,jobId:string,actorId:string,action:'pause'|'resume'|'cancel'):Promise<AgentJob>{
+  setControlInTransaction(...args:Parameters<typeof AgentJobQueue.setControlInTransaction>){
+    return AgentJobQueue.setControlInTransaction(...args)
+  }
+
+  static async setControlInTransaction(client:PoolClient,projectId:string,jobId:string,actorId:string,action:'pause'|'resume'|'cancel'):Promise<AgentJob>{
     const result=await client.query<AgentJob>(`SELECT * FROM server_agent_jobs WHERE project_id=$1 AND id=$2 FOR NO KEY UPDATE`,[projectId,jobId]),job=result.rows[0]
     if(!job)throw Object.assign(new Error('Agent execution not found.'),{status:404,code:'NOT_FOUND'})
-    if(action==='pause'&&job.state==='running'){await client.query(`UPDATE server_agent_jobs SET control_requested='pause',updated_at=now() WHERE id=$1`,[jobId])}
+    if(action==='pause'&&job.state==='running'&&job.control_requested!=='cancel'){await client.query(`UPDATE server_agent_jobs SET control_requested='pause',updated_at=now() WHERE id=$1`,[jobId])}
     else if(action==='pause'&&job.state==='queued'){
       await client.query("UPDATE server_agent_jobs SET state='paused',updated_at=now() WHERE id=$1",[jobId])
       await client.query("UPDATE task_runs SET status='paused',payload=jsonb_set(payload,'{status}', '\"paused\"') WHERE project_id=$1 AND id=$2",[projectId,job.task_run_id])
@@ -80,7 +84,7 @@ export class AgentJobQueue {
     else if(action==='cancel'&&job.state==='running'){await client.query(`UPDATE server_agent_jobs SET control_requested='cancel',updated_at=now() WHERE id=$1`,[jobId])}
     else if(action==='cancel'&&['queued','paused'].includes(job.state)){await client.query(`UPDATE server_agent_jobs SET state='cancelled',control_requested=NULL,updated_at=now() WHERE id=$1`,[jobId]);await client.query(`UPDATE task_runs SET status='cancelled',completed_at=now(),payload=jsonb_set(jsonb_set(jsonb_set(payload,'{status}','"cancelled"'::jsonb,true),'{completedAt}',to_jsonb(now()::text),true),'{steps}',COALESCE((SELECT jsonb_agg(CASE WHEN step->>'status' IN ('pending','running') THEN jsonb_set(jsonb_set(step,'{status}','"cancelled"'::jsonb,true),'{error}',to_jsonb('Execution cancelled before the step completed.'::text),true) ELSE step END ORDER BY ordinal) FROM jsonb_array_elements(COALESCE(payload->'steps','[]'::jsonb)) WITH ORDINALITY AS steps(step,ordinal)),'[]'::jsonb),true) WHERE project_id=$1 AND id=$2 AND status IN ('pending','paused')`,[projectId,job.task_run_id])}
     else throw Object.assign(new Error('Execution cannot transition to the requested state.'),{status:409,code:'INVALID_TRANSITION'})
-    await this.event(client,projectId,jobId,action,actorId,{from:job.state})
+    await AgentJobQueue.event(client,projectId,jobId,action,actorId,{from:job.state})
     const changed=await client.query<AgentJob>('SELECT * FROM server_agent_jobs WHERE project_id=$1 AND id=$2',[projectId,jobId]);return changed.rows[0]!
   }
 
@@ -97,16 +101,23 @@ export class AgentJobQueue {
   async finish(job:AgentJob,workerId:string,state:'completed'|'failed',error?:string):Promise<boolean>{return withTransaction(this.pool,async({client})=>{
     const updated=await client.query(`UPDATE server_agent_jobs SET state=$3,last_error=$4,lease_owner=NULL,lease_expires_at=NULL,updated_at=now() WHERE id=$1 AND state='running' AND lease_owner=$2 AND fencing_token=$5 AND lease_expires_at>now() RETURNING id`,[job.id,workerId,state,error??null,job.fencing_token])
     if(!updated.rowCount)return false
-    await this.event(client,job.project_id,job.id,state,job.actor_id,error?{error}:{});return true
+    await AgentJobQueue.event(client,job.project_id,job.id,state,job.actor_id,error?{error}:{});return true
   })}
 
-  async finishExecution(job:AgentJob,workerId:string,state:'completed'|'failed',error?:string):Promise<boolean>{return withTransaction(this.pool,async({client})=>{
+  async finishExecution(job:AgentJob,workerId:string,state:'completed'|'failed',error?:string,imageBatchFailed=false):Promise<boolean>{return withTransaction(this.pool,async({client})=>{
     const current=await client.query<{control_requested:'pause'|'cancel'|null}>('SELECT control_requested FROM server_agent_jobs WHERE id=$1 AND lease_owner=$2 AND fencing_token=$3 AND lease_expires_at>now() AND state=\'running\' FOR UPDATE',[job.id,workerId,job.fencing_token]);if(!current.rowCount)return false
-    const control=current.rows[0]!.control_requested,nextJobState=control==='pause'?'paused':control==='cancel'?'cancelled':state,nextRunState=control==='pause'?'paused':control==='cancel'?'cancelled':state==='completed'?'succeeded':'failed'
+    let control=current.rows[0]!.control_requested
+    if(control==='pause'&&imageBatchFailed)control=null
+    if(control==='pause'&&state==='failed'){
+      const direct=await client.query("SELECT 1 FROM agent_run_details WHERE project_id=$1 AND task_run_id=$2 AND payload->'director' ? 'directSkill'",[job.project_id,job.task_run_id])
+      if(direct.rowCount)control=null
+    }
+    const nextJobState=control==='pause'?'paused':control==='cancel'?'cancelled':state
+    const nextRunState=nextJobState==='completed'?'succeeded':nextJobState
     const changed=await client.query(`UPDATE server_agent_jobs SET state=$3,control_requested=NULL,last_error=$4,lease_owner=NULL,lease_expires_at=NULL,updated_at=now() WHERE id=$1 AND state='running' AND lease_owner=$2 AND fencing_token=$5 AND lease_expires_at>now() RETURNING id`,[job.id,workerId,nextJobState,error??null,job.fencing_token])
     if(!changed.rowCount)return false
     await client.query(`UPDATE task_runs SET status=$3,completed_at=CASE WHEN $3 IN ('succeeded','failed','cancelled') THEN now() ELSE NULL END,payload=jsonb_set(jsonb_set(jsonb_set(payload,'{status}',to_jsonb($3::text),true),'{completedAt}',CASE WHEN $3 IN ('succeeded','failed','cancelled') THEN to_jsonb(now()::text) ELSE 'null'::jsonb END,true),'{steps}',COALESCE((SELECT jsonb_agg(CASE WHEN $3 IN ('failed','cancelled') AND step->>'status' IN ('pending','running') THEN jsonb_set(jsonb_set(step,'{status}','"cancelled"'::jsonb,true),'{error}',to_jsonb(CASE WHEN $3='cancelled' THEN 'Execution cancelled before the step completed.' ELSE 'Step was not started because execution failed.' END),true) ELSE step END ORDER BY ordinal) FROM jsonb_array_elements(COALESCE(payload->'steps','[]'::jsonb)) WITH ORDINALITY AS steps(step,ordinal)),'[]'::jsonb),true) WHERE project_id=$1 AND id=$2`,[job.project_id,job.task_run_id,nextRunState])
-    await this.event(client,job.project_id,job.id,nextJobState,job.actor_id,error?{error}:{});return true
+    await AgentJobQueue.event(client,job.project_id,job.id,nextJobState,job.actor_id,error?{error}:{});return true
   })}
 
   async finishRequestedControl(job:AgentJob,workerId:string):Promise<boolean>{return withTransaction(this.pool,async({client})=>{
@@ -114,21 +125,21 @@ export class AgentJobQueue {
     const state=action==='pause'?'paused':'cancelled',runStatus=state==='paused'?'paused':'cancelled'
     const changed=await client.query('UPDATE server_agent_jobs SET state=$3,control_requested=NULL,lease_owner=NULL,lease_expires_at=NULL,updated_at=now() WHERE id=$1 AND lease_owner=$2 AND fencing_token=$4 AND lease_expires_at>now() RETURNING id',[job.id,workerId,state,job.fencing_token]);if(!changed.rowCount)return false
     await client.query("UPDATE task_runs SET status=$3,completed_at=CASE WHEN $3='cancelled' THEN now() ELSE NULL END,payload=jsonb_set(jsonb_set(jsonb_set(payload,'{status}',to_jsonb($3::text),true),'{completedAt}',CASE WHEN $3='cancelled' THEN to_jsonb(now()::text) ELSE 'null'::jsonb END,true),'{steps}',COALESCE((SELECT jsonb_agg(CASE WHEN $3='cancelled' AND step->>'status' IN ('pending','running') THEN jsonb_set(jsonb_set(step,'{status}','\"cancelled\"'::jsonb,true),'{error}',to_jsonb('Execution cancelled before the step completed.'::text),true) ELSE step END ORDER BY ordinal) FROM jsonb_array_elements(COALESCE(payload->'steps','[]'::jsonb)) WITH ORDINALITY AS steps(step,ordinal)),'[]'::jsonb),true) WHERE project_id=$1 AND id=$2",[job.project_id,job.task_run_id,runStatus])
-    await this.event(client,job.project_id,job.id,state,job.actor_id,{requested:action});return true
+    await AgentJobQueue.event(client,job.project_id,job.id,state,job.actor_id,{requested:action});return true
   })}
 
   async markOutcomeUnknown(job:AgentJob,workerId:string,reason:string):Promise<boolean>{return withTransaction(this.pool,async({client})=>{
-    const changed=await client.query(`UPDATE server_agent_jobs SET state='outcome_unknown',lease_owner=NULL,lease_expires_at=NULL,last_error=$3,updated_at=now() WHERE id=$1 AND state='running' AND lease_owner=$2 AND fencing_token=$4 AND lease_expires_at>now() RETURNING id`,[job.id,workerId,reason.slice(0,240),job.fencing_token])
+    const changed=await client.query(`UPDATE server_agent_jobs SET state='outcome_unknown',control_requested=NULL,lease_owner=NULL,lease_expires_at=NULL,last_error=$3,updated_at=now() WHERE id=$1 AND state='running' AND lease_owner=$2 AND fencing_token=$4 AND lease_expires_at>now() RETURNING id`,[job.id,workerId,reason.slice(0,240),job.fencing_token])
     if(!changed.rowCount)return false
     await client.query(`UPDATE task_runs SET status='paused',completed_at=NULL,payload=jsonb_set(jsonb_set(payload,'{status}','"paused"'::jsonb,true),'{error}',to_jsonb($3::text),true) WHERE project_id=$1 AND id=$2`,[job.project_id,job.task_run_id,reason.slice(0,240)])
     await client.query(`UPDATE agent_invocations SET status='outcome_unknown',completed_at=now(),payload=jsonb_set(jsonb_set(payload,'{status}','"outcome_unknown"'::jsonb,true),'{error}',to_jsonb($3::text),true) WHERE project_id=$1 AND task_run_id=$2 AND status='pending'`,[job.project_id,job.task_run_id,reason.slice(0,240)])
     await client.query(`INSERT INTO server_agent_recovery_records(id,project_id,job_id,reason,previous_state,recovered_state,payload) VALUES($1,$2,$3,'provider_outcome_unknown','running','outcome_unknown',$4)`,[randomUUID(),job.project_id,job.id,{taskRunId:job.task_run_id,automaticReplay:false,reason:reason.slice(0,240)}])
-    await this.event(client,job.project_id,job.id,'outcome_unknown',null,{reason:'provider_outcome_unknown'});return true
+    await AgentJobQueue.event(client,job.project_id,job.id,'outcome_unknown',null,{reason:'provider_outcome_unknown'});return true
   })}
 
   async history(projectId:string,jobId:string){return this.pool.query(`SELECT id,event_type,actor_id,occurred_at,payload FROM server_agent_job_events WHERE project_id=$1 AND job_id=$2 ORDER BY occurred_at,id`,[projectId,jobId]).then(r=>r.rows)}
   async directorProgress(client:PoolClient,job:AgentJob,type:'director_context_read'|'director_knowledge_started'|'director_knowledge_finished'){
-    await this.event(client,job.project_id,job.id,type,job.actor_id,{})
+    await AgentJobQueue.event(client,job.project_id,job.id,type,job.actor_id,{})
   }
-  private async event(client:PoolClient,projectId:string,jobId:string,type:string,actorId:string|null,payload:Record<string,unknown>){await client.query(`INSERT INTO server_agent_job_events(id,project_id,job_id,event_type,actor_id,payload) VALUES($1,$2,$3,$4,$5,$6)`,[randomUUID(),projectId,jobId,type,actorId,payload])}
+  private static async event(client:PoolClient,projectId:string,jobId:string,type:string,actorId:string|null,payload:Record<string,unknown>){await client.query(`INSERT INTO server_agent_job_events(id,project_id,job_id,event_type,actor_id,payload) VALUES($1,$2,$3,$4,$5,$6)`,[randomUUID(),projectId,jobId,type,actorId,payload])}
 }

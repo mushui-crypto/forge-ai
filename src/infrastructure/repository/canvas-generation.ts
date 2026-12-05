@@ -12,8 +12,13 @@ export type CanvasGeneration = {
  slots:{x:number;y:number;width:number;height:number}[]
 }
 
+export function canvasImageSize(ratio:number){
+ return {width:Math.round(320*Math.min(1,ratio)),height:Math.round(320/Math.max(1,ratio))}
+}
+
 export function reserveCanvasGeneration(type:CanvasGeneration['type'],count:number,occupied:CanvasGeneration['slots'],ratio=1):CanvasGeneration{
- const width=type==='image'?Math.round(320*Math.min(1,ratio)):320,height=type==='image'?Math.round(320/Math.max(1,ratio)):150,gap=24,columns=Math.min(2,count)
+ const {width,height}=type==='image'?canvasImageSize(ratio):{width:320,height:150}
+ const gap=24,columns=Math.min(2,count)
  const footprint={width:columns*(width+gap)-gap,height:Math.ceil(count/columns)*(height+gap)-gap}
  const overlaps=(x:number,y:number)=>occupied.some(box=>x<box.x+box.width&&x+footprint.width>box.x&&y<box.y+box.height&&y+footprint.height>box.y)
  let index=0
@@ -108,4 +113,19 @@ export function resolveCanvasGenerationSources<T extends {id:string}>(
 export function readCanvasReferenceSelection(content:unknown){
  return content&&typeof content==='object'&&'referenceSourceId' in content&&typeof content.referenceSourceId==='string'
   ?content.referenceSourceId:undefined
+}
+
+export const CANVAS_GENERATIONS_REFRESH_EVENT = 'forge-canvas-generations-refresh'
+
+export function hasActiveCanvasGenerations(
+ runs:readonly Pick<CanvasGenerationRun,'ready'|'interrupted'>[],
+ nodeRuns:readonly Pick<CanvasNodeRun,'state'>[] = [],
+): boolean {
+ return runs.some(run=>!run.ready&&!run.interrupted)||
+  nodeRuns.some(run=>run.state==='queued'||run.state==='running')
+}
+
+export function notifyCanvasGenerationsChanged(projectId:string,canvasId:string){
+ if(typeof window==='undefined')return
+ window.dispatchEvent(new CustomEvent(CANVAS_GENERATIONS_REFRESH_EVENT,{detail:{projectId,canvasId}}))
 }

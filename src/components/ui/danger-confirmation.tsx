@@ -1,9 +1,9 @@
 import { useRef, useState } from 'react'
-import { Trash2, X } from 'lucide-react'
+import { TriangleAlert } from 'lucide-react'
 import { AlertDialog } from 'radix-ui'
 import { Button } from './button'
 import { restoreDialogFocus } from './dialog-focus'
-import './danger-confirmation.css'
+import {AlertModalDialog, ModalHeader, ModalBody, ModalFooter} from './modal'
 
 export type DangerAction = {
   title: string
@@ -16,7 +16,7 @@ export type DangerAction = {
   run: () => Promise<void>
 }
 
-export function DangerConfirmation({ action, onClose, fallbackFocus, appearance }: {
+export function DangerConfirmation({ action, onClose, fallbackFocus, appearance = 'glass' }: {
   action: DangerAction
   onClose: () => void
   fallbackFocus?: () => HTMLElement | null
@@ -25,7 +25,6 @@ export function DangerConfirmation({ action, onClose, fallbackFocus, appearance 
   const submitting = useRef(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const glass = appearance === 'glass'
 
   function dismiss() {
     if (!submitting.current) onClose()
@@ -47,37 +46,15 @@ export function DangerConfirmation({ action, onClose, fallbackFocus, appearance 
     }
   }
 
-  const copy = <>
-    <AlertDialog.Title asChild><h2>{action.title}</h2></AlertDialog.Title>
-    <AlertDialog.Description>{action.description}</AlertDialog.Description>
-  </>
-
-  return <AlertDialog.Root open onOpenChange={open => { if (!open) dismiss() }}>
-    <AlertDialog.Portal>
-      <AlertDialog.Overlay className="modal-backdrop"/>
-      <AlertDialog.Content className="modal danger-confirmation" data-appearance={appearance}
-        aria-busy={busy}
-        onKeyDown={event => {
-          if (glass || event.key === 'Escape') event.stopPropagation()
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            dismiss()
-          }
-        }}
-        onCloseAutoFocus={event => restoreDialogFocus(event, action.opener, fallbackFocus?.())}>
-        {glass ? <div className="danger-confirmation-heading">
-          <span className="danger-confirmation-icon" aria-hidden="true"><Trash2 size={20}/></span>
-          <div>{copy}</div>
-          <Button type="button" variant="ghost" size="icon" className="danger-confirmation-close"
-            aria-label="关闭确认弹窗" disabled={busy} onClick={dismiss}><X aria-hidden="true"/></Button>
-        </div> : copy}
-        {error && <p className="danger-confirmation-error" role="alert">{error}</p>}
-        <div className="modal-actions">
-          <AlertDialog.Cancel asChild><Button type="button" variant="outline" disabled={busy}>取消</Button></AlertDialog.Cancel>
-          <AlertDialog.Action asChild><Button type="button" variant={action.confirmVariant ?? 'destructive'} aria-disabled={busy}
-            onClick={event => { event.preventDefault(); void confirm() }}>{busy ? action.busyLabel ?? '正在处理…' : error && action.retryLabel ? action.retryLabel : action.confirmLabel}</Button></AlertDialog.Action>
-        </div>
-      </AlertDialog.Content>
-    </AlertDialog.Portal>
-  </AlertDialog.Root>
+  return <AlertModalDialog open size="sm" busy={busy} contentClassName="danger-confirmation" data-appearance={appearance}
+    onOpenChange={open => { if (!open) dismiss() }}
+    onCloseAutoFocus={event => restoreDialogFocus(event, action.opener, fallbackFocus?.())}>
+    <ModalHeader title={action.title} icon={<TriangleAlert size={20}/>} closeLabel="关闭确认弹窗"/>
+    <ModalBody><AlertDialog.Description>{action.description}</AlertDialog.Description></ModalBody>
+    <ModalFooter error={error} className="modal-actions">
+      <AlertDialog.Cancel asChild><Button type="button" variant="outline" disabled={busy}>取消</Button></AlertDialog.Cancel>
+      <Button type="button" variant={action.confirmVariant ?? 'destructive'} aria-disabled={busy}
+        onClick={() => void confirm()}>{busy ? action.busyLabel ?? '正在处理…' : error && action.retryLabel ? action.retryLabel : action.confirmLabel}</Button>
+    </ModalFooter>
+  </AlertModalDialog>
 }

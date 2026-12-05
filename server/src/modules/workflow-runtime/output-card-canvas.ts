@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto'
 import type {PoolClient} from 'pg'
 import type {CanvasObject} from '../../../../src/infrastructure/repository/domain.ts'
 import {StorageError} from '../storage/service.ts'
-import {mediaSha} from './output-staging.ts'
+import {byteSha256} from '../../shared/byte-sha256.ts'
 
 export type CardRef = {executionId:string|null;outputId:string}
 const imageTypes=['image/png','image/jpeg','image/webp','image/gif']
@@ -48,14 +48,14 @@ export async function captureCanvasOutputs(client:PoolClient,projectId:string,ca
     const bytes=text!==null?Buffer.from(text):null
     if(bytes?bytes.length>1024*1024||mime!=='text/plain':!imageTypes.includes(mime)||!material?.storage_key||
       !/^[a-f0-9]{64}$/.test(material.sha256)||Number(material.size_bytes)<1||Number(material.size_bytes)>50*1024*1024)throw unavailable()
-    if(bytes&&material&&(material.sha256!==mediaSha(bytes)||Number(material.size_bytes)!==bytes.length))throw unavailable()
+    if(bytes&&material&&(material.sha256!==byteSha256(bytes)||Number(material.size_bytes)!==bytes.length))throw unavailable()
     await client.query(`
       INSERT INTO workflow_output_card_canvas_sources
         (project_id,id,canvas_id,object_id,object_revision,asset_id,asset_version_id,material_id,media_type,inline_text,sha256,size_bytes,simulation)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
       ON CONFLICT (project_id,canvas_id,object_id,object_revision) DO NOTHING`,
       [projectId,randomUUID(),canvasId,object.id,object.revision,assetId,versionId,materialId,mime,text,
-        bytes?mediaSha(bytes):material.sha256,bytes?.length??material.size_bytes,material?.payload.mock===true])
+        bytes?byteSha256(bytes):material.sha256,bytes?.length??material.size_bytes,material?.payload.mock===true])
     const {rows:[source]}=await client.query('SELECT id FROM workflow_output_card_canvas_sources WHERE project_id=$1 AND canvas_id=$2 AND object_id=$3 AND object_revision=$4',[projectId,canvasId,object.id,object.revision])
     result.push({executionId:null,outputId:source.id})
   }

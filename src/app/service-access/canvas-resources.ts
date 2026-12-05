@@ -8,6 +8,14 @@ export type CanvasResource = {assetId:string;assetName:string;versionId:string;m
 type AssetRow = {id:string;projectId:string;name:string;currentVersionId:string|null;materialId?:string|null;materialMediaType?:string|null;materialMock?:boolean;currentMaterial?:MaterialRef|null}
 type ResourceState={projectId:string;query:string;items:CanvasResource[];error:string;revision:number;nextCursor:string|null;loadingMore:boolean}
 type AssetPage={items?:AssetRow[];assets?:AssetRow[];nextCursor:string|null}
+function pageResources(page:AssetPage,projectId:string):CanvasResource[]{
+ return (page.items??page.assets??[]).filter(row=>row.projectId===projectId&&row.currentVersionId).map(row=>({
+  assetId:row.id,assetName:row.name,versionId:row.currentVersionId!,materialId:row.materialId??row.currentMaterial?.id,
+  materialMediaType:row.materialMediaType??row.currentMaterial?.mediaType??undefined,materialMock:row.materialMock??row.currentMaterial?.mock,
+  ref:row.currentMaterial??undefined,
+ }))
+}
+
 type CachedResourceState={state:ResourceState;cachedAt:number}
 const resourceCache=new Map<string,CachedResourceState>()
 const invalidationListeners=new Map<string,Set<()=>void>>()
@@ -30,7 +38,7 @@ export function useCanvasResources(projectId:string,enabled:boolean,revision:num
   invalidationListeners.set(projectId,listeners)
   const invalidate=()=>setRequestRevision(value=>value+1)
   listeners.add(invalidate)
-  return()=>{listeners.delete(invalidate);if(!listeners.size)invalidationListeners.delete(projectId)}
+  return()=>{generation.current++;listeners.delete(invalidate);if(!listeners.size)invalidationListeners.delete(projectId)}
  },[projectId])
  useEffect(()=>{
   const request=++generation.current
@@ -41,7 +49,7 @@ export function useCanvasResources(projectId:string,enabled:boolean,revision:num
    resourceCache.delete(cacheKey);resourceCache.set(cacheKey,cached)
    const restored={...cached.state,query}
    setState(restored);setLoading(false)
-   const timer=setTimeout(()=>{resourceCache.delete(cacheKey);setRequestRevision(value=>value+1)},resourceCacheTtlMs-(Date.now()-cached.cachedAt))
+   const timer=setTimeout(()=>setRequestRevision(value=>value+1),resourceCacheTtlMs-(Date.now()-cached.cachedAt))
    return()=>clearTimeout(timer)
   }
   if(cached)resourceCache.delete(cacheKey)
@@ -54,23 +62,19 @@ export function useCanvasResources(projectId:string,enabled:boolean,revision:num
    if(query.trim())params.set('q',query.trim())
    void apiClient.get<AssetPage>(`${path}/assets?${params}` as `/api/v1/${string}`,signal).then(page=>{
     if(signal.aborted||request!==generation.current)return
-    const items=(page.items??page.assets??[]).filter(row=>row.projectId===projectId&&row.currentVersionId).map(row=>({
-     assetId:row.id,assetName:row.name,versionId:row.currentVersionId!,materialId:row.materialId??row.currentMaterial?.id,
-     materialMediaType:row.materialMediaType??row.currentMaterial?.mediaType??undefined,materialMock:row.materialMock??row.currentMaterial?.mock,
-     ref:row.currentMaterial??undefined,
-    }))
+    const items=pageResources(page,projectId)
     const next={projectId,query,items,error:'',revision,nextCursor:page.nextCursor,loadingMore:false}
     rememberResources(cacheKey,next);setState(next)
-    refreshTimer=setTimeout(()=>{resourceCache.delete(cacheKey);setRequestRevision(value=>value+1)},resourceCacheTtlMs)
+    refreshTimer=setTimeout(()=>setRequestRevision(value=>value+1),resourceCacheTtlMs)
    }).catch(()=>{
     if(!signal.aborted&&request===generation.current)setState({projectId,query,items:[],error:'资源加载失败，重新打开资源库可重试。',revision,nextCursor:null,loadingMore:false})
    }).finally(()=>{if(!signal.aborted)setLoading(false)})
   },query.trim()?220:0)
   return ()=>{clearTimeout(timer);if(refreshTimer)clearTimeout(refreshTimer);controller.abort()}
  },[projectId,enabled,revision,query,requestRevision])
- const loadMore=useCallback(async()=>{
+ async function loadMore(){
   const current=state
-  if(!enabled||!current?.nextCursor||current.loadingMore||moreLoading.current||current.projectId!==projectId||current.query!==query)return
+  if(!enabled||!current?.nextCursor||current.loadingMore||moreLoading.current||current.projectId!==projectId||current.query!==query||current.revision!==revision||loading)return
   const request=generation.current
   moreLoading.current=true
   setState(value=>value?{...value,loadingMore:true}:value)
@@ -79,13 +83,9 @@ export function useCanvasResources(projectId:string,enabled:boolean,revision:num
   if(query.trim())params.set('q',query.trim())
   try{
    const page=await apiClient.get<AssetPage>(`${path}/assets?${params}` as `/api/v1/${string}`)
-   const items=(page.items??page.assets??[]).filter(row=>row.projectId===projectId&&row.currentVersionId).map(row=>({
-    assetId:row.id,assetName:row.name,versionId:row.currentVersionId!,materialId:row.materialId??row.currentMaterial?.id,
-    materialMediaType:row.materialMediaType??row.currentMaterial?.mediaType??undefined,materialMock:row.materialMock??row.currentMaterial?.mock,
-    ref:row.currentMaterial??undefined,
-   }))
-   if(request===generation.current&&state?.projectId===projectId&&state.query===query){
-    const next={...state,items:[...state.items,...items],nextCursor:page.nextCursor,loadingMore:false}
+   const items=pageResources(page,projectId)
+   if(request===generation.current){
+    const next={...current,error:'',items:[...current.items,...items],nextCursor:page.nextCursor,loadingMore:false}
     rememberResources(resourceCacheKey(projectId,revision,query),next);setState(next)
    }
   }catch{
@@ -93,7 +93,7 @@ export function useCanvasResources(projectId:string,enabled:boolean,revision:num
   }finally{
    if(request===generation.current)moreLoading.current=false
   }
- },[enabled,projectId,query,revision,requestRevision])
+ }
  const retry=useCallback(()=>{resourceCache.delete(resourceCacheKey(projectId,revision,query));setRequestRevision(value=>value+1)},[projectId,query,revision])
  return state?.projectId===projectId&&state.query===query?{...state,loading,loadMore,retry}:null
 }

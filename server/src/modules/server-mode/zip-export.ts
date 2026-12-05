@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto'
 import type {PoolClient} from 'pg'
 import type {ExportRecord} from '../../../../src/infrastructure/repository/domain.ts'
-import {EXPORT_MAX_BYTES,EXPORT_MAX_ENTRIES,safeName,zip} from '../../../../src/services/export/file-builder.ts'
+import {EXPORT_MAX_BYTES,EXPORT_MAX_ENTRIES,safeName,zip} from '../../../../src/shared/export-file-builder.ts'
 import type {PostgresRepositorySet} from '../../persistence/postgres.ts'
 import type {ObjectStorageProvider} from '../storage/provider.ts'
 import {StorageError} from '../storage/service.ts'

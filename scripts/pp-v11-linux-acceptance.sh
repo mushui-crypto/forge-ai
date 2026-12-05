@@ -9,7 +9,7 @@ run_id="$(date +%Y%m%d%H%M%S)-$$"
 fixture_suffix="$(openssl rand -hex 8)"
 project="forge-pp-v11-linux-${run_id}"
 image="forge-pp-v11-linux:${run_id}"
-base_image="${FORGE_V11_LINUX_BASE_IMAGE:-node:24-bookworm-slim}"
+base_image="node:22-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee"
 test_container="${project}-test"
 pg_container="${project}-pg"
 store_container="${project}-s3"
@@ -29,9 +29,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if [ -z "${FORGE_V11_LINUX_BASE_IMAGE:-}" ] && docker image inspect forge-local-workflow-chromium:media >/dev/null 2>&1; then
-  base_image=forge-local-workflow-chromium:media
-fi
+mkdir -p node_modules
 docker build --build-arg "BASE_IMAGE=$base_image" -f scripts/docker/pp-v11-linux.Dockerfile -t "$image" .
 {
   printf 'candidate_commit=%s\n' "$(git rev-parse HEAD)"
@@ -47,10 +45,10 @@ docker build --build-arg "BASE_IMAGE=$base_image" -f scripts/docker/pp-v11-linux
 docker network create --internal "$network" >/dev/null
 docker run -d --name "$pg_container" --network "$network" --network-alias db \
   -e POSTGRES_DB=forge_ai_test -e POSTGRES_USER=forge_ai -e POSTGRES_HOST_AUTH_METHOD=trust \
-  postgres:17-alpine >/dev/null
+  postgres:17-alpine@sha256:3540c0362c809df084ffac0ae69fe794515f9de92692f02178bcdce0ef0302ac >/dev/null
 docker run -d --name "$store_container" --network "$network" --network-alias store \
   -e RUSTFS_ACCESS_KEY=forge-local-s3 -e RUSTFS_SECRET_KEY=forge-local-only-secret \
-  -e RUSTFS_ADDRESS=:9000 -e RUSTFS_CONSOLE_ENABLE=false rustfs/rustfs:latest /data >/dev/null
+  -e RUSTFS_ADDRESS=:9000 -e RUSTFS_CONSOLE_ENABLE=false rustfs/rustfs@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74 /data >/dev/null
 
 for _ in $(seq 1 60); do
   if docker exec "$pg_container" pg_isready -h 127.0.0.1 -U forge_ai -d forge_ai_test >/dev/null 2>&1; then break; fi
@@ -134,6 +132,7 @@ run_suite() {
   local suite="$1" database="$2" variable="$3" test_file="$4"
   docker exec "$pg_container" createdb -U forge_ai "$database"
   docker exec -e "DATABASE_URL_TEST=postgresql://forge_ai@127.0.0.1:54330/forge_ai_test" \
+    -e "FORGE_OUTPUT_PHASE_B_PRIVATE_DRAFT=${5:-false}" \
     -e "${variable}=postgresql://forge_ai@127.0.0.1:54330/${database}" \
     "$test_container" sh -ec "cd /workspace && node --test --test-reporter=tap scripts/${test_file}" \
     2>&1 | tee "$evidence_dir/${suite}.log" | tail -n 16
@@ -143,6 +142,7 @@ run_suite() {
 run_suite p09-d "forge_p09d_fixture_${fixture_suffix}" FORGE_P09D_FIXTURE_DATABASE p09-d-model-safety.test.mjs
 run_suite p003a forge_p003a_test FORGE_P003A_FIXTURE_DATABASE p003a-image-generation.test.mjs
 run_suite workflow-output-b "forge_output_b_fixture_${fixture_suffix}" FORGE_OUTPUT_PHASE_B_FIXTURE_DATABASE workflow-canvas-output-b.test.mjs
+run_suite private-workflow-output-b "forge_output_b_fixture_$(openssl rand -hex 8)" FORGE_OUTPUT_PHASE_B_FIXTURE_DATABASE workflow-canvas-output-b.test.mjs true
 
 docker exec -e DATABASE_URL_TEST=postgresql://forge_ai@127.0.0.1:54330/forge_ai_test \
   -e FORGE_AI_ENABLED=false "$test_container" sh -ec \
