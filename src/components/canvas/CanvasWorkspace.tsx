@@ -16,6 +16,7 @@ import type { WorkflowApplyAnalysis, WorkflowVisualAnchorSelection } from './can
 import { VisualAnchorsPopover, type ProjectVisualAnchorsController, type VisualAnchorTarget } from './VisualAnchorUI'
 import { CanvasGenerationStatus } from './CanvasGenerationStatus'
 import { CanvasGenerationOverlay } from './CanvasGenerationOverlay'
+import { CanvasErrorBoundary } from './CanvasErrorBoundary'
 import { CanvasWorkflowInputCard } from './CanvasWorkflowInputCard'
 import { CanvasManagedOutput } from './CanvasManagedOutput'
 import type {CharacterPreviewFrame,CharacterPreviewPayload} from './CharacterMultiviewPreview'
@@ -480,10 +481,15 @@ export type DirectorCanvasActions={
  locatePlan:(id:string)=>boolean
 }
 
-export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
+type CanvasWorkspaceProps=Props&{
  canvas:ReturnType<typeof useCanvasController>&{isSavePending?:()=>boolean;retrySave?:()=>void;discardChanges?:()=>Promise<boolean>}
  server?:{directorCanvasActions?:Ref<DirectorCanvasActions>;workflowNodes?:ProjectWorkflowNodes;workflowLocationRef?:Ref<(ids:string[])=>void>;onSelectCanvasNode?:(objectId:string)=>void;onAgentObjectSelect?:(object:CanvasAgentSelection|null)=>void;onAssetSkillSelection?:(source:CanvasAssetSkillSource|null,hint?:string)=>void;onRegenerateCharacterDirection?:(input:{canvasId:string;groupId:string;sourceAssetId?:string;sourceAssetVersionId?:string;sourceCanvasObjectId?:string;outputAssetId:string;baseVersionId:string;direction:string;notes:string})=>Promise<void>;onAdoptCharacterDirection?:(input:{canvasId:string;groupId:string;outputAssetId:string;direction:string;versionId:string})=>Promise<void>;onDropWorkflow?:(id:string,position:{x:number;y:number})=>void;directDraft?:boolean;draftStatus?:ReactNode;draftFeedback?:ReactNode;onRemoveBackground:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onTextToImage?:(objectId:string,expectedRevision:number)=>Promise<ConnectionCanvas>;onGenerateImage:(prompt:string,referenceObjectId?:string)=>Promise<void>;onRefreshGenerationSources?:()=>Promise<void>;pendingGeneration?:string;onRecoverGeneration?:()=>Promise<string>;onGenerateOutput?:(output:CanvasOutputRequest,type:'image'|'text',prompt:string)=>Promise<string|void>;onGeneratedCanvasSaved:(data:ConnectionCanvas)=>Promise<void>;onImageAction:(image:{id:string;name:string;width:number;height:number},action:CanvasImageAction,prompt?:string,includeReference?:boolean)=>Promise<void>;onApplyWorkflow?:(object:CanvasObject,analysis:WorkflowApplyAnalysis,anchors?:WorkflowVisualAnchorSelection)=>Promise<string|void>;visualAnchors?:ProjectVisualAnchorsController;onAddToOutput?:(ids:string[],opener:HTMLElement|null)=>void;imageModelControl:ReactNode;director:ReactNode;directorHistory?:ReactNode;aiToolItems?:ReactNode;openDirector:boolean;directorKey?:string;canEdit:boolean;execution:ReactNode;error?:string;projection?:import('@/services/workflow/canvas-execution').RunDetail|null;onDirectorToggle?:(open:boolean)=>void}
-}){
+}
+/** The canvas behind its own error boundary, so a canvas or play crash returns to the canvas instead of blanking the workspace. */
+export function CanvasWorkspaceView(props:CanvasWorkspaceProps){
+ return <CanvasErrorBoundary>{slot=><CanvasWorkspaceContent {...props} {...slot}/>}</CanvasErrorBoundary>
+}
+function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChange,notice}:CanvasWorkspaceProps&{onPlayModeChange?:(playing:boolean)=>void;notice?:string}){
  const [textImageId,setTextImageId]=useState<string|null>(null)
  const [importingImages,setImportingImages]=useState(false)
  const imageImportRequest=useRef<object|null>(null)
@@ -562,6 +568,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const zoomRef=useRef(zoom);zoomRef.current=zoom
  const [camera,setCamera]=useState(()=>({x:window.innerWidth>1000?215:35,y:30}))
  const cameraRef=useRef(camera);cameraRef.current=camera
+ /** Declared before the play callbacks: they read it while rendering, and a ref declared later is still in its TDZ then. */
+ const boardRef=useRef<HTMLDivElement>(null)
  const workspaceStateKey=canvas.readyProjectId===project.id&&canvas.document?.id?canvasWorkspaceStateKey(project.id,canvas.document.id):null
  const [hydratedWorkspaceStateKey,setHydratedWorkspaceStateKey]=useState<string|null>(null)
  const pointerRef=useRef<{x:number;y:number}|null>(null)
@@ -588,6 +596,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const playableSpawnRef=useRef<{heroId:string;x:number;y:number;width:number;height:number;camera:{x:number;y:number}}|null>(null)
  const playableKeysRef=useRef<Set<string>>(new Set())
  const [playEpoch,setPlayEpoch]=useState(0)
+ useEffect(()=>{onPlayModeChange?.(canvasMode==='playable')},[canvasMode,onPlayModeChange])
  const playableHero=useMemo(()=>playableHeroId?objects.find(o=>o.id===playableHeroId)??null:null,[objects,playableHeroId])
  const projectPlayContext=useMemo(()=>{
   const textNotes=objects.filter(o=>o.text?.trim()).map(o=>`${o.name} ${o.text}`).join(' ')
@@ -722,11 +731,12 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   playableCharRef.current={x:hero.x,y:hero.y,width:hero.width,height:hero.height,vx:0,vy:0,grounded:false,facing:inferred.facing,action:'idle',actionTimer:0}
   setPlayableRender({x:hero.x,y:hero.y,facing:inferred.facing,action:'idle',frameIndex:0})
   setPlayableHeroId(hero.id)
+  onPlayModeChange?.(true)
   setCanvasMode('playable')
   setPlayEpoch(value=>value+1)
   boardRef.current?.focus({preventScroll:true})
   void ensurePlayableFrames(hero)
- },[ensurePlayableFrames,resolveObjectPlayConfig])
+ },[ensurePlayableFrames,onPlayModeChange,resolveObjectPlayConfig])
  const exitInPlacePlay=useCallback(()=>{
   const spawn=playableSpawnRef.current
   if(spawn){
@@ -912,7 +922,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const [generationType,setGenerationType]=useState('角色概念')
  const [frame,setFrame]=useState('1024 × 1024')
  const [progress,setProgress]=useState<number|null>(null)
- const [message,setMessage]=useState('')
+ const [message,setMessage]=useState(notice??'')
  const [agentPrompt,setAgentPrompt]=useState('将选中的画布对象整齐排列。')
  const [agentPreview,setAgentPreview]=useState(false)
  const [saveOpen,setSaveOpen]=useState(false)
@@ -946,7 +956,6 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  const [agentTaskResult,setAgentTaskResult]=useState<{taskId:string;runId:string;status:string;assetId:string|null;sourceObjectId:string}|null>(null)
  const [past,setPast]=useState<CanvasHistory[]>([])
  const [future,setFuture]=useState<CanvasHistory[]>([])
- const boardRef=useRef<HTMLDivElement>(null)
  const modalOpener=useRef<HTMLElement|null>(null)
  const closeCanvasDialog=(event:Event)=>restoreDialogFocus(event,modalOpener.current,boardRef.current)
  const workspaceRef=useRef<HTMLDivElement>(null)
