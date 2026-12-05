@@ -1106,6 +1106,7 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
   background:transparent;
   border-width:0;
   border-radius:0;
+  contain:layout paint;
 }
 
 
@@ -1115,6 +1116,9 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
   overflow:hidden;
   background-repeat:repeat;
   pointer-events:none;
+  contain:paint;
+  transform:translateZ(0);
+  backface-visibility:hidden;
 }
 .canvas-image-fill > img {
   position:absolute;
@@ -1123,6 +1127,29 @@ html:has(.canvas-workspace),body:has(.canvas-workspace){overscroll-behavior-x:no
   height:100%;
   max-width:none;
 }
+.canvas-material-fallback {
+  position:absolute;
+  inset:0;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
+  padding:12px;
+  color:#d8b19b;
+  background:#282326;
+  font-size:11px;
+  text-align:center;
+}
+.canvas-material-fallback.is-loading { color:#aeb7bd; background:#20252a; }
+.canvas-material-fallback button {
+  border:1px solid #71503f;
+  border-radius:4px;
+  padding:4px 7px;
+  color:#ffd0b4;
+  background:#3a2924;
+  font-size:10px;
+}
+.canvas-material-fallback button:hover { background:#4a3128; }
 .canvas-position-with-ratio {
   grid-template-columns:repeat(2,minmax(0,1fr)) 24px;
 }

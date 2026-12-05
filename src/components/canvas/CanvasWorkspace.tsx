@@ -35,7 +35,7 @@ import { CanvasResourceLibrary } from './CanvasResourceLibrary'
 import { resolveCanvasResource, useCanvasResources, type CanvasResource } from '@/app/service-access/canvas-resources'
 import { AgentComposer } from './AgentComposer'
 import {WorkflowConnections,type OpenCanvasOutputPicker} from './WorkflowConnections'
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type ReactNode, type MouseEvent, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type ReactNode, type MouseEvent, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { AlignLeft, AlignCenter, AlignRight, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceBetween, AlignStartHorizontal, AlignStartVertical, AlignVerticalSpaceBetween, FlipHorizontal2, FlipVertical2, RotateCwSquare, RotateCw } from 'lucide-react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Eye, EyeOff, Lock, Unlock, ChevronDown, ChevronRight, Circle, ClipboardPaste, Copy, Eraser, Expand, File, GitBranch, Group, ImageUp, Scan, ExternalLink, Hand, ImagePlus, Layers3, LayoutDashboard, LogIn, LogOut, Minus, MousePointer2, Move, PackagePlus, Pencil, Plus, Redo2, Ruler, Save, Sparkles, Square, Trash2, Type, Undo2, UserRound, Workflow, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -304,7 +304,7 @@ function CanvasAlignmentControls({enabled,onArrange}:{enabled:boolean;onArrange:
 const imageFillOptions:{value:ImageFillMode;label:string}[]=[
  {value:'fill',label:'填充'},{value:'fit',label:'适应'},{value:'crop',label:'裁切'},{value:'tile',label:'平铺'},
 ]
-function ImageFill({layer,visible=true}:{layer:CanvasObject;visible?:boolean}){
+const ImageFill=memo(function ImageFill({layer,visible=true}:{layer:CanvasObject;visible?:boolean}){
  const mode=layer.imageFillMode??'fill'
  const crop=mode==='crop'?layer.imageCrop:undefined
  const placement=crop&&layer.width>0&&layer.height>0?imagePlacement(layer.width,layer.height,crop.aspect,crop):undefined
@@ -318,6 +318,10 @@ function ImageFill({layer,visible=true}:{layer:CanvasObject;visible?:boolean}){
     width:`${placement.width/layer.width*100}%`,height:`${placement.height/layer.height*100}%`}:{}),
   }}/>
  </div>
+},(previous,next)=>previous.visible===next.visible&&previous.layer===next.layer)
+function CanvasMaterialFallback({status,onRetry}:{status:'missing'|'invalid'|'loading';onRetry:()=>void}){
+ if(status==='loading')return <div className="canvas-material-fallback is-loading" role="status">正在读取图片…</div>
+ return <div className="canvas-material-fallback" role="alert"><span>{status==='invalid'?'图片校验失败':'图片未读取'}</span><button type="button" onPointerDown={event=>event.stopPropagation()} onClick={event=>{event.stopPropagation();onRetry()}}>重新获取</button></div>
 }
 function ImageCropEditor({layer,aspect,zoom,onConfirm,onCancel}:{
  layer:CanvasObject;aspect:number;zoom:number;onConfirm:(crop:ImageCrop)=>void;onCancel:()=>void
@@ -2149,7 +2153,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    pasteLayers(clipboard.current);return
   }
   if((e.metaKey||e.ctrlKey)&&!e.altKey&&['z','y'].includes(e.key.toLowerCase())){e.preventDefault();if(e.shiftKey||e.key.toLowerCase()==='y')redo();else undo()}else if((e.key==='Delete'||e.key==='Backspace')&&canEdit&&selected.length){e.preventDefault();deleteSelected()}else if(!(e.target instanceof HTMLButtonElement)&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)&&selected.length){e.preventDefault();const dx=e.key==='ArrowLeft'?-1:e.key==='ArrowRight'?1:0,dy=e.key==='ArrowUp'?-1:e.key==='ArrowDown'?1:0;const moved=new Set(familyIds(selected.filter(id=>!lockedIds.has(id))));commit(objectsRef.current.map(o=>moved.has(o.id)?{...o,x:o.x+dx*(e.shiftKey?10:1),y:o.y+dy*(e.shiftKey?10:1)}:o))}}
- if(canvas.status==='loading'||canvas.status==='ready'&&canvas.readyProjectId!==project.id)return <main className="canvas-workspace" role="status">正在读取画布…</main>
+ if((canvas.status==='loading'&&!canvas.objects.length)||canvas.status==='ready'&&canvas.readyProjectId!==project.id)return <main className="canvas-workspace" role="status">正在读取画布…</main>
  if(canvas.status==='error')return <main className="canvas-workspace" role="alert"><p>{canvas.error}</p><Button className="ui-button" onClick={()=>void canvas.load()}>重试</Button></main>
   return <div ref={workspaceRef} data-direct-draft={server?.directDraft||undefined} className={`canvas-workspace${rulersVisible?' has-rulers':''}`} style={{'--canvas-left-panel-width':`${leftPanelWidth}px`,'--canvas-right-panel-width':`${rightPanelWidth}px`,'--canvas-selected-icon-stroke':'url("#'+selectedIconGradientId+'")'} as CSSProperties} onKeyDown={handleKey} onPointerMoveCapture={e=>{if(e.pointerType==='mouse')pointerRef.current={x:e.clientX,y:e.clientY}}}>
   <svg className="canvas-icon-defs" width="0" height="0" aria-hidden="true" focusable="false">
@@ -2488,7 +2492,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       <ImageCropEditor key={o.material?.id??o.image} layer={o} aspect={liveCropEditor.aspect} zoom={zoom/100}
        onConfirm={imageCrop=>{if(o.imageFillMode!=='crop'||imageCrop!==o.imageCrop)patch(o.id,{imageFillMode:'crop',imageCrop});setCropEditor(null);boardRef.current?.focus({preventScroll:true})}}
        onCancel={()=>{setCropEditor(null);boardRef.current?.focus({preventScroll:true})}}/>
-      :<ImageFill layer={o} visible={fillVisible}/>):<div className="canvas-blank"><ImagePlus size={25}/></div>)}{(imageGenerating&&!outputDraft||textImageId===o.id)&&<div className="canvas-generation-surface" aria-hidden="true"/>}{showStroke&&!workflowCard&&o.shape!=='pen'&&<div aria-hidden="true" className="canvas-layer-stroke" style={{
+      :<ImageFill layer={o} visible={fillVisible}/>):isImageLayer(o)&&o.material&&o.materialStatus&&o.materialStatus!=='ready'?<CanvasMaterialFallback status={o.materialStatus} onRetry={()=>void canvas.load()}/>:<div className="canvas-blank"><ImagePlus size={25}/></div>)}{(imageGenerating&&!outputDraft||textImageId===o.id)&&<div className="canvas-generation-surface" aria-hidden="true"/>}{showStroke&&!workflowCard&&o.shape!=='pen'&&<div aria-hidden="true" className="canvas-layer-stroke" style={{
       inset:strokeInset,borderColor:strokeColor,borderWidth:strokeWidth,
       borderRadius:o.shape==='ellipse'?'50%':o.shape==='rectangle'?Math.max(0,(o.cornerRadius??0)-strokeInset):textLayer?4:0,
      }}/>}{statusMessage&&<CanvasGenerationStatus key={statusMessage} message={statusMessage} loading={loading} detail={statusDetail}>
