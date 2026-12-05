@@ -638,6 +638,17 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     const productionFacing = serverInferred?.facing ?? inferred.facing
     const anchorId=hero.material?.id??hero.id
     const job=createSequenceFrameJob({id:`sequence-${hero.id}`,assetId:hero.id,kind:'character',anchorId,perspective:productionPerspective,facing:productionFacing,appearanceHint:hero.name,referenceMaterialId:hero.material?.id,directions:[...SEQUENCE_DIRECTIONS]})
+    const existingFrames = hero.sequenceFrames
+    if (existingFrames) {
+     for (const task of job.tasks) {
+      const direction = task.direction ?? 'front'
+      const ids = existingFrames.directionActions?.[direction]?.[task.action]?.frameIds
+        ?? existingFrames.actions?.[`${direction}:${task.action}`]?.frameIds
+        ?? (job.directions?.length === 1 ? existingFrames.actions?.[task.action]?.frameIds : undefined)
+      const ref = ids?.[task.frameIndex]
+      if (ref) { task.assetRef = ref; task.status = 'succeeded' }
+     }
+    }
     const done=await runSequenceFrameJob(job,{
      frameWidth:128,frameHeight:128,
      produce:input=>adapter.produce({...input,projectId:project.id,assetId:hero.id,anchorId,perspective:productionPerspective,facing:productionFacing,appearanceHint:hero.name,referenceMaterialId:hero.material?.id}),

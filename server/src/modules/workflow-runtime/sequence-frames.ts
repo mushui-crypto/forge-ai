@@ -96,7 +96,9 @@ export async function validateTransparentSequenceFrame(bytes: Uint8Array) {
 export async function composeSpriteSheet(frames: Array<{ bytes: Uint8Array; action: string; frameIndex: number }>, frameWidth: number, frameHeight: number) {
   const actions = new Map<string, typeof frames>()
   for (const frame of frames) { const group = actions.get(frame.action) ?? []; group.push(frame); actions.set(frame.action, group) }
-  if (actions.size > SEQUENCE_LIMITS.maxActions || [...actions.values()].some(group => group.length > SEQUENCE_LIMITS.maxFramesPerAction)) throw new Error('Sequence frame count exceeds limits.')
+  const isDirectionalLayout = actions.size > SEQUENCE_LIMITS.maxActions && [...actions.keys()].every(action => action.includes(':'))
+  const maxRows = isDirectionalLayout ? SEQUENCE_LIMITS.maxActions * 8 : SEQUENCE_LIMITS.maxActions
+  if (actions.size > maxRows || [...actions.values()].some(group => group.length > SEQUENCE_LIMITS.maxFramesPerAction)) throw new Error('Sequence frame count exceeds limits.')
   const columns = Math.max(...[...actions.values()].map(group => group.length), 1)
   const rows = actions.size
   if (columns * frameWidth > SEQUENCE_LIMITS.maxSheetWidth || rows * frameHeight > SEQUENCE_LIMITS.maxSheetHeight) throw new Error('Sprite sheet exceeds limits.')

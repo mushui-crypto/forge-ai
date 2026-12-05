@@ -11,6 +11,7 @@ import {
   type PersistedSequenceFrames,
   type SequenceAction,
   type SequenceFacing,
+  type SequenceDirection,
   type SequencePerspective,
   SEQUENCE_DIRECTIONS,
 } from '@/game/sequence-frame-pipeline'
@@ -67,7 +68,7 @@ export function SequenceFrameModal({
   const adapter = useMemo(() => providedAdapter ?? createProductionSequenceFrameAdapter(), [providedAdapter])
   const [viewTab, setViewTab] = useState<'sequence' | 'spritesheet'>('sequence')
   const [activeAction, setActiveAction] = useState<'idle' | 'move' | 'action'>('idle')
-  const [activeDirection, setActiveDirection] = useState<string>('front')
+  const [activeDirection, setActiveDirection] = useState<SequenceDirection>('front')
   const [playing, setPlaying] = useState(true)
   const [fps, setFps] = useState(8)
   const [frameCursor, setFrameCursor] = useState(0)
@@ -214,6 +215,7 @@ export function SequenceFrameModal({
           const existingIds = sequenceFrames.actions?.[`${task.direction}:${task.action}`]?.frameIds ?? sequenceFrames.actions?.[task.action]?.frameIds
           const existingRef = existingIds?.[task.frameIndex]
           const isTarget =
+            (only.direction === undefined || (task.direction ?? 'front') === only.direction) &&
             (only.action === undefined || task.action === only.action) &&
             (only.frameIndex === undefined || task.frameIndex === only.frameIndex)
           if (existingRef && !isTarget) {
@@ -607,7 +609,7 @@ export function SequenceFrameModal({
                   size="sm"
                   variant="outline"
                   disabled={!canEdit || Boolean(busyAction)}
-                  onClick={() => void runGeneration({ action: activeAction })}
+                  onClick={() => void runGeneration({ direction: activeDirection, action: activeAction })}
                 >
                   <RefreshCw size={13} aria-hidden="true" />
                   {busyAction === `rerun:${activeAction}` ? '重跑中…' : '局部重跑该动作'}
@@ -638,7 +640,7 @@ export function SequenceFrameModal({
                         <button
                           type="button"
                           disabled={!canEdit || Boolean(busyAction)}
-                          onClick={() => void runGeneration({ action: activeAction, frameIndex: index })}
+                          onClick={() => void runGeneration({ direction: activeDirection, action: activeAction, frameIndex: index })}
                           title="重抽此帧"
                           aria-label={`重抽第 ${index + 1} 帧`}
                         >
