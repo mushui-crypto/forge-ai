@@ -21,7 +21,7 @@ export const sequenceJobsApi = {
   start: (projectId: string, input: StartSequenceJobInput) =>
     apiClient.post<{ job: SequenceJobView; created: boolean }>(base(projectId) as `/api/v1/${string}`, input).then(result => result.job),
   list: (projectId: string, signal?: AbortSignal) =>
-    apiClient.get<{ jobs: SequenceJobView[] }>(base(projectId) as `/api/v1/${string}`, signal).then(result => result.jobs),
+    apiClient.get<{ jobs: SequenceJobView[] }>(base(projectId) as `/api/v1/${string}`, signal).then(result => Array.isArray(result?.jobs) ? result.jobs : []),
   resume: (projectId: string, jobId: string, target?: { direction: SequenceDirection; action: SequenceSheetAction }) =>
     apiClient.post<{ job: SequenceJobView }>(`${base(projectId)}/${encodeURIComponent(jobId)}/resume` as `/api/v1/${string}`, target ?? {}).then(result => result.job),
 }
@@ -39,13 +39,15 @@ export function useSequenceFrameJobs(projectId: string, enabled: boolean, api = 
   const anyActive = Object.values(jobs).some(isSequenceJobActive)
   const merge = useCallback((job: SequenceJobView) => setJobs(current => ({ ...current, [job.assetId]: job })), [])
   const loaded = useRef(false)
+  const failures = useRef(0)
 
   useEffect(() => {
-    if (!enabled || (loaded.current && !anyActive)) return
+    if (!enabled || (loaded.current && !anyActive && !failures.current)) return
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
       api.list(projectId, controller.signal).then(list => {
         loaded.current = true
+        failures.current = 0
         setLoadError('')
         setJobs(current => {
           const next = { ...current }
@@ -54,9 +56,11 @@ export function useSequenceFrameJobs(projectId: string, enabled: boolean, api = 
         })
       }).catch(error => {
         if (controller.signal.aborted) return
+        failures.current = Math.min(failures.current + 1, 5)
         setLoadError(error instanceof Error ? error.message : '无法读取序列帧进度')
       }).finally(() => { if (!controller.signal.aborted) setTick(value => value + 1) })
-    }, loaded.current ? POLL_MS : 0)
+    // Errors back off (3s → 48s) so an unavailable endpoint never turns into a request loop.
+    }, failures.current ? POLL_MS * 2 ** (failures.current - 1) : loaded.current ? POLL_MS : 0)
     return () => { controller.abort(); window.clearTimeout(timer) }
   }, [api, anyActive, enabled, projectId, tick])
 
