@@ -140,7 +140,7 @@ export async function runImageSkill(ctx: Context) {
         }
       }
     }
-    for(const group of directions.map((_,index)=>[index]))await batch(group)
+    for(const group of [[0],[2,6],[4],[1,3],[5,7]])await batch(group)
     ctx.stage('validating')
     preview=await sheet(directions.map((_,i)=>candidates.get(i)!.image),edge,4)
     const review=async(image:Buffer)=> {
