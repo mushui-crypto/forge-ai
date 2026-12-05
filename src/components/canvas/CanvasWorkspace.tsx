@@ -737,6 +737,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   window.addEventListener('keyup',up)
   window.addEventListener('blur',blur)
   let raf=0,last=performance.now(),animClock=0
+  let previousAction: 'idle' | 'move' | 'action' = 'idle'
   const tick=(now:number)=>{
    const dt=Math.min(0.05,Math.max(0.001,(now-last)/1000))
    last=now
@@ -768,6 +769,10 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
       viewportWidth:board.clientWidth,viewportHeight:board.clientHeight,dt,
      })
      if(followed)setCameraPosition(followed.x,followed.y)
+    }
+    if (stepped.action !== previousAction) {
+     animClock = 0
+     previousAction = stepped.action
     }
     const fps=stepped.action==='action'?12:stepped.action==='move'?10:5
     setPlayableRender({x:stepped.x,y:stepped.y,facing:stepped.facing,action:stepped.action,frameIndex:Math.floor(animClock*fps)})

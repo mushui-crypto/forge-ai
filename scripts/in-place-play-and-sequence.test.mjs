@@ -7,6 +7,8 @@ import {
   isSequenceFramesComplete,
   runSequenceFrameJob,
 } from '../src/game/sequence-frame-pipeline.ts'
+import sharp from 'sharp'
+import { normalizeSequenceFrame, promptForSequenceFrame } from '../server/src/modules/workflow-runtime/sequence-frames.ts'
 import { inferCharacterPlayConfig } from '../src/game/character-inference.ts'
 import {
   computePlayableCameraFollow,
@@ -95,6 +97,36 @@ test('inferCharacterPlayConfig infers perspective/facing from context and honors
   assert.equal(manual.facing, 'right')
   assert.equal(manual.perspectiveSource, 'manual')
   assert.equal(manual.facingSource, 'manual')
+})
+
+test('sequence frame normalization trims transparent margins and anchors the subject to the shared foot baseline', async () => {
+  const source = await sharp({
+    create: { width: 100, height: 100, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+  })
+    .composite([{ input: { create: { width: 20, height: 30, channels: 4, background: { r: 255, g: 90, b: 40, alpha: 1 } } }, left: 40, top: 10 }])
+    .png()
+    .toBuffer()
+  const result = await normalizeSequenceFrame(source, 64, 64)
+  const { data, info } = await sharp(result.bytes).raw().toBuffer({ resolveWithObject: true })
+  let minY = info.height
+  let maxY = -1
+  for (let y = 0; y < info.height; y += 1) {
+    for (let x = 0; x < info.width; x += 1) {
+      if (data[(y * info.width + x) * info.channels + 3] > 0) {
+        minY = Math.min(minY, y)
+        maxY = Math.max(maxY, y)
+      }
+    }
+  }
+  assert.equal(minY, 0)
+  assert.equal(maxY, 63)
+  assert.deepEqual(result.pivot, { x: 32, y: 61 })
+})
+
+test('sequence frame prompts require a shared camera, scale, and foot baseline', () => {
+  const prompt = promptForSequenceFrame({ action: 'move', frameIndex: 2, anchorId: 'anchor-1', perspective: 'side', facing: 'left' })
+  assert.match(prompt, /same camera, scale, proportions/i)
+  assert.match(prompt, /same bottom baseline/i)
 })
 
 test('playable-world physics handles side-view gravity/platforming, topdown 4-way collision, background exclusion, and camera follow', () => {
