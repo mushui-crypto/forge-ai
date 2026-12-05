@@ -34,10 +34,14 @@ export function useWorkflowImagePreviews(projectId:string,run:RunDetail|null|und
         cursor=page.nextCursor
       }while(cursor&&outputs.size<selected.size)
       const previews=await Promise.allSettled([...outputs].map(async ([nodeRunId,outputId])=>{
-        const data=await apiClient.get<{content?:string;mediaType:string}>(`${path}/${encodeURIComponent(outputId)}/content?preview=true`,signal)
-        if(data.mediaType!=='image/webp'||!data.content)throw Error('图片预览不可用')
+        // Canvas uses the image at arbitrary zoom levels, so a thumbnail will
+        // become visibly soft as soon as the object is enlarged. Keep the
+        // preview endpoint for list/card surfaces only and fetch the verified
+        // original bytes here.
+        const data=await apiClient.get<{content?:string;mediaType:string}>(`${path}/${encodeURIComponent(outputId)}/content`,signal)
+        if(!data.content||!data.mediaType.startsWith('image/'))throw Error('图片内容不可用')
         const image=new Image()
-        image.src=`data:image/webp;base64,${data.content}`
+        image.src=`data:${data.mediaType};base64,${data.content}`
         await image.decode()
         return [nodeRunId,{src:image.src,aspect:image.naturalWidth/image.naturalHeight}] as const
       }))
