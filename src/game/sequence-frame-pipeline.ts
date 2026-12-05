@@ -5,6 +5,8 @@ export type SequencePerspective = 'side' | 'topdown'
 export type SequenceFacing = 'left' | 'right'
 export type SequenceMode = '2d' | '2.5d'
 export type SequenceDirection = 'front' | 'front_right' | 'right' | 'back_right' | 'back' | 'back_left' | 'left' | 'front_left'
+export type SequenceActionFrames = { frameIds: string[]; frameCount: number }
+export type SequenceDirectionActions = Record<SequenceDirection, Partial<Record<SequenceAction, SequenceActionFrames>>>
 export const SEQUENCE_DIRECTIONS: readonly SequenceDirection[] = ['front','front_right','right','back_right','back','back_left','left','front_left']
 export type SpritePivot = { x: number; y: number }
 export type FrameStatus = 'pending' | 'running' | 'succeeded' | 'failed'
@@ -26,6 +28,7 @@ export type SequenceFrameSpec = {
   frameWidth: number
   frameHeight: number
   actions: Record<string, { frameIds: string[]; frameCount: number }>
+  directionActions?: SequenceDirectionActions
   transparent: true
   anchorId: string
   version: number
@@ -34,6 +37,7 @@ export type SequenceFrameSpec = {
   pivot?: SpritePivot
   mode?: SequenceMode
   direction?: SequenceDirection
+  directions?: SequenceDirection[]
 }
 export type PersistedSequenceFrames = {
   anchorId: string
@@ -43,12 +47,14 @@ export type PersistedSequenceFrames = {
   frameHeight: number
   pivot: SpritePivot
   actions: Record<string, { frameIds: string[]; frameCount: number }>
+  directionActions?: SequenceDirectionActions
   spriteSheetAssetId?: string
   spriteSheetMaterialId?: string
   spriteSheetRef?: string
   updatedAt: string
   mode?: SequenceMode
   direction?: SequenceDirection
+  directions?: SequenceDirection[]
 }
 export type SequenceFrameJob = {
   id: string
@@ -204,7 +210,7 @@ export async function runSequenceFrameJob(
     validateFrame?: (input: { assetRef: string; frameWidth: number; frameHeight: number; pivot?: SpritePivot; action: SequenceAction; frameIndex: number }) => string[]
     frameWidth: number
     frameHeight: number
-    only?: { action?: SequenceAction; frameIndex?: number }
+    only?: { direction?: SequenceDirection; action?: SequenceAction; frameIndex?: number }
     onProgress?: (job: SequenceFrameJob) => void
   }
 ): Promise<SequenceFrameJob> {
@@ -213,6 +219,7 @@ export async function runSequenceFrameJob(
   const selected = next.tasks.filter(
     task =>
       (deps.only?.action === undefined || task.action === deps.only.action) &&
+      (deps.only?.direction === undefined || (task.direction ?? next.direction ?? 'front') === deps.only.direction) &&
       (deps.only?.frameIndex === undefined || task.frameIndex === deps.only.frameIndex) &&
       task.status !== 'succeeded'
   )
@@ -330,9 +337,14 @@ export async function runSequenceFrameJob(
 
   if (next.tasks.every(task => task.status === 'succeeded')) {
     const actions: SequenceFrameSpec['actions'] = {}
-    for (const action of ACTIONS[next.kind]) {
-      const frames = next.tasks.filter(task => task.action === action)
-      actions[action] = { frameIds: frames.map(frame => frame.assetRef!), frameCount: frames.length }
+    const directions = next.directions ?? [next.direction ?? 'front']
+    const directionActions = {} as SequenceDirectionActions
+    for (const direction of directions) for (const action of ACTIONS[next.kind]) {
+      const frames = next.tasks.filter(task => task.direction === direction && task.action === action)
+      const entry = { frameIds: frames.map(frame => frame.assetRef!), frameCount: frames.length }
+      actions[directions.length > 1 ? `${direction}:${action}` : action] = entry
+      directionActions[direction] = directionActions[direction] ?? {}
+      directionActions[direction][action] = entry
     }
     const firstPivot = next.tasks.find(t => t.pivot)?.pivot ?? {
       x: Math.round(deps.frameWidth / 2),
@@ -343,6 +355,7 @@ export async function runSequenceFrameJob(
       frameWidth: deps.frameWidth,
       frameHeight: deps.frameHeight,
       actions,
+      directionActions,
       transparent: true,
       anchorId: next.anchorId,
       version: (job.spec?.version ?? 0) + 1,
@@ -350,6 +363,8 @@ export async function runSequenceFrameJob(
       ...(next.facing ? { facing: next.facing } : {}),
       ...(next.mode ? { mode: next.mode } : {}),
       ...(next.direction ? { direction: next.direction } : {}),
+      ...(directions.length > 1 ? { direction: directions[0] } : {}),
+      ...(directions.length > 1 ? { directions } : {}),
       pivot: firstPivot,
     }
     next.status = 'succeeded'
@@ -360,11 +375,12 @@ export async function runSequenceFrameJob(
   return next
 }
 
-export function retrySequenceFrameJob(job: SequenceFrameJob, target: { action?: SequenceAction; frameIndex?: number }): SequenceFrameJob {
+export function retrySequenceFrameJob(job: SequenceFrameJob, target: { direction?: SequenceDirection; action?: SequenceAction; frameIndex?: number }): SequenceFrameJob {
   return {
     ...structuredClone(job),
     tasks: job.tasks.map(task =>
       (target.action === undefined || task.action === target.action) &&
+      (target.direction === undefined || (task.direction ?? job.direction ?? 'front') === target.direction) &&
       (target.frameIndex === undefined || task.frameIndex === target.frameIndex) &&
       task.status === 'failed'
         ? { ...task, status: 'pending', error: null }
@@ -375,10 +391,11 @@ export function retrySequenceFrameJob(job: SequenceFrameJob, target: { action?: 
 
 export function isSequenceFramesComplete(spec: PersistedSequenceFrames | null | undefined): boolean {
   if (!spec) return false
-  return (['idle', 'move', 'action'] as const).every(action => {
-    const entry = spec.actions?.[action]
+  const directions = spec.directions?.length ? spec.directions : [spec.direction ?? 'front']
+  return directions.every(direction => (['idle', 'move', 'action'] as const).every(action => {
+    const entry = spec.directionActions?.[direction]?.[action] ?? spec.actions?.[`${direction}:${action}`] ?? (directions.length === 1 ? spec.actions?.[action] : undefined)
     return Boolean(entry && entry.frameIds.length > 0)
-  })
+  }))
 }
 
 export type SpriteSheetLayout = {

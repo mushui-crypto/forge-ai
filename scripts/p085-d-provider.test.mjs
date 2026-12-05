@@ -125,6 +125,29 @@ test('TokenBox adapter queues bounded dispatches and forwards transparent PNG op
   assert.equal(transparentBody.output_format,'png')
 })
 
+test('TokenBox dispatch releases slots on beforeDispatch failure and cleans timeout/cancelled waiters',async()=>{
+  const {TokenBoxAdapter,ModelProviderError,resetTokenBoxDispatchState}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
+  resetTokenBoxDispatchState()
+  const response=()=>new Response(JSON.stringify({choices:[{message:{content:'ok'},finish_reason:'stop'}]}),{status:200})
+  let calls=0
+  const adapter=new TokenBoxAdapter({...env,TOKENBOX_BASE_URL:'https://tokenbox.test',FORGE_AI_MAX_CONCURRENT:'1',FORGE_AI_MAX_QUEUE:'2',FORGE_AI_QUEUE_TIMEOUT_MS:'20'},async()=>{calls++;return response()})
+  await assert.rejects(()=>adapter.generateText({prompt:'x',model:'llm-test',maxOutputTokens:10,signal:AbortSignal.timeout(100),beforeDispatch:async()=>{throw new Error('before failed')}}),/before failed/)
+  await adapter.generateText({prompt:'y',model:'llm-test',maxOutputTokens:10,signal:AbortSignal.timeout(100)})
+  assert.equal(calls,1)
+  let release
+  const held=new TokenBoxAdapter({...env,TOKENBOX_BASE_URL:'https://tokenbox.test',FORGE_AI_MAX_CONCURRENT:'1',FORGE_AI_MAX_QUEUE:'2',FORGE_AI_QUEUE_TIMEOUT_MS:'20'},async()=>{await new Promise(resolve=>{release=resolve});return response()})
+  const first=held.generateText({prompt:'hold',model:'llm-test',maxOutputTokens:10,signal:AbortSignal.timeout(100)})
+  await new Promise(resolve=>setTimeout(resolve,5))
+  await assert.rejects(held.generateText({prompt:'timeout',model:'llm-test',maxOutputTokens:10,signal:AbortSignal.timeout(100)}),error=>error instanceof ModelProviderError&&error.kind==='overloaded')
+  const cancelledController=new AbortController()
+  const cancelled=held.generateText({prompt:'cancel',model:'llm-test',maxOutputTokens:10,signal:cancelledController.signal})
+  cancelledController.abort()
+  await assert.rejects(cancelled,error=>error instanceof ModelProviderError&&error.kind==='rejected')
+  release()
+  await first
+  resetTokenBoxDispatchState()
+})
+
 test('structured timeout diagnostics distinguish response, first content and idle stream', async () => {
   const {TokenBoxAdapter}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
   const started=setInterval(()=>{},1000)

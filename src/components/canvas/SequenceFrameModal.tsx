@@ -67,6 +67,7 @@ export function SequenceFrameModal({
   const adapter = useMemo(() => providedAdapter ?? createProductionSequenceFrameAdapter(), [providedAdapter])
   const [viewTab, setViewTab] = useState<'sequence' | 'spritesheet'>('sequence')
   const [activeAction, setActiveAction] = useState<'idle' | 'move' | 'action'>('idle')
+  const [activeDirection, setActiveDirection] = useState<string>('front')
   const [playing, setPlaying] = useState(true)
   const [fps, setFps] = useState(8)
   const [frameCursor, setFrameCursor] = useState(0)
@@ -80,7 +81,7 @@ export function SequenceFrameModal({
   const [directionProgress, setDirectionProgress] = useState<Record<string, string>>({})
   const sheetCanvasRef = useRef<HTMLCanvasElement | null>(null)
 
-  const currentFrameIds = sequenceFrames?.actions?.[activeAction]?.frameIds ?? []
+  const currentFrameIds = sequenceFrames?.actions?.[`${activeDirection}:${activeAction}`]?.frameIds ?? sequenceFrames?.actions?.[activeAction]?.frameIds ?? []
   const sheetLayout = useMemo(
     () => (sequenceFrames ? computeSpriteSheetLayout(sequenceFrames, ACTIONS_ORDER) : null),
     [sequenceFrames]
@@ -190,7 +191,7 @@ export function SequenceFrameModal({
     link.click()
   }
 
-  const runGeneration = async (only?: { action?: SequenceAction; frameIndex?: number }) => {
+  const runGeneration = async (only?: { direction?: import('@/game/sequence-frame-pipeline').SequenceDirection; action?: SequenceAction; frameIndex?: number }) => {
     if (busyAction || !canEdit) return
     setBusyAction(only?.action ? `rerun:${only.action}` : 'all')
     setError('')
@@ -210,7 +211,7 @@ export function SequenceFrameModal({
       // Hydrate existing frames when doing a local rerun so completed frames are preserved
       if (only && sequenceFrames) {
         for (const task of baseJob.tasks) {
-          const existingIds = sequenceFrames.actions?.[task.action]?.frameIds
+          const existingIds = sequenceFrames.actions?.[`${task.direction}:${task.action}`]?.frameIds ?? sequenceFrames.actions?.[task.action]?.frameIds
           const existingRef = existingIds?.[task.frameIndex]
           const isTarget =
             (only.action === undefined || task.action === only.action) &&
@@ -260,8 +261,10 @@ export function SequenceFrameModal({
           frameHeight: done.spec.frameHeight,
           pivot: done.spec.pivot ?? { x: Math.round(done.spec.frameWidth / 2), y: done.spec.frameHeight - 5 },
           actions: done.spec.actions,
+          ...(done.spec.directionActions ? { directionActions: done.spec.directionActions } : {}),
           ...(done.spec.mode ? { mode: done.spec.mode } : {}),
           ...(done.spec.direction ? { direction: done.spec.direction } : {}),
+          ...(done.spec.directions ? { directions: done.spec.directions } : {}),
           updatedAt: new Date().toISOString(),
         }
         onSaveSequenceFrames(persisted)
@@ -318,6 +321,7 @@ export function SequenceFrameModal({
       frameHeight: sequenceFrames.frameHeight,
       pivot: sequenceFrames.pivot,
       actions: sequenceFrames.actions,
+      ...(sequenceFrames.directionActions ? { directionActions: sequenceFrames.directionActions } : {}),
       exportedAt: new Date().toISOString(),
     }
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
@@ -577,9 +581,10 @@ export function SequenceFrameModal({
             </div>
 
             <div className="canvas-sequence-actions-pane">
+              {sequenceFrames.directions?.length ? <div className="canvas-sequence-tabs" role="tablist" aria-label="方向"><span>方向</span>{sequenceFrames.directions.map(direction => <button key={direction} type="button" role="tab" aria-selected={activeDirection === direction} className={activeDirection === direction ? 'active' : ''} onClick={() => setActiveDirection(direction)}>{direction}</button>)}</div> : null}
               <div className="canvas-sequence-tabs" role="tablist" aria-label="动作序列">
                 {ACTIONS_ORDER.map(action => {
-                  const count = sequenceFrames.actions?.[action]?.frameIds?.length ?? 0
+                  const count = sequenceFrames.actions?.[`${activeDirection}:${action}`]?.frameIds?.length ?? sequenceFrames.actions?.[action]?.frameIds?.length ?? 0
                   return (
                     <button
                       key={action}

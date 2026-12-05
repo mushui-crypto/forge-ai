@@ -644,7 +644,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      removeBackground:(assetRef,meta)=>adapter.removeBackground({projectId:project.id,assetId:hero.id,assetRef,perspective:meta?.perspective??productionPerspective,facing:meta?.facing??productionFacing,appearanceHint:meta?.appearanceHint??hero.name,frameWidth:128,frameHeight:128}),
     })
     if(done.status==='succeeded'&&done.spec){
-     const persisted:PersistedSequenceFrames={anchorId,perspective:inferred.perspective,facing:inferred.facing,frameWidth:done.spec.frameWidth,frameHeight:done.spec.frameHeight,pivot:done.spec.pivot??{x:64,y:123},actions:done.spec.actions,updatedAt:new Date().toISOString()}
+     const persisted:PersistedSequenceFrames={anchorId,perspective:inferred.perspective,facing:inferred.facing,frameWidth:done.spec.frameWidth,frameHeight:done.spec.frameHeight,pivot:done.spec.pivot??{x:64,y:123},actions:done.spec.actions,directionActions:done.spec.directionActions,directions:done.spec.directions,updatedAt:new Date().toISOString()}
      const latest=objectsRef.current.map(o=>o.id===hero.id?{...o,sequenceFrames:persisted,playPerspective:o.playPerspective??inferred.perspective,playFacing:o.playFacing??inferred.facing}:o)
      objectsRef.current=latest;setObjects(latest);canvas.persist(latest)
      setPlayableAutoStatus('ready')
@@ -652,8 +652,9 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      const successful=done.tasks.filter(task=>task.status==='succeeded'&&task.assetRef)
      if(successful.length){
       const actions: PersistedSequenceFrames['actions']= {}
-      for(const task of successful){const group=actions[task.action]??{frameIds:[],frameCount:0};group.frameIds.push(task.assetRef!);group.frameCount=group.frameIds.length;actions[task.action]=group}
-      const partial:PersistedSequenceFrames={anchorId,perspective:productionPerspective,facing:productionFacing,frameWidth:128,frameHeight:128,pivot:{x:64,y:123},actions,updatedAt:new Date().toISOString()}
+      const directionActions: NonNullable<PersistedSequenceFrames['directionActions']> = {} as NonNullable<PersistedSequenceFrames['directionActions']>
+      for(const task of successful){const direction=task.direction??'front';const key=`${direction}:${task.action}`;const group=actions[key]??{frameIds:[],frameCount:0};group.frameIds.push(task.assetRef!);group.frameCount=group.frameIds.length;actions[key]=group;directionActions[direction]??={};directionActions[direction][task.action]=group}
+      const partial:PersistedSequenceFrames={anchorId,perspective:productionPerspective,facing:productionFacing,frameWidth:128,frameHeight:128,pivot:{x:64,y:123},actions,directionActions,directions:[...SEQUENCE_DIRECTIONS],updatedAt:new Date().toISOString()}
       const latest=objectsRef.current.map(o=>o.id===hero.id?{...o,sequenceFrames:partial}:o);objectsRef.current=latest;setObjects(latest);canvas.persist(latest)
      }
      setPlayableAutoStatus('fallback');setMessage('序列帧生成未完成，已保留已生成的帧，请重试')
@@ -2846,7 +2847,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      const heroBaseFacing=playableConfig?.facing??'right'
      const heroFlipByPlay=isPlayingHero?(playableRender.facing!==heroBaseFacing):false
      const effectiveFlipX=isPlayingHero?(Boolean(o.flippedX)!==heroFlipByPlay):Boolean(o.flippedX)
-     const heroActionFrames=isPlayingHero&&playableRender?o.sequenceFrames?.actions?.[playableRender.action]?.frameIds:undefined
+   const heroDirection=playableHero?.sequenceFrames?.directions?.[0] ?? playableHero?.sequenceFrames?.direction ?? 'front'
+   const heroActionFrames=isPlayingHero&&playableRender?(o.sequenceFrames?.actions?.[`${heroDirection}:${playableRender.action}`]?.frameIds ?? o.sequenceFrames?.actions?.[playableRender.action]?.frameIds):undefined
      const heroActiveFrameRef=isPlayingHero&&playableRender&&heroActionFrames?.length?heroActionFrames[playableRender.frameIndex%heroActionFrames.length]:undefined
      const heroActiveFrameUrl=heroActiveFrameRef?playableFrameUrls[heroActiveFrameRef]:undefined
      return <div key={o.id} className={`canvas-object ${o.width===0?'is-zero-width':''} ${o.height===0?'is-zero-height':''} ${o.container==='frame'?'canvas-frame':''} ${o.gameHtml?'canvas-game-object':''} ${outputDraft&&o.group==='note'?'canvas-note':''} ${textLayer?'canvas-object-text':''} ${textLayer&&autoHeightText(o)&&!workflowImage?'canvas-text-auto':''} ${imageLayer&&o.image?'canvas-object-image':''} ${o.shape?`canvas-object-${o.shape}`:''} ${selected.includes(o.id)?'selected':''} ${isAssetMarked(o)?'canvas-saved-asset':''} ${agentPreview&&agentIds.includes(o.id)?'agent-selected':''} ${isPlayingHero?`is-playing-hero is-playing-${playableRender.action}`:''} ${o.collisionMode==='background'?'is-collision-background':''}`} data-canvas-object-id={o.id}

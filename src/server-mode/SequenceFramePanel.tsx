@@ -151,7 +151,7 @@ export function SequenceFramePanel({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  const execute = async (current: SequenceFrameJob, only?: { action?: SequenceAction; frameIndex?: number }) => {
+  const execute = async (current: SequenceFrameJob, only?: { direction?: import('@/game/sequence-frame-pipeline').SequenceDirection; action?: SequenceAction; frameIndex?: number }) => {
     setBusy(true)
     setError('')
     try {
@@ -211,7 +211,7 @@ export function SequenceFramePanel({
     void execute(next)
   }
 
-  const run = async (only?: { action?: SequenceAction; frameIndex?: number }) => {
+  const run = async (only?: { direction?: import('@/game/sequence-frame-pipeline').SequenceDirection; action?: SequenceAction; frameIndex?: number }) => {
     if (job) await execute(job, only)
   }
 
@@ -227,7 +227,7 @@ export function SequenceFramePanel({
     )
   }
 
-  const groups = [...new Set(job.tasks.map(task => task.action))]
+  const groups = [...new Set(job.tasks.map(task => `${task.direction ?? job.direction ?? 'front'}:${task.action}`))]
   return (
     <section className="director-sequence-panel" aria-label="序列帧生产">
       <strong>序列帧 {job.status === 'succeeded' ? '已完成' : job.status === 'failed' ? '部分失败' : '处理中'}</strong>
@@ -238,14 +238,15 @@ export function SequenceFramePanel({
       </p>
       {error && <p role="alert">{error}</p>}
       {job.directionStatuses && <div aria-label="方向进度">{Object.entries(job.directionStatuses).map(([direction, status]) => <span key={direction}>{direction} · {status}</span>)}</div>}
-      {groups.map(action => {
-        const tasks = job.tasks.filter(task => task.action === action)
+      {groups.map(group => {
+        const [direction, action] = group.split(':') as [string, SequenceAction]
+        const tasks = job.tasks.filter(task => (task.direction ?? job.direction ?? 'front') === direction && task.action === action)
         return (
-          <div key={action} className="director-sequence-action">
+          <div key={group} className="director-sequence-action">
             <span>
-              {action} · {tasks.filter(task => task.status === 'succeeded').length}/{tasks.length}
+              {direction} · {action} · {tasks.filter(task => task.status === 'succeeded').length}/{tasks.length}
             </span>
-            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void run({ action })}>
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void run({ direction: tasks[0]?.direction, action })}>
               重抽动作
             </Button>
             {tasks.map(
@@ -259,9 +260,9 @@ export function SequenceFramePanel({
                       variant="ghost"
                       disabled={busy}
                       onClick={() => {
-                        const retried = retrySequenceFrameJob(job, { frameIndex: task.frameIndex, action })
+                        const retried = retrySequenceFrameJob(job, { direction: task.direction, frameIndex: task.frameIndex, action })
                         setJob(retried)
-                        void execute(retried, { action, frameIndex: task.frameIndex })
+                        void execute(retried, { direction: task.direction, action, frameIndex: task.frameIndex })
                       }}
                     >
                       重试第 {task.frameIndex + 1} 帧

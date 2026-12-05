@@ -22,8 +22,17 @@ type DispatchContext = {
 }
 
 let inFlight = 0
-type QueueEntry = { resolve: () => void; reject: (error: ModelProviderError) => void; signal?: AbortSignal; timer?: ReturnType<typeof setTimeout> }
+type QueueEntry = { resolve: () => void; reject: (error: ModelProviderError) => void; signal?: AbortSignal; timer?: ReturnType<typeof setTimeout>; cleanup?: () => void }
 const waiters: QueueEntry[] = []
+
+export function resetTokenBoxDispatchState() {
+  inFlight = 0
+  for (const entry of waiters.splice(0)) {
+    clearTimeout(entry.timer)
+    entry.cleanup?.()
+    entry.reject(new ModelProviderError('rejected', true))
+  }
+}
 
 function dispatchLimit(env: NodeJS.ProcessEnv) {
   const limit = Number(env.FORGE_AI_MAX_CONCURRENT ?? '4')
@@ -59,10 +68,10 @@ export class TokenBoxAdapter {
       if(!Number.isSafeInteger(maxQueue)||maxQueue<0||waiters.length>=maxQueue)throw new ModelProviderError('overloaded',true)
       await new Promise<void>((resolve,reject)=>{
         const entry:QueueEntry={resolve,reject,signal:input.signal}
-        const cancel=()=>{const index=waiters.indexOf(entry);if(index>=0)waiters.splice(index,1);clearTimeout(entry.timer);reject(new ModelProviderError('rejected',true))}
+        const cancel=()=>{const index=waiters.indexOf(entry);if(index>=0)waiters.splice(index,1);clearTimeout(entry.timer);entry.cleanup?.();reject(new ModelProviderError('rejected',true))}
         if(input.signal?.aborted){cancel();return}
-        input.signal?.addEventListener('abort',cancel,{once:true})
-        if(Number.isSafeInteger(queueTimeout)&&queueTimeout>0)entry.timer=setTimeout(()=>{const index=waiters.indexOf(entry);if(index>=0)waiters.splice(index,1);reject(new ModelProviderError('overloaded',true))},queueTimeout)
+        if(input.signal){input.signal.addEventListener('abort',cancel,{once:true});entry.cleanup=()=>input.signal?.removeEventListener('abort',cancel)}
+        if(Number.isSafeInteger(queueTimeout)&&queueTimeout>0)entry.timer=setTimeout(()=>{const index=waiters.indexOf(entry);if(index>=0)waiters.splice(index,1);entry.cleanup?.();reject(new ModelProviderError('overloaded',true))},queueTimeout)
         waiters.push(entry)
       })
       inFlight++
@@ -92,6 +101,7 @@ export class TokenBoxAdapter {
       while(waiters.length&&inFlight<limit){
         const next=waiters.shift()!
         clearTimeout(next.timer)
+        next.cleanup?.()
         if(next.signal?.aborted){next.reject(new ModelProviderError('rejected',true));continue}
         next.resolve();break
       }
