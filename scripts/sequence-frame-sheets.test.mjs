@@ -56,14 +56,17 @@ async function opaqueBounds(png) {
 test('sheet slicer finds every character by connected regions and aligns feet on one baseline', async () => {
   const result = await sliceSequenceSheet(await sheet(6), 6)
   assert.equal(result.frames.length, 6)
-  assert.deepEqual(result.pivot, { x: 64, y: 123 })
+  // Frames keep the drawn resolution (one ~512px cell) instead of being shrunk to 128px.
+  assert.deepEqual(result.pivot, { x: 256, y: 492 })
   const bounds = await Promise.all(result.frames.map(opaqueBounds))
   for (const box of bounds) {
-    assert.equal(box.width, 128)
-    assert.equal(box.height, 128)
-    assert.ok(Math.abs(box.maxY - 122) <= 1, `foot baseline ${box.maxY}`)
-    assert.ok(box.minX >= 0 && box.maxX <= 127)
+    assert.equal(box.width, 512)
+    assert.equal(box.height, 512)
+    assert.ok(Math.abs(box.maxY - 491) <= 1, `foot baseline ${box.maxY}`)
+    assert.ok(box.minX >= 0 && box.maxX <= 511)
   }
+  // The tallest character fills the frame height as before, now with about 450 rows of detail instead of about 110.
+  assert.ok(Math.max(...bounds.map(box => box.maxY - box.minY)) > 420)
   // Same scale across the action: the taller odd frames stay taller than the even ones.
   assert.ok(bounds[1].maxY - bounds[1].minY > bounds[0].maxY - bounds[0].minY)
 })
@@ -94,8 +97,8 @@ test('mirrored frames are horizontal flips that keep the foot pivot', async () =
   const source = await opaqueBounds(frame)
   const mirrored = await opaqueBounds(await mirrorFrame(frame))
   assert.equal(mirrored.maxY, source.maxY)
-  assert.equal(mirrored.minX, 127 - source.maxX)
-  assert.equal(mirrored.maxX, 127 - source.minX)
+  assert.equal(mirrored.minX, 511 - source.maxX)
+  assert.equal(mirrored.maxX, 511 - source.minX)
 })
 
 test('mirror mapping draws only right-facing directions', () => {
@@ -151,7 +154,7 @@ test('progress counts drawn sheets, estimates time from finished ones and names 
 
 test('job result keeps completed directions in canvas format', () => {
   const result = buildSequenceJobResult({
-    id: 'job-1', anchorId: 'anchor', perspective: 'side', facing: 'right', directions: ['right', 'left'],
+    id: 'job-1', anchorId: 'anchor', perspective: 'side', facing: 'right', directions: ['right', 'left'], frameSize: 128,
     sheets: [sheetView('right', 'idle', 'succeeded', { frameRefs: ['material:a', 'material:b'] }), sheetView('left', 'idle', 'succeeded', { mirrorOf: 'right', frameRefs: ['material:c', 'material:d'] }), sheetView('right', 'move', 'failed')],
   }, '2026-12-05T00:00:00.000Z')
   assert.deepEqual(result.directions, ['right', 'left'])
@@ -159,7 +162,13 @@ test('job result keeps completed directions in canvas format', () => {
   assert.equal(result.actions['right:move'], undefined)
   assert.equal(result.mode, '2d')
   assert.equal(result.jobId, 'job-1')
+  // Jobs from before full-resolution output keep describing their 128px frames.
   assert.deepEqual(result.pivot, { x: 64, y: 123 })
+  assert.equal(result.frameWidth, 128)
+  const current = buildSequenceJobResult({ id: 'job-2', anchorId: 'anchor', perspective: 'side', facing: 'right', directions: ['right'], frameSize: 512,
+    sheets: [sheetView('right', 'idle', 'succeeded', { frameRefs: ['material:a'] })] }, '2026-12-05T00:00:00.000Z')
+  assert.equal(current.frameWidth, 512)
+  assert.deepEqual(current.pivot, { x: 256, y: 492 })
 })
 
 const frames = (jobId, keys) => ({ anchorId: 'a', perspective: 'side', facing: 'right', frameWidth: 128, frameHeight: 128, pivot: { x: 64, y: 123 }, directions: ['right', 'left'],

@@ -1,5 +1,6 @@
 import sharp from 'sharp'
 import { SEQUENCE_LIMITS } from '../workflow-runtime/sequence-frames.ts'
+import { SEQUENCE_OUTPUT_FRAME_SIZE } from '../../../../src/game/sequence-frame-plan.ts'
 
 /** Cuts one generated sprite sheet into foot-aligned frames by finding each character on the transparent background. */
 export type SheetSliceErrorCode = 'NOT_TRANSPARENT' | 'COUNT_MISMATCH'
@@ -162,7 +163,8 @@ export function footCenterX(rgba: Uint8Array, labels: Int32Array, w: number, sub
   return count ? sum / count : (subject.minX + subject.maxX) / 2
 }
 
-export async function sliceSequenceSheet(bytes: Uint8Array, expected: number, frameSize = 128) {
+/** Frames are `frameSize` square (512 keeps the drawn resolution of one sheet cell, so nothing is upscaled on screen). */
+export async function sliceSequenceSheet(bytes: Uint8Array, expected: number, frameSize = SEQUENCE_OUTPUT_FRAME_SIZE) {
   const { data, info } = await sharp(bytes, { limitInputPixels: SEQUENCE_LIMITS.maxInputPixels, failOn: 'warning' }).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
   if (info.channels !== 4) throw new SheetSliceError('NOT_TRANSPARENT', '生成的图片没有透明通道。')
   const w = info.width

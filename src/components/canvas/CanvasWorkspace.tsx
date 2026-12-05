@@ -45,13 +45,12 @@ import { lazy, memo, Suspense, useCallback, useEffect, useEffectEvent, useId, us
 import { AlignLeft, AlignCenter, AlignRight, AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceBetween, AlignStartHorizontal, AlignStartVertical, AlignVerticalSpaceBetween, FlipHorizontal2, FlipVertical2, RotateCwSquare, RotateCw } from 'lucide-react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Eye, EyeOff, Film, Lock, Unlock, ChevronDown, ChevronRight, Circle, ClipboardPaste, Copy, Ellipsis, Eraser, Expand, File, Group, ImageUp, Scan, ExternalLink, Hand, ImagePlus, Layers3, LayoutDashboard, LogIn, LogOut, Minus, MousePointer2, Move, PackagePlus, Palette, Pencil, Play, Plus, Redo2, Ruler, Save, Sparkles, Square, Trash2, Type, Undo2, UserPlus, UserRound, Workflow, X } from 'lucide-react'
 import { SequenceFrameModal } from './SequenceFrameModal'
-import { createProductionSequenceFrameAdapter } from '@/server-mode/SequenceFramePanel'
 import { getMaterialDisplayUrl } from '@/app/service-access/material-preview'
 import { analyzeCharacterImageElement, inferCharacterPlayConfig } from '@/game/character-inference'
 import { computePlayableCameraFollow, extractWorldColliders, stepPlayableCharacter, type PlayableCharacterState, type PlayableInput } from '@/game/playable-world'
 import { isSequenceFramesComplete, selectSequenceDirection, type SequenceDirection, type SequenceFacing, type SequencePerspective } from '@/game/sequence-frame-pipeline'
-import { computeSequenceJobProgress, formatSequenceRemaining, isSequenceJobActive, sequenceSeedFromFrames, shouldApplySequenceJob, type SequenceSheetAction } from '@/game/sequence-frame-plan'
-import { useSequenceFrameJobs } from '@/server-mode/sequence-frame-jobs'
+import { computeSequenceJobProgress, isPixelArtStyle, isSequenceJobActive, isSequenceJobSettled, pickSequenceJob, SEQUENCE_PERSPECTIVE_LABELS, sequenceSeedFromFrames, shouldApplySequenceJob, type SequenceSheetAction } from '@/game/sequence-frame-plan'
+import { useSequenceFrameJobs, useSequenceViewpoint } from '@/server-mode/sequence-frame-jobs'
 import { Button } from '@/components/ui/button'
 import { InlineName } from '@/components/ui/inline-name'
 import { restoreDialogFocus } from '@/components/ui/dialog-focus'
@@ -594,10 +593,17 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   const textNotes=objects.filter(o=>o.text?.trim()).map(o=>`${o.name} ${o.text}`).join(' ')
   return [project.name,project.genre,project.style,textNotes].filter(Boolean).join(' ')
  },[objects,project.genre,project.name,project.style])
+ const sequenceServer=Boolean(server&&!server.directDraft)
+ const pixelArt=isPixelArtStyle(project.style,project.genre,project.description)
+ const {jobs:sequenceJobMap,byId:sequenceJobsById,jobsFor:sequenceJobsFor,start:startSequenceJobRequest,resume:resumeSequenceJobRequest,cancel:cancelSequenceJobRequest,refreshAsset:refreshSequenceJobs}=useSequenceFrameJobs(project.id,sequenceServer)
+ const {project:projectViewpoint,profiles:sequenceProfiles,infer:inferSequenceProfile,choose:chooseSequencePerspective}=useSequenceViewpoint(project.id,sequenceServer)
+ const projectPerspective=projectViewpoint?.perspective
+ /** One answer for both entry points: project perspective (model or user, remembered per project), then local hints. */
  const resolveObjectPlayConfig=useCallback((object:CanvasObject)=>{
   const imgEl=boardRef.current?.querySelector<HTMLImageElement>(`[data-canvas-object-id="${CSS.escape(object.id)}"] .canvas-image-fill img`)
   const visual=analyzeCharacterImageElement(imgEl)
-  return inferCharacterPlayConfig({
+  const profile=sequenceProfiles[object.id]
+  const inferred=inferCharacterPlayConfig({
    projectContext:projectPlayContext,
    layerName:object.name,
    layerCaption:object.caption,
@@ -605,48 +611,107 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    width:object.width,
    height:object.height,
    flippedX:object.flippedX,
-   persistedPerspective:object.playPerspective,
+   persistedPerspective:projectPerspective??object.playPerspective,
    persistedFacing:object.playFacing,
-   visualFacingHint:visual.visualFacingHint,
+   visualFacingHint:profile?.facing??visual.visualFacingHint,
    visualPerspectiveHint:visual.visualPerspectiveHint,
   })
- },[projectPlayContext])
+  return {...inferred,mirrored:profile?.symmetric??true}
+ },[projectPerspective,projectPlayContext,sequenceProfiles])
+ const ensureSequenceProfile=useCallback((object:CanvasObject)=>inferSequenceProfile({assetId:object.id,referenceMaterialId:object.material?.id,context:projectPlayContext}),[inferSequenceProfile,projectPlayContext])
  const playableConfig=useMemo(()=>playableHero?resolveObjectPlayConfig(playableHero):null,[playableHero,resolveObjectPlayConfig])
- const {jobs:sequenceJobMap,start:startSequenceJobRequest,resume:resumeSequenceJobRequest}=useSequenceFrameJobs(project.id,Boolean(server&&!server.directDraft))
+ const sequenceModalObjectId=sequenceModalState?.objectId
+ useEffect(()=>{
+  // Opening the sequence dialog looks at the character once (perspective, symmetry) so the plan line shows real numbers.
+  const target=sequenceModalObjectId&&sequenceServer?objectsRef.current.find(o=>o.id===sequenceModalObjectId):undefined
+  if(!target)return
+  void ensureSequenceProfile(target)
+  void refreshSequenceJobs(target.id).catch(()=>undefined)
+ },[ensureSequenceProfile,refreshSequenceJobs,sequenceModalObjectId,sequenceServer])
  const [playableJobId,setPlayableJobId]=useState<string|null>(null)
  const startSequenceJob=useCallback(async(object:CanvasObject,view:{perspective:SequencePerspective;facing:SequenceFacing},only?:{direction:SequenceDirection;action:SequenceSheetAction})=>{
-  const existing=sequenceJobMap[object.id]
+  // Mirroring is decided on the server from the character profile, so look at the character first (cached after once).
+  await ensureSequenceProfile(object)
+  const existing=sequenceJobsFor(object.id).find(job=>job.perspective===view.perspective)
   // Redrawing one action reuses the current job when it has the same layout; otherwise the canvas frames seed a new one.
-  if(only&&existing&&existing.perspective===view.perspective&&existing.id===object.sequenceFrames?.jobId&&!isSequenceJobActive(existing))return resumeSequenceJobRequest(existing.id,only)
+  if(only&&existing&&existing.id===object.sequenceFrames?.jobId&&!isSequenceJobActive(existing))return resumeSequenceJobRequest(existing.id,only)
   return startSequenceJobRequest({assetId:object.id,anchorId:object.material?.id??object.id,perspective:view.perspective,facing:view.facing,appearanceHint:object.name,referenceMaterialId:object.material?.id,
    ...(only?{only,seed:sequenceSeedFromFrames(object.sequenceFrames)}:{})})
- },[resumeSequenceJobRequest,sequenceJobMap,startSequenceJobRequest])
+ },[ensureSequenceProfile,resumeSequenceJobRequest,sequenceJobsFor,startSequenceJobRequest])
  const settledSequenceJobs=useRef(new Map<string,string>())
  useEffect(()=>{
   // Server results flow into the canvas object, also after a reload or when the job finished while the page was closed.
+  // Only the job of the character's current perspective is applied, so frames of the other perspective never overwrite it.
   let changed=false
   const next=objectsRef.current.map(object=>{
-   const job=sequenceJobMap[object.id]
+   const perspective=projectPerspective??object.playPerspective
+   const job=perspective?sequenceJobsFor(object.id).find(item=>item.perspective===perspective):sequenceJobMap[object.id]
    if(!canEdit||!job||!shouldApplySequenceJob(object.sequenceFrames,job))return object
    changed=true
-   const spriteSheet=object.sequenceFrames?.spriteSheetAssetId?{spriteSheetAssetId:object.sequenceFrames.spriteSheetAssetId}:{}
+   const spriteSheet=object.sequenceFrames?.jobId===job.id&&object.sequenceFrames.spriteSheetAssetId?{spriteSheetAssetId:object.sequenceFrames.spriteSheetAssetId}:{}
    return {...object,sequenceFrames:{...job.result!,...spriteSheet}}
   })
   if(changed){objectsRef.current=next;setObjects(next);canvas.persist(next)}
-  for(const job of Object.values(sequenceJobMap)){
+  for(const job of Object.values(sequenceJobsById)){
    const previous=settledSequenceJobs.current.get(job.id)
    settledSequenceJobs.current.set(job.id,job.state)
-   if(!previous||previous===job.state||isSequenceJobActive(job))continue
+   if(!previous||previous===job.state||isSequenceJobActive(job)||job.state==='cancelled')continue
    const name=objectsRef.current.find(object=>object.id===job.assetId)?.name??'角色'
    setMessage(job.state==='succeeded'?`${name} 的序列帧已生成`:`${name} 的序列帧未全部完成：${job.error??'请继续生成'}`)
   }
- },[canEdit,canvas,sequenceJobMap])
- const playableJob=playableHeroId&&sequenceJobMap[playableHeroId]?.id===playableJobId?sequenceJobMap[playableHeroId]:undefined
+ },[canEdit,canvas,projectPerspective,sequenceJobMap,sequenceJobsById,sequenceJobsFor])
+ const playableJob=playableJobId?sequenceJobsById[playableJobId]:undefined
+ /** Frames the playing hero uses: the canvas copy when it matches the perspective, otherwise the server result (e.g. not saved for lack of edit rights). */
+ const playableFrames=useMemo(()=>{
+  if(!playableHero||!playableConfig)return undefined
+  const perspective=playableConfig.perspective
+  if(playableHero.sequenceFrames?.perspective===perspective&&(isSequenceFramesComplete(playableHero.sequenceFrames,perspective)||!playableJob))return playableHero.sequenceFrames
+  const job=playableJob?.perspective===perspective&&playableJob.result?playableJob:sequenceJobsFor(playableHero.id).find(item=>item.perspective===perspective&&item.result)
+  return job?.result??(playableHero.sequenceFrames?.perspective===perspective?playableHero.sequenceFrames:undefined)
+ },[playableConfig,playableHero,playableJob,sequenceJobsFor])
  useEffect(()=>{
-  if(playableAutoStatus!=='generating'||!playableHero)return
-  if(isSequenceFramesComplete(playableHero.sequenceFrames)){setPlayableAutoStatus('ready');return}
-  if(playableJob&&!isSequenceJobActive(playableJob)){setPlayableAutoStatus('fallback');if(playableJob.state==='failed')setMessage(`序列帧生成未完成：${playableJob.error??'请重试'}`)}
- },[playableAutoStatus,playableHero,playableJob])
+  if(playableAutoStatus!=='generating'||!playableHero||!playableConfig)return
+  if(isSequenceFramesComplete(playableFrames,playableConfig.perspective)){setPlayableAutoStatus('ready');return}
+  if(playableJob&&isSequenceJobSettled(playableJob)&&playableJob.state!=='cancelled'){setPlayableAutoStatus('fallback');if(playableJob.state==='failed')setMessage(`序列帧生成未完成：${playableJob.error??'请重试'}`)}
+ },[playableAutoStatus,playableConfig,playableFrames,playableHero,playableJob])
+ /**
+  * Makes sure the hero has frames for the perspective: reuse finished frames (canvas or server), keep watching a running
+  * job, continue a stopped or failed one (only missing sheets are drawn), or start a new job.
+  */
+ const playableRequest=useRef(0)
+ const ensurePlayableFrames=useCallback(async(hero:CanvasObject,forced?:SequencePerspective)=>{
+  const request=++playableRequest.current
+  const current=()=>request===playableRequest.current
+  const known=forced??projectPerspective
+  if(known&&isSequenceFramesComplete(hero.sequenceFrames,known)){setPlayableAutoStatus('ready');return}
+  if(!sequenceServer){setPlayableAutoStatus(isSequenceFramesComplete(hero.sequenceFrames,resolveObjectPlayConfig(hero).perspective)?'ready':'fallback');return}
+  setPlayableJobId(null)
+  setPlayableAutoStatus('generating')
+  try{
+   const answer=await ensureSequenceProfile(hero)
+   const local=resolveObjectPlayConfig(hero)
+   const perspective=forced??projectPerspective??answer?.perspective??local.perspective
+   const facing=hero.playFacing??(answer?.facing?(hero.flippedX?(answer.facing==='left'?'right':'left'):answer.facing):local.facing)
+   if(!current())return
+   if(isSequenceFramesComplete(hero.sequenceFrames,perspective)){setPlayableAutoStatus('ready');return}
+   const jobs=await refreshSequenceJobs(hero.id).catch(()=>sequenceJobsFor(hero.id))
+   if(!current())return
+   const pick=pickSequenceJob(jobs,perspective)
+   if(pick?.kind==='reuse'){
+    // Finished on the server but never written to the canvas (e.g. no edit rights then): use it instead of drawing again.
+    if(canEdit){const latest=objectsRef.current.map(o=>o.id===hero.id?{...o,sequenceFrames:pick.job.result!}:o);objectsRef.current=latest;setObjects(latest);canvas.persist(latest)}
+    setPlayableJobId(pick.job.id);setPlayableAutoStatus('ready');return
+   }
+   if(pick?.kind==='watch'){setPlayableJobId(pick.job.id);return}
+   if(!canEdit){setPlayableAutoStatus('fallback');return}
+   if(!hero.playFacing){const latest=objectsRef.current.map(o=>o.id===hero.id?{...o,playFacing:facing}:o);objectsRef.current=latest;setObjects(latest);canvas.persist(latest)}
+   const job=pick?.kind==='resume'?await resumeSequenceJobRequest(pick.job.id):await startSequenceJob(hero,{perspective,facing})
+   if(current())setPlayableJobId(job.id)
+  }catch(error){
+   if(!current())return
+   setPlayableAutoStatus('fallback');setMessage(error instanceof Error?`序列帧生成失败：${error.message}`:'序列帧生成失败，请重试')
+  }
+ },[canEdit,canvas,ensureSequenceProfile,projectPerspective,refreshSequenceJobs,resolveObjectPlayConfig,resumeSequenceJobRequest,sequenceJobsFor,sequenceServer,startSequenceJob])
  const startInPlacePlay=useCallback((hero:CanvasObject)=>{
   const inferred=resolveObjectPlayConfig(hero)
   setSequenceModalState(null)
@@ -660,32 +725,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   setCanvasMode('playable')
   setPlayEpoch(value=>value+1)
   boardRef.current?.focus({preventScroll:true})
-  if(isSequenceFramesComplete(hero.sequenceFrames)){setPlayableAutoStatus('ready');return}
-  if(!server||server.directDraft||!canEdit){setPlayableAutoStatus('fallback');return}
-  const runningJob=sequenceJobMap[hero.id]
-  if(isSequenceJobActive(runningJob)){setPlayableJobId(runningJob!.id);setPlayableAutoStatus('generating');return}
-  setPlayableJobId(null)
-  setPlayableAutoStatus('generating')
-  void (async()=>{
-   try{
-    const adapter=createProductionSequenceFrameAdapter()
-    let serverInferred: { perspective: 'side'|'topdown'; facing: 'left'|'right' } | null = null
-    if(!hero.playPerspective||!hero.playFacing){try { serverInferred = await adapter.inferViewpoint?.({ projectId: project.id, assetId: hero.id, referenceMaterialId: hero.material?.id, context: hero.name }) ?? null } catch { serverInferred = null }}
-    const perspective=hero.playPerspective??serverInferred?.perspective??inferred.perspective
-    const facing=hero.playFacing??serverInferred?.facing??inferred.facing
-    if(!hero.playPerspective||!hero.playFacing){
-     const latest=objectsRef.current.map(o=>o.id===hero.id?{...o,playPerspective:perspective,playFacing:facing}:o)
-     objectsRef.current=latest;setObjects(latest);canvas.persist(latest)
-    }
-    const previous=sequenceJobMap[hero.id]
-    // Entering play again after a partial failure only redraws what is missing.
-    const job=previous?.state==='failed'&&previous.perspective===perspective?await resumeSequenceJobRequest(previous.id):await startSequenceJob(hero,{perspective,facing})
-    setPlayableJobId(job.id)
-   }catch(error){
-    setPlayableAutoStatus('fallback');setMessage(error instanceof Error?`序列帧生成失败：${error.message}`:'序列帧生成失败，请重试')
-   }
-  })()
- },[canEdit,canvas,project.id,resolveObjectPlayConfig,resumeSequenceJobRequest,sequenceJobMap,server,startSequenceJob])
+  void ensurePlayableFrames(hero)
+ },[ensurePlayableFrames,resolveObjectPlayConfig])
  const exitInPlacePlay=useCallback(()=>{
   const spawn=playableSpawnRef.current
   if(spawn){
@@ -697,6 +738,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    }
   }
   const hadAutoReady=playableAutoStatus==='ready'
+  playableRequest.current++
   playableCharRef.current=null
   playableSpawnRef.current=null
   playableKeysRef.current.clear()
@@ -705,6 +747,14 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   setCanvasMode('orchestration')
   if(hadAutoReady)setMessage('序列帧已就绪，可点击右侧「序列帧 / 精灵图」图标查看与导出')
  },[playableAutoStatus])
+ /** Stops the server job (the sheet being drawn still finishes and is kept) and leaves play; next play only draws what is missing. */
+ const cancelPlayableGeneration=useCallback(async()=>{
+  const job=playableJob
+  exitInPlacePlay()
+  if(!job||!isSequenceJobActive(job))return
+  try{await cancelSequenceJobRequest(job.id);setMessage('已停止生成，已画好的序列帧会保留')}
+  catch(error){setMessage(error instanceof Error?`停止失败：${error.message}`:'停止失败，请重试')}
+ },[cancelSequenceJobRequest,exitInPlacePlay,playableJob])
  const restartInPlacePlay=useCallback(()=>{
   const spawn=playableSpawnRef.current
   if(spawn&&playableHero){
@@ -725,8 +775,8 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
   return()=>window.removeEventListener('forge-open-playable-world',open)
  },[selected,startInPlacePlay])
  useEffect(()=>{
-  if(canvasMode!=='playable'||!playableHero?.sequenceFrames)return
-  const allRefs=Object.values(playableHero.sequenceFrames.actions).flatMap(a=>a.frameIds)
+  if(canvasMode!=='playable'||!playableFrames)return
+  const allRefs=Object.values(playableFrames.actions).flatMap(a=>a.frameIds)
   const missing=allRefs.filter(ref=>ref&&!playableFrameUrls[ref])
   if(!missing.length)return
   let cancelled=false
@@ -739,7 +789,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    setPlayableFrameUrls(prev=>{const next={...prev};for(const [r,u] of entries)if(u)next[r]=u;return next})
   })
   return()=>{cancelled=true}
- },[canvasMode,playableFrameUrls,playableHero,project.id])
+ },[canvasMode,playableFrameUrls,playableFrames,project.id])
  useEffect(()=>{
   if(canvasMode!=='playable'||!playableHeroId||!playableConfig)return
   const down=(e:KeyboardEvent)=>{
@@ -1401,6 +1451,20 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
  }
  const [nodeRuns,setNodeRuns]=useState<CanvasNodeRun[]>([])
  const patch=(id:string,changes:Partial<CanvasObject>)=>commit(objectsRef.current.map(o=>o.id===id&&(!lockedIds.has(o.id)||Object.keys(changes).every(key=>key==='locked'||key==='hidden'))?{...o,...changes}:o))
+ /** Any perspective change (inspector, sequence dialog, play bar) is remembered for the whole project; frames already drawn for it come back. */
+ const changeSequencePerspective=(object:CanvasObject,perspective:SequencePerspective)=>{
+  void chooseSequencePerspective(perspective)
+  const stored=isSequenceFramesComplete(object.sequenceFrames,perspective)?null:pickSequenceJob(sequenceJobsFor(object.id),perspective)
+  patch(object.id,{playPerspective:perspective,...(stored?.kind==='reuse'?{sequenceFrames:stored.job.result!}:{})})
+ }
+ /** Switching while frames are drawn stops that job (finished sheets are kept) and continues with the new perspective. */
+ const switchPlayablePerspective=async(perspective:SequencePerspective)=>{
+  if(!playableHero||!playableConfig||playableConfig.perspective===perspective)return
+  const job=playableJob
+  changeSequencePerspective(playableHero,perspective)
+  if(job&&isSequenceJobActive(job)&&job.perspective!==perspective)await cancelSequenceJobRequest(job.id).catch(()=>undefined)
+  await ensurePlayableFrames({...playableHero,playPerspective:perspective},perspective)
+ }
  const startPanAt=(clientX:number,clientY:number)=>{flushPendingViewport();drag.current={mode:'pan',startX:clientX,startY:clientY,before:clone(objectsRef.current),ids:[],panX:cameraRef.current.x,panY:cameraRef.current.y,changed:false};setIsPanning(true)}
  const movePanTo=(clientX:number,clientY:number)=>{const current=drag.current;if(!current||current.mode!=='pan')return;const dx=clientX-current.startX,dy=clientY-current.startY;if(Math.abs(dx)+Math.abs(dy)<1)return;current.changed=true;userAdjustedViewportRef.current=true;setCameraPosition(current.panX+dx,current.panY+dy)}
  const startObjectDragAt=(id:string,clientX:number,clientY:number)=>{if(canvasMode==='playable'||!canEdit||objectsRef.current.find(object=>object.id===id)?.locked)return;flushPendingViewport();const ids=(selected.includes(id)?selected:[id]).filter(key=>objectsRef.current.some(object=>object.id===key&&!object.locked&&!object.hidden));setSelected(ids);drag.current={mode:'move',startX:clientX,startY:clientY,before:clone(objectsRef.current),ids,panX:cameraRef.current.x,panY:cameraRef.current.y,changed:false}}
@@ -2866,10 +2930,11 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
      const renderY=isPlayingHero?playableRender.y:o.y
      const heroBaseFacing=playableConfig?.facing??'right'
      // Directional frames already face the right way (left is a mirrored copy), so only single-direction art is flipped.
-     const heroFlipByPlay=isPlayingHero&&(o.sequenceFrames?.directions?.length??0)<2?(playableRender.facing!==heroBaseFacing):false
+     const heroFrames=isPlayingHero?playableFrames:undefined
+     const heroFlipByPlay=isPlayingHero&&(heroFrames?.directions?.length??0)<2?(playableRender.facing!==heroBaseFacing):false
      const effectiveFlipX=isPlayingHero?(Boolean(o.flippedX)!==heroFlipByPlay):Boolean(o.flippedX)
-   const heroDirection=selectSequenceDirection({directions:o.sequenceFrames?.directions, perspective:playableConfig?.perspective, facing:playableRender?.facing, vx:playableCharRef.current?.vx, vy:playableCharRef.current?.vy})
-   const heroActionFrames=isPlayingHero&&playableRender?(o.sequenceFrames?.actions?.[`${heroDirection}:${playableRender.action}`]?.frameIds ?? o.sequenceFrames?.actions?.[playableRender.action]?.frameIds):undefined
+   const heroDirection=selectSequenceDirection({directions:heroFrames?.directions, perspective:playableConfig?.perspective, facing:playableRender?.facing, vx:playableCharRef.current?.vx, vy:playableCharRef.current?.vy})
+   const heroActionFrames=isPlayingHero&&playableRender?(heroFrames?.actions?.[`${heroDirection}:${playableRender.action}`]?.frameIds ?? heroFrames?.actions?.[playableRender.action]?.frameIds):undefined
      const heroActiveFrameRef=isPlayingHero&&playableRender&&heroActionFrames?.length?heroActionFrames[playableRender.frameIndex%heroActionFrames.length]:undefined
      const heroActiveFrameUrl=heroActiveFrameRef?playableFrameUrls[heroActiveFrameRef]:undefined
      return <div key={o.id} className={`canvas-object ${o.width===0?'is-zero-width':''} ${o.height===0?'is-zero-height':''} ${o.container==='frame'?'canvas-frame':''} ${o.gameHtml?'canvas-game-object':''} ${outputDraft&&o.group==='note'?'canvas-note':''} ${textLayer?'canvas-object-text':''} ${textLayer&&autoHeightText(o)&&!workflowImage?'canvas-text-auto':''} ${imageLayer&&o.image?'canvas-object-image':''} ${o.shape?`canvas-object-${o.shape}`:''} ${selected.includes(o.id)?'selected':''} ${isAssetMarked(o)?'canvas-saved-asset':''} ${agentPreview&&agentIds.includes(o.id)?'agent-selected':''} ${isPlayingHero?`is-playing-hero is-playing-${playableRender.action}`:''} ${o.collisionMode==='background'?'is-collision-background':''}`} data-canvas-object-id={o.id}
@@ -2929,7 +2994,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
         event.currentTarget.closest<HTMLElement>('.canvas-object')?.focus({preventScroll:true})
        }
       }:undefined}
-     >{o.text}</div>:heroActiveFrameUrl?<img className="canvas-playable-sprite-frame" src={heroActiveFrameUrl} alt={title} draggable={false}/>:o.image?(liveCropEditor?.id===o.id?
+     >{o.text}</div>:heroActiveFrameUrl?<img className={`canvas-playable-sprite-frame${pixelArt?' is-pixel-art':''}`} src={heroActiveFrameUrl} alt={title} draggable={false}/>:o.image?(liveCropEditor?.id===o.id?
       <ImageCropEditor key={o.material?.id??o.image} layer={o} aspect={liveCropEditor.aspect} zoom={zoom/100}
        onConfirm={imageCrop=>{if(o.imageFillMode!=='crop'||imageCrop!==o.imageCrop)patch(o.id,{imageFillMode:'crop',imageCrop});setCropEditor(null);boardRef.current?.focus({preventScroll:true})}}
        onCancel={()=>{setCropEditor(null);boardRef.current?.focus({preventScroll:true})}}/>
@@ -3100,14 +3165,19 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    <div className="canvas-playbar-meta">
     <strong>{playableHero.name}</strong>
     <span className="canvas-playbar-state">{playableRender?.action==='action'?'动作':playableRender?.action==='move'?'移动':'待机'}</span>
-    {playableAutoStatus==='generating'&&<span className="canvas-playbar-badge"><GenerationSpinner size={12}/> {(()=>{const progress=playableJob?computeSequenceJobProgress(playableJob):null;return progress?['序列帧生成中',`${progress.percent}%`,formatSequenceRemaining(progress.remainingSeconds)].filter(Boolean).join(' · '):'序列帧生成中…'})()}</span>}
+    {playableAutoStatus==='generating'&&<span className="canvas-playbar-badge" role="status" aria-live="polite"><GenerationSpinner size={12}/> {(()=>{
+     const label=SEQUENCE_PERSPECTIVE_LABELS[playableConfig.perspective]
+     const progress=playableJob&&playableJob.perspective===playableConfig.perspective?computeSequenceJobProgress(playableJob):null
+     return progress?`${label} · 正在生成 ${progress.total} 张图 · ${progress.completed}/${progress.total}`:`${label} · 正在准备序列帧…`
+    })()}</span>}
     {playableAutoStatus==='ready'&&<span className="canvas-playbar-badge is-ready">序列帧已就绪</span>}
+    <div className="canvas-playbar-toggle" role="group" aria-label="移动视角">
+     <button type="button" aria-pressed={playableConfig.perspective==='side'} className={playableConfig.perspective==='side'?'active':''} disabled={!canEdit} onClick={()=>void switchPlayablePerspective('side')}>横版</button>
+     <button type="button" aria-pressed={playableConfig.perspective==='topdown'} className={playableConfig.perspective==='topdown'?'active':''} disabled={!canEdit} onClick={()=>void switchPlayablePerspective('topdown')}>俯视角</button>
+    </div>
+    {playableAutoStatus==='generating'&&playableJob&&isSequenceJobActive(playableJob)&&<button type="button" className="canvas-playbar-btn" onClick={()=>void cancelPlayableGeneration()} title="停止生成并退出试玩，已画好的会保留">取消</button>}
    </div>
    <div className="canvas-playbar-controls">
-    <div className="canvas-playbar-toggle" role="group" aria-label="移动视角">
-     <button type="button" className={playableConfig.perspective==='side'?'active':''} onClick={()=>patch(playableHero.id,{playPerspective:'side'})}>横版</button>
-     <button type="button" className={playableConfig.perspective==='topdown'?'active':''} onClick={()=>patch(playableHero.id,{playPerspective:'topdown'})}>俯视角</button>
-    </div>
     <button type="button" className="canvas-playbar-btn" onClick={()=>{
      const nextFacing:SequenceFacing=playableConfig.facing==='left'?'right':'left'
      patch(playableHero.id,{playFacing:nextFacing})
@@ -3567,9 +3637,9 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     </label>
     {inferred&&<>
      <label className="canvas-field">试玩视角
-      <Select label="试玩视角" value={selectedObject.playPerspective??inferred.perspective} disabled={!canEdit||lockedIds.has(selectedObject.id)}
-       options={[{value:'side',label:`横版侧视${selectedObject.playPerspective?'':'（自动识别）'}`},{value:'topdown',label:`俯视角 45°${selectedObject.playPerspective?'':'（自动识别）'}`}]}
-       onValueChange={value=>{if(value==='side'||value==='topdown')patch(selectedObject.id,{playPerspective:value})}}/>
+      <Select label="试玩视角" value={inferred.perspective} disabled={!canEdit||lockedIds.has(selectedObject.id)}
+       options={[{value:'side',label:`横版侧视${inferred.perspectiveSource==='manual'?'':'（自动识别）'}`},{value:'topdown',label:`俯视角 45°${inferred.perspectiveSource==='manual'?'':'（自动识别）'}`}]}
+       onValueChange={value=>{if(value==='side'||value==='topdown')changeSequencePerspective(selectedObject,value)}}/>
      </label>
      <div className="canvas-play-facing-row">
       <span>默认朝向：{(selectedObject.playFacing??inferred.facing)==='left'?'朝左':'朝右'}</span>
@@ -3702,6 +3772,7 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
    const modalTarget=sequenceModalState&&canvasMode==='orchestration'?objects.find(o=>o.id===sequenceModalState.objectId):null
    if(!modalTarget)return null
    const inferred=resolveObjectPlayConfig(modalTarget)
+   const modalJob=sequenceServer?sequenceJobsFor(modalTarget.id).find(job=>job.perspective===inferred.perspective):undefined
    return <SequenceFrameModal
     open
     onOpenChange={open=>{if(!open)setSequenceModalState(null)}}
@@ -3712,17 +3783,19 @@ export function CanvasWorkspaceView({project,onNavigate,canvas,server}:Props&{
     anchorId={modalTarget.material?.id??modalTarget.id}
     referenceMaterialId={modalTarget.material?.id}
     fallbackImageUrl={modalTarget.image}
-    perspective={modalTarget.playPerspective??inferred.perspective}
-    facing={modalTarget.playFacing??inferred.facing}
-    sequenceFrames={modalTarget.sequenceFrames}
+    perspective={inferred.perspective}
+    mirrored={inferred.mirrored}
+    pixelArt={pixelArt}
+    facing={inferred.facing}
+    sequenceFrames={modalTarget.sequenceFrames?.perspective===inferred.perspective?modalTarget.sequenceFrames:undefined}
     canEdit={canEdit&&!lockedIds.has(modalTarget.id)}
-    onChangePerspective={playPerspective=>patch(modalTarget.id,{playPerspective})}
+    onChangePerspective={perspective=>changeSequencePerspective(modalTarget,perspective)}
     onChangeFacing={playFacing=>patch(modalTarget.id,{playFacing})}
     onSaveSequenceFrames={sequenceFrames=>patch(modalTarget.id,{sequenceFrames})}
     onNotify={msg=>setMessage(msg)}
-    job={server&&!server.directDraft?sequenceJobMap[modalTarget.id]:undefined}
-    onGenerate={server&&!server.directDraft?only=>startSequenceJob(modalTarget,{perspective:modalTarget.playPerspective??inferred.perspective,facing:modalTarget.playFacing??inferred.facing},only):undefined}
-    onResume={server&&!server.directDraft&&sequenceJobMap[modalTarget.id]?()=>resumeSequenceJobRequest(sequenceJobMap[modalTarget.id]!.id):undefined}
+    job={modalJob}
+    onGenerate={sequenceServer?only=>startSequenceJob(modalTarget,{perspective:inferred.perspective,facing:inferred.facing},only):undefined}
+    onResume={modalJob?()=>resumeSequenceJobRequest(modalJob.id):undefined}
    />
   })()}
  </div>

@@ -136,7 +136,7 @@ jobs:
       - name: Sequence frame sheets, mirroring and server jobs
         env:
           DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test
-        run: node --experimental-strip-types --test --test-concurrency=1 scripts/sequence-frame-sheets.test.mjs scripts/game-paradigms.test.mjs scripts/in-place-play-and-sequence.test.mjs scripts/sequence-frame-jobs.integration.mjs
+        run: node --experimental-strip-types --test --test-concurrency=1 scripts/sequence-frame-sheets.test.mjs scripts/sequence-frames-v2.test.mjs scripts/game-paradigms.test.mjs scripts/in-place-play-and-sequence.test.mjs scripts/sequence-frame-jobs.integration.mjs
       - name: Production task inputs and board framing
         env:
           DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test

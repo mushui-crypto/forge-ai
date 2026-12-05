@@ -2,14 +2,19 @@
 import { isSequenceFramesComplete, type PersistedSequenceFrames, type SequenceDirection, type SequencePerspective } from './sequence-frame-pipeline.ts'
 
 export type SequenceSheetAction = 'idle' | 'move' | 'action'
-export type SequenceSheetState = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped'
-export type SequenceJobState = 'queued' | 'running' | 'succeeded' | 'failed'
+export type SequenceSheetState = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'cancelled'
+export type SequenceJobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
 
 export const SEQUENCE_SHEET_ACTIONS: readonly SequenceSheetAction[] = ['idle', 'move', 'action']
 export const SEQUENCE_SHEET_FRAME_COUNTS: Record<SequenceSheetAction, number> = { idle: 4, move: 6, action: 6 }
 export const SEQUENCE_SHEET_MAX_ATTEMPTS = 3
-export const SEQUENCE_OUTPUT_FRAME_SIZE = 128
-/** Left-facing directions are flipped copies of their right-facing counterpart. */
+/** Frames keep the drawn resolution (one sheet cell is about 512px), so the canvas never upscales them. */
+export const SEQUENCE_OUTPUT_FRAME_SIZE = 512
+/** Frames saved before full-resolution output; they still play, just softer. */
+export const SEQUENCE_LEGACY_FRAME_SIZE = 128
+/** Drawn first in 2.5D; every other direction gets it as a second reference for proportions, outfit and foot placement. */
+export const SEQUENCE_BASE_SHEET = { direction: 'front_right', action: 'idle' } as const satisfies { direction: SequenceDirection; action: SequenceSheetAction }
+/** Left-facing directions are flipped copies of their right-facing counterpart when the character is left-right symmetric. */
 export const SEQUENCE_MIRROR_SOURCES: Partial<Record<SequenceDirection, SequenceDirection>> = {
   left: 'right',
   back_left: 'back_right',
@@ -34,8 +39,14 @@ export function sequenceDirectionsFor(perspective: SequencePerspective): readonl
   return perspective === 'topdown' ? TOPDOWN_DIRECTIONS : SIDE_DIRECTIONS
 }
 
-export function sequenceMirrorSource(direction: SequenceDirection): SequenceDirection | undefined {
-  return SEQUENCE_MIRROR_SOURCES[direction]
+/** `mirror` is false for asymmetric characters (one-handed weapon, side-specific accessory): every direction is drawn. */
+export function sequenceMirrorSource(direction: SequenceDirection, mirror = true): SequenceDirection | undefined {
+  return mirror ? SEQUENCE_MIRROR_SOURCES[direction] : undefined
+}
+
+/** The sheet every other 2.5D sheet waits for; side view has no base and draws everything in parallel. */
+export function sequenceBaseSheet(perspective: SequencePerspective) {
+  return perspective === 'topdown' ? SEQUENCE_BASE_SHEET : null
 }
 
 /** Grid used for one sheet: every cell is about 512px so the slicer has room around each character. */
@@ -57,18 +68,42 @@ export type SequenceSheetPlan = {
   position: number
 }
 
-export function planSequenceSheets(perspective: SequencePerspective): SequenceSheetPlan[] {
+export function planSequenceSheets(perspective: SequencePerspective, mirror = true): SequenceSheetPlan[] {
   const plans: SequenceSheetPlan[] = []
   for (const direction of sequenceDirectionsFor(perspective)) for (const action of SEQUENCE_SHEET_ACTIONS) {
     const frameCount = SEQUENCE_SHEET_FRAME_COUNTS[action]
-    plans.push({ direction, action, frameCount, ...sequenceSheetGrid(frameCount), mirrorOf: sequenceMirrorSource(direction) ?? null, position: plans.length })
+    plans.push({ direction, action, frameCount, ...sequenceSheetGrid(frameCount), mirrorOf: sequenceMirrorSource(direction, mirror) ?? null, position: plans.length })
   }
   return plans
 }
 
-/** Number of image-model calls a fresh job needs (mirrored sheets are free). */
-export function countGeneratedSheets(perspective: SequencePerspective) {
-  return planSequenceSheets(perspective).filter(sheet => !sheet.mirrorOf).length
+/** Number of image-model calls a fresh job needs (mirrored sheets are free): 2D 3 or 6, 2.5D 15 or 24. */
+export function countGeneratedSheets(perspective: SequencePerspective, mirror = true) {
+  return planSequenceSheets(perspective, mirror).filter(sheet => !sheet.mirrorOf).length
+}
+
+/** Wall time of a fresh job: the 2.5D base sheet runs alone, then the rest run SEQUENCE_SHEET_PARALLELISM at a time. */
+export function estimateSequenceJobSeconds(perspective: SequencePerspective, mirror = true) {
+  const sheets = countGeneratedSheets(perspective, mirror)
+  const base = sequenceBaseSheet(perspective) ? 1 : 0
+  return (base + Math.ceil((sheets - base) / SEQUENCE_SHEET_PARALLELISM)) * SEQUENCE_SHEET_EXPECTED_SECONDS
+}
+
+/** Pixel-art projects scale frames without smoothing so pixels stay square. */
+export function isPixelArtStyle(...texts: Array<string | undefined>) {
+  return /像素|pixel/i.test(texts.filter(Boolean).join(' '))
+}
+
+export const SEQUENCE_PERSPECTIVE_LABELS: Record<SequencePerspective, string> = { side: '横版', topdown: '俯视角' }
+
+/** "横版 · 将生成 3 张图 · 约 2 分钟" / "俯视角 · 8 方向 · 将生成 15 张图 · 约 10 分钟". */
+export function describeSequencePlan(perspective: SequencePerspective, mirror = true) {
+  return [
+    SEQUENCE_PERSPECTIVE_LABELS[perspective],
+    perspective === 'topdown' ? '8 方向' : '',
+    `将生成 ${countGeneratedSheets(perspective, mirror)} 张图`,
+    formatSequenceRemaining(estimateSequenceJobSeconds(perspective, mirror)),
+  ].filter(Boolean).join(' · ')
 }
 
 export type SequenceSheetView = {
@@ -90,6 +125,10 @@ export type SequenceJobView = {
   state: SequenceJobState
   perspective: SequencePerspective
   facing: 'left' | 'right'
+  /** Whether left-facing directions were mirrored (symmetric character) or drawn on their own. */
+  mirrored: boolean
+  /** Output frame size in px: 128 for jobs before full-resolution output, 512 since. */
+  frameSize: number
   anchorId: string
   directions: SequenceDirection[]
   sheets: SequenceSheetView[]
@@ -107,8 +146,8 @@ export function isSequenceJobActive(job: Pick<SequenceJobView, 'state'> | null |
 }
 
 /** Builds the canvas payload from every sheet that currently has frames (completed or kept from before a rerun). */
-export function buildSequenceJobResult(job: Pick<SequenceJobView, 'id' | 'anchorId' | 'perspective' | 'facing' | 'directions' | 'sheets'>, updatedAt: string): PersistedSequenceFrames | null {
-  const size = SEQUENCE_OUTPUT_FRAME_SIZE
+export function buildSequenceJobResult(job: Pick<SequenceJobView, 'id' | 'anchorId' | 'perspective' | 'facing' | 'directions' | 'sheets'> & { frameSize?: number }, updatedAt: string): PersistedSequenceFrames | null {
+  const size = job.frameSize ?? SEQUENCE_OUTPUT_FRAME_SIZE
   const actions: PersistedSequenceFrames['actions'] = {}
   const directionActions = {} as NonNullable<PersistedSequenceFrames['directionActions']>
   const directions: SequenceDirection[] = []
@@ -156,6 +195,11 @@ export type SequenceJobProgress = {
   remainingSeconds: number | null
 }
 
+/** Job is over: finished, failed or stopped by the user. */
+export function isSequenceJobSettled(job: Pick<SequenceJobView, 'state'> | null | undefined) {
+  return job?.state === 'succeeded' || job?.state === 'failed' || job?.state === 'cancelled'
+}
+
 const seconds = (from: string | null, to: string | null) => {
   if (!from || !to) return null
   const value = (Date.parse(to) - Date.parse(from)) / 1000
@@ -172,7 +216,7 @@ export function computeSequenceJobProgress(job: Pick<SequenceJobView, 'state' | 
   const running = drawn.filter(sheet => sheet.state === 'running')
   const pending = drawn.filter(sheet => sheet.state === 'pending')
   const runningShare = running.reduce((sum, sheet) => sum + Math.min(0.9, (seconds(sheet.startedAt, job.now) ?? 0) / expected), 0)
-  const finished = job.state === 'succeeded' || job.state === 'failed'
+  const finished = isSequenceJobSettled(job)
   const percent = total === 0 ? (finished ? 100 : 0) : job.state === 'succeeded' ? 100 : Math.min(99, Math.floor(((completed + runningShare) / total) * 100))
   const runningLeft = running.map(sheet => Math.max(expected * 0.1, expected - (seconds(sheet.startedAt, job.now) ?? 0)))
   const work = runningLeft.reduce((sum, value) => sum + value, 0) + pending.length * expected
@@ -218,6 +262,36 @@ export function shouldApplySequenceJob(current: PersistedSequenceFrames | undefi
   if (!job.result) return false
   if (current?.jobId === job.id) return !sameFrames(current.actions, job.result.actions)
   return job.state === 'succeeded' || !isSequenceFramesComplete(current)
+}
+
+export const newestSequenceJobFirst = (a: Pick<SequenceJobView, 'createdAt'>, b: Pick<SequenceJobView, 'createdAt'>) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+
+/** Newest job per character, optionally only the one of each character's current perspective. */
+export function latestJobsByAsset(jobs: Iterable<SequenceJobView>, perspectiveOf?: (assetId: string) => SequencePerspective | undefined) {
+  const latest: Record<string, SequenceJobView> = {}
+  for (const job of [...jobs].sort(newestSequenceJobFirst)) {
+    const wanted = perspectiveOf?.(job.assetId)
+    if (wanted && job.perspective !== wanted) continue
+    latest[job.assetId] ??= job
+  }
+  return latest
+}
+
+/**
+ * Which server job to use for a character in one perspective, newest first:
+ * - `reuse`: a job whose frames already cover this perspective (also when they never reached the canvas object);
+ * - `resume`: a stopped or failed job of this perspective, so only missing sheets are drawn;
+ * - `watch`: a job that is still running;
+ * - null: nothing usable, a new job is needed.
+ */
+export function pickSequenceJob(jobs: readonly SequenceJobView[], perspective: SequencePerspective): { kind: 'reuse' | 'resume' | 'watch'; job: SequenceJobView } | null {
+  const own = jobs.filter(job => job.perspective === perspective).sort(newestSequenceJobFirst)
+  const complete = own.find(job => isSequenceFramesComplete(job.result, perspective))
+  const latest = own[0]
+  if (latest && isSequenceJobActive(latest)) return { kind: 'watch', job: latest }
+  if (complete) return { kind: 'reuse', job: complete }
+  if (latest && (latest.state === 'failed' || latest.state === 'cancelled')) return { kind: 'resume', job: latest }
+  return null
 }
 
 /** Frames already on the canvas, keyed the way the server plans sheets, so a single-action redraw can reuse them. */

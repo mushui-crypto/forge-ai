@@ -413,9 +413,17 @@ export function retrySequenceFrameJob(job: SequenceFrameJob, target: { direction
   }
 }
 
-export function isSequenceFramesComplete(spec: PersistedSequenceFrames | null | undefined): boolean {
+const TOPDOWN_REQUIRED: readonly SequenceDirection[] = SEQUENCE_DIRECTIONS
+
+/**
+ * Whether the frames cover every action. With `perspective`, they must also be drawn for it: side view accepts
+ * its own direction list (single-direction art is flipped at play time), top-down needs all eight directions.
+ */
+export function isSequenceFramesComplete(spec: PersistedSequenceFrames | null | undefined, perspective?: SequencePerspective): boolean {
   if (!spec) return false
-  const directions = spec.directions?.length ? spec.directions : [spec.direction ?? 'front']
+  if (perspective && spec.perspective !== perspective) return false
+  const own = spec.directions?.length ? spec.directions : [spec.direction ?? 'front']
+  const directions = perspective === 'topdown' ? TOPDOWN_REQUIRED : own
   return directions.every(direction => (['idle', 'move', 'action'] as const).every(action => {
     const entry = spec.directionActions?.[direction]?.[action] ?? spec.actions?.[`${direction}:${action}`] ?? (directions.length === 1 ? spec.actions?.[action] : undefined)
     return Boolean(entry && entry.frameIds.length > 0)
@@ -470,14 +478,23 @@ export function computeSpriteSheetLayout(
   const columns = Math.max(1, ...entries.map(entry => entry.frameCount))
   const rows = Math.max(1, entries.length)
   const totalFrames = entries.reduce((sum, entry) => sum + entry.frameCount, 0)
+  // Full-resolution 2.5D sets (24 rows of 512px) would exceed what the export and browser canvases accept; shrink cells to fit.
+  const fit = Math.min(1, SPRITE_SHEET_MAX_SIDE / (columns * frameWidth), SPRITE_SHEET_MAX_SIDE / (rows * frameHeight), Math.sqrt(SPRITE_SHEET_MAX_PIXELS / (columns * frameWidth * rows * frameHeight)))
+  const cellWidth = Math.max(1, Math.floor(frameWidth * fit))
+  const cellHeight = Math.max(1, Math.floor(frameHeight * fit))
+  for (const entry of entries) for (const frame of entry.frames) { frame.x = frame.col * cellWidth; frame.y = entry.row * cellHeight }
   return {
     columns,
     rows,
-    frameWidth,
-    frameHeight,
-    sheetWidth: columns * frameWidth,
-    sheetHeight: rows * frameHeight,
+    frameWidth: cellWidth,
+    frameHeight: cellHeight,
+    sheetWidth: columns * cellWidth,
+    sheetHeight: rows * cellHeight,
     totalFrames,
     entries,
   }
 }
+
+/** Same limits the server applies when it composes the exported sprite sheet. */
+export const SPRITE_SHEET_MAX_SIDE = 8192
+export const SPRITE_SHEET_MAX_PIXELS = 16_777_216
