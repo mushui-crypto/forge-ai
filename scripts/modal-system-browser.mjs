@@ -88,6 +88,21 @@ try {
   await browser.type('.workflow-canvas-editor textarea[aria-label="Text 输入"]','Modal layering')
   await clickSelector('.workflow-canvas-editor button[aria-label="在右侧添加节点"]')
   await click('Output · 文本','[role=menuitem]')
+  const deleteOutput='.workflow-canvas-editor button[aria-label="删除 Output"]'
+  const removeOutput=async()=>{await click('Output','.workflow-canvas-editor button.workflow-graph-node');await clickSelector('.workflow-canvas-editor button[aria-label^="删除节点"]:not(:disabled)')}
+  await removeOutput()
+  await wait('!!document.querySelector(".undo-toast")','Workflow node deletion offers undo')
+  await click('撤销','.undo-toast button')
+  await wait(`!!document.querySelector('${deleteOutput}') && !document.querySelector('.undo-toast')`,'Workflow deletion undo restores node')
+  await removeOutput()
+  await browser.type('.workflow-canvas-editor textarea[aria-label="Text 输入"]','Edited after deletion')
+  await wait('!document.querySelector(".undo-toast")','Workflow later edit invalidates deletion notice')
+  await clickSelector('.workflow-canvas-editor button[aria-label="撤销"]')
+  await clickSelector('.workflow-canvas-editor button[aria-label="撤销"]')
+  await wait(`!!document.querySelector('${deleteOutput}')`,'Workflow history still restores deletion')
+  await removeOutput()
+  await clickSelector('.workflow-canvas-editor button[aria-label="撤销"]')
+  await wait(`!!document.querySelector('${deleteOutput}') && !document.querySelector('.undo-toast')`,'Workflow toolbar undo invalidates deletion notice')
   await clickSelector('.workflow-canvas-editor [role=combobox]')
   await wait('!!document.querySelector("[role=listbox]")','Select opened')
   assert.ok(await evaluate('Number(getComputedStyle(document.querySelector("[role=listbox]")).zIndex)>Number(getComputedStyle(document.querySelector(".forge-modal")).zIndex)'))
@@ -108,12 +123,9 @@ try {
   await checkIteration(browser,escape)
   await checkRunOutputCard(browser,escape,origin,projectId)
   await checkProjectDeletion(browser,origin,projectId)
-  await evaluate(`(async()=>{
-    const host=document.body.appendChild(document.createElement('div'))
-    host.style.cssText='position:fixed;top:0;left:0;z-index:calc(var(--layer-modal,60) - 1)'
-    const fixture=await import('/scripts/lib/modal-depth-fixture.tsx')
-    window.unmountDepthFixture=fixture.mount(host)
-  })()`)
+  // Depth fixture owns its document: background project purge must not unmount or steal focus from it.
+  await browser.navigate(origin+'/scripts/fixtures/modal-depth.html')
+  await wait('typeof window.unmountDepthFixture==="function"','isolated depth fixture loaded')
   await checkComposition(browser,escape)
   await checkLongConfirmation(browser)
   await checkOutputReader(browser,escape)
@@ -137,7 +149,12 @@ try {
   await wait(`document.querySelector('${top}')?.getAttribute('aria-busy')==='false' &&
     !document.querySelector('${top} .forge-modal-close')?.disabled`, 'Level 3 finished and dismissible')
   await escape()
-  await wait('document.querySelectorAll(".forge-modal").length===2 && document.activeElement.textContent==="Open level 3"','Level 3 closed and focus restored')
+  try {
+    await wait('document.querySelectorAll(".forge-modal").length===2 && document.activeElement.textContent==="Open level 3"','Level 3 closed and focus restored')
+  } catch(error) {
+    console.error('Depth dismissal state',await evaluate(`({focus:document.activeElement?.outerHTML,panels:[...document.querySelectorAll('.forge-modal')].map(panel=>({depth:panel.dataset.modalDepth,busy:panel.getAttribute('aria-busy')})),closes:[...document.querySelectorAll('output')].map(output=>[output.getAttribute('aria-label'),output.textContent])})`))
+    throw error
+  }
   await escape()
   await wait('document.querySelectorAll(".forge-modal").length===1','Level 2 closed')
   await escape()

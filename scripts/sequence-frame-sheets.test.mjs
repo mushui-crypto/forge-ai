@@ -147,7 +147,7 @@ test('progress counts drawn sheets, estimates time from finished ones and names 
   assert.equal(progress.percent, 37)
   // 50s left on the running sheet plus two pending sheets of 100s spread over three lanes.
   assert.equal(progress.remainingSeconds, 100)
-  assert.equal(describeSequenceJobProgress(job).text, '行走 · 正面 · 已完成 1/4 · 37% · 约 2 分钟')
+  assert.equal(describeSequenceJobProgress(job).text, '移动 · 正面 · 已完成 1/4 · 37% · 约 2 分钟')
   assert.equal(computeSequenceJobProgress({ ...job, state: 'succeeded', sheets: job.sheets.map(sheet => ({ ...sheet, state: 'succeeded' })) }).percent, 100)
   assert.equal(computeSequenceJobProgress({ state: 'queued', now, sheets: [sheetView('right', 'idle', 'pending')] }).remainingSeconds, 120)
 })

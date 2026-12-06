@@ -1,3 +1,4 @@
+import {DangerConfirmation,type DangerAction} from '@/components/ui/danger-confirmation'
 import { Dialog, Popover } from 'radix-ui'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Image as ImageIcon, Palette, Trash2, UserRound, X } from 'lucide-react'
@@ -253,9 +254,12 @@ export function VisualAnchorsPopover({
   align?: 'start' | 'center' | 'end'
 }) {
   const { styleAnchor, characterAnchors, loading, busy, error, canEdit, deleteAnchor } = controller
+  const [confirmation,setConfirmation]=useState<DangerAction|null>(null)
   const totalCount = (styleAnchor ? 1 : 0) + characterAnchors.length
 
   return (
+    <>
+    {confirmation&&<DangerConfirmation action={confirmation} onClose={()=>setConfirmation(null)}/>}
     <Popover.Root>
       <Popover.Trigger asChild>
         <button
@@ -322,11 +326,11 @@ export function VisualAnchorsPopover({
                         type="button"
                         variant="ghost"
                         size="icon-sm"
-                        className="visual-anchor-remove"
+                        className="visual-anchor-remove danger-trigger"
                         aria-label={`移除主画风 ${styleAnchor.name}`}
-                        title="取消主画风"
+                        title="移除主画风"
                         disabled={busy}
-                        onClick={() => void deleteAnchor(styleAnchor.id)}
+                        onClick={event => setConfirmation({title:`移除主画风「${styleAnchor.name}」？`,description:'当前项目的主画风绑定将被移除，无法撤销。原始图片、画布对象和已生成的资产会保留。',confirmLabel:'移除主画风',opener:event.currentTarget,run:async()=>{if(!await deleteAnchor(styleAnchor.id))throw new Error('移除失败，请重试。')}})}
                       >
                         <X size={14} aria-hidden="true" />
                       </Button>
@@ -365,11 +369,11 @@ export function VisualAnchorsPopover({
                             type="button"
                             variant="ghost"
                             size="icon-sm"
-                            className="visual-anchor-remove"
+                            className="visual-anchor-remove danger-trigger"
                             aria-label={`移除角色锚点 ${char.name}`}
                             title="移除角色锚点"
                             disabled={busy}
-                            onClick={() => void deleteAnchor(char.id)}
+                            onClick={event => setConfirmation({title:`移除角色锚点「${char.name}」？`,description:'角色锚点及其引用关系将被移除，无法撤销。原始图片和画布对象会保留。',confirmLabel:'移除角色锚点',opener:event.currentTarget,run:async()=>{if(!await deleteAnchor(char.id))throw new Error('移除失败，请重试。')}})}
                           >
                             <Trash2 size={14} aria-hidden="true" />
                           </Button>
@@ -388,6 +392,7 @@ export function VisualAnchorsPopover({
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
+    </>
   )
 }
 

@@ -1,5 +1,5 @@
 import {ModalDialog, ModalHeader, ModalBody, ModalFooter} from '@/components/ui/modal'
-import {Dialog} from 'radix-ui'
+import {Dialog,DropdownMenu} from 'radix-ui'
 import {WorkflowEditorGraphPreview} from './workflow-editor-graph'
 import {WorkflowTopologyPreview} from './WorkflowTopologyPreview'
 import {OutputPreview} from './WorkflowOutputCards'
@@ -125,9 +125,9 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
   }
   function confirmDelete(item:Pick<CatalogItem,'id'|'name'|'revision'>,opener:HTMLElement){
     setDeleteAction({
-      title:'删除 Workflow',
-      description:`删除「${item.name}」后，将从列表移除，关联画布也无法再次运行这个流程。已有画布内容和运行记录会保留。`,
-      confirmLabel:'确认删除',
+      title:`删除 Workflow「${item.name}」？`,
+      description:`删除「${item.name}」后，将从列表移除，关联画布也无法再次运行这个流程。此操作不可撤销。已有画布内容和运行记录会保留。`,
+      confirmLabel:'删除 Workflow',
       opener,
       async run(){
         try{
@@ -229,7 +229,7 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
                   startRename('list',item.name)
                 }}><Pencil size={16}/></Button>
                 <Button variant="ghost" size="icon-sm" title="复制" aria-label={'复制 '+item.name} disabled={busy||Boolean(mode)} onClick={()=>void copyWorkflow(item)}><Copy size={16}/></Button>
-                <Button className="workflow-row-delete" variant="ghost" size="icon-sm" title="删除" aria-label={'删除 '+item.name} disabled={busy||Boolean(mode)} onClick={event=>confirmDelete(item,event.currentTarget)}><Trash2 size={16}/></Button>
+                <Button className="workflow-row-delete danger-trigger" variant="ghost" size="icon-sm" title="删除" aria-label={'删除 '+item.name} disabled={busy||Boolean(mode)} onClick={event=>confirmDelete(item,event.currentTarget)}><Trash2 size={16}/></Button>
               </>}
             </div>}
           </li>
@@ -277,11 +277,14 @@ export function WorkflowManagement({project,canEdit,onCanvas,onRun,renderRunOutp
                   {info.kind==='detail'&&<Button variant="outline" disabled={Boolean(mode)||busy||locations.loading||!locations.data?.items.length} onClick={()=>{
                     if(locations.data?.items.length===1)onCanvas(locations.data.items[0].id)
                     else setCanvasPicker(true)
-                  }}><ExternalLink size={15}/>打开关联画布</Button>}
-                  {canEditGraph&&<Button variant="outline" data-action="edit" disabled={busy||Boolean(mode)} onClick={()=>setMode('edit')}><Workflow size={15} aria-hidden="true"/>编辑 Workflow</Button>}
-                  {editable&&<Button variant="outline" data-action="save-template" disabled={busy||Boolean(mode)} onClick={()=>setSaveTemplateOpen(true)}><BookmarkPlus size={15} aria-hidden="true"/>存为模板</Button>}
-                  <Button ref={historyButton} variant="outline" data-action="history" disabled={busy||Boolean(mode)} onClick={()=>setHistoryOpen(true)}><History size={15}/>查看版本历史</Button>
-                  {editable&&<Button className="workflow-row-delete" variant="outline" data-action="delete" disabled={busy||Boolean(mode)} onClick={event=>confirmDelete(info,event.currentTarget)}><Trash2 size={15}/>删除</Button>}
+                  }}><ExternalLink size={15}/>打开画布</Button>}
+                  {canEditGraph&&<Button variant="outline" data-action="edit" disabled={busy||Boolean(mode)} onClick={()=>setMode('edit')}><Workflow size={15} aria-hidden="true"/>编辑流程</Button>}
+                  <DropdownMenu.Root><DropdownMenu.Trigger asChild><Button ref={historyButton} variant="ghost" aria-label="更多流程操作">⋯</Button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="canvas-file-menu" align="end">
+                    {editable&&<DropdownMenu.Item asChild><Button variant="ghost" data-action="save-template" disabled={busy||Boolean(mode)} onClick={()=>setSaveTemplateOpen(true)}><BookmarkPlus size={15}/>存为模板</Button></DropdownMenu.Item>}
+                    <DropdownMenu.Item asChild><Button variant="ghost" data-action="history" disabled={busy||Boolean(mode)} onClick={()=>setHistoryOpen(true)}><History size={15}/>查看版本历史</Button></DropdownMenu.Item>
+                    <DropdownMenu.Separator/>
+                    {editable&&<DropdownMenu.Item asChild><Button className="danger-trigger" variant="ghost" data-action="delete" disabled={busy||Boolean(mode)} onClick={event=>confirmDelete(info,event.currentTarget)}><Trash2 size={15}/>删除 Workflow</Button></DropdownMenu.Item>}
+                  </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
                 </div>
               </div>
             </div>

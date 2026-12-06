@@ -145,7 +145,7 @@ export function CanvasApplyWorkflowModal({
                     <span className="canvas-apply-workflow-option-match">
                       {item.matchedInputLabel
                         ? `匹配输入：${item.matchedInputLabel}`
-                        : `未包含${isImage ? '图片' : '文本'}输入口（将按默认配置运行）`}
+                        : `不包含${isImage ? '图片' : '文本'}输入口 · 点选后将按流程默认配置直接运行`}
                     </span>
                   </button>
                 )

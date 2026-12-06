@@ -211,7 +211,7 @@ function RemoveMenu({label,onRemove}:{label:string;onRemove:()=>void}){
   return <DropdownMenu.Root><DropdownMenu.Trigger asChild>
     <Button size="icon-xs" variant="ghost" aria-label={label}><MoreHorizontal size={15}/></Button>
   </DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="canvas-context-menu">
-    <DropdownMenu.Item onSelect={onRemove}>删除</DropdownMenu.Item>
+    <DropdownMenu.Item className="danger-trigger" onSelect={onRemove}>删除对象</DropdownMenu.Item>
   </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
 }
 

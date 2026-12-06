@@ -46,8 +46,8 @@ export function CanvasResourceLibrary({projectId,items,selected,query,onQuery,on
      {checked&&<Check className="canvas-resource-check" size={15} aria-hidden="true"/>}
     </button>
     <ResourceThumbnail key={item.versionId} item={item} projectId={projectId}/>
-    {onDelete&&<button className="canvas-icon canvas-resource-delete" type="button" disabled={disabled}
-     aria-label={`删除资源 ${item.assetName}`} title="删除资源" onClick={()=>onDelete(item.assetId)}><Trash2 size={14}/></button>}
+    {onDelete&&<Button variant="ghost" className="canvas-icon canvas-resource-delete danger-trigger" type="button" disabled={disabled}
+     aria-label={`移入垃圾箱 ${item.assetName}`} title="移入垃圾箱" onClick={()=>onDelete(item.assetId)}><Trash2 size={14}/></Button>}
     </div>
    })}
   </div>

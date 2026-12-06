@@ -23,7 +23,7 @@ export const SEQUENCE_MIRROR_SOURCES: Partial<Record<SequenceDirection, Sequence
 const TOPDOWN_DIRECTIONS: readonly SequenceDirection[] = ['front', 'front_right', 'right', 'back_right', 'back', 'back_left', 'left', 'front_left']
 const SIDE_DIRECTIONS: readonly SequenceDirection[] = ['right', 'left']
 
-export const SEQUENCE_ACTION_LABELS: Record<SequenceSheetAction, string> = { idle: '待机', move: '行走', action: '动作' }
+export const SEQUENCE_ACTION_LABELS: Record<SequenceSheetAction, string> = { idle: '待机', move: '移动', action: '动作' }
 export const SEQUENCE_DIRECTION_LABELS: Record<SequenceDirection, string> = {
   front: '正面',
   front_right: '右下',

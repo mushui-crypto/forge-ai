@@ -13,7 +13,7 @@ export function ArtifactCard({artifact,onOpen,onCopy,onAdd,onQuote}:{
   </button>
   <p>{artifact.summary}</p>
   <div className="artifact-card-actions">
-   {onAdd&&<Button type="button" variant="ghost" size="sm" onClick={onAdd}>添加到画布</Button>}
+   {onAdd&&<Button type="button" variant="ghost" size="sm" onClick={onAdd}>引用到画布</Button>}
    {onQuote&&<Button type="button" variant="ghost" size="sm" onClick={onQuote}>引用</Button>}
    <DropdownMenu.Root>
     <DropdownMenu.Trigger asChild><Button type="button" size="icon-xs" variant="ghost" aria-label="更多操作"><MoreHorizontal size={16}/></Button></DropdownMenu.Trigger>

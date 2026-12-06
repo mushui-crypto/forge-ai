@@ -83,7 +83,9 @@ test('real Chrome uploads, previews and adopts one direction through the extract
   const layer=`[data-canvas-object-id="${fixture.children[0]}"]`
   await browser.wait(`Boolean(document.querySelector(${JSON.stringify(layer)}))`,'real saved direction layer')
   await browser.evaluate(`document.querySelector(${JSON.stringify(layer)}).click()`)
-  await browser.clickSelector('button[aria-label="打开八方向角色预览"]')
+  await browser.clickSelector('button[aria-label="AI 工具"]')
+  assert.equal(await browser.evaluate('!!document.querySelector(".character-preview-modal")'),false,'AI trigger only opens menu')
+  await browser.click('角色八方向预览','[role=menuitem]')
   await browser.wait('document.querySelectorAll(".character-view-cell").length===8','eight real direction previews')
   await browser.click('修复历史 · 1','.character-preview-summary button')
   await browser.click('采用此版本','.character-preview-candidate button')

@@ -1,3 +1,5 @@
+import {formatWorkflowFileSize} from '@/presentation/workflow-file-size'
+import {useUndoToast} from '@/components/ui/undo-toast'
 import {createUploadController,type UploadOptions,type UploadPhase} from './upload-controller'
 import {createResourcePagination} from './resource-pagination'
 import {directorCanvasImages,uploadDirectorReference} from './director-reference-images'
@@ -354,6 +356,7 @@ export default function ServerModeWorkspace() {
   const newProjectOpener=useRef<HTMLElement|null>(null)
   // undefined is an unchecked session, null is a confirmed sign-out.
   const [user,setUser]=useState<User|null>(),[projects,setProjects]=useState<Project[]>([]),[projectId,setProjectId]=useState(''),[tab,setTab]=useState<Tab>(()=>new URLSearchParams(location.search).has('invite')?'members':'home')
+  const undoToast=useUndoToast(projectId)
   const [startup,setStartup]=useState<'session'|'route'|'ready'|'signed-out'|'error'>('session')
   const [data,setData]=useState<unknown>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[authMode,setAuthMode]=useState<'login'|'register'>('login')
   const [taskSelection,setTaskSelection]=useState(''),[taskDetails,setTaskDetails]=useState<Record<string,{task:Record<string,unknown>;plan:Record<string,unknown>|null;runs:Record<string,unknown>[];invocations:Record<string,unknown>[];planDetail?:ReviewPlanDetail|null;reviewValidation?:ReviewValidation}>>({})
@@ -940,19 +943,16 @@ export default function ServerModeWorkspace() {
       if(reason instanceof ApiClientError&&reason.code==='PROJECT_DELETE_RESTRICTED')throw reason
       throw Error('无法提交删除请求。请刷新项目列表后重试。',{cause:reason})
     }
-    requestEpoch.current++
-    setBusy(false)
-    setError('')
-    setEditingProject(false)
+    if(id===projectId){requestEpoch.current++;setBusy(false);setError('');setEditingProject(false)}
     setProjects(current=>current.map(item=>item.id===id?{...item,deletionState:'pending'}:item))
   }
 
-  const deleteProject=(opener:HTMLElement)=>{
-    if(!project||project.role!=='owner')return
-    setDanger({title:'永久删除项目？',
-      description:`「${project.name}」及其画布、工作流和专属云端文件将被永久删除。其他项目使用的文件将保留。此操作不可撤销。`,
-      confirmLabel:'删除项目',busyLabel:'正在提交…',retryLabel:'重试',opener,
-      run:()=>requestProjectDeletion(project.id)})
+  const deleteProject=(opener:HTMLElement,target=project)=>{
+    if(!target||target.role!=='owner')return
+    setDanger({title:`永久删除「${target.name}」？`,
+      description:'项目内的所有画布、Workflow、资产和专属云端文件都会被永久清除，无法恢复。其他项目共用的文件不受影响。',
+      confirmLabel:'永久删除',busyLabel:'正在提交…',retryLabel:'重试',opener,
+      run:()=>requestProjectDeletion(target.id)})
   }
 
   const retryProjectDeletion=()=>{
@@ -1046,7 +1046,7 @@ export default function ServerModeWorkspace() {
   const openAsset=useCallback(async(id:string,readOnly=false,versionId?:string)=>{const epoch=requestEpoch.current;setBusy(true);setError('');try{const value=await apiClient.get(`${path}/assets/${encodeURIComponent(id)}` as `/api/v1/${string}`) as {asset:AssetRecord;versions:AssetVersionRecord[];versionMaterials?:Record<string,ServerMaterial[]>};if(epoch!==requestEpoch.current)return;if(readOnly&&value.asset.deletedAt)throw new Error('资产已移入垃圾箱。');if(versionId&&!value.versions.some(item=>item.id===versionId))throw new Error('此固定版本不可用。');setEditingAsset(false);setViewVersion(versionId??'');setMaterialDraft(null);setAssetData(value);setAssetName(value.asset.name);setAssetDescription(value.asset.description??'');setAssetTags((value.asset.tags??[]).join(', '));setAssetVersionMaterials(value.versionMaterials??{})}catch(reason){if(epoch===requestEpoch.current){if(reason instanceof ApiClientError&&reason.status===401)resetSession();else setError(reason instanceof Error?reason.message:'读取资产失败。')}}finally{if(epoch===requestEpoch.current)setBusy(false)}},[path,resetSession])
   useEffect(()=>{if(tab==='assets'&&assetTarget?.projectId===projectId)void openAsset(assetTarget.id,true,assetTarget.versionId)},[tab,assetTarget,projectId,authEpoch,openAsset])
   const saveAsset=()=>{if(!assetData)return;void mutate(async()=>{await apiClient.patch(`${path}/assets/${encodeURIComponent(assetData.asset.id)}` as `/api/v1/${string}`,{expectedRevision:assetData.asset.revision,name:assetName,description:assetDescription,tags:assetTags.split(',').map(tag=>tag.trim()).filter(Boolean)});invalidateCanvasResourceCache(projectId);await openAsset(assetData.asset.id)})}
-  const toggleAssetTrash=()=>{if(!assetData)return;void mutate(async()=>{const route=`${path}/assets/${encodeURIComponent(assetData.asset.id)}${assetData.asset.deletedAt?'/restore':''}` as `/api/v1/${string}`;if(assetData.asset.deletedAt)await apiClient.post(route,{expectedRevision:assetData.asset.revision});else await apiClient.delete(route,{expectedRevision:assetData.asset.revision});invalidateCanvasResourceCache(projectId);await openAsset(assetData.asset.id)})}
+  const toggleAssetTrash=()=>{if(!assetData)return;void mutate(async()=>{const route=`${path}/assets/${encodeURIComponent(assetData.asset.id)}${assetData.asset.deletedAt?'/restore':''}` as `/api/v1/${string}`;if(assetData.asset.deletedAt)await apiClient.post(route,{expectedRevision:assetData.asset.revision});else {await apiClient.delete(route,{expectedRevision:assetData.asset.revision});const id=assetData.asset.id;const scope=projectId;const assetRoute=`${path}/assets/${encodeURIComponent(id)}` as `/api/v1/${string}`;undoToast.notify('已移入垃圾箱',async()=>{const fresh=await apiClient.get<{asset:AssetRecord}>(assetRoute);await apiClient.post(`${assetRoute}/restore`,{expectedRevision:fresh.asset.revision});invalidateCanvasResourceCache(scope);await openAsset(id)})}invalidateCanvasResourceCache(projectId);await openAsset(assetData.asset.id)})}
   const uploadRoute=(id:string)=>`/api/v1/projects/${encodeURIComponent(projectId)}/storage/uploads/${encodeURIComponent(id)}` as const
   const clearUpload=()=>{setUploadId('');setUploadFile(null);setUploadProgress(null)}
   const uploadOptions=():UploadOptions=>({
@@ -1070,7 +1070,7 @@ export default function ServerModeWorkspace() {
   const deleteMaterial=(material:ServerMaterial)=>{
     materialDangerMenu.current=material.materialId
     const opener=document.getElementById(`server-material-menu-${material.materialId}`)
-    setDanger({title:'删除素材？',description:`将删除「${material.originalFileName}」。已关联到资产版本的文件不能删除。`,confirmLabel:'删除素材',opener,
+    setDanger({title:'删除素材？',description:`将删除「${material.originalFileName}」。此操作不可撤销。已关联到资产版本的文件不能删除。`,confirmLabel:'删除素材',opener,
       run:async()=>{
         await apiClient.delete(`${path}/storage/materials/${encodeURIComponent(material.materialId)}` as `/api/v1/${string}`,{})
         invalidateMaterialPreview(material.projectId,material.materialId)
@@ -1435,13 +1435,13 @@ export default function ServerModeWorkspace() {
         <button className="icon-btn mobile-only" onClick={()=>setSidebarOpen(false)} aria-label="关闭导航"><X size={18}/></button>
       </div>
       <nav className="nav-list home-nav server-global-nav" aria-label="全局导航">
-        <div className="nav-group"><button className={`nav-item ${tab==='home'?'active':''}`} aria-current={tab==='home'?'page':undefined} onClick={()=>{if(tab==='home')setSidebarOpen(false);else showTab('home')}}><Sparkles size={17} aria-hidden="true"/><span>Game Agent</span></button></div>
-        <div className="nav-group"><h2>ASSETS</h2>
+        <div className="nav-group"><button className={`nav-item ${tab==='home'?'active':''}`} aria-current={tab==='home'?'page':undefined} onClick={()=>{if(tab==='home')setSidebarOpen(false);else showTab('home')}}><Sparkles size={17} aria-hidden="true"/><span>AI 导演</span></button></div>
+        <div className="nav-group"><h2>创作</h2>
           <button className={`nav-item ${tab==='projects'||!globalView?'active':''}`} onClick={()=>showTab('projects')}><FolderKanban size={17}/><span>项目</span></button>
           <button className={`nav-item ${tab==='library'?'active':''}`} onClick={()=>showTab('library')}><Box size={17}/><span>资产库</span></button>
           <button className={`nav-item ${tab==='exports'?'active':''}`} onClick={()=>showTab('exports',true)}><ArrowDownToLine size={17}/><span>导出</span></button>
         </div>
-        <div className="nav-group"><h2>INSPIRE</h2>
+        <div className="nav-group"><h2>灵感</h2>
           <button className={`nav-item ${tab==='community'?'active':''}`} onClick={()=>showTab('community')}><Layers3 size={17}/><span>创作者社区</span></button>
         </div>
       </nav>
@@ -1462,7 +1462,7 @@ export default function ServerModeWorkspace() {
       {(tab==='home'||tab==='library')&&library.error&&<p className="server-error" role="status">{library.error}</p>}
       {tab==='home'&&pendingHome&&pendingHome.projectId!==projectId&&<p role="status" className="server-note">请切换回待确认消息所属的项目后重试。</p>}
       {tab==='home'&&<CreationHome projects={projects} entries={workspaceEntries} draftBusy={busy} projectId={projectId} assets={recentLibrary.assets} prompt={pendingHome?.projectId===projectId?submissionText(pendingHome):homePrompt}
-        onTools={showTab} onPrompt={setHomePrompt} onSelect={id=>{if(id!==projectId)selectProject(id)}} onCreate={opener=>{newProjectOpener.current=opener;setNewProjectOpen(true)}} onEntry={openWorkspaceEntry} onAsset={enterAsset} sending={sending} sendDisabled={!canDirect||!!pendingHome&&pendingHome.projectId!==projectId} retrying={!sending&&pendingHome?.projectId===projectId} onSend={()=>void sendDirectorPrompt(homePrompt)}/>}
+        onTools={showTab} onPrompt={setHomePrompt} onSelect={id=>{if(id!==projectId)selectProject(id)}} onCreate={opener=>{newProjectOpener.current=opener;setNewProjectOpen(true)}} onEntry={openWorkspaceEntry} onDeleteProject={(id,opener)=>deleteProject(opener,projects.find(p=>p.id===id))} onAsset={enterAsset} sending={sending} sendDisabled={!canDirect||!!pendingHome&&pendingHome.projectId!==projectId} retrying={!sending&&pendingHome?.projectId===projectId} onSend={()=>void sendDirectorPrompt(homePrompt)}/>}
       <NewProjectDialog opener={newProjectOpener.current} open={newProjectOpen} onOpenChange={setNewProjectOpen} onCreate={createProject}/>
       {tab==='library'&&<GlobalAssetLibrary assets={library.assets} projects={projects} loaded={library.loaded} hasMore={Boolean(library.nextCursor)} loadingMore={library.loadingMore} onLoadMore={()=>void library.loadMore()} onAsset={enterAsset}/>}
       {tab==='projects'&&<section aria-labelledby="workspace-projects-title">
@@ -1480,7 +1480,7 @@ export default function ServerModeWorkspace() {
             const draft=item.kind==='draft'
             const Icon=draft?PenLine:FolderKanban
             const updatedAt=item.lastActivityAt??item.updatedAt
-            return <button className="workspace-project-tile" key={item.kind+':'+item.id} type="button"
+            return <div key={item.kind+':'+item.id} className="workspace-project-card"><button className="workspace-project-tile" type="button"
               aria-label={draft?`草稿：${item.name}`:undefined} disabled={draft&&busy} onClick={()=>openWorkspaceEntry(item)}>
               <ProjectCover entry={item} className="workspace-project-preview"/>
               <div className="workspace-project-meta">
@@ -1490,7 +1490,7 @@ export default function ServerModeWorkspace() {
                   {item.deletionState?<small>{item.deletionState==='pending'?'删除中':'删除失败'}</small>:<time dateTime={updatedAt}>更新于 {new Date(updatedAt).toLocaleDateString('zh-CN')}</time>}
                 </div>
               </div>
-            </button>
+            </button>{draft&&<small>草稿</small>}{!draft&&projects.find(p=>p.id===item.id)?.role==='owner'&&<DropdownMenu.Root><DropdownMenu.Trigger asChild><Button variant="ghost" aria-label={`项目操作：${item.name}`}>⋯</Button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="canvas-file-menu"><DropdownMenu.Separator/><DropdownMenu.Item className="danger-trigger" disabled={item.deletionState==='pending'} onSelect={()=>deleteProject(document.activeElement as HTMLElement,projects.find(p=>p.id===item.id))}>{item.deletionState==='failed'?'重试删除':'删除项目'}</DropdownMenu.Item></DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>}</div>
           })}
         </div>
       </section>}
@@ -1539,6 +1539,7 @@ export default function ServerModeWorkspace() {
           <div className="server-section-head"><h2 id="server-task-records-title">任务记录</h2>
             <div className="server-actions">
               <TraceEntry key={JSON.stringify([user.id,project.id,project.role,authEpoch])} projectId={project.id}/>
+                {project.role==='owner'&&<DropdownMenu.Root><DropdownMenu.Trigger asChild><Button variant="ghost" aria-label="项目操作">⋯</Button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="canvas-file-menu"><DropdownMenu.Separator/><DropdownMenu.Item className="danger-trigger" onSelect={()=>deleteProject(document.activeElement as HTMLElement)}>删除项目</DropdownMenu.Item></DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>}
               <Button variant="outline" className="ui-button" onClick={()=>showTab('overview')}>返回项目管理</Button>
             </div>
           </div>
@@ -1563,6 +1564,7 @@ export default function ServerModeWorkspace() {
               context={context} updatedAt={overview?.project?.updatedAt??project.updatedAt}
               actions={<div className="server-actions">
                 <TraceEntry key={JSON.stringify([user.id,project.id,project.role,authEpoch])} projectId={project.id}/>
+                {project.role==='owner'&&<DropdownMenu.Root><DropdownMenu.Trigger asChild><Button variant="ghost" aria-label="项目操作">⋯</Button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="canvas-file-menu"><DropdownMenu.Separator/><DropdownMenu.Item className="danger-trigger" onSelect={()=>deleteProject(document.activeElement as HTMLElement)}>删除项目</DropdownMenu.Item></DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>}
               </div>}
               onNavigate={(destination,id)=>{
                 showTab(destination,false,destination==='canvas'?{canvasId:id}:undefined)
@@ -1584,8 +1586,7 @@ export default function ServerModeWorkspace() {
                     {error&&<p className="server-error" role="alert">{error}</p>}
                   </ModalBody>
                   <ModalFooter className="server-project-editor-actions">
-                    {project.role==='owner'&&<Button type="button" variant="destructive" className="server-project-editor-delete"
-                      disabled={busy||!context} onClick={event=>deleteProject(event.currentTarget)}>删除项目</Button>}
+
                     <Dialog.Close asChild><Button type="button" variant="outline" className="ui-button" disabled={busy}>取消</Button></Dialog.Close>
                     <Button className="ui-button primary" disabled={busy||!context}>保存</Button>
                   </ModalFooter>
@@ -1737,14 +1738,14 @@ export default function ServerModeWorkspace() {
               {materialView==='grid'&&isLinked&&<span className="server-material-linked-tag">已关联</span>}
               <div className="server-material-meta">
                 {materialView==='grid'?<>
-                  <span>{material.mediaType.split('/').at(-1)?.toUpperCase()} · {(material.sizeBytes/1024/1024).toFixed(2)} MB</span>
+                  <span>{material.mediaType.split('/').at(-1)?.toUpperCase()} · {formatWorkflowFileSize(material.sizeBytes)}</span>
                   <strong title={material.originalFileName}>{material.originalFileName}</strong>
                 </>:<>
                   <div className="server-material-name">
                     <strong title={material.originalFileName}>{material.originalFileName}</strong>
                     {isLinked&&<span className="server-material-linked-tag">已关联</span>}
                   </div>
-                  <span>{material.mediaType} · {(material.sizeBytes/1024/1024).toFixed(2)} MB · {new Date(material.createdAt).toLocaleDateString()}</span>
+                  <span>{material.mediaType} · {formatWorkflowFileSize(material.sizeBytes)} · {new Date(material.createdAt).toLocaleDateString()}</span>
                 </>}
               </div>{canLink&&<button type="button" className="server-material-link" disabled={busy}
               aria-label={`切换 ${material.originalFileName} 在 v${activeVersion.versionNumber} 的关联`} aria-pressed={isLinked}
@@ -1791,6 +1792,7 @@ export default function ServerModeWorkspace() {
               </ModalBody>
             </ModalDialog>}{tab==='exports'&&canDirect&&<CloudExportWorkspace key={projectId} projectId={projectId}/>}{tab==='exports'&&!canDirect&&<TextExportPanel key={`${user.id}:${projectId}:${authEpoch}`} path={path} canExport={['owner','editor'].includes(project?.role??'')} records={(data as {exports?:TextExportRecord[]}|null)?.exports??[]} onSaved={loadTab}/>}</div>
         </>)}</Suspense></div></>}</section>}</div></main>
+    {undoToast.toast}
     {!editingProject&&danger&&<DangerConfirmation action={danger} onClose={()=>setDanger(null)} fallbackFocus={()=>document.querySelector<HTMLElement>('[aria-label="返回项目列表"]')??document.querySelector<HTMLElement>('.server-tabbar [aria-selected="true"]')??document.querySelector<HTMLElement>('.server-global-nav button')}/>}
     <VisualAnchorActionModals controller={visualAnchors}/>
   </div></>

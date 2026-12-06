@@ -1,6 +1,7 @@
+import {useUndoToast} from '@/components/ui/undo-toast'
 import {useModalDepth, modalMenuStyle} from '@/components/ui/modal'
 import {isWorkflowImageSize,workflowImageSizes,type WorkflowImageSize} from '@/infrastructure/repository/workflow-image-sizes'
-import {useEffect,useLayoutEffect,useRef,useState,type PointerEvent,type ReactNode} from 'react'
+import {useEffect,useLayoutEffect,useMemo,useRef,useState,type PointerEvent,type ReactNode} from 'react'
 import {Copy,Maximize,Minus,Plus,Redo2,Trash2,Undo2} from 'lucide-react'
 import {DropdownMenu} from 'radix-ui'
 import {Select} from '@/components/ui/select'
@@ -224,7 +225,7 @@ function DraftGraph({nodes,edges,workflowOutputs,selected,highlighted,onHighligh
       }}><Maximize/></Button>
       <Button variant="outline" size="icon-xs" aria-label="撤销" title="撤销" disabled={!canUndo} onClick={onUndo}><Undo2/></Button>
       <Button variant="outline" size="icon-xs" aria-label="重做" title="重做" disabled={!canRedo} onClick={onRedo}><Redo2/></Button>
-      {edgeSelected&&edges.some(edge=>edge.id===edgeSelected)&&<Button variant="outline" size="icon-sm" aria-label="删除选中连线"
+      {edgeSelected&&edges.some(edge=>edge.id===edgeSelected)&&<Button variant="outline" size="icon-sm" className="danger-trigger" aria-label="删除选中连线"
         onClick={()=>{onDisconnect(edgeSelected);setEdgeSelected('')}}><Trash2/></Button>}
     </div>
     {connectionFeedback&&<p className="workflow-input-issue" role="status">{connectionFeedback}</p>}
@@ -332,7 +333,7 @@ function DraftGraph({nodes,edges,workflowOutputs,selected,highlighted,onHighligh
             }))}
             <div className="workflow-graph-node-actions">
               {!isLegacyOutput(node)&&<Button variant="outline" size="icon-sm" title="复制节点" aria-label={`复制 ${title(node)}`} onClick={()=>onCopy(node,point.level)}><Copy size={15}/></Button>}
-              <Button variant="outline" size="icon-sm" disabled={node.id===nodes[0]?.id||uploads.has(node.id)} title="删除节点" aria-label={`删除 ${title(node)}`} onClick={()=>onDelete(node.id)}><Trash2 size={15}/></Button>
+              <Button variant="outline" size="icon-sm" disabled={node.id===nodes[0]?.id||uploads.has(node.id)} className="danger-trigger" title="删除节点" aria-label={`删除 ${title(node)}`} onClick={()=>onDelete(node.id)}><Trash2 size={15}/></Button>
             </div>
             {selected===node.id&&<>
               <div className="workflow-graph-add-right">{addNodeMenu('在右侧添加节点',point.level,node.id)}</div>
@@ -385,6 +386,9 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
   const [selected,setSelected]=useState('')
   const [levels,setLevels]=useState<ReadonlyMap<string,number>>(()=>new Map())
   const [swaps,setSwaps]=useState<GraphSnapshot['swaps']>([])
+  const graphToken=useMemo(()=>({nodes,edges,workflowOutputs,levels,swaps}),[nodes,edges,workflowOutputs,levels,swaps])
+  const undoToast=useUndoToast(definition?.id,graphToken)
+  const pendingDeleteToast=useRef(false)
   const [historyCounts,setHistoryCounts]=useState({undo:0,redo:0})
   const undoStack=useRef<GraphSnapshot[]>([])
   const redoStack=useRef<GraphSnapshot[]>([])
@@ -428,7 +432,6 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
     incompatibleEdges.size?`${incompatibleEdges.size} 条连线类型不匹配，请调整输入类型或重新连线。`:''
   const outputIssue=workflowOutputs.some(output=>!output.name.trim())?'请输入流程结果名称。':''
   useLayoutEffect(()=>{
-    if(!visualEditor)return
     const previous=currentGraph.current
     currentGraph.current={nodes,edges,workflowOutputs,levels,swaps}
     if(!previous?.nodes.length||(previous.nodes===nodes&&previous.edges===edges&&previous.workflowOutputs===workflowOutputs&&previous.levels===levels&&previous.swaps===swaps))return
@@ -436,7 +439,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
     if(undoStack.current.length>80)undoStack.current.shift()
     redoStack.current=[]
     setHistoryCounts({undo:undoStack.current.length,redo:0})
-  },[visualEditor,nodes,edges,workflowOutputs,levels,swaps])
+  },[nodes,edges,workflowOutputs,levels,swaps])
 
   function replayGraph(redo:boolean){
     if(busy||uploads.size)return
@@ -451,6 +454,13 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
     setNodes(next.nodes);setEdges(next.edges);setWorkflowOutputs(next.workflowOutputs);setLevels(next.levels);setSwaps(next.swaps)
     setHistoryCounts({undo:undoStack.current.length,redo:redoStack.current.length})
   }
+  const undoGraphLatest=useRef<()=>void>(()=>{})
+  undoGraphLatest.current=()=>{if(busy||uploads.size)throw new Error('正在保存，请稍后撤销。');replayGraph(false)}
+  useEffect(()=>{
+    if(!pendingDeleteToast.current)return
+    pendingDeleteToast.current=false
+    undoToast.notify('已删除节点',()=>undoGraphLatest.current(),graphToken)
+  },[graphToken])
   const activeNode=nodes.find(node=>node.id===selected)??nodes[0]
   useEffect(()=>{
     if(!creating||!initialInput)return
@@ -538,6 +548,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
     setNodes(current=>current.filter(node=>node.id!==id))
     setEdges(current=>current.filter(edge=>edge.from.nodeId!==id&&edge.to.nodeId!==id))
     setSelected(current=>current===id?'':current)
+    pendingDeleteToast.current=true
   }
 
   function changeNodeType(node:Node,next:NodeManifest){
@@ -663,9 +674,9 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
   }
   const cancel=<Button variant="outline" type="button" data-workflow-cancel disabled={busy}
     onClick={event=>requestCancel(event.currentTarget)}>取消</Button>
-  const confirmDialog=confirmation&&<DangerConfirmation action={confirmation} onClose={()=>setConfirmation(null)}
+  const confirmDialog=<>{undoToast.toast}{confirmation&&<DangerConfirmation action={confirmation} onClose={()=>setConfirmation(null)}
     appearance={confirmation.discardChanges?'glass':undefined}
-    fallbackFocus={confirmation.discardChanges?discardFallbackFocus:undefined}/>
+    fallbackFocus={confirmation.discardChanges?discardFallbackFocus:undefined}/>}</>
   const status=<>
     {error&&<p role="alert" className="server-error">{error}</p>}
     {inputIssue&&<p role="status" className="workflow-input-issue">{inputIssue}</p>}

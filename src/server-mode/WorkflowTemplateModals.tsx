@@ -87,9 +87,9 @@ export function WorkflowTemplatePickerModal({
 
   function requestDeleteTemplate(tpl: WorkflowTemplateSummary, opener: HTMLElement) {
     setDeleteAction({
-      title: '删除我的模板',
-      description: `删除「${tpl.name}」后，其他项目将无法再从该模板新建 Workflow。不影响已创建的 Workflow。`,
-      confirmLabel: '确认删除',
+      title: `删除模板「${tpl.name}」？`,
+      description: `删除「${tpl.name}」后，其他项目将无法再从该模板新建 Workflow。此操作不可撤销。不影响已创建的 Workflow。`,
+      confirmLabel: '删除模板',
       opener,
       async run() {
         try {
@@ -157,7 +157,7 @@ export function WorkflowTemplatePickerModal({
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="workflow-template-delete"
+            className="workflow-template-delete danger-trigger"
             title={`删除模板 ${tpl.name}`}
             aria-label={`删除模板 ${tpl.name}`}
             disabled={busy}
@@ -186,6 +186,19 @@ export function WorkflowTemplatePickerModal({
         closeLabel="关闭新建 Workflow"
       />
       <ModalBody className="workflow-manager-dialog-body workflow-template-body">
+            <Button
+          type="button"
+          variant="outline"
+          className="workflow-template-blank-btn"
+          disabled={busy}
+          onClick={() => {
+            onOpenChange(false)
+            onCreateBlank()
+          }}
+        >
+          空白新建
+        </Button>
+
         {deleteAction && (
           <DangerConfirmation action={deleteAction} onClose={() => setDeleteAction(null)} />
         )}
@@ -254,6 +267,7 @@ export function WorkflowTemplatePickerModal({
                 </div>
               </section>
             )}
+
 
             <section className="workflow-template-section" aria-label="我的模板">
               <h4>
@@ -335,18 +349,6 @@ export function WorkflowTemplatePickerModal({
         )}
       </ModalBody>
       <ModalFooter className="workflow-template-footer">
-        <Button
-          type="button"
-          variant="outline"
-          className="workflow-template-blank-btn"
-          disabled={busy}
-          onClick={() => {
-            onOpenChange(false)
-            onCreateBlank()
-          }}
-        >
-          空白新建
-        </Button>
         <div className="workflow-template-footer-actions">
           <Dialog.Close asChild>
             <Button type="button" variant="outline" disabled={busy}>

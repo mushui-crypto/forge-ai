@@ -263,11 +263,11 @@ try {
       run4: actionsFor('run-4'),
     }
   })()`)
-  assert.equal(actionAudit.run2.includes('添加到画布'), false, 'Create confirmation must hide 添加到画布')
+  assert.equal(actionAudit.run2.includes('转为画布文本'), false, 'Create confirmation must hide 添加到画布')
   assert.equal(actionAudit.run2.includes('定位制作规划'), true, 'Create confirmation must offer 定位制作规划')
-  assert.equal(actionAudit.run3.includes('添加到画布'), false, 'Patch confirmation must hide 添加到画布')
+  assert.equal(actionAudit.run3.includes('转为画布文本'), false, 'Patch confirmation must hide 添加到画布')
   assert.equal(actionAudit.run3.includes('定位制作规划'), true, 'Patch confirmation must offer 定位制作规划')
-  assert.equal(actionAudit.run4.includes('添加到画布'), true, 'Normal reply must keep 添加到画布')
+  assert.equal(actionAudit.run4.includes('转为画布文本'), true, 'Normal reply must keep 转为画布文本')
 
   // Full reader on confirmation reply must also omit 添加到画布
   await browser.clickSelector('[data-run-id="run-2"] [data-action=read]')
