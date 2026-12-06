@@ -11,8 +11,7 @@ import { committedInlineText, outputDigest } from './outputs.ts'
 export type CanvasOutputSelection = {instanceId:string; nodeId:string; executionId:string; outputId:string}
 type SelectedByNode = (nodeId:string)=>Promise<CanvasOutputSelection|null>
 type FrozenImage = {kind:'material'; materialId:string; sha256:string; byteLength:number; mediaType:string; simulation:boolean}
-type FrozenOutputSource = CanvasOutputSelection & {
-  kind:'output'; nodeRunId:string; attempt:number; portId:string; itemIndex:number; valueDigest:string; simulation:boolean
+type FrozenOutputSource = CanvasOutputSelection & { kind:'output'|'historical_output'; nodeRunId:string; attempt:number; portId:string; itemIndex:number; valueDigest:string; simulation:boolean
 }
 type FrozenSource =
   | {kind:'instruction'}
@@ -20,7 +19,7 @@ type FrozenSource =
   | {kind:'asset'; nodeId:string; portId:string; assetId:string; versionId:string; definitionRevision:number}
   | {kind:'canvas'; objectId:string; objectRevision:number}
   | FrozenOutputSource
-export type FrozenOutputInput = {portId:string; edgeId?:string; value:string|FrozenImage; source:FrozenSource}
+export type FrozenOutputInput = {portId:string; target_port_id:string; port_order:number; edgeId?:string; edge_binding?:{edge_id:string; source_port_id:string}; value:string|FrozenImage; source:FrozenSource}
 export type CanvasOutputExecutionV1 = {
   aspectRatio?: string; imageSize?: WorkflowImageSize
   version:1; canvasId:string; instanceId:string; nodeId:string; resultPortId:string; generationType:'text'|'image'; selectionRevision:number
@@ -61,7 +60,7 @@ export function canvasOutputVersionSource(snapshot:CanvasOutputExecutionV1|undef
     if(source.kind==='definition')return {portId:input.portId,sourceKind:source.kind,sourceLabel:`Input 节点 ${shortId(source.nodeId)}`,revision:source.definitionRevision,detail:typeof input.value==='string'?textPreview(input.value):undefined}
     if(source.kind==='asset')return {portId:input.portId,sourceKind:source.kind,sourceLabel:`资产 ${shortId(source.assetId)}`,revision:source.definitionRevision,detail:`资产版本 ${source.versionId}`}
     if(source.kind==='canvas')return {portId:input.portId,sourceKind:source.kind,sourceLabel:`画布对象 ${shortId(source.objectId)}`,revision:source.objectRevision}
-    return {portId:input.portId,sourceKind:source.kind,sourceLabel:`Output 节点 ${shortId(source.nodeId)}`,revision:null,detail:`结果 ${shortId(source.executionId)} · ${shortId(source.outputId)}`}
+    return {portId:input.portId,sourceKind:source.kind==='historical_output'?'output':source.kind,sourceLabel:`Output 节点 ${shortId(source.nodeId)}`,revision:null,detail:`结果 ${shortId(source.executionId)} · ${shortId(source.outputId)}`}
   })
   return {inputRevision:snapshot.definitionRevision??fallbackRevision,action:snapshot.action??'generate',
     ...(snapshot.baseResult&&{baseResult:snapshot.baseResult}),instructionCount:(snapshot.instructionEdgeIds?.length??0)+snapshot.inputs.filter(input=>input.source.kind==='instruction').length,inputs}
@@ -113,9 +112,19 @@ function imageFromSlot(row:SlotRow):FrozenImage|undefined{
 
 const badInput=(message:string):never=>{throw new CanvasExecutionGuardError(422,'INVALID_CANVAS_INPUT',message)}
 
+export function validateFrozenOutputInput(input: FrozenOutputInput): void {
+  if (input.target_port_id !== input.portId || !Number.isSafeInteger(input.port_order) || input.port_order < 0) throw new NodeExecutionError('input_validation')
+  if (input.edge_binding && input.edge_binding.edge_id !== input.edgeId) throw new NodeExecutionError('input_validation')
+  if (input.source.kind === 'output' || input.source.kind === 'historical_output') {
+    if (!input.source.executionId || !input.source.outputId || !input.source.portId) throw new NodeExecutionError('input_validation')
+  }
+}
+
 export function frozenOutputValues(ports:readonly WorkflowPort[],frozen:readonly FrozenOutputInput[]):PortValues{
   const values:PortValues={}
-  for(const {portId,value} of frozen){
+  for(const frozenInput of frozen){
+    const {portId,value}=frozenInput
+    validateFrozenOutputInput(frozenInput)
     const port=ports.find(item=>item.id===portId)
     if(!port)throw new NodeExecutionError('input_validation')
     if(port.multiple){
@@ -155,7 +164,7 @@ export async function freezeCanvasOutputInputs(db:DbExecutor,command:FreezeComma
     const {rows:[row]}=await db.query<{revision:number}>(
       'SELECT revision FROM canvas_objects WHERE project_id=$1 AND document_id=$2 AND id=$3',[projectId,canvasId,input.objectId])
     if(!row)return badInput('来源图层已不存在。')
-    return {portId,value:input.value,source:{kind:'canvas',objectId:input.objectId,objectRevision:row.revision}}
+    return {portId,target_port_id:portId,port_order:0,value:input.value,source:{kind:'canvas',objectId:input.objectId,objectRevision:row.revision}}
   }
   async function fromOutput(selected:CanvasOutputSelection,port:WorkflowPort,edgeId?:string,sourcePortId?:string):Promise<FrozenOutputInput>{
     const slot=await readSelectedSlot(db,projectId,canvasId,graph.id,selected)
@@ -164,7 +173,7 @@ export async function freezeCanvasOutputInputs(db:DbExecutor,command:FreezeComma
     if(value===undefined||(typeof value==='string'&&!value.trim()))return badInput('所选上游结果内容不可用。')
     const source:FrozenOutputSource={kind:'output',...selected,nodeRunId:slot.node_run_id,attempt:slot.attempt,
       portId:slot.port_id,itemIndex:slot.item_index,valueDigest:slot.value_digest,simulation:slot.simulation}
-    return {portId:port.id,...(edgeId?{edgeId}:{}),value,source}
+    return {portId:port.id,target_port_id:port.id,port_order:0,...(edgeId?{edgeId,edge_binding:{edge_id:edgeId,source_port_id:source.portId}}:{}),value,source}
   }
   if(mode){
     const baselinePort=target.type==='ai.image.generate@1'?'reference':'prompt'
@@ -174,7 +183,7 @@ export async function freezeCanvasOutputInputs(db:DbExecutor,command:FreezeComma
     if(mode.baseEdgeId&&(!edge||edge.from.nodeId!==mode.base.nodeId||edge.to.portId!==port.id||!edge.from.portId))
       return badInput('分支的基准结果连线已失效。')
     inputs.push(await fromOutput(mode.base,port,edge?.id,edge?.from.portId??undefined))
-    if(mode.instruction)inputs.push({portId:'prompt',value:mode.instruction,source:{kind:'instruction'}})
+    if(mode.instruction)inputs.push({portId:'prompt',target_port_id:'prompt',port_order:0,value:mode.instruction,source:{kind:'instruction'}})
   }
   for(const edge of edges){
     const node=graph.nodes.find(item=>item.id===edge.from.nodeId)
@@ -193,12 +202,12 @@ export async function freezeCanvasOutputInputs(db:DbExecutor,command:FreezeComma
         const value=parameters?.text
         if(typeof value!=='string'||!value.trim()||Buffer.byteLength(value)>1024*1024||!safeNodeValue(value))
           return badInput('文本输入为空或无效。')
-        frozen={portId:port.id,value,source:{kind:'definition',nodeId:node.id,portId:sourcePort.id,definitionRevision:graph.revision}}
+        frozen={portId:port.id,target_port_id:port.id,port_order:inputs.filter(item=>item.target_port_id===port.id).length,value,source:{kind:'definition',nodeId:node.id,portId:sourcePort.id,definitionRevision:graph.revision}}
       }
     }else if(isAssetImageSource(node)&&sourcePort.dataType==='material.image@1'){
       const image=await findAssetImage(db,projectId,parameters)
       if(!image||!parameters?.assetId||!parameters.versionId)return badInput('项目中的图片资产版本不可用。')
-      frozen={portId:port.id,value:{...image.ref,kind:'material',byteLength:image.size,mediaType:image.mediaType,simulation:false},
+      frozen={portId:port.id,target_port_id:port.id,port_order:inputs.filter(item=>item.target_port_id===port.id).length,value:{...image.ref,kind:'material',byteLength:image.size,mediaType:image.mediaType,simulation:false},
         source:{kind:'asset',nodeId:node.id,portId:sourcePort.id,assetId:parameters.assetId,versionId:parameters.versionId,definitionRevision:graph.revision}}
     }else if(isCanvasImageSource(node)&&external){
       frozen=await fromCanvas(external,port.id)
@@ -207,9 +216,9 @@ export async function freezeCanvasOutputInputs(db:DbExecutor,command:FreezeComma
       if(!selected||selected.nodeId!==node.id)return badInput('请先生成并选择上游 Output 的结果。')
       frozen=await fromOutput(selected,port,edge.id,sourcePort.id)
     }
-    inputs.push({...frozen,edgeId:edge.id})
+    inputs.push({...frozen,edgeId:edge.id,edge_binding:{edge_id:edge.id,source_port_id:sourcePort.id},port_order:inputs.filter(item=>item.target_port_id===frozen.portId).length})
   }
-  for(const input of canvasInputs.filter(item=>item.nodeId===target.id))inputs.push(await fromCanvas(input,input.portId))
+  for(const input of canvasInputs.filter(item=>item.nodeId===target.id)){ const frozen=await fromCanvas(input,input.portId); inputs.push({...frozen,port_order:inputs.filter(item=>item.target_port_id===frozen.portId).length}) }
   if(!inputs.length||inputs.length>100||mode&&!mode.instruction&&!inputs.some(input=>input.edgeId!==mode.baseEdgeId&&
     input.edgeId!==undefined&&input.portId==='prompt'&&typeof input.value==='string'))
     return badInput('至少需要一个可用输入，继续生成时需选择文本修改指令。')
@@ -231,7 +240,7 @@ export async function freezeCanvasOutputInputs(db:DbExecutor,command:FreezeComma
 export async function frozenOutputImageLocation(db:DbExecutor,projectId:string,canvasId:string,definitionId:string,input:FrozenOutputInput){
   const {value,source}=input
   if(typeof value==='string')throw new NodeExecutionError('input_validation')
-  if(source.kind==='output'){
+  if(source.kind==='output'||source.kind==='historical_output'){
     const row=await readSelectedSlot(db,projectId,canvasId,definitionId,source)
     const verified=row?imageFromSlot(row):undefined
     if(!row||!verified||row.node_run_id!==source.nodeRunId||row.attempt!==source.attempt||row.port_id!==source.portId||
@@ -258,7 +267,7 @@ export async function frozenOutputSourcesUpdated(db:DbExecutor,frozen:CanvasOutp
   let canvasInputs:CanvasInput[]|undefined
   for(const {edgeId,portId,source,value} of frozen.inputs){
     // An in-place iteration's own baseline is a historical result, not a live edge.
-    if(source.kind==='instruction'||!edgeId&&source.kind==='output')continue
+    if(source.kind==='instruction'||!edgeId&&(source.kind==='output'||source.kind==='historical_output'))continue
     const port=target.inputs.find(item=>item.id===portId)
     const edge=edgeId?byEdge.get(edgeId):undefined
     if(!port||edgeId&&(!edge||edge.to.portId!==portId))return true
@@ -288,13 +297,13 @@ export async function frozenOutputSourcesUpdated(db:DbExecutor,frozen:CanvasOutp
     }
 
     if(upstream?.id!==source.nodeId||output?.id!==source.portId)return true
-    if(source.kind==='output'){
+    if(source.kind==='output'||source.kind==='historical_output'){
       const current=await selectedByNode(source.nodeId)
       if(!current||current.instanceId!==source.instanceId||current.executionId!==source.executionId||current.outputId!==source.outputId)return true
     }else if(source.kind==='definition'){
       const text=(upstream.parameters as {text?:unknown}|null)?.text
       if(upstream.type!=='asset.text@1'||typeof text!=='string'||Buffer.byteLength(text)>1024*1024||!sameInputValue(value,text,port))return true
-    }else{
+    }else if(source.kind==='asset'){
       const parameters=upstream.parameters as {assetId?:unknown;versionId?:unknown}|null
       if(!isAssetImageSource(upstream)||parameters?.assetId!==source.assetId||parameters?.versionId!==source.versionId)return true
     }

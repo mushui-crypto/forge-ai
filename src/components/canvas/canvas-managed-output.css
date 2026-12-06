@@ -276,7 +276,7 @@
 :is(.canvas-managed-output, .canvas-output-history-dialog, .canvas-output-continue-dialog) [data-slot=button].forge-primary-button {
   background: var(--color-workflow-output);
   color: var(--forge-on-gradient);
-  transition: background 160ms ease;
+  transition: background-color var(--duration-fast) var(--ease-apple-enter);
 }
 :is(.canvas-managed-output, .canvas-output-history-dialog, .canvas-output-continue-dialog) [data-slot=button].forge-primary-button:enabled:hover {
   background: color-mix(in srgb, var(--color-workflow-output) 88%, white);
@@ -299,11 +299,7 @@
 .canvas-managed-output-reveal {
   display: grid;
   grid-template-rows: 1fr;
-  animation: canvas-output-reveal 200ms ease-out both;
-}
-
-@keyframes canvas-output-reveal {
-  from { grid-template-rows: 0fr; opacity: 0; }
+  animation: forge-surface-reveal 180ms var(--ease-apple-enter);
 }
 
 .canvas-managed-output-reveal > .canvas-managed-output-result {
@@ -393,23 +389,6 @@
   flex-wrap: wrap;
   gap: var(--space-1);
   margin-block-end: var(--space-2);
-}
-
-
-.output-card-dialog.canvas-output-continue-dialog {
-  width: min(1560px, 94vw);
-  height: min(900px, 92dvh);
-  max-height: 92dvh;
-  max-width: none;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 20px;
-  box-shadow: 0 24px 64px #0006;
-}
-
-.canvas-output-continue-dialog > .output-card-dialog-header {
-  height: 64px;
-  padding-inline: var(--space-5);
-  border-bottom: 1px solid var(--color-border-subtle);
 }
 
 .canvas-output-continue-dialog .output-card-dialog-header h2 {
@@ -697,8 +676,9 @@
   border-top: 1px solid var(--color-border-subtle);
 }
 
-@media (max-width: 900px) {
-  .canvas-iteration-layout { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
+.canvas-output-continue-dialog {container-type: inline-size}
+@container (max-width: 900px) {
+  .canvas-iteration-layout { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; overflow-y: auto; }
   .canvas-iteration-comparison { overflow: visible; padding: var(--space-4); }
   .canvas-iteration-composer {
     min-height: 360px;
@@ -713,7 +693,6 @@
   .canvas-iteration-pane .output-card-preview,
   .canvas-iteration-placeholder { min-height: 240px; }
   .canvas-iteration-pane .output-card-preview, .canvas-iteration-placeholder { height: 240px; }
-  .canvas-output-continue-dialog > .output-card-dialog-header { padding-inline: 16px; }
 }
 
 @media (max-width: 480px) {

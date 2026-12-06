@@ -1,3 +1,4 @@
+import {formatWorkflowFileSize} from '@/presentation/workflow-file-size'
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import {EmptyState} from '@/components/ui/empty-state'
 import {useEffect,useRef,useState} from 'react'
@@ -46,9 +47,27 @@ export function ExportWorkspace({backend,projectName,embedded=false}:{backend:Ex
   const version=assets.find(item=>item.asset.id===source.assetId)?.versions.find(item=>item.id===source.assetVersionId)
   return version?.material.mediaType!=='text/plain'||version.source.kind!=='workflow'
  })
- async function create(){if(inFlight.current)return;inFlight.current=true;setBusy(true);setError('');try{const payload=JSON.stringify({format,sources});if(attempt.current?.payload!==payload)attempt.current={payload,key:crypto.randomUUID()};const record=await backend.create(format,sources,attempt.current.key);select(record.id);setNotice('导出范围已固定，可生成文件。');refresh(n=>n+1)}catch(e){setError(String(e))}finally{inFlight.current=false;setBusy(false)}}
+ async function create(){
+  if(inFlight.current)return
+  inFlight.current=true;setBusy(true);setError('')
+  let createdRecordId=''
+  try{
+   const payload=JSON.stringify({format,sources})
+   if(attempt.current?.payload!==payload)attempt.current={payload,key:crypto.randomUUID()}
+   const record=await backend.create(format,sources,attempt.current.key)
+   createdRecordId=record.id
+   select(record.id)
+   await backend.generate(record.id)
+   attempt.current=null
+   setNotice('导出文件已生成并就绪，可点击下载。')
+   refresh(n=>n+1)
+  }catch(e){
+   setError(String(e))
+   if(createdRecordId)refresh(n=>n+1)
+  }finally{inFlight.current=false;setBusy(false)}
+ }
  async function generate(){if(!current||inFlight.current)return;inFlight.current=true;setBusy(true);setError('');try{await backend.generate(current.id);setNotice('文件已生成并校验。');refresh(n=>n+1)}catch(e){setError(String(e));refresh(n=>n+1)}finally{inFlight.current=false;setBusy(false)}}
- async function download(){if(!current)return;setBusy(true);setError('');let url:string|undefined;try{const file=await backend.download(current);url=URL.createObjectURL(file.bytes);objectUrls.current.add(url);const a=document.createElement('a');a.href=url;a.download=file.fileName;document.body.append(a);try{a.click()}finally{a.remove()}setNotice('已触发下载，保存结果由浏览器管理。')}catch(e){setError('下载未能触发：'+String(e))}finally{if(url){const pending=url;window.setTimeout(()=>{URL.revokeObjectURL(pending);objectUrls.current.delete(pending)},30000)}setBusy(false)}}
+ async function download(){if(!current)return;setBusy(true);setError('');let url:string|undefined;try{const file=await backend.download(current);url=URL.createObjectURL(file.bytes);objectUrls.current.add(url);const a=document.createElement('a');a.href=url;a.download=file.fileName;document.body.append(a);try{a.click()}finally{a.remove()}setNotice('已触发下载，保存结果由浏览器管理。如被浏览器拦截“下载多个文件”，请在地址栏右侧点击允许。')}catch(e){setError('下载未能触发：'+String(e))}finally{if(url){const pending=url;window.setTimeout(()=>{URL.revokeObjectURL(pending);objectUrls.current.delete(pending)},30000)}setBusy(false)}}
  return (
   <section className="export-workspace">
    <header className={embedded?"project-module-header":"page-title"}><div>{embedded?<h2>导出</h2>:<h1>导出</h1>}{!embedded&&projectName&&<p>{projectName}</p>}</div><Button className="ui-button" disabled={loading||busy} onClick={()=>refresh(n=>n+1)}>刷新</Button></header>
@@ -64,7 +83,7 @@ export function ExportWorkspace({backend,projectName,embedded=false}:{backend:Ex
      {(!embedded||assets.length>0)&&<div className="export-options"><div><span>文件格式</span><Select label="文件格式" value={format} onValueChange={value=>setFormat(value==='original'?'original':'zip')} options={[{value:'zip',label:'ZIP + manifest'},{value:'original',label:'原素材文件'}]}/></div>
       {format==='original'&&sources.length>1&&<p className="export-format-error" role="status">原素材文件一次只能导出一个版本。</p>}
       {unsupportedOriginal&&<p className="export-format-error" role="status">原文件导出支持 Workflow 文本，请为其他素材选择 ZIP。</p>}
-      <Button className="ui-button primary" disabled={busy||unsupportedOriginal||!sources.length||format==='original'&&sources.length!==1} onClick={()=>void create()}>{busy?'正在处理…':'创建导出请求'}{sources.length>0&&<span className="export-selection-count">{sources.length}</span>}</Button>
+      <Button className="ui-button primary" disabled={busy||unsupportedOriginal||!sources.length||format==='original'&&sources.length!==1} onClick={()=>void create()}>{busy?'正在生成…':'创建并生成导出'}{sources.length>0&&<span className="export-selection-count">{sources.length}</span>}</Button>
      </div>}
     </PanelContent></Panel>
     <div className="export-history-stack">
@@ -77,8 +96,11 @@ export function ExportWorkspace({backend,projectName,embedded=false}:{backend:Ex
      <p className="export-id">{current.id}</p>
      <div className="export-detail-sources">{current.sourceSnapshot.map(snapshot=><div className="export-detail-source" key={snapshot.version.id}><strong>{snapshot.asset.name} · V1.{snapshot.version.versionNumber-1}</strong><small>{snapshot.material.originalFileName??'文件名未知'} · {snapshot.material.mediaType??'MIME 未知'} · {snapshot.material.sizeBytes} bytes</small></div>)}</div>
      {current.failure&&<p role="alert" className="export-format-error">{current.failure.message}</p>}
-     {current.file&&<dl className="export-file-meta"><dt>文件</dt><dd>{current.file.fileName}</dd><dt>MIME</dt><dd>{current.file.mediaType}</dd><dt>大小</dt><dd>{current.file.sizeBytes} bytes</dd><dt>SHA-256</dt><dd>{current.file.sha256}</dd></dl>}
-     {current.status==='ready'?<Button className="ui-button primary" disabled={busy} onClick={()=>void download()}>{busy?'正在准备…':'下载文件'}</Button>:<Button className="ui-button primary" disabled={busy||current.failure?.retryable===false} onClick={()=>void generate()}>{busy?<><GenerationSpinner size={14}/>正在生成…</>:current.status==='failed'?'重试生成':'生成文件'}</Button>}
+     {current.file&&<><p>{current.file.fileName} · {formatWorkflowFileSize(current.file.sizeBytes)}</p><details><summary>技术信息</summary><dl className="export-file-meta"><dt>文件类型</dt><dd>{current.file.mediaType}</dd><dt>文件校验值</dt><dd>{current.file.sha256}</dd></dl></details></>}
+     {current.status==='ready'?<>
+      <Button className="ui-button primary" disabled={busy} onClick={()=>void download()}>{busy?'正在准备…':'下载文件'}</Button>
+      <p className="export-download-hint">提示：若浏览器拦截“下载多个文件”，请在地址栏右侧选择允许。</p>
+     </>:<Button className="ui-button primary" disabled={busy||current.failure?.retryable===false} onClick={()=>void generate()}>{busy?<><GenerationSpinner size={14}/>正在生成…</>:current.status==='failed'?'重试生成':'生成文件'}</Button>}
     </PanelContent></Panel>}
     </div>
    </div>}

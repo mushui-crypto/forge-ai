@@ -5,7 +5,7 @@ import type { ModelRole, ResolvedRoute, RouteResolver } from '../admin/route-res
 
 export type StructuredResult={result:Record<string,unknown>;requestId:string|null;usage:{modelId:string;inputTokens:number|null;outputTokens:number|null;totalTokens:number|null};providerId:string}
 export class ModelProviderError extends Error {
-  readonly kind:'not_configured'|'timeout'|'rate_limited'|'rejected'|'unavailable'|'invalid_response'|'disabled'|'overloaded'
+  readonly kind:'not_configured'|'timeout'|'rate_limited'|'rejected'|'policy_rejected'|'unavailable'|'invalid_response'|'disabled'|'overloaded'
   readonly retryable:boolean
   readonly requestId:string|null
   readonly modelId:string|null
@@ -24,6 +24,17 @@ type DispatchContext = {
 }
 
 let inFlight = 0
+type QueueEntry = { resolve: () => void; reject: (error: ModelProviderError) => void; signal?: AbortSignal; timer?: ReturnType<typeof setTimeout>; cleanup?: () => void }
+const waiters: QueueEntry[] = []
+
+export function resetTokenBoxDispatchState() {
+  inFlight = 0
+  for (const entry of waiters.splice(0)) {
+    clearTimeout(entry.timer)
+    entry.cleanup?.()
+    entry.reject(new ModelProviderError('rejected', true))
+  }
+}
 
 function dispatchLimit(env: NodeJS.ProcessEnv) {
   const limit = Number(env.FORGE_AI_MAX_CONCURRENT ?? '4')
@@ -62,6 +73,8 @@ export class TokenBoxAdapter {
     return { providerId: 'env', source: 'env', baseUrl: config.baseUrl, apiKey: part.key, modelId: part.modelId }
   }
 
+  get maxConcurrent(){return Math.max(1,dispatchLimit(this.env))}
+
   get availableModels(){
     if(!dispatchLimit(this.env))return {text:null,image:null}
     const {llm,image}=getTokenBoxConfig(this.env)
@@ -81,16 +94,24 @@ export class TokenBoxAdapter {
   private async dispatch<T extends {requestId: string | null; usage: ModelProviderError['usage']}>(input: DispatchContext, source: string, role: ModelRole, run: (cfg: ResolvedRoute) => Promise<T>): Promise<T> {
     const limit = dispatchLimit(this.env)
     if (!limit) throw new ModelProviderError('disabled')
-    if (inFlight >= limit) throw new ModelProviderError('overloaded')
     if (input.signal?.aborted) throw new ModelProviderError('rejected')
-    inFlight++
-    let cfg: ResolvedRoute
-    try {
-      cfg = await this.resolveConfig(role)
-    } catch (error) {
-      inFlight--
-      throw error
+    const cfg = await this.resolveConfig(role)
+    const maxQueue=Number(this.env.FORGE_AI_MAX_QUEUE ?? '32')
+    const queueTimeout=Number(this.env.FORGE_AI_QUEUE_TIMEOUT_MS ?? '120000')
+    const acquire=async()=>{
+      if(inFlight<limit){inFlight++;return}
+      if(!Number.isSafeInteger(maxQueue)||maxQueue<0||waiters.length>=maxQueue)throw new ModelProviderError('overloaded',true)
+      await new Promise<void>((resolve,reject)=>{
+        const entry:QueueEntry={resolve,reject,signal:input.signal}
+        const cancel=()=>{const index=waiters.indexOf(entry);if(index>=0)waiters.splice(index,1);clearTimeout(entry.timer);entry.cleanup?.();reject(new ModelProviderError('rejected',true))}
+        if(input.signal?.aborted){cancel();return}
+        if(input.signal){input.signal.addEventListener('abort',cancel,{once:true});entry.cleanup=()=>input.signal?.removeEventListener('abort',cancel)}
+        if(Number.isSafeInteger(queueTimeout)&&queueTimeout>0)entry.timer=setTimeout(()=>{const index=waiters.indexOf(entry);if(index>=0)waiters.splice(index,1);entry.cleanup?.();reject(new ModelProviderError('overloaded',true))},queueTimeout)
+        waiters.push(entry)
+      })
+      inFlight++
     }
+    await acquire()
     const context = {event:'model.invocation', source:input.source ?? source, projectId:input.projectId,
       taskId:input.taskId, invocationId:input.invocationId, model:cfg.modelId, provider:'tokenbox', providerId:cfg.providerId, routeSource:cfg.source}
     const startedAt=Date.now()
@@ -112,6 +133,13 @@ export class TokenBoxAdapter {
       }
     } finally {
       inFlight--
+      while(waiters.length&&inFlight<limit){
+        const next=waiters.shift()!
+        clearTimeout(next.timer)
+        next.cleanup?.()
+        if(next.signal?.aborted){next.reject(new ModelProviderError('rejected',true));continue}
+        next.resolve();break
+      }
     }
   }
 
@@ -132,10 +160,44 @@ export class TokenBoxAdapter {
   }
 
   private outputTokenLimit(value?:number):number|undefined{const configured=value??Number(this.env.TOKENBOX_MAX_OUTPUT_TOKENS);return Number.isInteger(configured)&&configured>0?configured:undefined}
-  private async requireSuccessfulResponse(response: Response, retryable: boolean): Promise<void> {
+  private async readProviderError(response:Response):Promise<string>{
+    const reader=response.body?.getReader()
+    if(!reader)return ''
+    const chunks:Uint8Array[]=[]
+    let total=0
+    try{
+      while(total<4096){
+        const {done,value}=await reader.read()
+        if(done)break
+        const chunk=value.subarray(0,4096-total)
+        chunks.push(chunk)
+        total+=chunk.byteLength
+        if(chunk.byteLength<value.byteLength)break
+      }
+    }catch{return ''}
+    finally{await reader.cancel().catch(()=>{})}
+    const bytes=new Uint8Array(total)
+    let offset=0
+    for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength}
+    return new TextDecoder().decode(bytes)
+  }
+
+  private async requireSuccessfulResponse(response: Response, retryable: boolean, detectImagePolicy = false): Promise<void> {
     if (response.ok) return
-    await response.body?.cancel().catch(() => {})
     const {status} = response
+    const body=await this.readProviderError(response)
+    let policyRejected=false
+    try{
+      const parsed=JSON.parse(body) as {error?:{code?:unknown;message?:unknown}}
+      const error=parsed.error
+      const code=typeof error?.code==='string'?error.code.toLowerCase():''
+      const message=typeof error?.message==='string'?error.message.toLowerCase():''
+      policyRejected=code.includes('content_policy')||code.includes('similarity')||
+        /第三方内容相似性|third.party.{0,30}similarity|similarity.{0,30}third.party/.test(message)
+    }catch{/* Malformed provider error bodies remain ordinary rejections. */}
+    if(detectImagePolicy&&policyRejected)throw new ModelProviderError('policy_rejected',false,{
+      requestId:response.headers.get('x-request-id')||response.headers.get('request-id'),
+    })
     const kind = status === 429 ? 'rate_limited' : status === 408 || status >= 500 ? 'unavailable' : 'rejected'
     throw new ModelProviderError(kind, retryable && (kind === 'rate_limited' || kind === 'unavailable'), {
       requestId: response.headers.get('x-request-id') || response.headers.get('request-id'),
@@ -427,8 +489,8 @@ export class TokenBoxAdapter {
     }
   }
 
-  private async requestImage(input:{projectId:string;taskId:string;prompt:string;size?:string;reference?:{bytes:Uint8Array;mediaType:string};references?:readonly {bytes:Uint8Array;mediaType:string}[];signal?:AbortSignal}, cfg: ResolvedRoute){
-    const fields={model:cfg.modelId,prompt:input.prompt,n:1,size:input.size??'1024x1024',response_format:'b64_json'}
+  private async requestImage(input:{projectId:string;taskId:string;prompt:string;size?:string;reference?:{bytes:Uint8Array;mediaType:string};references?:readonly {bytes:Uint8Array;mediaType:string}[];transparent?:boolean;signal?:AbortSignal}, cfg: ResolvedRoute){
+    const fields={model:cfg.modelId,prompt:input.prompt,n:1,size:input.size??'1024x1024',response_format:'b64_json',...(input.transparent?{background:'transparent',output_format:'png'}:{})}
     const headers:Record<string,string>={authorization:`Bearer ${cfg.apiKey}`,accept:'application/json'}
     let body:BodyInit
     const references=input.references??(input.reference?[input.reference]:[])
@@ -484,10 +546,33 @@ export class TokenBoxAdapter {
       sent.unsubscribe(onSent)
       scope.disable()
     }
-    await this.requireSuccessfulResponse(response, true)
-    const data=await this.readJson<{data?:{b64_json?:unknown;revised_prompt?:unknown}[];usage?:unknown}>(response)
+    await this.requireSuccessfulResponse(response, true, true)
+    const data=await this.readJson<{data?:{b64_json?:unknown;url?:unknown;revised_prompt?:unknown}[];usage?:unknown}>(response)
     report('response_body_received')
-    try{const base64=data.data?.[0]?.b64_json;if(typeof base64!=='string'||base64.length>24*1024*1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(base64))throw new Error('invalid image payload');return{bytes:Buffer.from(base64,'base64'),revisedPrompt:typeof data.data?.[0]?.revised_prompt==='string'?data.data[0].revised_prompt:null,requestId:response.headers.get('x-request-id')||response.headers.get('request-id'),usage:usageFromResponse(data.usage),modelId:cfg.modelId,providerId:cfg.providerId}}
+    try{
+      const item=data.data?.[0]
+      let bytes:Buffer
+      if(typeof item?.b64_json==='string'){
+        if(item.b64_json.length>24*1024*1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(item.b64_json))throw new Error('invalid image payload')
+        bytes=Buffer.from(item.b64_json,'base64')
+      }else if(typeof item?.url==='string'){
+        const imageUrl=new URL(item.url)
+        if(!['https:','data:'].includes(imageUrl.protocol))throw new Error('unsupported image URL')
+        if(imageUrl.protocol==='data:'){
+          const match=/^data:[^;,]+;base64,([A-Za-z0-9+/]+={0,2})$/i.exec(item.url)
+          if(!match||match[1].length>24*1024*1024)throw new Error('invalid image URL payload')
+          bytes=Buffer.from(match[1],'base64')
+        }else{
+          const imageResponse=await this.fetchImpl(item.url,{method:'GET',redirect:'error',signal:AbortSignal.timeout(imageRequestTimeout(this.env)),headers:{accept:'image/*'}})
+          if(!imageResponse.ok)throw new Error('image URL request failed')
+          const arrayBuffer=await imageResponse.arrayBuffer()
+          if(arrayBuffer.byteLength>18*1024*1024)throw new Error('image URL payload too large')
+          bytes=Buffer.from(arrayBuffer)
+        }
+      }else throw new Error('invalid image payload')
+      if(!bytes.length)throw new Error('empty image payload')
+      return{bytes,revisedPrompt:typeof item?.revised_prompt==='string'?item.revised_prompt:null,requestId:response.headers.get('x-request-id')||response.headers.get('request-id'),usage:usageFromResponse(data.usage),modelId:cfg.modelId,providerId:cfg.providerId}
+    }
     catch{throw new ModelProviderError('invalid_response',false,{requestId:response.headers.get('x-request-id')||response.headers.get('request-id'),usage:usageFromResponse(data.usage)})}
   }
 }

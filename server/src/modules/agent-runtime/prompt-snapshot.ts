@@ -6,7 +6,7 @@ import { AuthorizationService } from '../authorization/service.ts'
 // Snapshot structure version. Bump only when the shape of PromptSnapshot changes.
 export const PROMPT_SNAPSHOT_SCHEMA_VERSION = 1 as const
 // Version of the director system rules (directorPrompt). Bump when the template changes.
-export const DIRECTOR_PROMPT_VERSION = '1' as const
+export const DIRECTOR_PROMPT_VERSION = '2' as const
 // Version of the tokenbox system wrapper (directorSystemWrapper). Bump when the wrapper changes.
 export const WRAPPER_PROMPT_VERSION = '1' as const
 

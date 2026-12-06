@@ -1,7 +1,8 @@
 import {contractError,fail,ok,type AsyncResult} from '../result/result.ts'
 import type {ExportRecord,ExportFileMetadata} from './domain.ts'
 import type {WriteBatch} from './contract.ts'
-import {allStores,boundary,createRow,err,isDate,isJson,isString,lookupReceipt,lookupRevision,projectScope,replay,requireAllocated,requireJournal,requireProject,same,type AggregateRow,type RepositoryConfig} from './shared.ts'
+import {allStores,boundary,createRow,err,isDate,isJson,isString,lookupReceipt,lookupRevision,projectScope,replay,requireAllocated,requireJournal,requireProject,type AggregateRow,type RepositoryConfig} from './shared.ts'
+import {same} from '../../shared/value-identity.ts'
 
 type FileRow={id:string;projectId:string;exportId:string;metadata:ExportFileMetadata;bytes:Blob}
 export const exportTransitions={prepared:['generating','failed'],generating:['ready','failed'],failed:['generating'],ready:[]} as const

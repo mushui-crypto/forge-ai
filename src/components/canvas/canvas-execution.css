@@ -221,3 +221,9 @@
 .canvas-execution .execution-current .execution-run-details :is(p,pre) {
   margin:0;
 }
+
+.canvas-workflow-library-actions > button {
+  transition-property: background-color, border-color, color, opacity;
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-apple-enter);
+}

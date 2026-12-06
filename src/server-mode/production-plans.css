@@ -158,35 +158,6 @@
   margin-block: .75rem;
 }
 
-.production-proposal-dialog {
-  position: fixed;
-  inset: 0;
-  margin: auto;
-  height: fit-content;
-  max-height: calc(100dvh - 2rem);
-  overflow: auto;
-  box-sizing: border-box;
-  width: min(27rem, calc(100vw - 2rem));
-  color: var(--color-text-primary);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: .5rem;
-  padding: 1rem;
-}
-
-.production-proposal-dialog h4 {
-  margin-block-end: .5rem;
-}
-
-.production-proposal-dialog .production-action-row {
-  justify-content: flex-end;
-  margin-block-start: 1rem;
-}
-
-.production-proposal-dialog::backdrop {
-  background: rgb(0 0 0 / .64);
-}
-
 .production-lineage {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -195,3 +166,5 @@
 .production-lineage details + details {
   margin-block-start: .5rem;
 }
+
+.production-section details[open] > :not(summary) { animation: forge-surface-reveal var(--duration-fast) var(--ease-apple-enter); }

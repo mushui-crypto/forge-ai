@@ -8,7 +8,7 @@ const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 try { process.loadEnvFile(resolve(root, '.env.postgres')) } catch { /* caller may provide isolated DATABASE_URL_TEST */ }
 const connectionString = process.env.DATABASE_URL_TEST
 
-test('049_admin_providers migration: tables, append-only audit log, idempotency, ledger', { skip: !connectionString }, async t => {
+test('058_admin_providers & 059_agent_invocation_provider_id migrations: tables, append-only audit log, idempotency, ledger', { skip: !connectionString }, async t => {
   const pool = createPostgresPool(connectionString, { max: 2 })
   t.after(() => pool.end())
 
@@ -48,7 +48,9 @@ test('049_admin_providers migration: tables, append-only audit log, idempotency,
   // Idempotent rerun: already-applied migrations are skipped by checksum.
   await migratePostgres(pool)
 
-  const ledger = await pool.query("SELECT version, checksum FROM schema_migrations WHERE version = '049_admin_providers.sql'")
-  assert.equal(ledger.rowCount, 1)
+  const ledger = await pool.query("SELECT version, checksum FROM schema_migrations WHERE version IN ('058_admin_providers.sql', '059_agent_invocation_provider_id.sql') ORDER BY version")
+  assert.equal(ledger.rowCount, 2)
+  assert.deepEqual(ledger.rows.map(row => row.version), ['058_admin_providers.sql', '059_agent_invocation_provider_id.sql'])
   assert.match(ledger.rows[0].checksum, /^[0-9a-f]{64}$/)
+  assert.match(ledger.rows[1].checksum, /^[0-9a-f]{64}$/)
 })

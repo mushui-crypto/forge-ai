@@ -19,7 +19,7 @@ type Item={waitingExternal?:boolean;taskId:string;configuration:Configuration;ex
   taskRunId:string|null;runKind:string|null;runState:string|null;executionState:string|null;unknown:boolean;manualDone:boolean;reviewed:boolean;reviewedAttempt:boolean;rejectedAttempt:boolean}
 type ItemState='waiting'|'waiting_review'|'ready'|'dispatched'|'running'|'succeeded'|'failed'|'cancelled'|'blocked'|'unknown'
 type ItemView=Item&{state:ItemState}
-type AgentBatchDispatch=(input:{scope:ProductionTaskScope;batchId:string;actorId:string;session:AuthenticatedSession;canvasId:string;key:string;requestId:string})=>Promise<unknown>
+type AgentBatchDispatch=(input:{scope:ProductionTaskScope;batchId:string;actorId:string;session:Pick<AuthenticatedSession,'id'|'userId'|'tokenHash'>;canvasId:string;key:string;requestId:string})=>Promise<unknown>
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const scopeOf=(row:Batch):Scope=>({projectId:row.project_id,planId:row.plan_id,planRevision:row.plan_revision})
 const scopeKey=(scope:Scope)=>[scope.projectId,scope.planId,scope.planRevision]
@@ -51,7 +51,7 @@ async function currentPlan(db:DbExecutor,scope:Scope){
   const {rows:[plan]}=await db.query<{head_revision:number;snapshot:{tasks:ProductionTask[];board?:{canvasId:string}}}>(`
     SELECT p.head_revision,v.snapshot FROM production_plans p JOIN production_plan_revisions v
     ON v.project_id=p.project_id AND v.plan_id=p.id AND v.revision=$3
-    WHERE p.project_id=$1 AND p.id=$2 FOR NO KEY UPDATE OF p`,scopeKey(scope))
+    WHERE p.project_id=$1 AND p.id=$2 AND p.archived_at IS NULL FOR NO KEY UPDATE OF p`,scopeKey(scope))
   if(!plan) return fail(404,'NOT_FOUND','制作计划版本不存在。')
   if(plan.head_revision!==scope.planRevision)fail(409,'PLAN_VERSION_CONFLICT','请选择当前正式计划版本。')
   return plan.snapshot
@@ -298,13 +298,12 @@ export class ProductionBatchCoordinator {
     return this.running
   }
   private async scan(){
-    const {rows}=await this.pool.query<Batch & {token_hash:string;csrf_token:string;session_expires_at:Date;email:string;display_name:string;status:string;user_created_at:Date;last_login_at:Date|null}>(`SELECT b.*,true "current",s.token_hash,s.csrf_token,s.expires_at session_expires_at,
-      u.email,u.display_name,u.status,u.created_at user_created_at,u.last_login_at ${source}
+    const {rows}=await this.pool.query<Batch & {token_hash:string}>(`SELECT b.*,true "current",s.token_hash ${source}
       JOIN identity_sessions s ON s.id=b.session_id AND s.user_id=b.actor_id AND s.revoked_at IS NULL
       JOIN identity_users u ON u.id=b.actor_id AND u.status='active'
       JOIN project_memberships m ON m.project_id=b.project_id AND m.user_id=b.actor_id AND m.status='active' AND m.role IN ('owner','editor')
       WHERE b.command_state='active' AND b.expires_at>now() AND s.expires_at>now() AND s.idle_expires_at>now()
-      AND p.head_revision=b.plan_revision AND EXISTS (SELECT 1 FROM production_batch_items i
+      AND p.archived_at IS NULL AND p.head_revision=b.plan_revision AND EXISTS (SELECT 1 FROM production_batch_items i
         WHERE i.project_id=b.project_id AND i.batch_id=b.id AND coalesce((i.configuration->>'production')::boolean,false)=$1 AND i.execution_id IS NULL AND i.task_run_id IS NULL AND i.rejection_code IS NULL)
       ORDER BY b.created_at,b.id`,[this.productionEnabled])
     let advanced=false
@@ -341,9 +340,7 @@ export class ProductionBatchCoordinator {
             },this.productionEnabled)
             advanced ||= created.status===202
           }else if(this.dispatchAgent){
-            const session:AuthenticatedSession={id:batch.session_id!,userId:batch.actor_id,tokenHash:batch.token_hash,csrfToken:batch.csrf_token,
-              expiresAt:new Date(batch.session_expires_at).toISOString(),user:{id:batch.actor_id,email:batch.email,displayName:batch.display_name,
-                status:batch.status,createdAt:new Date(batch.user_created_at).toISOString(),lastLoginAt:batch.last_login_at?new Date(batch.last_login_at).toISOString():null}}
+            const session={id:batch.session_id!,userId:batch.actor_id,tokenHash:batch.token_hash}
             await this.dispatchAgent({scope,batchId:batch.id,actorId:batch.actor_id,session,canvasId:item.configuration.canvasId,
               key:`production-batch:${batch.id}:${item.taskId}`,requestId:randomUUID()})
             advanced=true

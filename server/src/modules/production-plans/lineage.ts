@@ -3,13 +3,13 @@ import type {DbExecutor} from '../../persistence/postgres.ts'
 import type {ProductionTask} from '../../../../src/production/domain.ts'
 import type {AppliedProposalSource,RevisionLineage,TaskContribution} from '../../../../src/production/lineage.ts'
 
-function stable(value:unknown):string {
-  return JSON.stringify(value,(_key,item:unknown)=>item&&typeof item==='object'&&!Array.isArray(item)
-    ? Object.fromEntries(Object.entries(item).sort(([a],[b])=>a<b?-1:a>b?1:0))
+export function canonicalPlanJson(value: unknown): string {
+  return JSON.stringify(value, (_key,item:unknown) => item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.entries(item).sort(([left],[right])=>left < right ? -1 : left > right ? 1 : 0))
     : item)
 }
 
-export const fingerprint=(value:unknown)=>createHash('sha256').update(stable(value)).digest('hex')
+export const fingerprint=(value:unknown)=>createHash('sha256').update(canonicalPlanJson(value)).digest('hex')
 
 export async function appliedProposalSources(db:DbExecutor,projectId:string,planId:string,draftVersion:number){
   const {rows}=await db.query<{source:AppliedProposalSource}>(`
@@ -41,7 +41,7 @@ export function freezeRevisionLineage({
     tasks:changes.map(({taskId,before,after}):TaskContribution=>{
       const final=current.get(taskId)
       const state=latest.get(taskId)!==decisionId?'superseded':!final?(after?'removed':'removal-retained'):
-        after&&stable(after)===stable(final)?'retained':'changed'
+        after&&canonicalPlanJson(after)===canonicalPlanJson(final)?'retained':'changed'
       return {taskId,title:final?.title??after?.title??before?.title??taskId,state}
     }),
   }))

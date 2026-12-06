@@ -24,6 +24,6 @@ export async function currentTaskReviews(db:DbExecutor,projectId:string,planId:s
         AND i.task_id=r.task_id AND i.revision=r.revision AND i.role='primary'
     LEFT JOIN production_task_outputs o ON o.project_id=i.project_id AND o.plan_id=i.plan_id
       AND o.plan_revision=i.plan_revision AND o.task_id=i.task_id AND o.id=i.output_id
-    WHERE r.rank=1 ORDER BY r.task_id`,[projectId,planId,planRevision,taskIds])
+    WHERE r.rank=1 ORDER BY array_position($4::text[],r.task_id)`,[projectId,planId,planRevision,taskIds])
   return rows
 }

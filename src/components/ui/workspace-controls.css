@@ -39,3 +39,19 @@
 .workspace-text-control:focus-visible { outline:2px solid var(--orange); outline-offset:-1px; }
 .workspace-text-control:disabled { opacity:.65; }
 .workspace-disclosure[data-state="open"] > svg:first-child { transform:rotate(90deg); }
+
+.workspace-search-field, .workspace-field, .workspace-text-control {
+  transition-property: border-color, background-color, color, box-shadow;
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-apple-enter);
+}
+
+.workspace-disclosure > svg:first-child {
+  transition-property: transform;
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-apple-enter);
+}
+
+.undo-toast { position: fixed; z-index: 120; bottom: 24px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; max-width: calc(100vw - 32px); padding: 12px 16px; background: var(--color-surface-elevated); border: 1px solid var(--color-border); border-radius: 8px; color: var(--color-text-primary); }
+.danger-trigger:hover, .danger-trigger:focus-visible { color: var(--color-danger); background: color-mix(in srgb, var(--color-danger) 10%, transparent); }
+.canvas-delete-separated { margin-top: 8px; border-top: 1px solid var(--color-border); }

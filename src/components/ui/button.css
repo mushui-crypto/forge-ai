@@ -22,6 +22,11 @@
   color: var(--color-danger);
 }
 
+[data-slot="button"][data-variant="ghost"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-text-primary) 7%, transparent);
+  color: var(--color-text-primary);
+}
+
 /* Keep the keyboard indicator inside the control, including native controls. */
 :where(:focus-visible) {
   outline: 2px solid var(--color-accent-cyan);
@@ -36,3 +41,13 @@
 @media (forced-colors: active) {
   :where(:focus-visible), [data-slot="button"]:focus-visible { outline-color: Highlight; }
 }
+
+:is([data-slot="button"], .ui-button, .icon-btn, .canvas-icon, .canvas-back) {
+  transition-property: background-color, border-color, color, box-shadow, transform;
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-apple-enter);
+}
+
+:is([data-slot="button"], .ui-button, .icon-btn, .canvas-icon, .canvas-back):enabled:active { transform: scale(.98); transition-duration: var(--duration-instant); }
+:is(.icon-btn, .canvas-icon, .canvas-back, [data-size^="icon"]):enabled:active { transform: scale(.94); }
+:is(button.ui-button.primary, [data-slot=button].forge-primary-button):enabled:active { transform: scale(.985); }

@@ -113,7 +113,7 @@ export async function productionExecutionLink(db:DbExecutor,scope:ProductionTask
   const workflowRef=task.workflowRef
   async function check(db:DbExecutor,lock=false){
     const head=await db.query<{head_revision:number}>(
-      `SELECT head_revision FROM production_plans WHERE project_id=$1 AND id=$2${lock?' FOR NO KEY UPDATE':''}`,[projectId,planId])
+      `SELECT head_revision FROM production_plans WHERE project_id=$1 AND id=$2 AND archived_at IS NULL${lock?' FOR NO KEY UPDATE':''}`,[projectId,planId])
     if(head.rows[0]?.head_revision!==planRevision)return fail(409,'PLAN_VERSION_CONFLICT','只有当前正式计划版本可以启动运行。')
     const active=await productionOutstandingTasks(db,projectId,planId,taskId)
     if(active.length)return fail(409,'PRODUCTION_EXECUTION_ACTIVE','制作任务已有运行进行中或待核对。')

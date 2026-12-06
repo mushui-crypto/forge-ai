@@ -34,6 +34,17 @@ AG-REC-02 的前两次回滚记录为 Chrome 调试调用超时。第三次浏�
 
 ## 门禁与复现
 
+专用 QA 账号是自动化验收的推荐配置。也可沿用有权限的 Chrome 会话，历史项目只做读取，新增、修改和控制命令只在独立测试项目执行。此时 `ag-rec-gates.sh` 的第二个参数使用 `--browser-session`，第六、第七个参数分别提供使用当前登录态的业务读取检查和浏览器检查。两项检查应按候选版本逐项验证并记录证据，失败返回非零。服务检查和历史一致性检查照常执行，当前 Chrome 的会话无需导出。
+
+在进入写入维护窗口前，对已有私有 QA JSON 检查会话。如果检查返回 3，在有桌面的 MBP 上运行恢复命令，并在弹出的独立 Chrome 窗口登录原 QA 账号。恢复程序用 `/api/v1/auth/me` 和项目列表核对身份与原 QA 项目的 Owner 权限，再以 `0600` 权限原子更新私有文件。程序保留原项目夹具字段，凭据只在本机的私有文件中流转。返回 4 表示登录账号与原 QA 项目所有者不匹配。发布门禁会再检查一次会话。
+
+```bash
+qa="$(cat /tmp/agrec02-path)/private-qa.json"
+node scripts/release/ag-rec-session.mjs check https://forge.stellaxtrade.com "$qa"
+# 仅在检查返回 3 时运行
+node --experimental-strip-types scripts/release/ag-rec-session.mjs recover https://forge.stellaxtrade.com "$qa"
+```
+
 1. 准备项目现有无费用 QA 账号和私有 JSON，包含 cookies、project、canvas、plan、legacy、asset、version。其制作规划应有三个阶段，资产名为“验收文本样本”，Workflow 目录为空。可在隔离库指定 historyFixture 检查 8,057 字回复。业务检查接受串行或 --parallel，逐项检查状态、请求 ID 和正文，15 秒 HTTP 上限覆盖响应体读取。
 2. 在隔离应用中挂载 scripts/release/ag-rec-lab-profile.cjs，通过 Node --require 加载。重启各镜像并按上表顺序请求。Caddy reverse_proxy 使用 Server-Timing 上游延迟，关联 API 日志中的同一 Request ID。生产操作仅使用现有 HTTP 路由日志。Chrome 分别访问公网和转发到隔离 Caddy 的本地端口。
 3. 在原发布锁和写入维护窗口内运行 scripts/release/ag-rec-gates.sh，依次传入 origin、QA JSON、新的证据目录、服务校验程序和数据一致性校验程序。服务程序核对公网健康、容器镜像 ID 和正文协议。数据程序使用只读事务验证原会话、上下文、Trace、费用状态及切换前后行摘要。原发布脚本负责排空、备份、255 秒总门禁及自动回滚。

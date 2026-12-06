@@ -1,4 +1,4 @@
-import { validateToolInput } from '../../../../src/services/agent/tool-registry.ts'
+import { validateToolInput } from '../../../../src/shared/agent-tool-input.ts'
 import type { PlannedTool, ValidatedPlanStep } from '../../../../src/infrastructure/repository/agent-runtime-repository.ts'
 
 export const planSchema={type:'object',additionalProperties:false,properties:{goal:{type:'string'},steps:{type:'array',minItems:2,maxItems:6,items:{type:'object',additionalProperties:false,properties:{title:{type:'string'},tool:{type:'string',enum:['project_context.get','canvas.list','asset.list','canvas_object.create_text','asset_specification.create']},input:{type:'string'},dependsOn:{type:'array',items:{type:'integer'}},expectedOutput:{type:'string'},completionCriteria:{type:'string'}},required:['title','tool','input','dependsOn','expectedOutput','completionCriteria']}}},required:['goal','steps']} as const

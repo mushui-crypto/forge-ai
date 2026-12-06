@@ -195,15 +195,17 @@ export function compareLandmarks(spec:CharacterReferenceSpecification,views:Arra
 export async function inspectSpriteAlpha(bytes:Buffer){
   const {data,info}=await sharp(bytes,{limitInputPixels:maxPixels}).ensureAlpha().raw().toBuffer({resolveWithObject:true})
   let left=info.width,top=info.height,right=-1,bottom=-1,visible=0
+  let transparentEdgePixels=0
   for(let y=0;y<info.height;y++)for(let x=0;x<info.width;x++){
     const offset=(y*info.width+x)*4,r=data[offset],g=data[offset+1],b=data[offset+2]
+    if((x===0||y===0||x===info.width-1||y===info.height-1)&&data[offset+3]===0)transparentEdgePixels++
     if(data[offset+3]>0&&r>145&&b>130&&g<100&&Math.min(r,b)-g>90)data[offset+3]=0
     if(data[offset+3]===0)continue
     visible++;left=Math.min(left,x);top=Math.min(top,y);right=Math.max(right,x);bottom=Math.max(bottom,y)
   }
   if(right<left||bottom<top)throw Error('ASSET_SPRITE_ALPHA')
   const sourceBounds={x:left,y:top,width:right-left+1,height:bottom-top+1}
-  return {data,info,sourceBounds,heightFraction:sourceBounds.height/info.height,visibleFraction:visible/(info.width*info.height)}
+  return {data,info,sourceBounds,heightFraction:sourceBounds.height/info.height,visibleFraction:visible/(info.width*info.height),hasTransparentEdge:transparentEdgePixels>0}
 }
 
 export async function createAlignmentCheck(input:{sheet:Buffer;edge:number;spec:CharacterReferenceSpecification;viewLandmarks:ViewLandmarks[];viewBounds:NormalizedBounds[];tolerances?:CharacterConsistencyTolerances}){

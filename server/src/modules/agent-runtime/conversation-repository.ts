@@ -1,3 +1,4 @@
+import { fallbackReplySuggestedActions, type DirectorSuggestedAction } from '../../../../src/agent/suggested-actions.ts'
 import type { ArtifactMetadata } from '../../../../src/agent/artifact.ts'
 import { canvasInputSeparator, collectCanvasInputs } from './canvas-inputs.ts'
 import type { CanvasObject } from '../../../../src/infrastructure/repository/domain.ts'
@@ -8,7 +9,7 @@ import type { PoolClient } from 'pg'
 
 type Executor = Pick<PoolClient,'query'>
 export type DirectorConversation = {id:string;projectId:string;canvasId:string;title:string;createdBy:string;createdAt:string;lastMessageAt:string}
-export type DirectorMessage = {id:string;role:'user'|'assistant';kind:'prompt'|'clarification'|'reply';content:string;createdAt:string;runId?:string|null;artifact?:ArtifactMetadata|null}
+export type DirectorMessage = {id:string;role:'user'|'assistant';kind:'prompt'|'clarification'|'reply';content:string;createdAt:string;runId?:string|null;suggestedActions?:DirectorSuggestedAction[]|null;artifact?:ArtifactMetadata|null}
 const projection='id,project_id AS "projectId",canvas_id AS "canvasId",title,created_by AS "createdBy",created_at AS "createdAt",last_message_at AS "lastMessageAt"'
 
 // Legacy workers inserted the marker and message in one transaction. Use that identity
@@ -30,7 +31,7 @@ const messageProjection=`WITH replies AS (
       AND (m.created_at,m.id)>(prompt.created_at,prompt.id)
     WHERE a.message_id IS NULL AND NOT EXISTS (SELECT 1 FROM replies named WHERE named.message_id=m.id)
   )
-  SELECT m.id,m.role,m.kind,m.content,m.artifact_metadata AS artifact,m.created_at AS "createdAt",COALESCE(a.task_run_id,l.task_run_id) AS "runId"
+  SELECT m.id,m.role,m.kind,m.content,m.artifact_metadata AS artifact,m.suggested_actions AS "suggestedActions",m.created_at AS "createdAt",COALESCE(a.task_run_id,l.task_run_id) AS "runId"
   FROM agent_messages m
   LEFT JOIN replies a ON a.message_id=m.id
   LEFT JOIN legacy_candidates l ON l.id=m.id AND l.candidate_messages=1 AND l.candidate_runs=1
@@ -69,17 +70,65 @@ const progressProjection=`WITH scope AS (
   FROM scope s LEFT JOIN agent_director_reply_previews p ON p.task_run_id=s.task_run_id
     AND NOT EXISTS (SELECT 1 FROM agent_conversation_replies a WHERE a.task_run_id=s.task_run_id)`
 
-// Match committed tool receipts to live objects still belonging to that run.
-export const deliveryProjection=`SELECT o.id,o.payload->>'kind' AS kind,o.payload->'content'->>'name' AS name,
-    CASE WHEN o.payload->>'kind'='text' THEN o.payload->'content'->>'text' END AS text, NULL::integer AS version, NULL::text AS "canvasObjectId"
+type Delivery={id:string;kind:'text'|'image'|'asset-version'|'asset-candidate';name:string|null;text:string|null;version:number|null;canvasObjectId:string|null;materialId:string|null;width:number|null;height:number|null}
+
+export const deliveryProjection=`SELECT o.id,'text' AS kind,o.payload#>>'{content,name}' AS name,
+    o.payload#>>'{content,text}' AS text, NULL::integer AS version,o.id AS "canvasObjectId",NULL::text AS "materialId",
+    (o.payload#>>'{size,width}')::double precision AS width,(o.payload#>>'{size,height}')::double precision AS height
   FROM canvas_objects o
-  WHERE o.project_id=$1 AND o.payload->'source'->>'taskRunId'=r.id::text AND o.payload->>'kind' IN ('text','image')
+  WHERE o.project_id=$1 AND o.payload#>>'{source,taskRunId}'=r.id AND o.payload->>'kind'='text'
     AND EXISTS (SELECT 1 FROM agent_invocations i WHERE i.project_id=o.project_id AND i.task_run_id=r.id
-      AND i.kind='tool' AND i.status='succeeded' AND i.payload->'output'->>'documentId'=o.document_id::text
-      AND (i.payload->'output'->>'id'=o.id::text OR (i.payload->'output'->'objectIds') ? o.id::text))
+      AND i.kind='tool' AND i.status='succeeded' AND i.payload#>>'{output,documentId}'=o.document_id
+      AND (i.payload#>>'{output,id}'=o.id OR (i.payload#>'{output,objectIds}') ? o.id))
+  UNION ALL
+  SELECT receipt.id,'image',COALESCE(candidate->>'name',i.payload#>>'{output,name}',i.payload#>>'{input,parameters,name}',o.payload#>>'{content,name}'),
+    NULL,NULL,CASE WHEN o.payload#>>'{content,material,id}'=receipt.material_id THEN o.id END,receipt.material_id,
+    COALESCE(i.payload#>>'{output,width}',o.payload#>>'{size,width}',candidate_slot.slot->>'width')::double precision,
+    COALESCE(i.payload#>>'{output,height}',o.payload#>>'{size,height}',candidate_slot.slot->>'height')::double precision
+  FROM agent_invocations i
+  LEFT JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(i.payload#>'{output,candidates}')='array' THEN i.payload#>'{output,candidates}' END
+  ) WITH ORDINALITY AS c(candidate, ord) ON true
+  CROSS JOIN LATERAL (SELECT COALESCE(candidate->>'id',i.payload#>>'{output,id}') AS id,
+    CASE WHEN candidate IS NULL THEN i.payload#>>'{output,materialId}' ELSE candidate->>'materialId' END AS material_id) receipt
+  LEFT JOIN agent_run_details rd ON rd.task_run_id=i.task_run_id AND rd.project_id=i.project_id
+  LEFT JOIN LATERAL (
+    SELECT CASE WHEN candidate IS NOT NULL AND jsonb_typeof(rd.payload#>'{director,generation,slots}')='array'
+      THEN rd.payload#>'{director,generation,slots}'->COALESCE(
+        CASE WHEN (candidate->>'slotIndex') ~ '^[0-9]+$' THEN (candidate->>'slotIndex')::int END,
+        (ord::int - 1)) END AS slot
+  ) candidate_slot ON true
+  LEFT JOIN command_receipts acc ON i.payload#>>'{output,kind}'='canvas_image_candidates'
+    AND acc.project_id=i.project_id AND acc.service='CanvasGeneration' AND acc.operation_name='accept' AND acc.idempotency_key=i.task_run_id
+  LEFT JOIN LATERAL (
+    SELECT CASE
+      WHEN jsonb_typeof(acc.result_snapshot->'ids')='array' THEN acc.result_snapshot->'ids'
+      WHEN acc.id IS NOT NULL AND jsonb_typeof(i.payload#>'{output,candidates}')='array'
+        AND jsonb_array_length(i.payload#>'{output,candidates}') BETWEEN 1 AND 4 THEN (
+        SELECT to_jsonb(subset.ids)
+        FROM generate_series(1, (1 << jsonb_array_length(i.payload#>'{output,candidates}')) - 1) AS mask
+        CROSS JOIN LATERAL (
+          SELECT array_agg(elem->>'id' ORDER BY (elem->>'id') COLLATE "C") AS ids,
+            '[' || string_agg(to_json(elem->>'id')::text, ',' ORDER BY (elem->>'id') COLLATE "C") || ']' AS canonical
+          FROM jsonb_array_elements(i.payload#>'{output,candidates}') WITH ORDINALITY AS t(elem, pos)
+          WHERE (mask & (1 << (pos::int - 1))) <> 0 AND elem->>'id' IS NOT NULL
+        ) subset
+        WHERE subset.canonical IS NOT NULL
+          AND encode(sha256(convert_to(subset.canonical, 'UTF8')), 'hex') = acc.payload_hash
+        LIMIT 1
+      )
+    END AS ids
+  ) accepted ON i.payload#>>'{output,kind}'='canvas_image_candidates'
+  LEFT JOIN canvas_objects o ON o.id=receipt.id AND o.project_id=i.project_id AND o.payload->>'kind' IN ('image','reference')
+    AND o.document_id=COALESCE(i.payload#>>'{output,documentId}',i.payload#>>'{input,parameters,documentId}',rd.payload#>>'{director,canvasId}')
+  WHERE i.project_id=$1 AND i.task_run_id=r.id AND i.kind='tool' AND i.status='succeeded'
+    AND i.payload->>'name'='canvas_object.generate_image' AND receipt.material_id IS NOT NULL
+    AND (i.payload#>>'{output,kind}'='canvas_object' OR
+      (i.payload#>>'{output,kind}'='canvas_image_candidates' AND candidate IS NOT NULL AND accepted.ids ? receipt.id))
   UNION
   SELECT v.id,CASE WHEN i.payload->'output'->>'kind'='asset_version_candidate' THEN 'asset-candidate' ELSE 'asset-version' END,
-    a.payload->>'name',NULL::text,v.version_number,i.payload->'output'->>'canvasGroupId'
+    a.payload->>'name',NULL::text,v.version_number,i.payload->'output'->>'canvasGroupId',
+    COALESCE(v.payload->'material'->>'id',i.payload->'output'->>'materialId'),NULL::double precision,NULL::double precision
   FROM agent_invocations i
   JOIN asset_versions v ON v.project_id=i.project_id AND v.id=i.payload->'output'->>'versionId'
     AND v.asset_id=i.payload->'output'->>'assetId'
@@ -89,19 +138,23 @@ export const deliveryProjection=`SELECT o.id,o.payload->>'kind' AS kind,o.payloa
   ORDER BY id`
 
 const runProjection=`SELECT r.id,r.task_id AS "taskId",r.status,r.payload->'steps' AS steps,l.message_id AS "messageId",
+    CASE WHEN detail.payload->'director' ? 'directSkill' THEN jsonb_strip_nulls(jsonb_build_object(
+      'skill',detail.payload #>> '{director,directSkill,skill}', 'label',detail.payload #>> '{director,directSkill,label}',
+      'sourceName',detail.payload #>> '{director,directSkill,sourceName}')) END AS "directSkill",
     CASE WHEN EXISTS(SELECT 1 FROM agent_messages m WHERE m.project_id=l.project_id AND m.id=l.message_id AND m.content='将引用的完整策划转换为制作画布。') THEN detail.payload->'director'->>'quotedReplyId' END AS "conversionSourceId",
+    CASE WHEN detail.payload->'director'->'productionPlanResult'->>'planId' IS NOT NULL THEN detail.payload->'director'->'productionPlanResult' END AS "productionPlanResult",
     j.state AS "jobState",detail.payload->'director'->>'continueFrom' AS "continueFrom",
-    CASE WHEN j.state='cancelled' OR j.control_requested='cancel' THEN 'user_cancelled'
+    CASE WHEN j.state='cancelled' OR (j.state IN ('running','queued') AND j.control_requested='cancel') THEN 'user_cancelled'
       WHEN j.last_error='Worker lease expired; execution was not replayed.' THEN 'worker_interrupted'
       ELSE (SELECT i.payload->'diagnostic'->>'failureReason' FROM agent_invocations i
       WHERE i.project_id=l.project_id AND i.task_run_id=l.task_run_id AND i.kind='model'
         AND i.status IN ('failed','outcome_unknown') ORDER BY i.started_at DESC LIMIT 1) END AS "failureReason",
-    ARRAY(SELECT jsonb_build_object('id',d.id,'kind',d.kind,'name',d.name,'version',d.version,'canvasObjectId',d."canvasObjectId") FROM (${deliveryProjection}) d) AS deliveries,
+    ARRAY(SELECT jsonb_build_object('id',d.id,'kind',d.kind,'name',d.name,'version',d.version,'canvasObjectId',d."canvasObjectId",'materialId',d."materialId",'width',d.width,'height',d.height) FROM (${deliveryProjection}) d) AS deliveries,
     (SELECT CASE WHEN count(*) FILTER (WHERE n.status='succeeded')>0 THEN 'partial' ELSE 'failed' END
       FROM workflow_executions w JOIN workflow_node_runs n ON n.project_id=w.project_id AND n.execution_id=w.id
       WHERE w.project_id=r.project_id AND (w.task_run_id=r.id OR (r.payload->'workflowExecutionIds') ? w.id)
       HAVING count(*) FILTER (WHERE n.status='failed')>0) AS "workflowFailure",
-    j.control_requested AS "controlRequested",
+    CASE WHEN j.state IN ('running','queued') THEN j.control_requested END AS "controlRequested",
     CASE WHEN j.last_error IN ('STORAGE_UNAVAILABLE','MODEL_NOT_CONFIGURED') THEN j.last_error END AS "configurationError",r.payload->>'startedAt' AS "startedAt",r.completed_at AS "completedAt"
     FROM agent_conversation_runs l JOIN task_runs r ON r.id=l.task_run_id AND r.project_id=l.project_id
     LEFT JOIN agent_run_details detail ON detail.project_id=r.project_id AND detail.task_run_id=r.id
@@ -142,19 +195,20 @@ export class ConversationRepository {
       [randomUUID(),projectId,actorId,canvasId,title])
     return rows[0]!
   }
-  async append(projectId:string,conversationId:string,role:DirectorMessage['role'],kind:DirectorMessage['kind'],content:string,artifact?:ArtifactMetadata) {
+  async append(projectId:string,conversationId:string,role:DirectorMessage['role'],kind:DirectorMessage['kind'],content:string,artifact?:ArtifactMetadata,suggestedActions?:DirectorSuggestedAction[]) {
     const id=randomUUID()
-    await this.db.query('INSERT INTO agent_messages(id,project_id,conversation_id,role,kind,content,artifact_metadata,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,clock_timestamp())',
-      [id,projectId,conversationId,role,kind,content,artifact??null])
+    await this.db.query('INSERT INTO agent_messages(id,project_id,conversation_id,role,kind,content,artifact_metadata,suggested_actions,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp())',
+      [id,projectId,conversationId,role,kind,content,artifact??null,suggestedActions?JSON.stringify(suggestedActions):null])
     await this.db.query('UPDATE agent_conversations SET last_message_at=clock_timestamp() WHERE project_id=$1 AND id=$2',[projectId,conversationId])
     return id
   }
-  async appendReply(projectId:string,conversationId:string,runId:string,kind:'reply'|'clarification',content:string,artifact?:ArtifactMetadata) {
+  async appendReply(projectId:string,conversationId:string,runId:string,kind:'reply'|'clarification',content:string,artifact?:ArtifactMetadata,suggestedActions?:DirectorSuggestedAction[]) {
     const marker=await this.db.query(`INSERT INTO agent_conversation_replies(task_run_id)
       SELECT task_run_id FROM agent_conversation_runs WHERE project_id=$1 AND conversation_id=$2 AND task_run_id=$3
       ON CONFLICT DO NOTHING RETURNING task_run_id`,[projectId,conversationId,runId])
     if(marker.rowCount){
-      const messageId=await this.append(projectId,conversationId,'assistant',kind,content,artifact)
+      const actions=suggestedActions??fallbackReplySuggestedActions(content,kind)
+      const messageId=await this.append(projectId,conversationId,'assistant',kind,content,artifact,actions)
       await this.db.query('UPDATE agent_conversation_replies SET message_id=$2 WHERE task_run_id=$1',[runId,messageId])
       await this.discardReplyPreview(projectId,runId)
     }
@@ -195,10 +249,31 @@ export class ConversationRepository {
   }
 
   async deliveries(projectId:string,runId:string){
-    const {rows}=await this.db.query<{id:string;kind:'text'|'image'|'asset-version'|'asset-candidate';name:string|null;text:string|null;version:number|null;canvasObjectId:string|null}>(
+    const {rows}=await this.db.query<Delivery>(
       `SELECT delivery.* FROM task_runs r CROSS JOIN LATERAL (${deliveryProjection}) delivery
         WHERE r.project_id=$1 AND r.id=$2`,[projectId,runId])
     return rows
+  }
+
+  async deliverySnapshot(projectId:string,runId:string){
+    const {rows:[snapshot]}=await this.db.query<{deliveries:Delivery[];imageCandidates:number}>(`
+      SELECT ARRAY(SELECT row_to_json(d) FROM (${deliveryProjection}) d) AS deliveries,
+        COALESCE((SELECT sum(jsonb_array_length(i.payload#>'{output,candidates}')) FROM agent_invocations i
+          WHERE i.project_id=r.project_id AND i.task_run_id=r.id AND i.kind='tool' AND i.status='succeeded'
+            AND i.payload#>>'{output,kind}'='canvas_image_candidates'
+            AND NOT EXISTS (SELECT 1 FROM command_receipts c WHERE c.project_id=r.project_id AND c.service='CanvasGeneration'
+              AND c.operation_name='accept' AND c.idempotency_key=r.id)),0)::integer AS "imageCandidates"
+      FROM task_runs r WHERE r.project_id=$1 AND r.id=$2`,[projectId,runId])
+    if(!snapshot)throw new Error('RUN_NOT_FOUND')
+    return snapshot
+  }
+
+  async quotedDeliveries(projectId:string,conversationId:string,messageId:string){
+    const {rows}=await this.db.query<{task_run_id:string}>(`SELECT a.task_run_id FROM agent_conversation_replies a
+      JOIN agent_conversation_runs l USING(task_run_id)
+      WHERE l.project_id=$1 AND l.conversation_id=$2 AND a.message_id=$3`,[projectId,conversationId,messageId])
+    if(!rows[0])return []
+    return this.deliveries(projectId,rows[0].task_run_id)
   }
 
   async messages(projectId:string,conversationId:string) {
@@ -209,7 +284,7 @@ export class ConversationRepository {
     const {rows}=await this.db.query<{conversationId:string;messages:(Omit<DirectorMessage,'kind'>&{kind:DirectorMessage['kind']|'partial'})[]}>(`
       SELECT link.conversation_id AS "conversationId",(
         SELECT jsonb_agg(history ORDER BY history."createdAt",id) FROM (
-          SELECT m.id,m.role,m.kind,m.content,m.created_at AS "createdAt"
+          SELECT m.id,m.role,m.kind,m.content,m.artifact_metadata AS artifact,m.created_at AS "createdAt"
           FROM agent_messages m WHERE m.project_id=link.project_id AND m.conversation_id=link.conversation_id
             AND (m.created_at,m.id)<=(initial.created_at,initial.id)
           UNION ALL
@@ -217,7 +292,7 @@ export class ConversationRepository {
             '[未完成正文；仅作对话参考，不代表工具执行结果。状态 '||j.state||'，原因 '||
             coalesce((SELECT i.payload->'diagnostic'->>'failureReason' FROM agent_invocations i
               WHERE i.project_id=l.project_id AND i.task_run_id=l.task_run_id ORDER BY i.started_at DESC LIMIT 1),j.last_error,'未知')||'] '||
-            CASE WHEN length(p.content)>800 THEN left(p.content,200)||' … '||right(p.content,600) ELSE p.content END,p.updated_at
+            CASE WHEN length(p.content)>800 THEN left(p.content,200)||' … '||right(p.content,600) ELSE p.content END,NULL::jsonb,p.updated_at
           FROM agent_conversation_runs l JOIN agent_director_reply_previews p USING(task_run_id)
           JOIN server_agent_jobs j USING(project_id,task_run_id)
           WHERE l.project_id=link.project_id AND l.conversation_id=link.conversation_id AND p.updated_at<initial.created_at
@@ -241,6 +316,47 @@ export class ConversationRepository {
       }
       return resolution?{...message,content:resolution.message}:message
     })}
+  }
+  async productionPlanHistory(projectId:string,runId:string) {
+    const {rows}=await this.db.query<{messages:(Omit<DirectorMessage,'kind'>&{kind:DirectorMessage['kind']|'partial'})[]}>(`
+      SELECT (
+        SELECT jsonb_agg(history ORDER BY history."createdAt",history.id) FROM (
+          SELECT DISTINCT ON (m.id) m.id,m.role,m.kind,m.content,m.artifact_metadata AS artifact,m.created_at AS "createdAt"
+          FROM (
+            (
+              SELECT id,role,kind,content,artifact_metadata,created_at
+              FROM agent_messages
+              WHERE project_id=link.project_id AND conversation_id=link.conversation_id
+                AND (created_at,id)<(initial.created_at,initial.id)
+              ORDER BY created_at DESC,id DESC LIMIT 60
+            )
+            UNION ALL
+            (
+              SELECT id,role,kind,content,artifact_metadata,created_at
+              FROM agent_messages
+              WHERE project_id=link.project_id AND conversation_id=link.conversation_id
+                AND (created_at,id)<(initial.created_at,initial.id)
+                AND role='assistant' AND kind='reply' AND artifact_metadata IS NOT NULL
+              ORDER BY created_at DESC,id DESC LIMIT 1
+            )
+          ) m
+          ORDER BY m.id,m.created_at,m.id
+        ) history
+      ) AS messages
+      FROM agent_conversation_runs link
+      JOIN agent_messages initial ON initial.id=link.message_id
+      WHERE link.project_id=$1 AND link.task_run_id=$2`,[projectId,runId])
+    const messages=rows[0]?.messages??[]
+    return messages.flatMap(message=>{
+      const proposal=message.role==='assistant'?parseProjectContextProposal(message.content):null
+      const resolution=message.role==='assistant'?parseProjectContextProposalResolution(message.content):null
+      if(resolution)return []
+      if(proposal){
+        const fields=proposal.proposal.changes.map(change=>`${change.field}: ${JSON.stringify(change.after)}`).join('\n')
+        return [{...message,content:`${proposal.message}\n待确认的项目上下文草稿（参考内容）：\n${fields}`}]
+      }
+      return [message]
+    })
   }
   async pendingCanvasGenerations(projectId:string,canvasId:string){
     const {rows}=await this.db.query<import('../../../../src/infrastructure/repository/canvas-generation.ts').CanvasGenerationRun>(`

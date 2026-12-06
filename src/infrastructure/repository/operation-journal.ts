@@ -1,3 +1,4 @@
+import {stable} from '../../shared/value-identity.ts'
 import type {LockContext,WriteGuard} from '../concurrency/lock-types.ts'
 import {DatabaseManager,StorageFailure,type Store,type TransactionAccess} from '../database/database.ts'
 import {key,scopeKey,type Allocation} from '../identity/persistent-id-generator.ts'
@@ -10,7 +11,6 @@ import {assetDeletionReceiptKey,type PreparedMaterialStage} from '../material/ma
 type JournalRow={operationKey:string;commandKey:string;scopeKey:string;operation:ProjectCommandOperation}
 const str=(x:unknown):x is string=>typeof x==='string'&&x.trim().length>0
 const error=(code:'VALIDATION_ERROR'|'PROJECT_MISMATCH'|'NOT_FOUND'|'IDEMPOTENCY_CONFLICT'|'INVALID_TRANSITION'|'CORRUPT_DATA'|'RECOVERY_REQUIRED',message:string,recoveryId?:string)=>new StorageFailure(contractError(code,message,false,{recoveryId}))
-const canonical=(x:unknown):string=>{if(Array.isArray(x))return `[${x.map(canonical).join(',')}]`;if(x&&typeof x==='object')return `{${Object.keys(x).sort().map(k=>`${JSON.stringify(k)}:${canonical((x as Record<string,unknown>)[k])}`).join(',')}}`;return JSON.stringify(x)}
 const payloadHash=async(value:unknown):Promise<string>=>{const bytes=new TextEncoder().encode(JSON.stringify(value)),digest=await crypto.subtle.digest('SHA-256',bytes);return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('')}
 const json=(x:unknown):boolean=>x===null||typeof x==='string'||typeof x==='boolean'||(typeof x==='number'&&Number.isFinite(x))||(Array.isArray(x)&&x.every(json))||(!!x&&typeof x==='object'&&Object.getPrototypeOf(x)===Object.prototype&&Object.values(x).every(json))
 const operationKey=(s:IdScope,id:string)=>key(scopeKey(s),id)
@@ -18,7 +18,7 @@ const commandKey=(s:IdScope,service:string,name:string,idempotency:string)=>key(
 const validTypes=['project_directory','project','canvas','material','asset','task','workflow','review','export']
 function validate(op:ProjectCommandOperation,scope:IdScope):void {
   const scoped=validateProjectCommandOperation(op);if(!scoped.ok)throw new StorageFailure(scoped.error)
-  if(canonical(op.commandScope)!==canonical(scope))throw error('PROJECT_MISMATCH','日志作用域不匹配。')
+  if(stable(op.commandScope)!==stable(scope))throw error('PROJECT_MISMATCH','日志作用域不匹配。')
   if(!str(op.id)||!str(op.service)||!str(op.operationName)||!str(op.actorId)||!str(op.idempotencyKey)||!str(op.payloadHash)||!str(op.createdAt)||!Number.isFinite(Date.parse(op.createdAt))||!json(op.input)||!json(op.resultSnapshot)||!Array.isArray(op.targets)||op.targets.some(t=>!t||!validTypes.includes(t.repository)||!str(t.aggregateId))||!['prepared','domain_committed','completed','aborted'].includes(op.state)||!(op.domainReceiptOperationId===null||str(op.domainReceiptOperationId)))throw error('VALIDATION_ERROR','日志结构无效。')
   if(scope.kind==='global'){
     if(op.service!=='ProjectService'||op.operationName!=='create')throw error('VALIDATION_ERROR','全局日志只允许创建项目。')
@@ -45,7 +45,7 @@ export function createOperationJournalRepository(config:{db:DatabaseManager;guar
     return db.transaction(stores,'readwrite',async tx=>{
       const sk=scopeKey(c.scope),op=c.operation,ck=commandKey(c.scope,op.service,op.operationName,op.idempotencyKey),id=operationKey(c.scope,op.id)
       const previous=await tx.getFromIndex<JournalRow>('operation_journal','commandKey',ck)
-      if(previous){validate(previous.operation,c.scope);const comparable=(value:ProjectCommandOperation)=>({...value,state:'prepared',domainReceiptOperationId:null,resultSnapshot:null,createdAt:''});if(previous.operation.payloadHash!==op.payloadHash||canonical(comparable(previous.operation))!==canonical(comparable(op)))throw error('IDEMPOTENCY_CONFLICT','幂等键与原命令不同。');return previous.operation}
+      if(previous){validate(previous.operation,c.scope);const comparable=(value:ProjectCommandOperation)=>({...value,state:'prepared',domainReceiptOperationId:null,resultSnapshot:null,createdAt:''});if(previous.operation.payloadHash!==op.payloadHash||stable(comparable(previous.operation))!==stable(comparable(op)))throw error('IDEMPOTENCY_CONFLICT','幂等键与原命令不同。');return previous.operation}
       if(await tx.get<JournalRow>('operation_journal',id))throw error('IDEMPOTENCY_CONFLICT','operationId 已使用。')
       const allocated=await tx.get<Allocation>('id_registry',key('operation',op.id));if(!allocated||allocated.id!==op.id||allocated.scopeKey!==sk)throw error('VALIDATION_ERROR','operationId 尚未按作用域分配。')
       await checkTargets(tx,op)
@@ -71,7 +71,7 @@ export function createOperationJournalRepository(config:{db:DatabaseManager;guar
       if(previous){
         validate(previous.operation,c.scope)
         const comparable=(value:ProjectCommandOperation)=>({...value,state:'prepared',domainReceiptOperationId:null,resultSnapshot:null,createdAt:''})
-        if(previous.operation.payloadHash!==op.payloadHash||canonical(comparable(previous.operation))!==canonical(comparable(op)))throw error('IDEMPOTENCY_CONFLICT','Canvas 导入幂等键与原操作不同。',op.id)
+        if(previous.operation.payloadHash!==op.payloadHash||stable(comparable(previous.operation))!==stable(comparable(op)))throw error('IDEMPOTENCY_CONFLICT','Canvas 导入幂等键与原操作不同。',op.id)
         const saved=await tx.get<CommandReceipt>('command_receipts',stageCommandKey),blob=await tx.get<{materialId:string;projectId:string;blob:Blob}>('materials',ref.id),meta=await tx.get<{projectId:string;sha256:string}>('material_metadata',ref.id)
         if(!saved||!blob||!meta||blob.projectId!==c.scope.projectId||meta.projectId!==c.scope.projectId||meta.sha256!==metadata.sha256||saved.payloadHash!==receipt.payloadHash)throw error('CORRUPT_DATA','已有 Canvas 导入日志缺少对应素材阶段记录。',previous.operation.id)
         return previous.operation
@@ -104,10 +104,10 @@ export function createOperationJournalRepository(config:{db:DatabaseManager;guar
     if(c.scope.kind==='global'){const p=guard.check(context,{kind:'project',projectId:c.next.targetProjectId});if(!p.ok)return p}
     return db.transaction(stores,'readwrite',async tx=>{
       const id=operationKey(c.scope,c.operationId),row=await tx.get<JournalRow>('operation_journal',id);if(!row)throw error('NOT_FOUND','操作日志不存在。');const old=row.operation;validate(old,c.scope)
-      if(canonical(old)===canonical(c.next))return old
+      if(stable(old)===stable(c.next))return old
       if(old.state!==c.expectedState)throw error('INVALID_TRANSITION','日志状态已变化。')
       const immutable=(o:ProjectCommandOperation)=>({...o,state:'prepared',domainReceiptOperationId:null,resultSnapshot:null})
-      if(canonical(immutable(old))!==canonical(immutable(c.next)))throw error('IDEMPOTENCY_CONFLICT','不能更改日志的命令输入。')
+      if(stable(immutable(old))!==stable(immutable(c.next)))throw error('IDEMPOTENCY_CONFLICT','不能更改日志的命令输入。')
       const allowed:Record<ProjectCommandOperation['state'],string[]>={prepared:['domain_committed','aborted'],domain_committed:['completed'],completed:[],aborted:[]}
       if(!allowed[old.state].includes(c.next.state))throw error('INVALID_TRANSITION','不允许的日志状态转换。')
       if(c.next.state==='aborted'){

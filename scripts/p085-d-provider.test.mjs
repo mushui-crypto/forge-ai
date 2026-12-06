@@ -88,13 +88,64 @@ test('P08.5-D TokenBox request-byte cap rejects oversized UTF-8 payload before p
   assert.equal(called,false)
 })
 
-test('P08.5-D image adapter only accepts provider base64 bytes and keeps the request server-side',async()=>{
+test('P08.5-D image adapter accepts provider base64 or HTTPS URL bytes server-side',async()=>{
   const {TokenBoxAdapter,ModelProviderError}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
   let captured
   const adapter=new TokenBoxAdapter(env,async(url,init)=>{captured={url,init};return new Response(JSON.stringify({data:[{b64_json:Buffer.from([0x89,0x50,0x4e,0x47]).toString('base64')}]}),{status:200})})
   const image=await adapter.image({projectId:'p',taskId:'t',prompt:'concept art'})
   assert.equal(captured.url,'http://tokenbox.test/v1/images/generations');assert.equal(captured.init.headers.authorization,'Bearer server-image-test-key');assert.deepEqual([...image.bytes],[0x89,0x50,0x4e,0x47])
-  await assert.rejects(()=>new TokenBoxAdapter(env,async()=>new Response(JSON.stringify({data:[{url:'https://public.invalid/image.png'}]}),{status:200})).image({projectId:'p',taskId:'t',prompt:'x'}),error=>error instanceof ModelProviderError&&error.kind==='invalid_response')
+  const urlAdapter=new TokenBoxAdapter(env,async(url)=>url.endsWith('/images/generations')
+    ?new Response(JSON.stringify({data:[{url:'https://public.invalid/image.png'}]}),{status:200})
+    :new Response(Uint8Array.from([0x89,0x50,0x4e,0x47]),{status:200,headers:{'content-type':'image/png'}}))
+  const urlImage=await urlAdapter.image({projectId:'p',taskId:'t',prompt:'x'})
+  assert.deepEqual([...urlImage.bytes],[0x89,0x50,0x4e,0x47])
+})
+
+test('TokenBox adapter queues bounded dispatches and forwards transparent PNG options',async()=>{
+  const {TokenBoxAdapter,ModelProviderError}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
+  let release
+  let calls=0
+  let transparentBody
+  const adapter=new TokenBoxAdapter({...env,FORGE_AI_MAX_CONCURRENT:'1',FORGE_AI_MAX_QUEUE:'1',FORGE_AI_QUEUE_TIMEOUT_MS:'1000'},async(_url,init)=>{
+    calls++
+    if(calls===1)transparentBody=JSON.parse(init.body)
+    if(calls===1)await new Promise(resolve=>{release=resolve})
+    return new Response(JSON.stringify({data:[{b64_json:'aGk='}]}),{status:200})
+  })
+  const first=adapter.image({projectId:'p',taskId:'first',prompt:'x',transparent:true})
+  await new Promise(resolve=>setTimeout(resolve,10))
+  let captured
+  const second=adapter.image({projectId:'p',taskId:'second',prompt:'y',transparent:true})
+  const full=adapter.image({projectId:'p',taskId:'full',prompt:'z'})
+  await assert.rejects(full,error=>error instanceof ModelProviderError&&error.kind==='overloaded'&&error.retryable)
+  release()
+  await Promise.all([first,second])
+  assert.equal(calls,2)
+  assert.equal(transparentBody.background,'transparent')
+  assert.equal(transparentBody.output_format,'png')
+})
+
+test('TokenBox dispatch releases slots on beforeDispatch failure and cleans timeout/cancelled waiters',async()=>{
+  const {TokenBoxAdapter,ModelProviderError,resetTokenBoxDispatchState}=await import('../server/src/modules/agent-runtime/tokenbox-adapter.ts')
+  resetTokenBoxDispatchState()
+  const response=()=>new Response(JSON.stringify({choices:[{message:{content:'ok'},finish_reason:'stop'}]}),{status:200})
+  let calls=0
+  const adapter=new TokenBoxAdapter({...env,TOKENBOX_BASE_URL:'https://tokenbox.test',FORGE_AI_MAX_CONCURRENT:'1',FORGE_AI_MAX_QUEUE:'2',FORGE_AI_QUEUE_TIMEOUT_MS:'20'},async()=>{calls++;return response()})
+  await assert.rejects(()=>adapter.generateText({prompt:'x',model:'llm-test',maxOutputTokens:10,signal:AbortSignal.timeout(100),beforeDispatch:async()=>{throw new Error('before failed')}}),/before failed/)
+  await adapter.generateText({prompt:'y',model:'llm-test',maxOutputTokens:10,signal:AbortSignal.timeout(100)})
+  assert.equal(calls,1)
+  let release
+  const held=new TokenBoxAdapter({...env,TOKENBOX_BASE_URL:'https://tokenbox.test',FORGE_AI_MAX_CONCURRENT:'1',FORGE_AI_MAX_QUEUE:'2',FORGE_AI_QUEUE_TIMEOUT_MS:'20'},async()=>{await new Promise(resolve=>{release=resolve});return response()})
+  const first=held.generateText({prompt:'hold',model:'llm-test',maxOutputTokens:10,signal:AbortSignal.timeout(100)})
+  await new Promise(resolve=>setTimeout(resolve,5))
+  await assert.rejects(held.generateText({prompt:'timeout',model:'llm-test',maxOutputTokens:10,signal:AbortSignal.timeout(100)}),error=>error instanceof ModelProviderError&&error.kind==='overloaded')
+  const cancelledController=new AbortController()
+  const cancelled=held.generateText({prompt:'cancel',model:'llm-test',maxOutputTokens:10,signal:cancelledController.signal})
+  cancelledController.abort()
+  await assert.rejects(cancelled,error=>error instanceof ModelProviderError&&error.kind==='rejected')
+  release()
+  await first
+  resetTokenBoxDispatchState()
 })
 
 test('structured timeout diagnostics distinguish response, first content and idle stream', async () => {

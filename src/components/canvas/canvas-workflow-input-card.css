@@ -251,3 +251,9 @@
   padding-inline: var(--space-2);
   background: var(--color-surface);
 }
+
+.canvas-workflow-input-mode [role="radio"] {
+  transition-property: background-color, border-color, color, opacity;
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-apple-enter);
+}

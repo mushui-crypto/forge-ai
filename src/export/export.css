@@ -360,3 +360,10 @@
     grid-column: 1 / -1;
   }
 }
+
+.export-download-hint {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+}

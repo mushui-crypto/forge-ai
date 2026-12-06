@@ -1,5 +1,16 @@
 # FORGE AI 架构审查与演进方案
 
+2026-12-01，两个画布入口已接入 Workflow 编辑准入与保存后刷新。两个入口的 Chrome 差分、调用方与独立复审范围见 [架构决策](inventory/workflow-canvas-refresh.md)。
+
+2026-11-30治理增量：main fc7bc02已包含Item47/PR116与Item51/PR119。[Item52值比较解耦](inventory/19-value-identity.md)迁移14个实际消费模块、删除重复body及画布/Server的Local helper依赖，完成限定本地验证，等待独立复审；[任务池与当前证据](inventory/17-current-governance-evidence.md)保留Item43开放及暂停重复实验、Local退休否决和CI账务限制。本批不代表生产发布或全仓治理完成。
+2026-11-30 工具治理增量：[checkpoint 执行上下文](inventory/20-phase09-checkpoint-context.md)修复同源码、不同 Node 测试选项仍复用旧成功的实证路径；不改变业务恢复、suite skip 或发布政策，等待独立复审。
+
+应用发布、门禁、停机备份恢复与兼容回退见 [发布流程](release/workflow.md)，包含 Item48 R6 历史证据边界及仓库版验证限制。
+
+## Production Plan V1.2（2026-11-27）
+
+Production Verified / Known Issues。规划与普通画布对象共享选择及历史操作。删除与撤销重做通过服务端事务提交。Migration 049 保留规划 ID 和历史成果，并限制归档后的编辑与新模型派发。[生产验收及回滚记录](pp-v11/canvas-edit-acceptance.md)
+
 ## 工作区入口（2026-11-21）
 
 应用入口统一加载 Server Mode，`/admin` 继续加载站点管理；旧 `mode=local`、`phase03` 和 `forge-reset` 查询参数不再打开浏览器 Demo 工作空间。产品侧的 Local Workspace 已删除，云端使用的画布、领域契约、API 客户端和共享组件继续保留；服务端身份、授权、存储与执行逻辑不变。IndexedDB/Mock runtime 仅作为回归测试和旧数据读取适配器保留，不能被产品入口挂载，也不与 Server Mode 双写。

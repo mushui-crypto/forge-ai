@@ -25,7 +25,7 @@ export function CloudExportWorkspace({projectId}:{projectId:string}){
     await apiClient.post(`${route}/${encodeURIComponent(id)}/generate`,{},undefined,{timeoutMs:60_000})
    },
    async download(record){
-    const file=await apiClient.download(`${route}/${encodeURIComponent(record.id)}/download`,AbortSignal.timeout(60_000),record.file?.mediaType)
+    const file=await apiClient.download(`${route}/${encodeURIComponent(record.id)}/download`,undefined,record.file?.mediaType,{timeoutMs:60_000})
     return {bytes:file.blob,fileName:file.fileName}
    },
   }

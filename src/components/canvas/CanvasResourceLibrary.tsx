@@ -20,7 +20,7 @@ function ResourceThumbnail({item,projectId}:{item:CanvasResource;projectId?:stri
   observer.observe(container.current)
   return ()=>observer.disconnect()
  },[projectId,item.versionId])
- return <span ref={container} className="canvas-resource-preview">{preview.url?<img src={preview.url} alt="" draggable={false} loading="lazy" decoding="async" onError={preview.retry}/>:<Layers3 size={24}/>}</span>
+ return <span ref={container} className="canvas-resource-preview">{preview.imageFailed?<button type="button" data-image-retry aria-label="重新加载图片" onClick={event=>{event.stopPropagation();preview.retry()}}>重试</button>:preview.url?<img src={preview.url} alt="" draggable={false} loading="lazy" decoding="async" onError={preview.reportImageError} onLoad={preview.reportImageLoad}/>:<Layers3 size={24}/>}</span>
 }
 
 export function CanvasResourceLibrary({projectId,items,selected,query,onQuery,onToggle,onAdd,onClose,onDragStart,onDragEnd,loading,error,disabled,onDelete,hasMore,loadingMore,onLoadMore}:{
@@ -35,18 +35,19 @@ export function CanvasResourceLibrary({projectId,items,selected,query,onQuery,on
   <div className="canvas-layers-list canvas-resource-list">
    {loading&&<p className="canvas-layers-empty" role="status">正在读取资源…</p>}
    {error&&<p className="canvas-layers-empty" role="alert">{error}</p>}
-   {!loading&&!error&&!visible.length&&<EmptyState compact title={query.trim()?'没有匹配的资源':'暂无可用资源'}/>}
+   {!loading&&!error&&!hasMore&&!visible.length&&<EmptyState compact title={query.trim()?'没有匹配的资源':'暂无可用资源'}/>}
    {visible.map(item=>{
     const checked=selected.includes(item.assetId)
     return <div className={`canvas-resource-card${checked?' is-selected':''}`} key={item.assetId} data-canvas-resource-id={item.assetId}><button type="button" className={`canvas-resource-item${checked?' active':''}`} aria-pressed={checked}
      title={item.assetName} aria-disabled={disabled} draggable={!disabled}
      onClick={()=>{if(!disabled)onToggle(item.assetId)}} onDragStart={event=>onDragStart(event,item.assetId)} onDragEnd={onDragEnd}>
-     <ResourceThumbnail key={item.versionId} item={item} projectId={projectId}/>
+     <span className="canvas-resource-preview" aria-hidden="true"/>
      <span className="canvas-resource-name">{item.assetName}</span>
      {checked&&<Check className="canvas-resource-check" size={15} aria-hidden="true"/>}
     </button>
-    {onDelete&&<button className="canvas-icon canvas-resource-delete" type="button" disabled={disabled}
-     aria-label={`删除资源 ${item.assetName}`} title="删除资源" onClick={()=>onDelete(item.assetId)}><Trash2 size={14}/></button>}
+    <ResourceThumbnail key={item.versionId} item={item} projectId={projectId}/>
+    {onDelete&&<Button variant="ghost" className="canvas-icon canvas-resource-delete danger-trigger" type="button" disabled={disabled}
+     aria-label={`移入垃圾箱 ${item.assetName}`} title="移入垃圾箱" onClick={()=>onDelete(item.assetId)}><Trash2 size={14}/></Button>}
     </div>
    })}
   </div>

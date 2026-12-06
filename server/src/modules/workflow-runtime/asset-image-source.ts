@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto'
+import {byteSha256} from '../../shared/byte-sha256.ts'
 import type {Pool} from 'pg'
 import type {ObjectStorageProvider} from '../storage/provider.ts'
 import {NodeExecutionError} from './executor.ts'
@@ -35,7 +35,7 @@ export async function readAssetImage(storage:ObjectStorageProvider|undefined,ima
   if(!storage?.readObject)throw new NodeExecutionError('executor_unavailable')
   const bytes=await storage.readObject(image.key,image.size).catch(()=>{throw new NodeExecutionError('input_validation')})
   if(signal.aborted)throw new NodeExecutionError('cancelled')
-  if(bytes.byteLength!==image.size||createHash('sha256').update(bytes).digest('hex')!==image.ref.sha256)
+  if(bytes.byteLength!==image.size||byteSha256(bytes)!==image.ref.sha256)
     throw new NodeExecutionError('input_validation')
   return {bytes,mediaType:image.mediaType}
 }

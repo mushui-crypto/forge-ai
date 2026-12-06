@@ -1,3 +1,4 @@
+import {formatWorkflowFileSize} from '@/presentation/workflow-file-size'
 import {EmptyState} from '@/components/ui/empty-state'
 import {useEffect,useState,type ReactNode} from 'react'
 import {ApiClientError,apiClient} from '@/api/client'
@@ -27,12 +28,6 @@ export type CanvasDeclaredOutput={
 }
 
 const slotKey=(nodeRunId:string,portId:string,dataType:string,attempt?:number)=>JSON.stringify([nodeRunId,portId,dataType,attempt])
-
-function formatOutputSize(size:number){
-  if(size<1024)return `${size} B`
-  if(size<1024*1024)return `${(size/1024).toFixed(1)} KB`
-  return `${(size/(1024*1024)).toFixed(1)} MB`
-}
 
 export function CanvasWorkflowOutputs({
   projectId,actorId,runId,nodeRunIds,sourceNames,workflowName,finishedAt,canPromote,onOpenAsset,onRerun,rerunDisabled,image=false,sinks,declared,feedback,
@@ -120,7 +115,7 @@ export function CanvasWorkflowOutputs({
     const target=saved?.target??(slot?.promotedAssetId&&slot.promotedVersionId
       ?{assetId:slot.promotedAssetId,versionId:slot.promotedVersionId}:undefined)
     const version=saved?.version??slot?.promotedVersionNumber
-    const size=typeof slot?.sizeBytes==='number'?formatOutputSize(slot.sizeBytes):undefined
+    const size=typeof slot?.sizeBytes==='number'?formatWorkflowFileSize(slot.sizeBytes):undefined
     const dimensions=slot?.width&&slot.height?`${slot.width} × ${slot.height}`:undefined
     const saveAsset=outputPath&&outputId&&(saved||slot?.promotedAssetId
       ? <><span role="status">已保存为资产{version?` · v${version}`:''}</span>

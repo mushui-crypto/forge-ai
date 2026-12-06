@@ -69,6 +69,6 @@ try{
  await screen('review',[ready,first]);await save('10-review-approval')
  await screen('export',[second,first]);await save('11-export-builds')
  await screen('canvas',[canvasTask]);await click('流浪守卫');await label('创作 Agent');await save('12-canvas-agent-result')
- await click('应用演示副本并保存资产');await click('Assets');await wait(()=>evaluate(`!![...document.querySelectorAll('button.asset-card')].find(b=>b.innerText.includes('流浪守卫 · 演示副本'))`),'saved asset');const assetClicked=await evaluate(`(()=>{const b=[...document.querySelectorAll('button.asset-card')].find(b=>b.innerText.includes('流浪守卫 · 演示副本'));b?.click();return !!b})()`);if(!assetClicked)throw Error('Asset not found');await sleep(200);await save('13-asset-task-source')
+ await click('应用演示副本并保存资产');await click('Assets');await wait(()=>evaluate(`!![...document.querySelectorAll('.asset-card')].find(b=>b.innerText.includes('流浪守卫 · 演示副本'))`),'saved asset');const assetClicked=await evaluate(`(()=>{const b=[...document.querySelectorAll('.asset-card')].find(b=>b.innerText.includes('流浪守卫 · 演示副本'));b?.click();return !!b})()`);if(!assetClicked)throw Error('Asset not found');await sleep(200);await save('13-asset-task-source')
  console.log(`Exported SVG and PNG to ${out}`)
 }finally{ws?.close();browser?.kill();vite?.kill();await sleep(250);await rm(profile,{recursive:true,force:true})}

@@ -1,3 +1,4 @@
+import {formatWorkflowFileSize} from '@/presentation/workflow-file-size'
 import {useRef,useState} from 'react'
 import {File,Image,Trash2,Type,Upload,Video} from 'lucide-react'
 import {ApiClientError} from '@/api/client'
@@ -17,12 +18,6 @@ const inputOptions=[
   {value:'file',label:'File',icon:<File size={15}/>},
 ]
 type ProjectPath=`/api/v1/${string}`
-
-function formatImageSize(bytes:number) {
-  if(bytes<1024)return `${bytes} B`
-  if(bytes<1024*1024)return `${(bytes/1024).toFixed(1)} KB`
-  return `${(bytes/(1024*1024)).toFixed(1)} MB`
-}
 
 function AttachedImage({project,value,disabled,onRemove}:{
   project:ProjectPath;value:WorkflowImageInput;disabled:boolean;onRemove:()=>void
@@ -45,7 +40,7 @@ function AttachedImage({project,value,disabled,onRemove}:{
     </span>
     <span className="workflow-input-image-info">
       <span title={name??undefined}>{name??(failed?'图片不可用':'已关联图片')}</span>
-      {bytes!=null&&<small>{formatImageSize(bytes)}{failed?' · 预览不可用':''}</small>}
+      {bytes!=null&&<small>{formatWorkflowFileSize(bytes)}{failed?' · 预览不可用':''}</small>}
       {bytes==null&&failed&&<small>预览不可用</small>}
     </span>
     <Button type="button" size="icon-xs" variant="ghost" aria-label="移除图片" title="移除图片" disabled={disabled} onClick={onRemove}><Trash2/></Button>

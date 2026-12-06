@@ -1,6 +1,6 @@
+import {ModalDialog, ModalHeader, ModalBody} from '@/components/ui/modal'
 import { useState, type ComponentProps, type ReactNode } from 'react'
-import { Dialog } from 'radix-ui'
-import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ProjectTextPreview } from './ProjectTextPreview'
 import { ProjectDashboard } from './ProjectDashboard'
@@ -53,6 +53,9 @@ export function ProjectGameOverview({ projectId, context, updatedAt, onNavigate,
             <ProjectTextPreview label="创作约束" text={context.constraints.join('\n')} />
           </>}
         </dl> : <p>暂无项目资料</p>}
+        {context && !isDemo && !context.description && !context.visualStyle && context.constraints.length === 0 && (
+          <p className="server-note">可在 Game Director 生成基础设定后一键同步到此处，或点击右上角「编辑」手动填写。</p>
+        )}
       </div>
       {actions}
     </section>
@@ -62,23 +65,14 @@ export function ProjectGameOverview({ projectId, context, updatedAt, onNavigate,
     <section className="server-card server-game-gallery" aria-labelledby="game-screenshots-heading">
       <h2 id="game-screenshots-heading">游戏截图</h2>
       {isDemo ? <>
-        <Dialog.Root>
-          <Dialog.Trigger asChild>
-            <button type="button" className="server-game-slide" aria-label={`放大截图：${screenshot.caption}`}>
-              <img src={screenshot.src} alt="" loading="lazy" />
-            </button>
-          </Dialog.Trigger>
-          <Dialog.Portal>
-            <Dialog.Overlay className="server-project-overlay" />
-            <Dialog.Content className="server-project-dialog server-game-lightbox" aria-describedby={undefined}>
-              <header className="server-card-head">
-                <Dialog.Title>{screenshot.caption}</Dialog.Title>
-                <Dialog.Close asChild><Button variant="outline" className="ui-button" aria-label="关闭截图"><X size={16} /></Button></Dialog.Close>
-              </header>
-              <img src={screenshot.src} alt={screenshot.caption} />
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
+        <ModalDialog size="xl" contentClassName="server-project-dialog server-game-lightbox" trigger={<button type="button" className="server-game-slide" aria-label={`放大截图：${screenshot.caption}`}>
+          <img src={screenshot.src} alt="" loading="lazy" />
+        </button>}>
+          <ModalHeader title={screenshot.caption} className="server-card-head" closeLabel="关闭截图"/>
+          <ModalBody>
+            <img src={screenshot.src} alt={screenshot.caption} />
+          </ModalBody>
+        </ModalDialog>
         <div className="server-game-slide-controls">
           <Button type="button" variant="ghost" size="icon-sm" aria-label="上一张截图" onClick={() => changeSlide(-1)}><ChevronLeft aria-hidden="true" /></Button>
           <p role="status"><span>{screenshot.caption}</span><span>{slide + 1} / {screenshots.length}</span></p>

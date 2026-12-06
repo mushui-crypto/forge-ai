@@ -1,8 +1,8 @@
+import {ModalDialog, ModalHeader, ModalBody} from '@/components/ui/modal'
 import { ArtifactReaderPanel } from '@/components/artifact/ArtifactReader'
 import {EmptyState} from '@/components/ui/empty-state'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { FileImage } from 'lucide-react'
-import { Dialog } from 'radix-ui'
 import { apiClient, ApiClientError } from '@/api/client'
 import { Select } from '@/components/ui/select'
 import { Button } from '@/components/ui/button'
@@ -77,10 +77,7 @@ export function OutputPreview({ path, item, index, onRemove, actions, version, l
       value.value===undefined?'暂无可预览内容':JSON.stringify(value.value)
     return thumbnail ? <span className="output-card-excerpt">{content}</span> : <p className="output-card-full-text">{content}</p>
   }
-  return <li className="output-card-item" ref={element}>
-    <Dialog.Root open={open} onOpenChange={setOpen}>
-      <Dialog.Trigger asChild>
-        <button type="button" className="output-card-preview" aria-label={triggerLabel ?? `预览${label}`} aria-pressed={onSelect?selected:undefined}
+  const trigger = <button type="button" className="output-card-preview" aria-label={triggerLabel ?? `预览${label}`} aria-pressed={onSelect?selected:undefined}
           onClick={onSelect?event=>{event.preventDefault();onSelect()}:undefined}>
           {thumbnail ?? (summary?.value ? renderContent(summary.value, true) : <>
             {(item.mediaType?.startsWith('image/') || item.dataType === 'material.image@1') && <FileImage aria-hidden="true" size={18} />}
@@ -88,25 +85,18 @@ export function OutputPreview({ path, item, index, onRemove, actions, version, l
           </>)}
           {triggerLabel && <span>{triggerLabel}</span>}
         </button>
-      </Dialog.Trigger>
-      {open&&textual?<ArtifactReaderPanel title={label}
+  return <li className="output-card-item" ref={element}>
+    {textual?<ArtifactReaderPanel open={open} onOpenChange={setOpen} trigger={trigger} title={label}
         content={outputText===undefined?undefined:{reference:{kind:'output',path},title:label,version,text:outputText}}>
         {full?.failed?<div><p role="alert">读取原结果失败。</p><Button onClick={retryFull}>重试</Button></div>:<p role="status">正在读取原结果…</p>}
-      </ArtifactReaderPanel>:!textual&&<Dialog.Portal>
-        <Dialog.Overlay className="server-project-overlay" />
-        <Dialog.Content className="server-card server-project-dialog output-card-dialog output-card-scroll-dialog" aria-describedby={undefined}>
-          <header className="output-card-dialog-header">
-            <Dialog.Title>{label}</Dialog.Title>
-            <Dialog.Close asChild><Button className="ui-button">关闭</Button></Dialog.Close>
-          </header>
-          <div className="output-card-dialog-body" role="region" aria-label="原结果" tabIndex={0}>
-            {text !== undefined ? renderContent({ value: text }, false) : full?.value ? renderContent(full.value, false) : full?.failed
-              ? <div><p role="alert">读取原结果失败。</p><Button className="ui-button" onClick={retryFull}>重试</Button></div>
-              : <p role="status">正在读取原结果…</p>}
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>}
-    </Dialog.Root>
+      </ArtifactReaderPanel>:<ModalDialog open={open} onOpenChange={setOpen} trigger={trigger} size="lg" contentClassName="server-project-dialog output-card-dialog output-card-scroll-dialog">
+        <ModalHeader title={label} className="output-card-dialog-header" closeLabel="关闭"/>
+        <ModalBody className="output-card-dialog-body" role="region" aria-label="原结果" tabIndex={0}>
+          {text !== undefined ? renderContent({ value: text }, false) : full?.value ? renderContent(full.value, false) : full?.failed
+            ? <div><p role="alert">读取原结果失败。</p><Button className="ui-button" onClick={retryFull}>重试</Button></div>
+            : <p role="status">正在读取原结果…</p>}
+        </ModalBody>
+      </ModalDialog>}
     {summary?.failed && <Button className="ui-button" onClick={() => setSummaryAttempt(value => value + 1)}>重试预览</Button>}
     {actions}
     {onRemove && <Button className="ui-button" aria-label={`从 Output 移除${label}`} onClick={onRemove}>移除</Button>}

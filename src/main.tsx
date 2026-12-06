@@ -27,13 +27,18 @@ const SiteAdminWorkspace=React.lazy(()=>import('./admin/SiteAdminWorkspace'))
 const ServerModeWorkspace=React.lazy(()=>import('./server-mode/ServerModeWorkspace'))
 
 type ModuleErrorBoundaryProps={children:React.ReactNode}
-type ModuleErrorBoundaryState={failed:boolean}
+type ModuleErrorBoundaryState={failed:false}|{failed:true;network:boolean}
+/** Only a chunk that could not be downloaded is a network problem; anything else is a bug in the page. */
+const isChunkLoadError=(error:unknown)=>error instanceof Error&&/dynamically imported module|Importing a module script failed|ChunkLoadError|Loading chunk/i.test(`${error.name} ${error.message}`)
 class ModuleErrorBoundary extends React.Component<ModuleErrorBoundaryProps,ModuleErrorBoundaryState>{
   state:ModuleErrorBoundaryState={failed:false}
-  static getDerivedStateFromError():ModuleErrorBoundaryState{return{failed:true}}
+  static getDerivedStateFromError(error:unknown):ModuleErrorBoundaryState{return{failed:true,network:isChunkLoadError(error)}}
+  componentDidCatch(error:unknown,info:React.ErrorInfo){console.error('[workspace] render error',{error,componentStack:info.componentStack})}
   render(){
     if(this.state.failed)return <main className="workspace-route-not-found" role="alert">
-      <section><h1>工作区暂时无法载入</h1><p>请检查网络连接后重新载入。</p>
+      <section>{this.state.network
+        ?<><h1>工作区未能载入</h1><p>网络连接中断，请检查后重新载入。</p></>
+        :<><h1>工作区出错了</h1><p>页面遇到意外错误，请重新载入。</p></>}
         <button type="button" onClick={()=>location.reload()}>重新载入</button></section>
     </main>
     return this.props.children

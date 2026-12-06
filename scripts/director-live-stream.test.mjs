@@ -71,7 +71,7 @@ test('public projection extracts partial text, preserving escape and Unicode bou
 })
 
 test('director.plan transport fields retain their public prefix when alphabetized',()=>{
-  const keys=['answerMode','answerText','artifact','contextUpdate','intent','steps']
+  const keys=['answerMode','answerText','artifact','contextUpdate','intent','steps','suggestedActions']
   assert.deepEqual(Object.keys(directorSchema.properties),keys)
   assert.deepEqual(directorSchema.required,keys)
   assert.deepEqual([...keys].sort(),keys)
@@ -92,7 +92,7 @@ test('TokenBox adapter forwards fragmented JSON before DONE with a single reques
     const body=JSON.parse(options.body)
     assert.equal(body.stream,true)
     assert.equal(body.response_format.type,'json_schema')
-    assert.deepEqual(Object.keys(body.response_format.json_schema.schema.properties),['answerMode','answerText','artifact','contextUpdate','intent','steps'])
+    assert.deepEqual(Object.keys(body.response_format.json_schema.schema.properties),['answerMode','answerText','artifact','contextUpdate','intent','steps','suggestedActions'])
     return new Response(stream,{headers:{'content-type':'text/event-stream'}})
   })
   const result=provider.structuredStreaming({projectId:'p',taskId:'t',prompt:'战士',context:'',schema:directorSchema,onContent:async json=>{last=directorReplyPreview(json,true)}})
@@ -118,7 +118,7 @@ test('a provider-truncated stream cannot report a complete reply even if its JSO
 
 test('verified image facts never accept negation, invented files or untrusted prose',()=>{
   const verified={image:1,text:0,candidates:0}
-  assert.equal(validateDeliverySummary({...verified,next:'review'},verified),'review')
+  assert.equal(validateDeliverySummary({...verified,next:'review'},verified).next,'review')
   for(const response of [{...verified,image:0,next:'none'},{...verified,image:2,next:'review'},
     {...verified,next:'review',message:'没有图片'}, {...verified,next:'compare'}]){
     assert.throws(()=>validateDeliverySummary(response,verified),/DIRECTOR_DELIVERY_CONFLICT/)
@@ -145,7 +145,7 @@ test('response headers timeout and incomplete stream have distinct diagnostics',
 })
 
 test('Director streams through the worker, durable conversation API and existing control path', {timeout:120000},async t=>{
-  const f=await executionFixture()
+  const f=await executionFixture({localStorage:true})
   t.after(()=>f.close())
   const {owner}=f.actors
   const {pool,root,projectId,call}=f
@@ -177,7 +177,7 @@ test('Director streams through the worker, durable conversation API and existing
       const payload=JSON.parse(body)
       const required=payload.response_format.json_schema.schema.required
       const receipt=required.includes('candidates')
-      const isReply=required.length===1||receipt
+      const isReply=required.includes('message')||receipt
       if(isReply){
         assert.match(payload.messages[0].content,/Report verified deliveries/)
         assert.doesNotMatch(payload.messages[0].content,/Never claim that tools were executed/)
@@ -287,13 +287,13 @@ test('Director streams through the worker, durable conversation API and existing
   assert.equal(cross.status,404)
   const viewerWrite=await call(f.actors.viewer,canvasPath,'PATCH',{expectedRevision:link.data.document.revision,upsert:[{...node,id:randomUUID()}],deleteIds:[]})
   assert.ok([403,404].includes(viewerWrite.status))
-  const outsider=await call(null,'/api/v1/auth/register','POST',{email:`artifact-${randomUUID()}@example.test`,password:'Artifact-Fixture-1234!',displayName:'Artifact outsider'})
+  const outsider=await call(null,'/api/v1/auth/register','POST',{email:`artifact-${randomUUID()}@example.test`,password:randomUUID(),displayName:'Artifact outsider'})
   const outsiderActor={...outsider.data,cookie:outsider.headers.getSetCookie().map(value=>value.split(';')[0]).join('; ')}
   const denied=await call(outsiderActor,root+'/conversations/'+artifact.conversation.id)
   assert.ok([403,404].includes(denied.status))
   assert.ok(!JSON.stringify(denied).includes('结尾：验收完成。'))
 
-  const persistedText='## 废土探索方案\n\n风险取舍是沙尘暴中的燃料管理。'
+  const persistedText='## 废土探索方案\n\n风险取舍是沙尘暴中的燃料管理。'+'说明探索路线。'.repeat(65)+'尾部验收：完成返航。'
   const canvasSteps=[
     {title:'读取项目',tool:'project_context.get',input:'{}',dependsOn:[],expectedOutput:'上下文',completionCriteria:'读取成功'},
     {title:'保存方案',tool:'canvas_object.create_text',input:JSON.stringify({documentId:canvas.id,text:persistedText,x:20,y:20,width:360,height:200}),dependsOn:[0],expectedOutput:'文本对象',completionCriteria:'保存成功'},
@@ -329,7 +329,7 @@ test('Director streams through the worker, durable conversation API and existing
   assert.equal((await call(owner,followPath,'POST',quote)).status,202)
   const followProvider=new TokenBoxAdapter(env,async(_url,{body})=>{
     const input=JSON.parse(body).messages[1].content
-    assert.match(input,/风险取舍是沙尘暴中的燃料管理/)
+    assert.ok(input.includes(JSON.stringify(persistedText).slice(1,-1)))
     assert.match(input,/已保存1 个文本产物/)
     return new Response(frame(JSON.stringify({...decision('reply','燃料约束能制造取舍。'),intent:'discussion'}))+done)
   })
@@ -337,6 +337,32 @@ test('Director streams through the worker, durable conversation API and existing
   const followed=(await call(owner,root+'/conversations/'+saved.conversation.id)).data
   assert.equal(followed.messages.at(-1).content,'燃料约束能制造取舍。')
   assert.deepEqual(followed.runs.at(-1).deliveries,[])
+  const canvasBeforeHide=(await call(owner,canvasPath)).data
+  const deliveredTextLayer=canvasBeforeHide.objects.find(object=>object.id===delivery.id)
+  assert.ok(deliveredTextLayer)
+  const hiddenPatch=await call(owner,canvasPath,'PATCH',{expectedRevision:canvasBeforeHide.document.revision,
+    upsert:[{...deliveredTextLayer,content:{...deliveredTextLayer.content,hidden:true}}],deleteIds:[]})
+  assert.equal(hiddenPatch.status,200,JSON.stringify(hiddenPatch.error))
+  const hiddenFollow=await call(owner,followPath,'POST',{prompt:'提取交付文本中的任务清单。',quotedReplyId:saved.messages[1].id,contextObjectId:delivery.id})
+  assert.equal(hiddenFollow.status,202,JSON.stringify(hiddenFollow.error))
+  const hiddenFollowProvider=new TokenBoxAdapter(env,async(_url,{body})=>{
+    const input=JSON.parse(body).messages[1].content
+    const contextMatch=input.match(/Canvas context \([^)]*\): (\[[^\n]*\])/)
+    assert.ok(contextMatch,'Canvas context line present')
+    assert.equal(JSON.parse(contextMatch[1]).some(item=>item.id===delivery.id),false,'hidden text layer stays out of ambient canvasContext')
+    const quotedMatch=input.match(/Quoted reply \([^)]*\): (\{[^\n]*\})/)
+    assert.ok(quotedMatch,'Quoted reply line present')
+    const quotedPayload=JSON.parse(quotedMatch[1])
+    assert.equal(quotedPayload.texts.length,1)
+    assert.equal(quotedPayload.texts[0].id,delivery.id)
+    assert.equal(quotedPayload.texts[0].text,persistedText)
+    assert.ok(quotedPayload.texts[0].text.endsWith('尾部验收：完成返航。'))
+    return new Response(frame(JSON.stringify({...decision('reply','已从隐藏文本提取任务清单。'),intent:'discussion'}))+done)
+  })
+  await new ServerAgentRunner(pool,identity,{provider:hiddenFollowProvider,environment:'test'}).runOnce(projectId)
+  const afterHiddenFollow=(await call(owner,root+'/conversations/'+saved.conversation.id)).data
+  assert.equal(afterHiddenFollow.runs.at(-1).jobState,'completed')
+  assert.equal(afterHiddenFollow.messages.at(-1).content,'已从隐藏文本提取任务清单。')
   const originalPath=root+'/conversations/'+original.conversation.id
   assert.equal((await call(f.actors.viewer,originalPath,'PATCH',{title:'不可见的修改'})).status,404)
   assert.equal((await call(owner,originalPath,'PATCH',{title:'核心循环讨论'})).status,200)
@@ -541,7 +567,7 @@ test('plain SSE keeps a bounded checkpoint and rejects length cutoff and unexpec
 })
 
 test('split Director persists independent Markdown, checkpoints interruptions and never executes tool fragments',{timeout:120000},async t=>{
-  const f=await executionFixture()
+  const f=await executionFixture({localStorage:true})
   t.after(()=>f.close())
   const {owner}=f.actors
   const {pool,root,projectId,call}=f
@@ -554,11 +580,13 @@ test('split Director persists independent Markdown, checkpoints interruptions an
   const metadata={type:'design',title:'战斗设计文档',summary:'盾牌机制'}
   const imageSteps=[
     {title:'读取项目',tool:'project_context.get',input:'{}',dependsOn:[],expectedOutput:'上下文',completionCriteria:'已读取'},
-    {title:'生成盾牌图',tool:'canvas_object.generate_image',input:JSON.stringify({documentId:canvas.id,name:'盾牌图',prompt:'银边盾牌'}),dependsOn:[0],expectedOutput:'图片',completionCriteria:'已保存'},
+    {title:'生成盾牌图',tool:'canvas_object.generate_image',input:JSON.stringify({documentId:canvas.id,name:'盾牌图',prompt:'银边盾牌',aspectRatio:'16:9'}),dependsOn:[0],expectedOutput:'图片',completionCriteria:'已保存'},
   ]
-  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aFl0AAAAASUVORK5CYII=','base64')
+  const sharp=(await import('sharp')).default
+  const png=await sharp({create:{width:32,height:32,channels:3,background:'#555'}}).png().toBuffer()
   const objects=new Map()
   const storage=new StorageService({
+    readObject:async key=>objects.get(key),
     putObject:async(key,bytes)=>{objects.set(key,Buffer.from(bytes))},
     inspect:async key=>{
       const bytes=objects.get(key)
@@ -566,11 +594,19 @@ test('split Director persists independent Markdown, checkpoints interruptions an
     },
   },pool)
   const tools=new ServerToolRegistry(new AuthorizationService(),storage)
-  for(const mode of ['reply','artifact','cutoff','cancel','deferral','invalid','image','mixed']){
-    const draws=mode==='image'||mode==='mixed'
+  class LegacyCandidateTools extends ServerToolRegistry{
+    async execute(input){
+      const output=await super.execute(input)
+      if(output.kind==='canvas_image_candidates')delete output.documentId
+      return output
+    }
+  }
+  for(const mode of ['reply','artifact','cutoff','cancel','deferral','invalid','image','mixed','accepted-batch','legacy-batch']){
+    const batch=mode==='accepted-batch'?4:mode==='legacy-batch'?2:0
+    const draws=mode==='image'||mode==='mixed'||batch>0
     const content=mode==='artifact'?long.padEnd(48000,'盾'):long
     const key=randomUUID()
-    const body={canvasId:canvas.id,prompt:mode==='deferral'?'先不生成图片，只聊盾牌配色':mode==='mixed'?'先设计盾牌，再生成概念图':draws?'生成一张盾牌图片':'请分析盾反机制'}
+    const body={canvasId:canvas.id,...(batch?{generationType:'image',imageCount:batch}:mode==='image'?{generationType:'image'}:{}),prompt:mode==='deferral'?'先不生成图片，只聊盾牌配色':mode==='mixed'?'先设计盾牌，再生成概念图':draws?'生成一张盾牌图片':'请分析盾反机制'}
     const submitted=await call(owner,root+'/conversations','POST',body,key)
     assert.equal(submitted.status,202)
     const {conversationId,runId}=submitted.data
@@ -604,6 +640,13 @@ test('split Director persists independent Markdown, checkpoints interruptions an
       }
       if(request.response_format?.json_schema.schema.required.includes('candidates')){
         assert.ok(draws)
+        if(batch){
+          const pending=(await call(owner,root+'/canvases/'+canvas.id+'/generations')).data.runs.find(r=>r.runId===runId)
+          assert.equal(pending.candidates.length,batch)
+          const accepted=await call(owner,root+'/canvases/'+canvas.id+'/generations/'+runId,'POST',{ids:[pending.candidates.at(-1).id]})
+          assert.equal(accepted.status,200,JSON.stringify(accepted.error))
+          return new Response(frame(JSON.stringify({image:0,text:0,candidates:batch,next:'compare'}))+done)
+        }
         return new Response(frame(JSON.stringify({image:0,text:0,candidates:0,next:'none'}))+done)
       }
       assert.equal(request.response_format,undefined)
@@ -616,7 +659,7 @@ test('split Director persists independent Markdown, checkpoints interruptions an
       }}))
       return new Response(frame(content)+finishFrame(mode==='cutoff'?'length':'stop')+done)
     })
-    const worker=new ServerAgentRunner(pool,identity,{provider,tools,environment:'test'})
+    const worker=new ServerAgentRunner(pool,identity,{provider,tools:mode==='legacy-batch'?new LegacyCandidateTools(new AuthorizationService(),storage):tools,environment:'test'})
     const running=worker.runOnce(projectId)
     if(mode==='cancel'){
       await until(async()=>{const data=(await call(owner,route)).data
@@ -626,13 +669,55 @@ test('split Director persists independent Markdown, checkpoints interruptions an
     await running
     const snapshot=(await call(owner,route)).data
     assert.equal(snapshot.runs[0].deliveries.length,draws?1:0)
-    assert.equal(imageCalls,draws?1:0)
+    assert.equal(imageCalls,batch||(draws?1:0))
     if(draws){
       assert.equal(snapshot.runs[0].jobState,'completed')
-      assert.equal(snapshot.runs[0].deliveries[0].kind,'image')
+      const delivery=snapshot.runs[0].deliveries[0]
+      assert.equal(delivery.kind,'image')
+      assert.deepEqual([delivery.width,delivery.height,delivery.canvasObjectId],[320,180,delivery.id])
+      const material=(await pool.query('SELECT storage_key FROM material_metadata WHERE project_id=$1 AND material_id=$2',[projectId,delivery.materialId])).rows[0]
+      const metadata=await sharp(objects.get(material.storage_key)).metadata()
+      assert.equal(metadata.width/metadata.height,16/9)
+      assert.equal(snapshot.messages[1].suggestedActions.length,2)
       assert.match(snapshot.messages[1].content,/已保存1 个图片产物/)
       assert.equal(snapshot.messages[1].content.includes(long),mode==='mixed')
-      assert.equal(requests,mode==='mixed'?4:3)
+      assert.equal(requests,batch?batch+2:mode==='mixed'?4:3)
+      if(batch){
+        assert.doesNotMatch(snapshot.messages[1].content,/候选/)
+        assert.ok(snapshot.messages[1].suggestedActions.every(action=>!action.label.includes('候选')))
+        // Earlier candidate receipts depended on the run or tool input for the document ID.
+        const receipt=(await pool.query("SELECT payload->'output' AS output FROM agent_invocations WHERE task_run_id=$1 AND payload#>>'{output,kind}'='canvas_image_candidates'",[runId])).rows[0].output
+        assert.equal(receipt.documentId,mode==='legacy-batch'?undefined:canvas.id)
+        assert.equal(delivery.materialId,receipt.candidates.at(-1).materialId)
+        const acceptReceipt=(await pool.query("SELECT result_snapshot FROM command_receipts WHERE project_id=$1 AND service='CanvasGeneration' AND operation_name='accept' AND idempotency_key=$2",[projectId,runId])).rows[0]
+        assert.deepEqual(acceptReceipt.result_snapshot.ids,[delivery.id])
+        const restored=(await call(owner,route)).data.runs[0].deliveries
+        assert.deepEqual(restored,[delivery])
+        if(mode==='accepted-batch'){
+          const beforeReplace=(await call(owner,root+'/canvases/'+canvas.id)).data
+          const acceptedObject=beforeReplace.objects.find(row=>row.id===delivery.id)
+          const replacement=beforeReplace.objects.find(row=>row.kind==='image'&&row.id!==delivery.id&&row.content?.material?.id!==delivery.materialId).content.material
+          const replaced=await call(owner,root+'/canvases/'+canvas.id,'PATCH',{expectedRevision:beforeReplace.document.revision,
+            upsert:[{...acceptedObject,content:{...acceptedObject.content,material:replacement}}],deleteIds:[]})
+          assert.equal(replaced.status,200,JSON.stringify(replaced.error))
+          const afterReplace=(await call(owner,route)).data.runs[0].deliveries
+          assert.deepEqual(afterReplace,[{...delivery,canvasObjectId:null}])
+        }
+        if(mode==='legacy-batch'){
+          await pool.query("UPDATE command_receipts SET result_snapshot=result_snapshot - 'ids' WHERE project_id=$1 AND service='CanvasGeneration' AND operation_name='accept' AND idempotency_key=$2",[projectId,runId])
+        }
+        const beforeDelete=(await call(owner,root+'/canvases/'+canvas.id)).data
+        const deleted=await call(owner,root+'/canvases/'+canvas.id,'PATCH',{expectedRevision:beforeDelete.document.revision,upsert:[],deleteIds:[delivery.id]})
+        assert.equal(deleted.status,200,JSON.stringify(deleted.error))
+        const afterDelete=(await call(owner,route)).data.runs[0].deliveries
+        assert.deepEqual(afterDelete,[{...delivery,canvasObjectId:null}])
+        const quoted=await call(owner,route+'/messages','POST',{prompt:'讨论已选图',quotedReplyId:snapshot.messages[1].id})
+        assert.equal(quoted.status,202)
+        const pinned=(await pool.query('SELECT payload FROM agent_run_details WHERE task_run_id=$1',[quoted.data.runId])).rows[0].payload.director
+        assert.equal(pinned.referenceMaterialId,delivery.materialId)
+        assert.equal(pinned.contextObjectId,undefined)
+        await call(owner,root+'/runs/'+quoted.data.runId+'/control','POST',{action:'cancel'})
+      }
     }else if(mode==='deferral'){
       assert.equal(snapshot.runs[0].jobState,'completed')
       assert.match(snapshot.messages[1].content,/这轮先不生成图片/)
@@ -655,6 +740,262 @@ test('split Director persists independent Markdown, checkpoints interruptions an
     }
     assert.equal((await call(owner,root+'/conversations','POST',body,key)).data.runId,runId)
     assert.equal(await worker.runOnce(projectId),false)
+    if(mode==='mixed'){
+      const image=snapshot.runs[0].deliveries[0]
+      for(const reference of [{referenceObjectId:image.id},{referenceMaterialId:image.materialId},{quotedReplyId:snapshot.messages[1].id}]){
+        const response=await call(owner,route+'/messages','POST',{prompt:'讨论这幅图',...reference})
+        assert.equal(response.status,202,JSON.stringify(response.error))
+        const detail=(await pool.query('SELECT payload FROM agent_run_details WHERE task_run_id=$1',[response.data.runId])).rows[0].payload.director
+        assert.equal(detail.referenceMaterialId,image.materialId)
+        if(!reference.referenceMaterialId)assert.equal(detail.contextObjectId,image.id)
+        const readProvider=new TokenBoxAdapter(env,async(_url,init)=>{
+          const request=JSON.parse(init.body)
+          if(request.response_format){
+            if(reference.quotedReplyId)assert.match(request.messages[1].content,/"images":\[\{"name":"盾牌图"/)
+            return new Response(frame(JSON.stringify({answerMode:'reply',brief:'讨论画面',intent:'discussion',artifact:null,steps:[],contextUpdate:update,
+              suggestedActions:[{label:'讨论布局',prompt:'讨论盾牌的布局。'},{label:'讨论色调',prompt:'讨论盾牌的色调。'}]}))+done)
+          }
+          return new Response(frame('建议强化盾牌轮廓。')+done)
+        })
+        await new ServerAgentRunner(pool,identity,{provider:readProvider,tools,environment:'test'}).runOnce(projectId)
+        const completed=(await call(owner,route)).data
+        assert.equal(completed.runs.at(-1).jobState,'completed')
+        assert.equal(completed.messages.at(-1).suggestedActions[0].label,'讨论布局')
+      }
+      const nonImageId=randomUUID()
+      const document=(await call(owner,root+'/canvases/'+canvas.id)).data
+      const note={...document.objects.find(item=>item.id===image.id),id:nonImageId,kind:'text',content:{name:'说明',text:'说明'},source:{kind:'manual'}}
+      const added=await call(owner,root+'/canvases/'+canvas.id,'PATCH',{expectedRevision:document.document.revision,upsert:[note],deleteIds:[],objectIds:[...document.document.objectIds,nonImageId]})
+      assert.equal(added.status,200)
+      for(const source of ['attached','canvas','missing','text','frozen-empty','frozen-multiple','explicit-output']){
+        const referenceObjectId=source==='missing'?randomUUID():source==='text'?nonImageId:image.id
+        const frozen=source.startsWith('frozen-')||source==='explicit-output'
+        const invalid=source==='missing'||source==='text'||frozen
+        const submitted=await call(owner,root+'/conversations','POST',{canvasId:canvas.id,prompt:'扩展盾牌边缘',...(source==='attached'?{referenceMaterialId:image.materialId}:source==='explicit-output'?{generationType:'image',referenceObjectId:image.id,output:{sourceId:image.id,x:50,y:50}}:{})})
+        assert.equal(submitted.status,202)
+        if(source.startsWith('frozen-')){
+          const pins=source==='frozen-empty'?[]:document.objects.filter(item=>item.kind==='image').slice(0,2).map(item=>({materialId:item.content.material.id}))
+          if(source==='frozen-multiple')assert.equal(pins.length,2)
+          await pool.query("UPDATE agent_run_details SET payload=jsonb_set(payload,'{director,productionTask}',$2::jsonb) WHERE task_run_id=$1",[submitted.data.runId,JSON.stringify({task:{expectedOutput:'PNG'},pins,upstream:[]})])
+        }
+        let edits=0
+        const provider=new TokenBoxAdapter({...env,TOKENBOX_IMAGE_API_KEY:randomUUID(),TOKENBOX_IMAGE_MODEL_ID:'fixture-image'},async(url,{body})=>{
+          if(url.endsWith('/images/edits')){
+            edits++
+            assert.ok(body.get('image').size>0)
+            assert.match(body.get('prompt'),/Preserve reference identity/)
+            return Response.json({data:[{b64_json:png.toString('base64')}]})
+          }
+          assert.match(url,/chat\/completions$/)
+          const request=JSON.parse(body)
+          if(request.response_format?.json_schema.schema.required.includes('candidates'))
+            return new Response(frame(JSON.stringify({image:1,text:0,candidates:0,next:'review'}))+done)
+          if(frozen){
+            assert.match(request.messages[1].content,/Only use the frozen inputs/)
+            assert.doesNotMatch(request.messages[1].content,/execute canvas_object.generate_image with its referenceObjectId/)
+          }
+          const steps=imageSteps.map(step=>step.tool==='canvas_object.generate_image'&&source!=='attached'
+            ?{...step,input:JSON.stringify({...JSON.parse(step.input),referenceObjectId})}:step)
+          return new Response(frame(JSON.stringify({answerMode:'execute',brief:'扩展边缘',contextUpdate:update,steps,intent:'image_edit',artifact:null}))+done)
+        })
+        await new ServerAgentRunner(pool,identity,{provider,tools,environment:'test'}).runOnce(projectId)
+        const edited=(await call(owner,root+'/conversations/'+submitted.data.conversationId)).data
+        assert.equal(edited.runs[0].jobState,invalid?'failed':'completed',JSON.stringify(edited.runs[0]))
+        assert.equal(edits,invalid?0:1)
+        if(frozen){
+          const tool=(await pool.query("SELECT payload FROM agent_invocations WHERE task_run_id=$1 AND payload->>'name'='canvas_object.generate_image'",[submitted.data.runId])).rows[0]
+          assert.equal(tool.payload.error,'NOT_FOUND')
+          const retry=await call(owner,root+'/conversations/'+submitted.data.conversationId+'/rerun/'+submitted.data.runId,'POST',{})
+          assert.equal(retry.status,409)
+        }
+      }
+      for(const restriction of ['text','deferred','unavailable']){
+        const prompt=restriction==='deferred'?'先别画图，讨论配色':'生成盾牌图'
+        const submitted=await call(owner,root+'/conversations','POST',{canvasId:canvas.id,prompt,...(restriction==='text'?{generationType:'text'}:{})})
+        assert.equal(submitted.status,202)
+        let planPrompt=''
+        const provider=new TokenBoxAdapter({...env,...(restriction==='unavailable'?{}:{TOKENBOX_IMAGE_API_KEY:randomUUID(),TOKENBOX_IMAGE_MODEL_ID:'fixture-image'})},async(url,{body})=>{
+          assert.match(url,/chat\/completions$/)
+          planPrompt=JSON.parse(body).messages[1].content
+          return new Response(frame(JSON.stringify({answerMode:'execute',brief:'生成',contextUpdate:update,steps:imageSteps,intent:'image_generation',artifact:null}))+done)
+        })
+        await new ServerAgentRunner(pool,identity,{provider,tools,environment:'test'}).runOnce(projectId)
+        const guidance={text:'The selected output type is text. Do not generate images.',deferred:'Do not generate images on this turn.',unavailable:'Image generation is unavailable for this turn.'}
+        assert.ok(planPrompt.includes(guidance[restriction]))
+        assert.doesNotMatch(planPrompt,/execute canvas_object.generate_image with its referenceObjectId|Use canvas_object.generate_image with the requested edit/)
+        const run=(await call(owner,root+'/conversations/'+submitted.data.conversationId)).data
+        assert.equal(run.runs[0].jobState,'completed')
+        assert.equal(run.runs[0].deliveries.length,0)
+      }
+      const original=(await call(owner,root+'/canvases/'+canvas.id)).data
+      const object=original.objects.find(row=>row.id===image.id)
+      const replacement=original.objects.find(row=>row.kind==='image'&&row.id!==image.id).content.material
+      assert.notEqual(replacement.id,image.materialId)
+      const ref={...object,id:randomUUID(),kind:'reference',source:{kind:'manual'},references:[]}
+      const changed=await call(owner,root+'/canvases/'+canvas.id,'PATCH',{expectedRevision:original.document.revision,
+        upsert:[ref,{...object,content:{...object.content,material:replacement}}],deleteIds:[],objectIds:[...original.document.objectIds,ref.id]})
+      assert.equal(changed.status,200,JSON.stringify(changed.error))
+      const reopened=(await call(owner,route)).data.runs[0].deliveries[0]
+      assert.equal(reopened.materialId,image.materialId)
+      assert.equal(reopened.canvasObjectId,null)
+      for(const invalid of [{referenceObjectId:image.id,referenceMaterialId:image.materialId},{referenceObjectId:image.id,referenceMaterialId:randomUUID()},{referenceMaterialId:randomUUID()},{referenceObjectId:image.id,generationType:'text'}]){
+        assert.equal((await call(owner,route+'/messages','POST',{prompt:'讨论',...invalid})).status,422)
+      }
+      for(const options of [{quotedReplyId:snapshot.messages[1].id},{referenceObjectId:ref.id,referenceMaterialId:image.materialId},
+        {generationType:'text',contextObjectId:ref.id},{generationType:'image',referenceObjectId:ref.id}]){
+        const use=await call(owner,route+'/messages','POST',{prompt:'讨论这幅图',...options})
+        assert.equal(use.status,202,JSON.stringify(use.error))
+        const pinned=(await pool.query('SELECT payload FROM agent_run_details WHERE task_run_id=$1',[use.data.runId])).rows[0].payload.director
+        if(options.generationType!=='text')assert.equal(pinned.referenceMaterialId,image.materialId)
+        assert.equal(pinned.contextObjectId,options.quotedReplyId?undefined:ref.id)
+        const discuss=new TokenBoxAdapter(env,async(_url,{body})=>{
+          const req=JSON.parse(body)
+          if(req.response_format){
+            if(!options.quotedReplyId)assert.match(req.messages[1].content,/"kind":"reference","selected":true/)
+            return new Response(frame(JSON.stringify({answerMode:'reply',brief:'讨论图片',intent:'discussion',artifact:null,steps:[],contextUpdate:update}))+done)
+          }
+          return new Response(frame('参考图片。')+done)
+        })
+        await new ServerAgentRunner(pool,identity,{provider:discuss,tools,environment:'test'}).runOnce(projectId)
+        assert.equal((await call(owner,route)).data.runs.at(-1).jobState,'completed')
+      }
+      const foreignProject=(await call(owner,'/api/v1/projects','POST',{name:'Other project'})).data.project
+      const foreign=await storage.saveGenerated(pool,{projectId:foreignProject.id,fileName:'foreign.png',mediaType:'image/png',bytes:png,source:{taskRunId:runId}})
+      assert.equal((await call(owner,route+'/messages','POST',{prompt:'讨论',referenceMaterialId:foreign.materialId})).status,422)
+      for(const material of [{...replacement,mock:true},{...replacement,mediaType:'text/plain'},{...replacement,id:foreign.materialId}]){
+        await pool.query("UPDATE canvas_objects SET payload=jsonb_set(payload,'{content,material}',$2) WHERE id=$1",[ref.id,JSON.stringify(material)])
+        assert.equal((await call(owner,route+'/messages','POST',{prompt:'讨论',generationType:'text',contextObjectId:ref.id})).status,422)
+      }
+    }
+  }
+  for(const scenario of ['pause-resume','pause-first-and-last','unavailable','pause-with-rejection'])await t.test('four image slots: '+scenario,async()=>{
+    const submitted=await call(owner,root+'/conversations','POST',{canvasId:canvas.id,generationType:'image',imageCount:4,prompt:'生成四张候选图'})
+    assert.equal(submitted.status,202)
+    const {runId}=submitted.data
+    const control=action=>call(owner,root+'/runs/'+runId+'/control','POST',{action})
+    const state=async()=>(await pool.query('SELECT state FROM server_agent_jobs WHERE task_run_id=$1',[runId])).rows[0].state
+    const tool=async()=>{
+      const rows=(await pool.query("SELECT payload FROM agent_invocations WHERE task_run_id=$1 AND payload->>'name'='canvas_object.generate_image'",[runId])).rows
+      assert.equal(rows.length,1)
+      return rows[0].payload
+    }
+    let calls=0
+    const provider=new TokenBoxAdapter({...env,FORGE_AI_MAX_CONCURRENT:'1',TOKENBOX_IMAGE_API_KEY:randomUUID(),TOKENBOX_IMAGE_MODEL_ID:'fixture-image'},async(url,{body})=>{
+      if(url.endsWith('/images/generations')){
+        calls++
+        if(scenario==='pause-with-rejection'&&calls===2){
+          assert.equal((await control('pause')).status,202)
+          return new Response(null,{status:400})
+        }
+        if(scenario==='unavailable'&&calls===2)return new Response(null,{status:503})
+        return Response.json({data:[{b64_json:png.toString('base64')}]})
+      }
+      const summary=JSON.parse(body).response_format.json_schema.schema.required.includes('candidates')
+      return new Response(frame(JSON.stringify(summary?{image:0,text:0,candidates:4,next:'compare'}:
+        {answerMode:'execute',brief:'生成候选',contextUpdate:update,steps:imageSteps,intent:'image_generation',artifact:null}))+done)
+    })
+    class PauseAfterFirst extends ServerToolRegistry{
+      async markGeneratedCommitted(project,id){
+        await super.markGeneratedCommitted(project,id)
+        if((['pause-resume','pause-first-and-last'].includes(scenario)&&calls===1)||(scenario==='pause-first-and-last'&&calls===4))assert.equal((await control('pause')).status,202)
+      }
+    }
+    const runner=new ServerAgentRunner(pool,identity,{provider,tools:new PauseAfterFirst(new AuthorizationService(),storage),environment:'test'})
+    await runner.runOnce(projectId)
+    const first=await tool()
+    assert.deepEqual(first.output.candidates.map(candidate=>candidate.slotIndex),[0])
+    if(scenario==='unavailable'||scenario==='pause-with-rejection'){
+      assert.equal(await state(),scenario==='unavailable'?'outcome_unknown':'failed')
+      assert.notEqual(first.diagnostic?.resumablePartialCandidates,true)
+      assert.equal((await control('resume')).status,409)
+      assert.equal(await runner.runOnce(projectId),false)
+      assert.equal(calls,2)
+      return
+    }
+    assert.equal(await state(),'paused')
+    assert.equal(calls,1)
+    assert.equal(first.diagnostic.resumablePartialCandidates,true)
+    assert.equal((await control('resume')).status,202)
+    await runner.runOnce(projectId)
+    if(scenario==='pause-first-and-last'){
+      assert.equal(await state(),'paused')
+      assert.equal((await tool()).output.candidates.length,4)
+      assert.equal((await control('resume')).status,202)
+      await runner.runOnce(projectId)
+      const batches=await pool.query("SELECT id FROM agent_invocations WHERE task_run_id=$1 AND payload->>'name'='image.generate'",[runId])
+      assert.equal(batches.rowCount,2)
+    }
+    assert.equal(await state(),'completed')
+    const final=await tool()
+    assert.equal(final.id,first.id)
+    assert.deepEqual(final.output.candidates.map(candidate=>candidate.slotIndex),[0,1,2,3])
+    assert.deepEqual(final.output.candidates[0],first.output.candidates[0])
+    assert.equal(calls,4)
+  })
+  for(const scenario of ['reject-first','reject-second','cancel-between','parallel-first']){
+    const submitted=await call(owner,root+'/conversations','POST',{canvasId:canvas.id,generationType:'image',imageCount:4,prompt:'生成四张候选图'})
+    assert.equal(submitted.status,202)
+    const {runId}=submitted.data
+    let calls=0,secondStarted
+    const secondSlot=new Promise(resolve=>{secondStarted=resolve})
+    const provider=new TokenBoxAdapter({...env,FORGE_AI_MAX_CONCURRENT:scenario==='parallel-first'?'2':'1',TOKENBOX_IMAGE_API_KEY:randomUUID(),TOKENBOX_IMAGE_MODEL_ID:'fixture-image'},async url=>{
+      if(url.endsWith('/images/generations')){
+        calls++
+        if(scenario==='parallel-first'){
+          if(calls===1){await secondSlot;return new Response(null,{status:400})}
+          secondStarted()
+        }
+        if(scenario==='reject-first'||scenario==='reject-second'&&calls===2)return new Response(null,{status:400})
+        return Response.json({data:[{b64_json:png.toString('base64')}]})
+      }
+      return new Response(frame(JSON.stringify({answerMode:'execute',brief:'生成候选',contextUpdate:update,steps:imageSteps,intent:'image_generation',artifact:null}))+done)
+    })
+    class CandidateTools extends ServerToolRegistry{
+      async markGeneratedCommitted(project,id){
+        await super.markGeneratedCommitted(project,id)
+        if(scenario==='cancel-between'){
+          const response=await call(owner,root+'/runs/'+runId+'/control','POST',{action:'cancel'})
+          assert.equal(response.status,202)
+        }
+      }
+    }
+    await new ServerAgentRunner(pool,identity,{provider,tools:new CandidateTools(new AuthorizationService(),storage),environment:'test'}).runOnce(projectId)
+    assert.equal(calls,scenario==='reject-second'||scenario==='parallel-first'?2:1)
+    const job=(await pool.query('SELECT state FROM server_agent_jobs WHERE task_run_id=$1',[runId])).rows[0]
+    assert.equal(job.state,scenario==='cancel-between'?'cancelled':'failed')
+    const tool=(await pool.query("SELECT payload FROM agent_invocations WHERE task_run_id=$1 AND payload->>'name'='canvas_object.generate_image'",[runId])).rows[0].payload
+    const candidates=tool.output?.candidates??[]
+    assert.equal(candidates.length,scenario==='reject-first'?0:1)
+    if(candidates.length){
+      assert.ok((scenario==='parallel-first'?[0,1]:[0]).includes(candidates[0].slotIndex))
+      const material=await pool.query('SELECT 1 FROM material_metadata WHERE project_id=$1 AND material_id=$2',[projectId,candidates[0].materialId])
+      assert.equal(material.rowCount,1)
+    }
+  }
+  {
+    const submitted=await call(owner,root+'/conversations','POST',{canvasId:canvas.id,generationType:'image',imageCount:3,prompt:'生成三张盾牌候选'},randomUUID())
+    assert.equal(submitted.status,202)
+    const {conversationId,runId}=submitted.data
+    const route=root+'/conversations/'+conversationId
+    let step=0
+    const provider=new TokenBoxAdapter({...env,FORGE_AI_MAX_CONCURRENT:'1',TOKENBOX_IMAGE_API_KEY:'fixture-image',TOKENBOX_IMAGE_MODEL_ID:'fixture-image'},async url=>{
+      if(url.endsWith('/images/generations'))return Response.json({data:[{b64_json:png.toString('base64')}]})
+      step++
+      if(step===1)return new Response(frame(JSON.stringify({answerMode:'execute',brief:'生成候选',contextUpdate:update,steps:imageSteps,intent:'image_generation',artifact:null}))+done)
+      const pending=(await call(owner,root+'/canvases/'+canvas.id+'/generations')).data.runs.find(r=>r.runId===runId)
+      const accepted=await call(owner,root+'/canvases/'+canvas.id+'/generations/'+runId,'POST',{ids:[pending.candidates[0].id,pending.candidates[2].id]})
+      assert.equal(accepted.status,200,JSON.stringify(accepted.error))
+      return new Response(frame(JSON.stringify({image:0,text:0,candidates:3,next:'compare'}))+done)
+    })
+    await new ServerAgentRunner(pool,identity,{provider,tools:new LegacyCandidateTools(new AuthorizationService(),storage),environment:'test'}).runOnce(projectId)
+    await pool.query("UPDATE command_receipts SET result_snapshot=result_snapshot - 'ids' WHERE project_id=$1 AND service='CanvasGeneration' AND operation_name='accept' AND idempotency_key=$2",[projectId,runId])
+    const beforeDelete=(await call(owner,route)).data.runs[0].deliveries
+    assert.equal(beforeDelete.length,2)
+    const docBefore=(await call(owner,root+'/canvases/'+canvas.id)).data
+    const deleted=await call(owner,root+'/canvases/'+canvas.id,'PATCH',{expectedRevision:docBefore.document.revision,upsert:[],deleteIds:beforeDelete.map(d=>d.id)})
+    assert.equal(deleted.status,200,JSON.stringify(deleted.error))
+    const afterDelete=(await call(owner,route)).data.runs[0].deliveries
+    assert.deepEqual(afterDelete,beforeDelete.map(d=>({...d,canvasObjectId:null})))
   }
 })
 

@@ -9,6 +9,8 @@ import {createPostgresPool,createPostgresRepositories,migratePostgres} from '../
 import {fakeRuntime,origin as defaultOrigin} from './p09-b05-r1-fixture.mjs'
 export async function until(fn,label,ms=15000){const end=Date.now()+ms;while(Date.now()<end){const v=await fn();if(v)return v;await delay(25)}throw Error(`Timed out: ${label}`)}
 export async function executionFixture({origin=defaultOrigin,localStorage=false,storageEndpoint='http://127.0.0.1:9000',storageBucket,promotionSocket,outputQuota,retainedProjectName,apiManifests,resumeProjectId,inspectExisting=false,productionTaskFixture=false,apiIdentity}={}){
+ const ownerPassword=retainedProjectName?process.env.FORGE_RETAINED_OWNER_PASSWORD:randomUUID()
+ if(retainedProjectName)assert.ok(ownerPassword,'Set FORGE_RETAINED_OWNER_PASSWORD for the retained fixture owner')
  let env={};try{env=parseEnv(await readFile(new URL('../../.env.postgres',import.meta.url),'utf8'))}catch{}
  const url=new URL(process.env.DATABASE_URL_TEST??env.DATABASE_URL_TEST);assert.ok(['127.0.0.1','localhost'].includes(url.hostname)&&url.port==='54330'&&url.pathname==='/forge_ai_test')
  const admin=createPostgresPool(url.toString(),{max:2}),database=`forge_r1_${randomUUID().replaceAll('-','')}`;if(!retainedProjectName){await admin.query(`CREATE DATABASE "${database}"`);url.pathname='/'+database}
@@ -35,12 +37,17 @@ export async function executionFixture({origin=defaultOrigin,localStorage=false,
      WHERE p.id=$1 AND p.payload->>'name'=$2 AND u.email LIKE 'ex-owner-%@example.test'`,[resumeProjectId,retainedProjectName])).rows
    assert.equal(rows.length,1,'Expected retained test project and owner')
    if(!inspectExisting)assert.equal((await pool.query("SELECT count(*)::int n FROM agent_invocations WHERE project_id=$1 AND kind='model'",[resumeProjectId])).rows[0].n,0,'Model dispatch already reserved')
-   const r=await call(null,'/api/v1/auth/login','POST',{email:rows[0].email,password:'C0203-Test-Password-42!'})
+   const r=await call(null,'/api/v1/auth/login','POST',{email:rows[0].email,password:ownerPassword})
    assert.equal(r.status,200,JSON.stringify(r.error))
    actors.owner={...r.data,cookie:r.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ')}
    projectId=resumeProjectId
  }else{
- for(const role of ['owner','editor','admin','viewer']){const r=await call(null,'/api/v1/auth/register','POST',{email:`ex-${role}-${randomUUID()}@example.test`,password:'C0203-Test-Password-42!',displayName:role});assert.equal(r.status,201,JSON.stringify(r.error));actors[role]={...r.data,cookie:r.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ')}}
+ for(const role of ['owner','editor','admin','viewer']){
+   const password=role==='owner'?ownerPassword:randomUUID()
+   const r=await call(null,'/api/v1/auth/register','POST',{email:`ex-${role}-${randomUUID()}@example.test`,password,displayName:role})
+   assert.equal(r.status,201,JSON.stringify(r.error))
+   actors[role]={...r.data,cookie:r.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ')}
+ }
  const p=await call(actors.owner,'/api/v1/projects','POST',{name:retainedProjectName??'Canvas Execution'});assert.equal(p.status,201);projectId=p.data.project.id
  for(const role of ['editor','admin','viewer'])await pool.query("INSERT INTO project_memberships(id,project_id,user_id,role,status) VALUES($1,$2,$3,$4,'active')",[randomUUID(),projectId,actors[role].user.id,role])
  }
@@ -69,6 +76,6 @@ export async function executionFixture({origin=defaultOrigin,localStorage=false,
   return{document,objects,path:`${root}/canvases/${doc.id}/workflow-executions`}
  }
  const body=(d,c,scope={kind:'all',nodeIds:[]})=>({definitionId:d.id,definitionRevision:d.revision,scope,inputs:[],modelOverrides:[],expectedCanvasRevision:c.document.revision})
- return{pool,repos,registry,manifest,get base(){return base},root,projectId,actors,call,graph,canvas,body,launch,stop,children,close,database}
+ return{pool,repos,registry,manifest,get base(){return base},root,projectId,actors,ownerPassword,call,graph,canvas,body,launch,stop,children,close,database}
  }catch(error){await close();throw error}
 }

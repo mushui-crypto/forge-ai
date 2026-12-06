@@ -34,6 +34,11 @@ const DIRECTOR_PROMPT_VERSION_REGISTRY = Object.freeze({
     'image:true:false': '862cacdd7d7974a7f0fb3bb31c17f33ddd9556c2f976a09df3cb1c5852fac5e8',
     'image:false:true': 'f70d32211ff73f9470b5373466c494ace4b7212c79dc07e9712316604cf3dbe8',
   }),
+  '2': Object.freeze({
+    'text:false:false': 'ca77457d2e78d48c156033a163563fbec1b0ff432c7332a0dd74232d6a2e6b92',
+    'image:true:false': '26445824acd4e04a9447559a89b78ae5b76fafb19de084e5f7f600245e5c8db9',
+    'image:false:true': 'd5a2e18a9640b3f37f23f88a308b10e81d7dde9dfa28a3d63bc0a557da33885e',
+  }),
 })
 
 const WRAPPER_PROMPT_VERSION_REGISTRY = Object.freeze({

@@ -1,4 +1,6 @@
+import { Check, ChevronRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { GenerationSpinner } from '@/components/ui/generation-spinner'
 
 export type DirectorEvent = {
   id: string
@@ -36,8 +38,10 @@ const eventLabels: Record<string, [string, string?]> = {
   outcome_unknown: ['执行中断'],
 }
 
-function eventLabel(event: DirectorEvent) {
-  const [active, complete] = eventLabels[event.type] ?? ['执行步骤']
+function eventLabel(event: DirectorEvent, skillLabel?: string) {
+  const [active, complete] = event.type === 'asset_skill.execute' && skillLabel
+    ? [`正在执行 ${skillLabel}`, `已执行 ${skillLabel}`]
+    : eventLabels[event.type] ?? ['执行步骤']
   if (event.status === 'failed') return `${active.replace(/^正在/, '')}失败`
   if (event.status === 'outcome_unknown') return event.type.startsWith('workflow.') ? 'Workflow 执行中断' : '执行中断'
   return event.status === 'succeeded' ? complete ?? active : active
@@ -63,22 +67,92 @@ export function directorPhase(events: DirectorEvent[]) {
   return latest?.type === 'director_context_read' ? eventLabel(latest) : '执行中'
 }
 
-export function DirectorProgress({ events, collapse, interrupted }: {
+type ProgressStepState = 'running' | 'done' | 'failed' | 'paused'
+
+const terminalEventTypes = new Set(['completed', 'failed', 'cancelled', 'outcome_unknown', 'paused'])
+const failureEventTypes = new Set(['failed', 'cancelled', 'outcome_unknown', 'workflow.failed', 'workflow.cancelled', 'workflow.outcome_unknown'])
+
+function progressStepState(
+  event: DirectorEvent,
+  index: number,
+  events: DirectorEvent[],
+  running: boolean,
+  paused: boolean,
+  interrupted: boolean,
+): ProgressStepState {
+  if (
+    event.status === 'failed' ||
+    event.status === 'outcome_unknown' ||
+    (interrupted && event.status === 'pending') ||
+    failureEventTypes.has(event.type)
+  ) {
+    return 'failed'
+  }
+  if (paused && (event.status === 'pending' || event.type === 'paused')) {
+    return 'paused'
+  }
+  if (running && !interrupted && !paused) {
+    if (event.status === 'pending' && !event.endedAt) return 'running'
+    if (
+      event.type === 'director_knowledge_started' &&
+      !events.slice(index + 1).some(item => item.type === 'director_knowledge_finished')
+    ) {
+      return 'running'
+    }
+    if (
+      event.type === 'workflow.claimed' &&
+      !events.slice(index + 1).some(item => item.type.startsWith('workflow.') && item.type !== 'workflow.claimed')
+    ) {
+      return 'running'
+    }
+  }
+  return 'done'
+}
+
+export function DirectorProgress({ events, collapse, interrupted, skillLabel, running = false, paused = false }: {
+  skillLabel?: string
   events: DirectorEvent[]
   collapse: boolean
   interrupted: boolean
+  running?: boolean
+  paused?: boolean
 }) {
   const [choice, setChoice] = useState<boolean>()
   if (!events.length) return null
   const open = choice ?? !collapse
-  return <details className="director-progress" open={open}>
+  const live = running && !interrupted && !paused
+  const states = events.map((event, index) => progressStepState(event, index, events, running, paused, interrupted))
+  const hasRunningStep = states.includes('running')
+  const latest = events.at(-1)
+  const showWaitingRow = live && !hasRunningStep && (!latest || !terminalEventTypes.has(latest.type))
+  return <details className="director-progress" open={open} data-running={live ? 'true' : undefined} data-paused={paused ? 'true' : undefined}>
     <summary onClick={event => {
       event.preventDefault()
       setChoice(!open)
-    }}>执行过程</summary>
-    <ol>{events.map(event => <li key={event.id}>
-      {interrupted && event.status === 'pending' ? eventLabel(event).replace(/^正在/, '') + ' · 未完成' : eventLabel(event)}
-    </li>)}</ol>
+    }}>
+      <ChevronRight size={13} className="director-progress-chevron" aria-hidden="true"/>
+      <span className="director-progress-title">执行过程</span>
+      {live && <span className="director-progress-live-dot" aria-hidden="true"/>}
+    </summary>
+    <ol className="director-progress-list">{events.map((event, index) => {
+      const stepState = states[index]!
+      const label = interrupted && event.status === 'pending'
+        ? eventLabel(event, skillLabel).replace(/^正在/, '') + ' · 未完成'
+        : eventLabel(event, skillLabel)
+      return <li key={event.id} className="director-progress-step" data-step-state={stepState}>
+        <span className="director-progress-step-icon" aria-hidden="true">
+          {stepState === 'running' ? <GenerationSpinner size={12}/>
+            : stepState === 'done' ? <Check size={11}/>
+            : <span className={`director-progress-dot is-${stepState}`}/>}
+        </span>
+        <span className="director-progress-step-label">{label}</span>
+      </li>
+    })}
+    {showWaitingRow && <li className="director-progress-step is-waiting" data-step-state="running" aria-hidden="true">
+      <span className="director-progress-step-icon"><GenerationSpinner size={12}/></span>
+      <span className="director-progress-skeleton"/>
+    </li>}
+    </ol>
   </details>
 }
 

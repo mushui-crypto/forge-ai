@@ -1,5 +1,5 @@
-import {appliedProposalSources,freezeRevisionLineage} from './lineage.ts'
-import {createHash, randomUUID} from 'node:crypto'
+import {appliedProposalSources,canonicalPlanJson,fingerprint,freezeRevisionLineage} from './lineage.ts'
+import {randomUUID} from 'node:crypto'
 import type {PoolClient} from 'pg'
 import {briefFields, productionPhases, type Brief, type Draft, type PlanSummary, type ProductionTask} from '../../../../src/production/domain.ts'
 import type {PostgresRepositorySet} from '../../persistence/postgres.ts'
@@ -95,12 +95,6 @@ export function productionDependencyOrder(tasks:ProductionTask[]):ProductionTask
   return ordered
 }
 
-function canonical(value: unknown): string {
-  return JSON.stringify(value, (_key,item:unknown) => item && typeof item === 'object' && !Array.isArray(item)
-    ? Object.fromEntries(Object.entries(item).sort(([left],[right])=>left < right ? -1 : left > right ? 1 : 0))
-    : item)
-}
-
 export class ProductionPlans {
   private readonly db: PoolClient
   private readonly projectId: string
@@ -111,12 +105,12 @@ export class ProductionPlans {
   }
 
   async list() {
-    const {rows} = await this.db.query<PlanSummary>(`SELECT ${summary} FROM production_plans WHERE project_id=$1 ORDER BY updated_at DESC,id`,[this.projectId])
+    const {rows} = await this.db.query<PlanSummary>(`SELECT ${summary} FROM production_plans WHERE project_id=$1 AND archived_at IS NULL ORDER BY updated_at DESC,id`,[this.projectId])
     return {plans:rows}
   }
 
   private async plan(id: string, lock = false) {
-    const {rows} = await this.db.query<PlanRow>(`SELECT ${summary},draft FROM production_plans WHERE project_id=$1 AND id=$2${lock?' FOR UPDATE':''}`,[this.projectId,id])
+    const {rows} = await this.db.query<PlanRow>(`SELECT ${summary},draft FROM production_plans WHERE project_id=$1 AND id=$2${lock?' AND archived_at IS NULL FOR UPDATE':''}`,[this.projectId,id])
     return rows[0] ?? missing()
   }
 
@@ -151,7 +145,7 @@ export class ProductionPlans {
     const {draft,...plan} = await this.plan(id)
     if (!full) return plan
     const confirmed = await this.confirmed(id,plan.brief_revision)
-    return {...plan,draft,briefConfirmed:confirmed !== null && canonical(confirmed)===canonical(draft.brief)}
+    return {...plan,draft,briefConfirmed:confirmed !== null && canonicalPlanJson(confirmed)===canonicalPlanJson(draft.brief)}
   }
 
   async revisions(id: string, revision: number | null, full: boolean) {
@@ -201,9 +195,9 @@ export class ProductionPlans {
     const fields = action==='create'?['title']:action==='draft'?['expectedDraftVersion','title','brief','tasks']:['expectedDraftVersion']
     if(Object.keys(body).some(field=>!fields.includes(field))) return invalid('制作计划请求包含不支持的字段。')
     const receiptService = 'ProductionPlans'
-    const receiptKey = createHash('sha256').update(canonical([actor,key])).digest('hex')
-    const payloadHash = createHash('sha256').update(canonical([action,id,body])).digest('hex')
-    await this.db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[canonical([this.projectId,receiptService,receiptKey])])
+    const receiptKey = fingerprint([actor,key])
+    const payloadHash = fingerprint([action,id,body])
+    await this.db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[canonicalPlanJson([this.projectId,receiptService,receiptKey])])
     const old = await repos.journal.findReceipt(this.projectId,receiptService,'command',receiptKey)
     if (old) {
       if (old.payload_hash !== payloadHash) return conflict('此幂等键已用于其他制作计划请求。')
@@ -243,7 +237,7 @@ export class ProductionPlans {
         }
       } else {
         const confirmed = await this.confirmed(planId,briefRevision)
-        if (!confirmed || canonical(confirmed)!==canonical(draft.brief)) return conflict('请先确认当前创作需求。')
+        if (!confirmed || canonicalPlanJson(confirmed)!==canonicalPlanJson(draft.brief)) return conflict('请先确认当前创作需求。')
         await this.materials(confirmed.materialIds,false)
         const tasks = parseProductionTasks(draft.tasks,true)
         if (!tasks.length) return invalid('请至少添加一个任务。')

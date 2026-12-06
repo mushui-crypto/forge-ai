@@ -141,7 +141,7 @@ test('W01 ordinary Canvas Text authoring, committed output and safe execution', 
         const original=window.fetch
         window.fetch=async (url,init)=>{
           const response=await original(url,init)
-          if(window.dropStartResponse&&init?.method==='POST'&&String(url).endsWith('/workflow-executions')){
+          if(window.dropStartResponse&&init?.method==='POST'&&/\\/workflow-outputs\\/[^/]+\\/executions$/.test(String(url))){
             window.dropStartResponse=false
             throw new TypeError('Fixture drops successful start response')
           }
@@ -173,22 +173,27 @@ test('W01 ordinary Canvas Text authoring, committed output and safe execution', 
         await openTextWorkflowEditor(browser)
         await saveTextWorkflowEditor(browser,prompt)
       }
-      const startSelector='button[aria-label="开始 未命名 Workflow"]'
-      const workflowSelector='button[aria-label="选择 未命名 Workflow"]'
+      const startSelector='.canvas-managed-output button[aria-label="生成"]'
       const selectWorkflow=async()=>{
-        await browser.activate('选择未命名 Workflow',workflowSelector)
-        await wait(`document.querySelector(${JSON.stringify(workflowSelector)})?.getAttribute('aria-pressed')==='true'`,'active Workflow')
+        await browser.activate('定位 Workflow','button[aria-label="选择 未命名 Workflow"]')
+        await wait('!!document.querySelector(".canvas-managed-output")','placed Output')
       }
-      const resultSelector='.canvas-execution .output-card-excerpt'
+      const revealNarrowWorkflow=async()=>{
+        await selectWorkflow()
+        const toggle='button[title="收起属性"]'
+        if(await evaluate(`!!document.querySelector(${JSON.stringify(toggle)})`))await clickSelector(toggle)
+      }
+      const resultSelector='.canvas-managed-output .output-card-excerpt'
       async function output(number){
         const expected=`合成结果 ${number}\n第二行 Café`
         await wait(`(() => {
-          const output=document.querySelector('.canvas-execution .output-card-preview')
+          const output=[...document.querySelectorAll('.canvas-managed-output .output-card-preview')].at(-1)
           if(!output)return false
           output.scrollIntoView({block:'nearest'})
-          return document.querySelector(${JSON.stringify(resultSelector)})?.textContent===${JSON.stringify(expected)}
+          return [...document.querySelectorAll(${JSON.stringify(resultSelector)})].some(item=>item.textContent===${JSON.stringify(expected)})
         })()`,'committed text')
-        return evaluate('document.querySelector(".execution-current").dataset.runId')
+        const route=starts().at(-1).path.split('/').slice(0,-2).join('/')
+        return evaluate(`fetch(${JSON.stringify(route)}).then(r=>r.json()).then(r=>r.data.items.find(item=>item.currentOutputId&&item.id===${JSON.stringify(starts().at(-1).path.split('/').at(-2))}).lastExecutionId)`)
       }
       async function history(){
         await click('跳转','.canvas-topbar button')
@@ -214,15 +219,15 @@ test('W01 ordinary Canvas Text authoring, committed output and safe execution', 
         button.click()
         button.click()
       })()`)
-      await wait('document.body.textContent.includes("启动结果尚未确认")','lost start acknowledgment')
+      await wait(`Boolean(document.querySelector('.canvas-managed-output button[aria-label="重试原提交"]'))`,'lost start acknowledgment')
       await until(()=>calls.length===2,'one provider attempt')
-      const starts=()=>requests.filter(r=>r.path.endsWith('/workflow-executions'))
+      const starts=()=>requests.filter(r=>/\/workflow-outputs\/[^/]+\/executions$/.test(r.path))
       assert.equal(starts().length,1)
       await navigate(desktop)
       await selectWorkflow()
-      await wait('document.body.textContent.includes("启动结果尚未确认")','original intent restored')
+      await wait(`!!document.querySelector('.canvas-managed-output button[aria-label="重试原提交"]')`,'original intent restored')
       assert.equal(starts().length,1)
-      await click('恢复启动命令')
+      await browser.activate('重试原提交','.canvas-managed-output button[aria-label="重试原提交"]')
       const first=await output(2)
       assert.ok(starts()[0].key)
       assert.equal(starts()[0].key,starts()[1].key)
@@ -238,14 +243,18 @@ test('W01 ordinary Canvas Text authoring, committed output and safe execution', 
       assert.equal((await request(content,{actor:owner})).data.value,'合成结果 2\n第二行 Café')
       await request(content,{actor:viewer,status:404})
 
+      await browser.activate('重新生成','.canvas-managed-output button[aria-label="重新生成"]')
+      await wait(`document.querySelector(${JSON.stringify(startSelector)})?.disabled===false`,'new Output ready')
       await evaluate('window.dropTextRead=true')
-      await browser.activate('开始未命名 Workflow',startSelector)
+      await browser.activate('生成',startSelector)
       await wait(`(() => {
-        document.querySelector('.canvas-execution .output-card-preview')?.scrollIntoView({block:'nearest'})
-        return document.querySelector('.canvas-execution .output-card-preview')?.textContent.includes('摘要读取失败')
+        document.querySelector('.canvas-managed-output .output-card-preview')?.scrollIntoView({block:'nearest'})
+        return [...document.querySelectorAll('.canvas-managed-output .output-card-preview')].some(item=>item.textContent.includes('预览读取失败'))
       })()`,'failed committed output read')
       assert.equal(calls.length,3)
-      await click('重试摘要','.canvas-execution button')
+      await click('预览读取失败','.canvas-managed-output .output-card-preview')
+      await click('重试','[role=dialog] button')
+      await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
       const second=await output(3)
       assert.equal(starts().length,3,'Reading the output again is GET only')
       assert.notEqual(first,second)
@@ -256,18 +265,19 @@ test('W01 ordinary Canvas Text authoring, committed output and safe execution', 
       await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false})
       await navigate(narrow)
       await create('窄屏浏览器提示词')
+      await revealNarrowWorkflow()
       await wait(`document.querySelector(${JSON.stringify(startSelector)})?.disabled===false`,'narrow ready to run')
       await evaluate(`document.querySelector(${JSON.stringify(startSelector)}).focus()`)
-      assert.equal(await evaluate('document.activeElement?.getAttribute("aria-label")'),'开始 未命名 Workflow')
+      assert.equal(await evaluate('document.activeElement?.getAttribute("aria-label")'),'生成')
       await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r',unmodifiedText:'\r'})
       await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13})
       const mobile=await output(4)
       await navigate(narrow)
-      await selectWorkflow()
+      await revealNarrowWorkflow()
       assert.equal(await output(4),mobile)
       assert.ok(await evaluate('document.documentElement.scrollWidth<=390'))
       assert.ok(await evaluate(`document.querySelector(${JSON.stringify(resultSelector)}).getBoundingClientRect().right<=390`))
-      assert.ok(await evaluate('Boolean(document.querySelector(".execution-current .run-succeeded"))'))
+      assert.ok(await evaluate(`!!document.querySelector('.canvas-managed-output [aria-label="当前采用版本 1"]')`))
       await browser.capture('390px-result',undefined,resultSelector)
       assert.equal(calls.length,4)
       assert.deepEqual(errors,[])

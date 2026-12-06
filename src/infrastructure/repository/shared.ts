@@ -1,3 +1,4 @@
+import {same} from '../../shared/value-identity.ts'
 import type {LockContext,WriteGuard} from '../concurrency/lock-types.ts'
 import {DatabaseManager,StorageFailure,type Store,type TransactionAccess} from '../database/database.ts'
 import {key,scopeKey,type Allocation} from '../identity/persistent-id-generator.ts'
@@ -8,12 +9,9 @@ import type {CommandReceipt,WriteBatch,ProjectCommandOperation} from './contract
 export type AggregateRow<T>={id:string;projectId:string;revision:number;data:T;receipts:CommandReceipt[];receiptRevisions:Record<string,number>;[key:string]:unknown}
 export type RepositoryConfig={db:DatabaseManager;guard:WriteGuard;context:LockContext}
 export const isString=(x:unknown):x is string=>typeof x==='string'&&x.trim().length>0
-export const isObject=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x)
 export const isDate=(x:unknown):boolean=>typeof x==='string'&&Number.isFinite(Date.parse(x))
 export function isJson(x:unknown,seen=new Set<object>()):boolean{if(x===null||typeof x==='string'||typeof x==='boolean')return true;if(typeof x==='number')return Number.isFinite(x);if(!x||typeof x!=='object'||seen.has(x)||Object.getPrototypeOf(x)!==Object.prototype&& !Array.isArray(x))return false;seen.add(x);const valid=Array.isArray(x)?x.every(value=>isJson(value,seen)):Object.values(x).every(value=>isJson(value,seen));seen.delete(x);return valid}
 export const err=(code:ContractErrorCode,message:string,recoveryId?:string):never=>{throw new StorageFailure(contractError(code,message,false,{recoveryId}))}
-export const stable=(x:unknown):string=>{if(Array.isArray(x))return `[${x.map(stable).join(',')}]`;if(x&&typeof x==='object')return `{${Object.keys(x).sort().map(k=>`${JSON.stringify(k)}:${stable((x as Record<string,unknown>)[k])}`).join(',')}}`;return JSON.stringify(x)}
-export const same=(a:unknown,b:unknown):boolean=>stable(a)===stable(b)
 export const projectScope=(projectId:string):IdScope=>({kind:'project',projectId})
 export function validateReceipt(receipt:CommandReceipt,projectId:string,allowGlobal=false):void {
  const scoped=validateCommandReceipt(receipt);if(!scoped.ok)throw new StorageFailure(scoped.error)

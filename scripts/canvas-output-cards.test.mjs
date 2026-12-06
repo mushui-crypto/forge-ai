@@ -4,7 +4,7 @@ import {test} from 'node:test'
 import sharp from 'sharp'
 import {executionFixture} from './lib/p09-c02-03-fixture.mjs'
 import {S3StorageAdapter} from '../server/src/modules/storage/provider.ts'
-import {mediaSha} from '../server/src/modules/workflow-runtime/output-staging.ts'
+import {byteSha256} from '../server/src/shared/byte-sha256.ts'
 
 test('Output Card retains generated image and text after replacement and deletion',async t=>{
   const bucket='forge-canvas-card-'+randomUUID()
@@ -15,7 +15,7 @@ test('Output Card retains generated image and text after replacement and deletio
   const materialId=randomUUID(),key=`projects/${projectId}/canvas/${materialId}`
   t.after(async()=>{try{await storage.delete(key)}finally{storage.close();await f.close()}})
   const image=await sharp({create:{width:4,height:3,channels:3,background:'red'}}).png().toBuffer()
-  const uri=`forge-material:///${materialId}`,mediaType='image/png',sha256=mediaSha(image)
+  const uri=`forge-material:///${materialId}`,mediaType='image/png',sha256=byteSha256(image)
   await storage.putObject(key,image,mediaType)
   await pool.query('INSERT INTO material_metadata(id,project_id,material_id,uri,storage_key,sha256,size_bytes,payload) VALUES($1,$2,$1,$3,$4,$5,$6,$7)',
     [materialId,projectId,uri,key,sha256,image.length,{materialId,projectId,uri,mediaType,sha256,sizeBytes:image.length,storageState:'verified'}])
