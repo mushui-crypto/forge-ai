@@ -1,6 +1,6 @@
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { getTokenBoxConfig } from '../../../tokenbox-gateway.mjs'
-import { encryptProviderKey, providerKeyPreview, ProviderCryptoError, resolveProviderKeyPreview } from './provider-crypto.ts'
+import { decryptProviderKey, encryptProviderKey, providerKeyPreview, ProviderCryptoError, resolveProviderKeyPreview } from './provider-crypto.ts'
 
 export type ProviderRole = 'llm' | 'image'
 
@@ -29,6 +29,13 @@ export type DefaultImportResult = {
 }
 
 const IMPORT_LOCK_KEY = 851049
+const REMEDIATE_LOCK_KEY = 851050
+
+export type LegacyKeyPreviewRemediationResult = {
+  providersUpdated: number
+  auditLogsUpdated: number
+  skipped: boolean
+}
 
 function mapProvider(row: Record<string, unknown>): ProviderRow {
   return {
@@ -165,4 +172,190 @@ export async function importDefaultProvidersFromEnv(pool: Pool, env: NodeJS.Proc
     },
   }))
   return { imported: true, providerIds: desired.map(entry => entry.id) }
+}
+
+type AuditRemediationRule = {
+  targetId: string
+  unsafeValues: string[]
+  safePreview: string
+}
+
+const AUDIT_SHORT_PREVIEW_CONDITION = `
+  target_type = 'provider'
+  AND (
+    (before IS NOT NULL AND jsonb_typeof(before) = 'object' AND jsonb_typeof(before->'keyPreview') = 'string' AND char_length(before->>'keyPreview') < 4)
+    OR (after IS NOT NULL AND jsonb_typeof(after) = 'object' AND jsonb_typeof(after->'keyPreview') = 'string' AND char_length(after->>'keyPreview') < 4)
+  )
+`
+
+async function hasPendingAuditRemediation(client: PoolClient, rules: AuditRemediationRule[]): Promise<boolean> {
+  const shortCheck = await client.query(`SELECT 1 FROM admin_audit_log WHERE ${AUDIT_SHORT_PREVIEW_CONDITION} LIMIT 1`)
+  if (shortCheck.rowCount) return true
+  for (const rule of rules) {
+    if (!rule.unsafeValues.length) continue
+    const match = await client.query(
+      `SELECT 1 FROM admin_audit_log
+       WHERE target_type = 'provider' AND target_id = $1
+         AND (
+           (before IS NOT NULL AND jsonb_typeof(before) = 'object' AND jsonb_typeof(before->'keyPreview') = 'string'
+            AND (before->>'keyPreview') = ANY($2::text[]) AND (before->>'keyPreview') IS DISTINCT FROM $3)
+           OR
+           (after IS NOT NULL AND jsonb_typeof(after) = 'object' AND jsonb_typeof(after->'keyPreview') = 'string'
+            AND (after->>'keyPreview') = ANY($2::text[]) AND (after->>'keyPreview') IS DISTINCT FROM $3)
+         )
+       LIMIT 1`,
+      [rule.targetId, rule.unsafeValues, rule.safePreview],
+    )
+    if (match.rowCount) return true
+  }
+  return false
+}
+
+/**
+ * 幂等清理存量旧库中 provider.key_preview 与相关 admin_audit_log 的历史短密钥预览。
+ * - 使用事务 + advisory lock 保证并发安全与幂等（连跑两次，第二次零修改）。
+ * - 绝不向日志或错误输出写入任何明文密钥或旧预览值。
+ */
+export async function remediateLegacyProviderKeyPreviews(pool: Pool): Promise<LegacyKeyPreviewRemediationResult> {
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    await client.query('SELECT pg_advisory_xact_lock($1)', [REMEDIATE_LOCK_KEY])
+
+    const tables = await client.query<{ has_provider: boolean; has_audit: boolean }>(
+      `SELECT to_regclass('provider') IS NOT NULL AS has_provider,
+              to_regclass('admin_audit_log') IS NOT NULL AS has_audit`,
+    )
+    const { has_provider: hasProvider, has_audit: hasAudit } = tables.rows[0] ?? { has_provider: false, has_audit: false }
+    if (!hasProvider) {
+      await client.query('COMMIT')
+      return { providersUpdated: 0, auditLogsUpdated: 0, skipped: true }
+    }
+
+    const { rows } = await client.query<{ id: string; api_key_encrypted: string; key_preview: string }>(
+      'SELECT id, api_key_encrypted, key_preview FROM provider ORDER BY id FOR UPDATE',
+    )
+
+    const providerUpdates: { id: string; safePreview: string }[] = []
+    const auditRules: AuditRemediationRule[] = []
+
+    for (const row of rows) {
+      const oldPreview = String(row.key_preview)
+      let decrypted: string | null = null
+      try {
+        decrypted = decryptProviderKey(String(row.api_key_encrypted))
+      } catch {
+        decrypted = null
+      }
+
+      if (decrypted !== null) {
+        const safePreview = providerKeyPreview(decrypted)
+        if (oldPreview !== safePreview) {
+          providerUpdates.push({ id: String(row.id), safePreview })
+        }
+        const unsafeSet = new Set<string>()
+        if (oldPreview !== safePreview) unsafeSet.add(oldPreview)
+        if (decrypted !== safePreview) unsafeSet.add(decrypted)
+        auditRules.push({
+          targetId: String(row.id),
+          unsafeValues: [...unsafeSet],
+          safePreview,
+        })
+      } else if (oldPreview.length < 4) {
+        // 无主密钥或无法解密时，仅对明确属于旧版短明文（长度 < 4）的行掩码为 ****，
+        // 绝不覆盖正常 8 位以上密钥的 4 位预览。
+        providerUpdates.push({ id: String(row.id), safePreview: '****' })
+        auditRules.push({
+          targetId: String(row.id),
+          unsafeValues: [oldPreview],
+          safePreview: '****',
+        })
+      }
+    }
+
+    let providersUpdated = 0
+    for (const update of providerUpdates) {
+      const res = await client.query(
+        'UPDATE provider SET key_preview = $2 WHERE id = $1 AND key_preview IS DISTINCT FROM $2',
+        [update.id, update.safePreview],
+      )
+      providersUpdated += res.rowCount ?? 0
+    }
+
+    let auditLogsUpdated = 0
+    if (hasAudit && await hasPendingAuditRemediation(client, auditRules)) {
+      await client.query('ALTER TABLE admin_audit_log DISABLE TRIGGER admin_audit_log_immutable')
+      try {
+        for (const rule of auditRules) {
+          const res = await client.query(
+            `UPDATE admin_audit_log
+             SET
+               before = CASE
+                 WHEN before IS NOT NULL AND jsonb_typeof(before) = 'object' AND jsonb_typeof(before->'keyPreview') = 'string'
+                   AND ((before->>'keyPreview') = ANY($2::text[]) OR char_length(before->>'keyPreview') < 4)
+                   AND (before->>'keyPreview') IS DISTINCT FROM $3
+                 THEN jsonb_set(before, '{keyPreview}', to_jsonb($3::text), false)
+                 ELSE before
+               END,
+               after = CASE
+                 WHEN after IS NOT NULL AND jsonb_typeof(after) = 'object' AND jsonb_typeof(after->'keyPreview') = 'string'
+                   AND ((after->>'keyPreview') = ANY($2::text[]) OR char_length(after->>'keyPreview') < 4)
+                   AND (after->>'keyPreview') IS DISTINCT FROM $3
+                 THEN jsonb_set(after, '{keyPreview}', to_jsonb($3::text), false)
+                 ELSE after
+               END
+             WHERE target_type = 'provider'
+               AND target_id = $1
+               AND (
+                 (before IS NOT NULL AND jsonb_typeof(before) = 'object' AND jsonb_typeof(before->'keyPreview') = 'string'
+                   AND ((before->>'keyPreview') = ANY($2::text[]) OR char_length(before->>'keyPreview') < 4)
+                   AND (before->>'keyPreview') IS DISTINCT FROM $3)
+                 OR
+                 (after IS NOT NULL AND jsonb_typeof(after) = 'object' AND jsonb_typeof(after->'keyPreview') = 'string'
+                   AND ((after->>'keyPreview') = ANY($2::text[]) OR char_length(after->>'keyPreview') < 4)
+                   AND (after->>'keyPreview') IS DISTINCT FROM $3)
+               )`,
+            [rule.targetId, rule.unsafeValues, rule.safePreview],
+          )
+          auditLogsUpdated += res.rowCount ?? 0
+        }
+
+        const fallbackRes = await client.query(
+          `UPDATE admin_audit_log
+           SET
+             before = CASE
+               WHEN before IS NOT NULL AND jsonb_typeof(before) = 'object' AND jsonb_typeof(before->'keyPreview') = 'string'
+                 AND char_length(before->>'keyPreview') < 4
+               THEN jsonb_set(before, '{keyPreview}', to_jsonb('****'::text), false)
+               ELSE before
+             END,
+             after = CASE
+               WHEN after IS NOT NULL AND jsonb_typeof(after) = 'object' AND jsonb_typeof(after->'keyPreview') = 'string'
+                 AND char_length(after->>'keyPreview') < 4
+               THEN jsonb_set(after, '{keyPreview}', to_jsonb('****'::text), false)
+               ELSE after
+             END
+           WHERE ${AUDIT_SHORT_PREVIEW_CONDITION}`,
+        )
+        auditLogsUpdated += fallbackRes.rowCount ?? 0
+      } finally {
+        await client.query('ALTER TABLE admin_audit_log ENABLE TRIGGER admin_audit_log_immutable').catch(() => undefined)
+      }
+    }
+
+    await client.query('COMMIT')
+    if (providersUpdated > 0 || auditLogsUpdated > 0) {
+      console.info(JSON.stringify({
+        event: 'admin.provider.key_preview.remediated',
+        providersUpdated,
+        auditLogsUpdated,
+      }))
+    }
+    return { providersUpdated, auditLogsUpdated, skipped: false }
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined)
+    throw error
+  } finally {
+    client.release()
+  }
 }

@@ -10,7 +10,7 @@ import { createApiHandler } from '../server/src/api/router.ts'
 import { createPostgresPool, migratePostgres } from '../server/src/persistence/postgres.ts'
 import { createRouteResolver, invalidateRouteCache } from '../server/src/modules/admin/route-resolver.ts'
 import { encryptProviderKey } from '../server/src/modules/admin/provider-crypto.ts'
-import { findActiveRoute } from '../server/src/modules/admin/provider-repository.ts'
+import { findActiveRoute, remediateLegacyProviderKeyPreviews } from '../server/src/modules/admin/provider-repository.ts'
 import { TokenBoxAdapter } from '../server/src/modules/agent-runtime/tokenbox-adapter.ts'
 import { createD2TextRuntime } from '../server/src/modules/workflow-runtime/d2-text.ts'
 import { WorkflowScheduler } from '../server/src/modules/workflow-runtime/scheduler.ts'
@@ -611,4 +611,127 @@ test('Upgrade compatibility: legacy persisted short-key previews are masked on r
     assert.ok(!dto.keyPreview.includes(item.secret))
   }
   assert.equal(noKeyById.get(corruptStarsId).keyPreview, '••••')
+})
+
+test('P1-3 upgrade remediation: legacy provider.key_preview and admin_audit_log are idempotently scrubbed without PATCH', { skip: !connectionString, timeout: 60000 }, async t => {
+  const prevMasterKey = process.env.FORGE_PROVIDER_MASTER_KEY
+  const prevMasterVer = process.env.FORGE_PROVIDER_MASTER_KEY_VERSION
+  process.env.FORGE_PROVIDER_MASTER_KEY = randomBytes(32).toString('base64')
+  process.env.FORGE_PROVIDER_MASTER_KEY_VERSION = '1'
+
+  const pool = createPostgresPool(connectionString, { max: 4 })
+  await migratePostgres(pool)
+
+  const insertedIds = []
+  t.after(async () => {
+    if (insertedIds.length) {
+      await pool.query('DELETE FROM provider WHERE id = ANY($1::text[])', [insertedIds])
+    }
+    await pool.end()
+    if (prevMasterKey === undefined) delete process.env.FORGE_PROVIDER_MASTER_KEY
+    else process.env.FORGE_PROVIDER_MASTER_KEY = prevMasterKey
+    if (prevMasterVer === undefined) delete process.env.FORGE_PROVIDER_MASTER_KEY_VERSION
+    else process.env.FORGE_PROVIDER_MASTER_KEY_VERSION = prevMasterVer
+  })
+
+  const tag = randomUUID().slice(0, 8)
+  const legacyShortCases = [
+    { id: `upg-1-${tag}`, secret: 'a', oldPreview: 'a' },
+    { id: `upg-2-${tag}`, secret: 'xy', oldPreview: 'xy' },
+    { id: `upg-3-${tag}`, secret: 'abc', oldPreview: 'abc' },
+    { id: `upg-4-${tag}`, secret: 'abcd', oldPreview: 'abcd' },
+    { id: `upg-5-${tag}`, secret: '12345', oldPreview: '2345' },
+    { id: `upg-7-${tag}`, secret: '1234567', oldPreview: '4567' },
+    { id: `upg-stars-${tag}`, secret: '****', oldPreview: '****' },
+  ]
+  const legacyLong = { id: `upg-20-${tag}`, secret: 'sk-legacy-0000007890', oldPreview: '7890' }
+
+  for (const item of [...legacyShortCases, legacyLong]) {
+    insertedIds.push(item.id)
+    await pool.query(
+      `INSERT INTO provider(id, name, base_url, api_key_encrypted, key_version, key_preview, enabled)
+       VALUES($1, $2, 'https://legacy-upgrade.example.com', $3, 1, $4, true)`,
+      [item.id, `Legacy-${item.id}`, encryptProviderKey(item.secret), item.oldPreview],
+    )
+    await pool.query(
+      `INSERT INTO admin_audit_log(actor_id, action, target_type, target_id, before, after, result, request_id)
+       VALUES
+         ('legacy-admin', 'provider.create', 'provider', $1, NULL, $2::jsonb, 'success', $4),
+         ('legacy-admin', 'provider.update', 'provider', $1, $2::jsonb, $3::jsonb, 'success', $5)`,
+      [
+        item.id,
+        JSON.stringify({ name: `Legacy-${item.id}`, baseUrl: 'https://legacy-upgrade.example.com', keyPreview: item.oldPreview, keyVersion: 1, enabled: true }),
+        JSON.stringify({ name: `Legacy-${item.id}-v2`, baseUrl: 'https://legacy-upgrade.example.com', keyPreview: item.oldPreview, keyVersion: 1, enabled: true }),
+        `req-create-${item.id}`,
+        `req-update-${item.id}`,
+      ],
+    )
+  }
+
+  // Pre-upgrade boolean assertions: confirm legacy plaintext short previews exist in DB before upgrade.
+  const preProviders = await pool.query('SELECT id, key_preview FROM provider WHERE id = ANY($1::text[])', [insertedIds])
+  const preAudits = await pool.query(
+    `SELECT target_id, before->>'keyPreview' AS before_preview, after->>'keyPreview' AS after_preview
+     FROM admin_audit_log WHERE target_type = 'provider' AND target_id = ANY($1::text[])`,
+    [insertedIds],
+  )
+  const shortSecrets = legacyShortCases.map(c => c.secret)
+  const hasPreProviderPlaintext = preProviders.rows.some(r => shortSecrets.includes(String(r.key_preview)))
+  const hasPreAuditPlaintext = preAudits.rows.some(
+    r => shortSecrets.includes(String(r.before_preview ?? '')) || shortSecrets.includes(String(r.after_preview ?? '')),
+  )
+  assert.equal(hasPreProviderPlaintext, true, 'expected legacy plaintext short key_preview in provider before upgrade')
+  assert.equal(hasPreAuditPlaintext, true, 'expected legacy plaintext short keyPreview in admin_audit_log before upgrade')
+
+  const auditCountBefore = Number((await pool.query('SELECT count(*)::int AS n FROM admin_audit_log')).rows[0].n)
+
+  // Upgrade pass 1: migratePostgres + startup remediation (no PATCH called).
+  await migratePostgres(pool)
+  const pass1AfterMigrate = await remediateLegacyProviderKeyPreviews(pool)
+  assert.equal(pass1AfterMigrate.providersUpdated, 0)
+  assert.equal(pass1AfterMigrate.auditLogsUpdated, 0)
+
+  // Upgrade pass 2: repeat migratePostgres + remediation to verify strict idempotency.
+  await migratePostgres(pool)
+  const pass2Result = await remediateLegacyProviderKeyPreviews(pool)
+  assert.equal(pass2Result.skipped, false)
+  assert.equal(pass2Result.providersUpdated, 0)
+  assert.equal(pass2Result.auditLogsUpdated, 0)
+
+  const auditCountAfter = Number((await pool.query('SELECT count(*)::int AS n FROM admin_audit_log')).rows[0].n)
+  assert.equal(auditCountAfter, auditCountBefore, 'remediation must not insert additional audit rows')
+
+  // Post-upgrade boolean assertions directly against DB.
+  const postProviders = await pool.query('SELECT id, key_preview FROM provider WHERE id = ANY($1::text[])', [insertedIds])
+  const postAudits = await pool.query(
+    `SELECT target_id, before->>'keyPreview' AS before_preview, after->>'keyPreview' AS after_preview
+     FROM admin_audit_log WHERE target_type = 'provider' AND target_id = ANY($1::text[])`,
+    [insertedIds],
+  )
+
+  const nonMaskShortSecrets = legacyShortCases.filter(c => c.secret !== '****').map(c => c.secret)
+  const starsCase = legacyShortCases.find(c => c.secret === '****')
+
+  const hasPostProviderLeak = postProviders.rows.some(r => {
+    const preview = String(r.key_preview)
+    if (r.id === starsCase.id && preview === '****') return true
+    return nonMaskShortSecrets.some(s => preview === s || preview.includes(s))
+  })
+  const hasPostAuditLeak = postAudits.rows.some(r => {
+    const bp = r.before_preview === null ? '' : String(r.before_preview)
+    const ap = r.after_preview === null ? '' : String(r.after_preview)
+    if (r.target_id === starsCase.id && (bp === '****' || ap === '****')) return true
+    return nonMaskShortSecrets.some(s => bp === s || bp.includes(s) || ap === s || ap.includes(s))
+  })
+  assert.equal(hasPostProviderLeak, false, 'provider.key_preview must not contain any legacy short secret after upgrade')
+  assert.equal(hasPostAuditLeak, false, 'admin_audit_log must not contain any legacy short secret after upgrade')
+  assert.equal(postProviders.rows.find(r => r.id === starsCase.id)?.key_preview, '••••')
+
+  // Normal 20-char key preview must remain intact ('7890') in both provider and audit log.
+  const longProviderRow = postProviders.rows.find(r => r.id === legacyLong.id)
+  assert.ok(longProviderRow)
+  assert.equal(longProviderRow.key_preview, '7890')
+  const longAuditRows = postAudits.rows.filter(r => r.target_id === legacyLong.id)
+  assert.equal(longAuditRows.length, 2)
+  assert.equal(longAuditRows.every(r => r.after_preview === '7890' && (r.before_preview === null || r.before_preview === '7890')), true)
 })

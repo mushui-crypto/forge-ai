@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Pool, type PoolClient, type QueryResultRow } from 'pg'
 import { createWorkflowReviewExportRepositories, type WorkflowReviewExportRepositories } from './domain-repositories.ts'
+import { remediateLegacyProviderKeyPreviews } from '../modules/admin/provider-repository.ts'
 import type { KeysetCursor } from '../shared/keyset-cursor.ts'
 
 export type PersistenceErrorCode = 'CONFLICT' | 'NOT_FOUND' | 'VALIDATION' | 'UNAVAILABLE' | 'UNSUPPORTED_SCHEMA' | 'INTERNAL'
@@ -93,6 +94,12 @@ export async function migratePostgres(pool: Pool): Promise<void> {
       client.release()
     }
   }
+  await remediateLegacyProviderKeyPreviews(pool).catch(error => {
+    console.warn(JSON.stringify({
+      event: 'admin.provider.key_preview.remediate_error',
+      errorType: error instanceof Error ? error.name : 'UnknownError',
+    }))
+  })
 }
 
 async function saveRevision<T extends QueryResultRow>(executor: DbExecutor, table: string, projectId: string, id: string, expectedRevision: number | null, payload: Record<string, unknown>, columns: Record<string, unknown> = {}): Promise<T> {
