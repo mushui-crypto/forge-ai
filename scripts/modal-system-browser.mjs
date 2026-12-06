@@ -134,7 +134,12 @@ try {
   await wait(`document.querySelector('${top}')?.getAttribute('aria-busy')==='false' &&
     !document.querySelector('${top} .forge-modal-close')?.disabled`, 'Level 3 finished and dismissible')
   await escape()
-  await wait('document.querySelectorAll(".forge-modal").length===2 && document.activeElement.textContent==="Open level 3"','Level 3 closed and focus restored')
+  try {
+    await wait('document.querySelectorAll(".forge-modal").length===2 && document.activeElement.textContent==="Open level 3"','Level 3 closed and focus restored')
+  } catch(error) {
+    console.error('Depth dismissal state',await evaluate(`({focus:document.activeElement?.outerHTML,panels:[...document.querySelectorAll('.forge-modal')].map(panel=>({depth:panel.dataset.modalDepth,busy:panel.getAttribute('aria-busy')})),closes:[...document.querySelectorAll('output')].map(output=>[output.getAttribute('aria-label'),output.textContent])})`))
+    throw error
+  }
   await escape()
   await wait('document.querySelectorAll(".forge-modal").length===1','Level 2 closed')
   await escape()
