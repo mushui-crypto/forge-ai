@@ -19,6 +19,7 @@ import { TokenBoxAdapter } from './modules/agent-runtime/tokenbox-adapter.ts'
 import { createStorageProviderFromEnvironment } from './modules/storage/provider.ts'
 import { MaterialDerivativeRunner } from './modules/storage/derivative-runner.ts'
 import { getTokenBoxConfig, imageRequestTimeout } from '../tokenbox-gateway.mjs'
+import { importDefaultProvidersFromEnv } from './modules/admin/provider-repository.ts'
 import { createD2TextRuntime, type WorkflowTextProvider, type WorkflowImagePolicy } from './modules/workflow-runtime/d2-text.ts'
 import { MembershipService } from './modules/membership/service.ts'
 import type { Pool } from 'pg'
@@ -97,6 +98,13 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
     generate:input=>adapter.image({...input,source:'workflow.image',invocationId:input.taskId})}:undefined)):undefined
   const ownsPool = !injectedPool
   const pool: Pool | undefined = injectedPool || (config.databaseUrl ? createPostgresPool(config.databaseUrl) : undefined)
+  // T2: 启动时幂等导入默认 Provider（表为空才导入）；失败不阻断启动。
+  // 运行期在路由表无可用路由时仍由 tokenbox-adapter 直接读 env，行为与改造前一致。
+  if (ownsPool && pool && config.environment !== 'test') {
+    void importDefaultProvidersFromEnv(pool).catch(error => console.error(JSON.stringify({
+      event: 'admin.provider.import.error', errorType: error instanceof Error ? error.name : 'UnknownError',
+    })))
+  }
   const derivativeProvider=ownsPool&&pool&&config.environment!=='test'?createStorageProviderFromEnvironment():null
   const productionBatchEnabled=process.env.FORGE_PRODUCTION_BATCH_ENABLED==='true'
   const identity=pool?new IdentityService(pool,config):undefined
