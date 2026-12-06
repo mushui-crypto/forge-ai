@@ -152,11 +152,16 @@ export async function checkRunOutputCard(browser,escape,origin,projectId) {
 export async function checkProjectDeletion(browser,origin,projectId) {
   await browser.navigate(origin+'/?view=overview&project='+encodeURIComponent(projectId))
   await browser.click('编辑','.server-project-management button')
-  await browser.clickSelector('.server-project-editor-delete')
+  assert.equal(await browser.evaluate('!!document.querySelector(".server-project-editor-delete")'),false,'project editor must not contain deletion')
+  await browser.click('取消','.server-project-editor footer button')
+  await browser.clickSelector('button[aria-label="项目操作"]')
+  await browser.click('删除项目','[role=menuitem]')
+  await browser.wait('document.activeElement.textContent==="取消"','safe default focus')
   await browser.click('取消','.danger-confirmation footer button')
-  await browser.wait("document.activeElement.matches('.server-project-editor-delete')",'cancel restores Delete trigger')
-  await browser.clickSelector('.server-project-editor-delete')
-  await browser.click('删除项目','.danger-confirmation footer button')
+  await browser.wait("document.activeElement.getAttribute('aria-label')==='返回项目列表'",'cancel restores connected fallback after menu closes')
+  await browser.clickSelector('button[aria-label="项目操作"]')
+  await browser.click('删除项目','[role=menuitem]')
+  await browser.click('永久删除','.danger-confirmation footer button')
   await browser.wait(`!document.querySelector('.server-project-editor,.danger-confirmation') && document.activeElement.getAttribute('aria-label')==='返回项目列表'`,'successful deletion restores project list control')
 }
 
