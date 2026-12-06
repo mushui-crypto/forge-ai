@@ -179,6 +179,8 @@ jobs:
         run: |
           node --experimental-strip-types scripts/agent-canvas-browser.mjs
           node --experimental-strip-types scripts/direct-asset-skill-browser.mjs
+      - name: Canvas play never takes down the workspace
+        run: node --experimental-strip-types scripts/canvas-playtest-browser.mjs
       - name: Production board browser regressions
         run: node --experimental-strip-types scripts/plan-context-and-board-fit-browser.mjs
       - name: Persisted canvas deletion and undo in Chrome
