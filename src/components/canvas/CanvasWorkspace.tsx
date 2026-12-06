@@ -2066,6 +2066,7 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
    setSelected(ids)
   })
  }
+ const [confirmPlanDelete,setConfirmPlanDelete]=useState<{description:string;run:()=>void}|null>(null)
  const deleteSelected=(explicit?:{planId:string;groupId?:string;taskId?:string})=>{
  if(!canEdit||planEditBusy.current)return
  const plans=boardPlans.flatMap(plan=>{
@@ -2089,10 +2090,11 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
  })
  const entry={before,after}
  if(plans.length){
+  setConfirmPlanDelete({description:`将移除 ${removed.size} 个普通对象、${plans.filter(plan=>plan.remove).length} 份规划、${plans.reduce((sum,p)=>sum+p.groupCount,0)} 个阶段和 ${plans.reduce((sum,p)=>sum+p.taskCount,0)} 项任务。运行成果保留，删除后可以撤销。`,run:()=>{setConfirmPlanDelete(null);
   if(objectsRef.current!==before){setMessage('画布已更新，请重新选择要删除的对象。');return}
   void persistPlanEdit(after,{plans}).then(planInverse=>{
     setPast(p=>[...p.slice(-39),{...entry,planInverse}]);setFuture([]);setMessage('已删除所选对象。');undoToast.notify('已删除所选对象',()=>undoLatest.current())
-  }).catch(error=>setMessage(error.message))
+  }).catch(error=>setMessage(error.message))}})
   return
  }
  setPast(p=>[...p.slice(-39),entry])
@@ -3772,6 +3774,7 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
     await server.onAdoptCharacterDirection!({canvasId:selectedCanvasId,groupId:activeCharacterPreview.id,outputAssetId:activeCharacterPreview.payload.output_asset_id,direction,versionId})
    }:undefined}
    onClose={()=>setCharacterPreviewGroupId(null)}/></Suspense>}
+  {confirmPlanDelete&&<DangerConfirmation action={{title:'删除所选对象？',description:confirmPlanDelete.description,confirmLabel:'删除',opener:document.activeElement as HTMLElement,run:async()=>confirmPlanDelete.run()}} onClose={()=>setConfirmPlanDelete(null)}/>}
   {undoToast.toast}
   {uxConfirmation&&<DangerConfirmation action={uxConfirmation} onClose={()=>setUxConfirmation(null)}/>}
   {(()=>{
