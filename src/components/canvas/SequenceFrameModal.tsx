@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Film, Grid, Pause, Play, RefreshCw, Save } from 'lucide-react'
 import { ModalDialog, ModalHeader, ModalBody, ModalFooter } from '@/components/ui/modal'
+import { DangerConfirmation, type DangerAction } from '@/components/ui/danger-confirmation'
 import { Button } from '@/components/ui/button'
 import { GenerationSpinner } from '@/components/ui/generation-spinner'
 import { getMaterialDisplayUrl } from '@/app/service-access/material-preview'
@@ -23,9 +24,9 @@ import {
 } from '@/game/sequence-frame-plan'
 
 const ACTION_LABELS: Record<'idle' | 'move' | 'action', string> = {
-  idle: '待机 (Idle)',
-  move: '移动 (Move)',
-  action: '动作 (Action)',
+  idle: '待机',
+  move: '移动',
+  action: '动作',
 }
 
 const ACTIONS_ORDER: readonly ('idle' | 'move' | 'action')[] = ['idle', 'move', 'action']
@@ -59,6 +60,7 @@ export type SequenceFrameModalProps = {
   onGenerate?: (only?: { direction: SequenceDirection; action: SequenceSheetAction }) => Promise<unknown>
   /** Re-queues the failed sheets of the current job. */
   onResume?: () => Promise<unknown>
+  onStop?: () => Promise<unknown>
   adapter?: SequenceFrameAdapter
 }
 
@@ -83,6 +85,7 @@ export function SequenceFrameModal({
   job,
   onGenerate,
   onResume,
+  onStop,
   adapter: providedAdapter,
 }: SequenceFrameModalProps) {
   const adapter = useMemo(() => providedAdapter ?? createProductionSequenceFrameAdapter(), [providedAdapter])
@@ -97,6 +100,7 @@ export function SequenceFrameModal({
   const [sheetDataUrl, setSheetDataUrl] = useState<string>('')
   const [requesting, setRequesting] = useState<string | null>(null)
   const [savingAsset, setSavingAsset] = useState(false)
+  const [danger, setDanger] = useState<DangerAction | null>(null)
   const [error, setError] = useState('')
   const [frameUrls, setFrameUrls] = useState<Record<string, string>>({})
   const sheetCanvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -248,8 +252,16 @@ export function SequenceFrameModal({
       setRequesting(null)
     }
   }
-  const runGeneration = (only?: { direction: SequenceDirection; action: SequenceSheetAction }) =>
-    request(only ? `rerun:${only.action}` : 'all', onGenerate && (() => onGenerate(only)))
+  const runGeneration = (only?: { direction: SequenceDirection; action: SequenceSheetAction }) => {
+    if (sequenceFrames && (!only || currentFrameIds.length)) {
+      setDanger({title: only ? '重新生成该动作序列帧？' : '重新生成全部序列帧？',
+        description: `当前「${SEQUENCE_PERSPECTIVE_LABELS[perspective]}」已生成的${only ? ACTION_LABELS[only.action] : '全部'}序列帧会被新结果覆盖，${planText}。其他视角和原图保留。`,
+        confirmLabel: '重新生成', opener: document.activeElement as HTMLElement,
+        run: async () => { if (onGenerate) await onGenerate(only) }})
+      return
+    }
+    return request(only ? `rerun:${only.action}` : 'all', onGenerate && (() => onGenerate(only)))
+  }
 
   const handleSaveFormalAsset = async () => {
     if (!sequenceFrames || !sheetLayout || savingAsset || !adapter.exportAsset) return
@@ -311,10 +323,10 @@ export function SequenceFrameModal({
   return (
     <ModalDialog
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={value => { if (!value && jobActive) onNotify?.('正在后台生成序列帧，可继续操作画布'); onOpenChange(value) }}
       opener={opener}
       size="lg"
-      busy={Boolean(busyAction) || savingAsset}
+      busy={Boolean(requesting) || savingAsset}
       aria-labelledby="sequence-frame-modal-title"
       contentClassName="modal canvas-radix-dialog canvas-sequence-modal"
     >
@@ -353,6 +365,7 @@ export function SequenceFrameModal({
         </div>
 
         <div className="canvas-sequence-meta-bar">
+          {perspectiveToggle}
           <div className="canvas-sequence-meta-group" role="group" aria-label="默认朝向">
             <span>朝向</span>
             <button
@@ -388,11 +401,12 @@ export function SequenceFrameModal({
           <div className="canvas-sequence-progress" role="status" aria-live="polite">
             <div className="canvas-sequence-progress-line">
               {jobActive && <GenerationSpinner size={12} />}
-              <span>{job?.state === 'failed' ? job.error ?? '部分序列帧未完成' : job?.state === 'cancelled' ? `已停止 · 已完成 ${jobStatus.progress.completed}/${jobStatus.progress.total}` : jobStatus.text}</span>
+              <span>{jobStopped ? `已停止，还剩 ${jobStatus.progress.total - jobStatus.progress.completed} 组未画 · 已完成的会保留` : jobStatus.text}</span>
+              {jobActive && onStop && <Button variant="outline" className="danger-trigger" size="sm" disabled={Boolean(requesting)} onClick={async () => { setRequesting('stop'); try { await onStop(); onNotify?.('已停止生成，已画好的帧会保留') } catch (reason) { setError(reason instanceof Error ? reason.message : '停止失败，请重试') } finally { setRequesting(null) } }}>停止生成</Button>}
               {jobStopped && onResume && (
                 <Button type="button" size="sm" variant="outline" disabled={!canEdit || Boolean(busyAction)} onClick={() => void request('resume', onResume)}>
                   <RefreshCw size={13} aria-hidden="true" />
-                  继续生成
+                  继续补画
                 </Button>
               )}
             </div>
@@ -404,8 +418,7 @@ export function SequenceFrameModal({
           <div className="canvas-sequence-empty">
             <p>该角色尚未生成{SEQUENCE_PERSPECTIVE_LABELS[perspective]}序列帧。</p>
             <div className="canvas-sequence-plan">
-              <span>{planText}</span>
-              {perspectiveToggle}
+              <span>{planText}</span><p>提交后可在后台运行，期间可随时关闭此窗口。</p>
             </div>
             <Button
               type="button"
@@ -448,7 +461,7 @@ export function SequenceFrameModal({
               </div>
             </div>
             <div className="canvas-spritesheet-sidebar">
-              <h4>精灵图规格（Godot / 导出就绪）</h4>
+              <h4>精灵图规格</h4>
               <dl className="canvas-spritesheet-specs">
                 <div>
                   <dt>行列布局</dt>
@@ -511,7 +524,7 @@ export function SequenceFrameModal({
                       left: `${(sequenceFrames.pivot.x / sequenceFrames.frameWidth) * 100}%`,
                       top: `${(sequenceFrames.pivot.y / sequenceFrames.frameHeight) * 100}%`,
                     }}
-                    title="脚底中心锚点 (Bottom-Center Pivot)"
+                    title="脚底中心锚点"
                   />
                 )}
               </div>
@@ -615,10 +628,7 @@ export function SequenceFrameModal({
       <ModalFooter className="modal-actions">
         {sequenceFrames && (
           <>
-            <div className="canvas-sequence-plan is-footer">
-              <span>{planText}</span>
-              {perspectiveToggle}
-            </div>
+
             <Button
               type="button"
               variant="outline"
@@ -645,10 +655,11 @@ export function SequenceFrameModal({
             )}
           </>
         )}
-        <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+        <Button type="button" variant="ghost" onClick={() => { if(jobActive)onNotify?.('正在后台生成序列帧，可继续操作画布'); onOpenChange(false) }}>
           关闭
         </Button>
       </ModalFooter>
+    {danger && <DangerConfirmation action={danger} onClose={() => setDanger(null)}/>}
     </ModalDialog>
   )
 }

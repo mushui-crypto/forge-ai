@@ -1,4 +1,7 @@
-import {ModalDialog, AlertModalDialog, ModalHeader, ModalBody, ModalFooter} from '@/components/ui/modal'
+import {describeSequencePlan} from '@/game/sequence-frame-plan'
+import {useUndoToast} from '@/components/ui/undo-toast'
+import {DangerConfirmation,type DangerAction} from '@/components/ui/danger-confirmation'
+import {ModalDialog, ModalHeader, ModalBody, ModalFooter} from '@/components/ui/modal'
 import {Disclosure} from '@/components/ui/disclosure'
 import {stageGeometry} from '@/production/domain'
 import type {CanvasPlan} from '@/production/domain'
@@ -32,7 +35,7 @@ import { workflowNodeRole, workflowNodeTitle } from '@/presentation/workflow-nod
 import type { WorkflowDefinitionV2 } from '@/infrastructure/repository/domain'
 import { useWorkflowImagePreviews } from './useWorkflowImagePreviews'
 import type { ConnectionCanvas } from '@/services/workflow/canvas-connections'
-import { AlertDialog, ContextMenu, DropdownMenu, Popover } from 'radix-ui'
+import { ContextMenu, DropdownMenu, Popover } from 'radix-ui'
 import { CanvasPanelResizeHandle } from './CanvasPanelResizeHandle'
 import {historyObjects,historyStepAllowed,type CanvasHistory} from './canvas-history'
 import { layerFamily, layerRows, rootLayers } from './layer-hierarchy'
@@ -589,6 +592,8 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
  const [canvasMode,setCanvasMode]=useState<'orchestration'|'playable'>('orchestration')
  const [playableHeroId,setPlayableHeroId]=useState<string|null>(null)
  const [playableRender,setPlayableRender]=useState<{x:number;y:number;facing:SequenceFacing;action:'idle'|'move'|'action';frameIndex:number}|null>(null)
+ const undoToast=useUndoToast(project.id)
+ const [uxConfirmation,setUxConfirmation]=useState<DangerAction|null>(null)
  const [playableAutoStatus,setPlayableAutoStatus]=useState<'idle'|'generating'|'ready'|'fallback'>('idle')
  const [playableFrameUrls,setPlayableFrameUrls]=useState<Record<string,string>>({})
  const [sequenceModalState,setSequenceModalState]=useState<{objectId:string;opener:HTMLElement|null}|null>(null)
@@ -755,16 +760,15 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
   setPlayableRender(null)
   setPlayableHeroId(null)
   setCanvasMode('orchestration')
-  if(hadAutoReady)setMessage('序列帧已就绪，可点击右侧「序列帧 / 精灵图」图标查看与导出')
+  if(hadAutoReady)setMessage('序列帧已就绪，可点击右侧「序列帧」图标查看与导出')
  },[playableAutoStatus])
  /** Stops the server job (the sheet being drawn still finishes and is kept) and leaves play; next play only draws what is missing. */
  const cancelPlayableGeneration=useCallback(async()=>{
   const job=playableJob
-  exitInPlacePlay()
   if(!job||!isSequenceJobActive(job))return
-  try{await cancelSequenceJobRequest(job.id);setMessage('已停止生成，已画好的序列帧会保留')}
+  try{await cancelSequenceJobRequest(job.id);playableRequest.current++;setPlayableAutoStatus('fallback');setMessage('已停止生成，已画好的帧会保留')}
   catch(error){setMessage(error instanceof Error?`停止失败：${error.message}`:'停止失败，请重试')}
- },[cancelSequenceJobRequest,exitInPlacePlay,playableJob])
+ },[cancelSequenceJobRequest,playableJob])
  const restartInPlacePlay=useCallback(()=>{
   const spawn=playableSpawnRef.current
   if(spawn&&playableHero){
@@ -886,7 +890,7 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
  const pendingRemoval=serverResources?.revision===(removal?.revision??0)?undefined:removal?.ids
  const resourceItems:CanvasResource[]=(server?serverResources?.items??[]:canvas.materials).filter(item=>!pendingRemoval?.includes(item.assetId))
  const [resourceDelete,setResourceDelete]=useState<{projectId:string;items:CanvasResource[];fromImage?:boolean}|null>(null)
- const [deletingResources,setDeletingResources]=useState(false)
+ const [,setDeletingResources]=useState(false)
  const [resourceDeleteError,setResourceDeleteError]=useState('')
  const deleteRequest=useRef(false)
  const resourceDisabled=!canEdit||view!=='canvas'||canvas.saveState!=='Saved'||addingResources
@@ -923,7 +927,6 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
  const [frame,setFrame]=useState('1024 × 1024')
  const [progress,setProgress]=useState<number|null>(null)
  const [message,setMessage]=useState(notice??'')
- const [agentPrompt,setAgentPrompt]=useState('将选中的画布对象整齐排列。')
  const [agentPreview,setAgentPreview]=useState(false)
  const [saveOpen,setSaveOpen]=useState(false)
  const [applyWorkflowOpen,setApplyWorkflowOpen]=useState(false)
@@ -945,7 +948,6 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
  const [removingBackground,setRemovingBackground]=useState(false)
  const imageActionRequest=useRef(false)
  const [assetSaving,setAssetSaving]=useState(false)
- const [agentSubmitting,setAgentSubmitting]=useState(false)
  const [gamePrompt,setGamePrompt]=useState(()=>sessionStorage.getItem('forge.canvas.prototype-prompt')||'')
  const [focusedGameId,setFocusedGameId]=useState<string|null>(null)
  const [gameGenerating,setGameGenerating]=useState(false)
@@ -953,7 +955,7 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
  const [gameConversation,setGameConversation]=useState<{role:'user'|'assistant';text:string;state?:'pending'|'error'}[]>([])
  useEffect(()=>{const list=localMessagesRef.current;if(list)list.scrollTop=list.scrollHeight},[gameConversation])
  const prototypeStarted=useRef(false)
- const [agentTaskResult,setAgentTaskResult]=useState<{taskId:string;runId:string;status:string;assetId:string|null;sourceObjectId:string}|null>(null)
+ const [,setAgentTaskResult]=useState<{taskId:string;runId:string;status:string;assetId:string|null;sourceObjectId:string}|null>(null)
  const [past,setPast]=useState<CanvasHistory[]>([])
  const [future,setFuture]=useState<CanvasHistory[]>([])
  const modalOpener=useRef<HTMLElement|null>(null)
@@ -1435,6 +1437,8 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
   setFuture(f=>[...f,entry]);setPast(p=>p.slice(0,-1))
   objectsRef.current=previous;setObjects(previous);canvas.persist(previous,'history');setSelected([]);if(panel!=='agent')setPanel('info')
  }
+ const undoLatest=useRef<()=>void>(()=>{})
+ useEffect(()=>{undoLatest.current=()=>{if(!canStepHistory(past.at(-1)))throw new Error('正在保存画布，请稍后撤销。');undo()}})
  const redo=()=>{
   const entry=future.at(-1)
   if(!canStepHistory(entry))return
@@ -1467,8 +1471,10 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
   patch(object.id,{playPerspective:perspective,...(stored?.kind==='reuse'?{sequenceFrames:stored.job.result!}:{})})
  }
  /** Switching while frames are drawn stops that job (finished sheets are kept) and continues with the new perspective. */
- const switchPlayablePerspective=async(perspective:SequencePerspective)=>{
+ const switchPlayablePerspective=async(perspective:SequencePerspective,confirmed=false)=>{
   if(!playableHero||!playableConfig||playableConfig.perspective===perspective)return
+  const existing=isSequenceFramesComplete(playableHero.sequenceFrames,perspective)||pickSequenceJob(sequenceJobsFor(playableHero.id),perspective)?.kind==='reuse'
+  if(!existing&&!confirmed){setUxConfirmation({title:`切换到「${SEQUENCE_PERSPECTIVE_LABELS[perspective]}」？`,description:`${describeSequencePlan(perspective,playableConfig.mirrored)}。已完成的帧会保留，生成期间可继续试玩。`,confirmLabel:'开始生成',confirmVariant:'default',opener:document.activeElement as HTMLElement,run:()=>switchPlayablePerspective(perspective,true)});return}
   const job=playableJob
   changeSequencePerspective(playableHero,perspective)
   if(job&&isSequenceJobActive(job)&&job.perspective!==perspective)await cancelSequenceJobRequest(job.id).catch(()=>undefined)
@@ -1753,9 +1759,10 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
   const items=resourceItems.filter(item=>ids.includes(item.assetId))
   if(!items.length)return
   setResourceDeleteError('')
-  setResourceDelete({projectId:project.id,items})
+  void confirmResourceDelete({projectId:project.id,items})
  }
- const confirmResourceDelete=async()=>{
+ const confirmResourceDelete=async(target=resourceDelete)=>{
+  const resourceDelete=target
   if(!resourceDelete||resourceDelete.projectId!==project.id||resourceDisabled||deleteRequest.current)return
   deleteRequest.current=true
   setDeletingResources(true);setResourceDeleteError('')
@@ -1771,6 +1778,7 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
    setResourceDeleteError(error instanceof Error?error.message:'删除资源失败，请重试。')
   }finally{
    if(removed.length){
+    undoToast.notify('已移入垃圾箱',async()=>{for(const id of removed)await canvas.restoreResource(id);setRemovedResources(current=>({...current,[project.id]:{ids:[],revision:(current[project.id]?.revision??0)+1}}))})
     setAssetMarks(current=>Object.fromEntries(Object.entries(current).filter(([id])=>!removed.includes(id))))
     if(server)setRemovedResources(current=>({...current,[project.id]:{ids:removed,revision:(current[project.id]?.revision??0)+1}}))
     setResourceSelection(current=>current.filter(id=>!removed.includes(id)))
@@ -2022,7 +2030,7 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
  }
  const planEditBusy=useRef(false)
  const [planRefresh,setPlanRefresh]=useState(0)
- const [confirmPlanDelete,setConfirmPlanDelete]=useState<{description:string;run:()=>void}|null>(null)
+
  async function persistPlanEdit(next:CanvasObject[],edit:unknown){
   const doc=canvas.document
   if(!doc||planEditBusy.current||canvas.isSavePending?.()||canvas.saveState!=='Saved')throw Error('请等待当前画布编辑保存。')
@@ -2081,16 +2089,15 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
  })
  const entry={before,after}
  if(plans.length){
-  setConfirmPlanDelete({description:`将移除 ${removed.size} 个普通对象、${plans.filter(plan=>plan.remove).length} 份规划、${plans.reduce((sum,p)=>sum+p.groupCount,0)} 个阶段和 ${plans.reduce((sum,p)=>sum+p.taskCount,0)} 项任务。`,
-   run:()=>{setConfirmPlanDelete(null);if(objectsRef.current!==before){setMessage('画布已更新，请重新选择要删除的对象。');return}
-   void persistPlanEdit(after,{plans}).then(planInverse=>{
-    setPast(p=>[...p.slice(-39),{...entry,planInverse}]);setFuture([]);setMessage('已删除所选对象。')
-   }).catch(error=>setMessage(error.message))}})
+  if(objectsRef.current!==before){setMessage('画布已更新，请重新选择要删除的对象。');return}
+  void persistPlanEdit(after,{plans}).then(planInverse=>{
+    setPast(p=>[...p.slice(-39),{...entry,planInverse}]);setFuture([]);setMessage('已删除所选对象。');undoToast.notify('已删除所选对象',()=>undoLatest.current())
+  }).catch(error=>setMessage(error.message))
   return
  }
  setPast(p=>[...p.slice(-39),entry])
  setFuture([]);objectsRef.current=after;setObjects(after);canvas.persist(after)
- setSelected([]);setReference(r=>r.filter(id=>!selected.includes(id)));if(panel!=='agent')setPanel('info');if(runningNodeRemoved){setNodeRuns(current=>current.filter(run=>!removed.has(run.targetId)));setMessage('已删除 Output，正在运行的结果不会写回画布。')}}
+ setSelected([]);setReference(r=>r.filter(id=>!selected.includes(id)));undoToast.notify('已删除所选对象',()=>undoLatest.current());if(panel!=='agent')setPanel('info');if(runningNodeRemoved){setNodeRuns(current=>current.filter(run=>!removed.has(run.targetId)));setMessage('已删除 Output，正在运行的结果不会写回画布。')}}
  const pasteLayers=(items:CanvasObject[],suffix='')=>{
   const ids=new Map(items.map(item=>[item.id,`draft:${crypto.randomUUID()}`]))
   const copies=items.map(item=>({...item,id:ids.get(item.id)!,parentId:item.parentId?(ids.get(item.parentId)??(objectsRef.current.some(o=>o.id===item.parentId)?item.parentId:null)):null,
@@ -2483,7 +2490,6 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
   }catch(error){setMessage(error instanceof Error?error.message:'生成失败，请重试。')}
   finally{imageActionRequest.current=false;setTextImageId(null)}
  }
- const applyAgent=()=>{const ids=selected.length?selected:objectsRef.current.filter(o=>o.group==='concept').map(o=>o.id);const chosen=objectsRef.current.filter(o=>ids.includes(o.id));const next=objectsRef.current.map(o=>{const index=chosen.findIndex(x=>x.id===o.id);return index<0?o:{...o,x:330+(index%2)*300,y:68+Math.floor(index/2)*260}});commit(next);setAgentPreview(false);setMessage('已应用排列，可撤销')}
  const agentIds=selected.length?selected:objects.filter(o=>o.group==='concept').map(o=>o.id)
  const agentTargets=objects.filter(o=>agentIds.includes(o.id))
  const zoomLevels=[1,2,5,10,20,25,50,75,100,125,150,200,400,800,1600,3200,6400,12800,25600]
@@ -3106,10 +3112,10 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
     {marqueeRect&&<div className="canvas-marquee" style={marqueeRect} aria-hidden="true"/>}
     {canvasMode!=='playable'&&selectedObject&&selectedBounds&&!marqueeRect&&!liveCropEditor&&<div className="canvas-selection-toolbar" style={{left:camera.x+(selectedBounds.x+50+selectedBounds.width)*zoom/100+8,top:camera.y+(selectedBounds.y+68)*zoom/100}} role="toolbar" aria-orientation="vertical" aria-label={`${selectedObject.name}快捷操作`}>
      {!multiSelection&&imageShortcut&&imageShortcut.collisionMode!=='background'&&<button type="button" onClick={()=>startInPlacePlay(imageShortcut)} title="画布试玩" aria-label="画布试玩"><Play size={15}/></button>}
-     <DropdownMenu.Root modal={false} open={aiToolsMenuOpen} onOpenChange={setAiToolsMenuOpen}><DropdownMenu.Trigger asChild><button type="button" title="AI 工具" aria-label={selectedCharacterGroup?'打开八方向角色预览':'AI 工具'} onPointerEnter={event=>{if(event.pointerType==='mouse')setAiToolsMenuOpen(true)}} onPointerDown={event=>{if(event.pointerType==='mouse'&&aiToolsMenuOpen)event.preventDefault()}} onFocus={()=>setAiToolsMenuOpen(true)} onClick={()=>{if(selectedCharacterGroup)setCharacterPreviewGroupId(selectedCharacterGroup.id)}}><Sparkles size={15}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="canvas-file-menu canvas-selection-menu" side="right" sideOffset={8} collisionPadding={10}>
+     <DropdownMenu.Root modal={false} open={aiToolsMenuOpen} onOpenChange={setAiToolsMenuOpen}><DropdownMenu.Trigger asChild><button type="button" title="AI 工具" aria-label="AI 工具"><Sparkles size={15}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="canvas-file-menu canvas-selection-menu" side="right" sideOffset={8} collisionPadding={10}>
       {textShortcut&&(!server||server.onTextToImage)&&<DropdownMenu.Item disabled={server?!canConvertText:!canEdit||imageSubmitting||!textShortcut.text?.trim()} onSelect={()=>void generateFromText(textShortcut)}>{textImageId===textShortcut.id?<GenerationSpinner size={15}/>:<Sparkles size={15}/>}文本转图片</DropdownMenu.Item>}
       {imageShortcut&&<>
-       <DropdownMenu.Item onSelect={event=>setSequenceModalState({objectId:imageShortcut.id,opener:event.currentTarget as HTMLElement})}><Film size={15}/>序列帧 / 精灵图</DropdownMenu.Item>
+       <DropdownMenu.Item onSelect={event=>setSequenceModalState({objectId:imageShortcut.id,opener:event.currentTarget as HTMLElement})}><Film size={15}/>序列帧</DropdownMenu.Item>
        <DropdownMenu.Item disabled={!canUseImageAgent||removingBackground} onSelect={()=>setImageAction({id:imageShortcut.id,offset:0,left:false})}><Sparkles size={15}/>使用提示编辑</DropdownMenu.Item>
        <DropdownMenu.Item disabled={!canUseImageAgent||removingBackground} onSelect={()=>void removeImageBackground()}>{removingBackground?<GenerationSpinner size={15}/>:<Eraser size={15}/>}移除背景</DropdownMenu.Item>
       </>}
@@ -3118,13 +3124,13 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
      </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
      <DropdownMenu.Root modal={false} open={actionsMenuOpen} onOpenChange={setActionsMenuOpen}><DropdownMenu.Trigger asChild><button type="button" title="操作" aria-label="操作" onPointerEnter={event=>{if(event.pointerType==='mouse')setActionsMenuOpen(true)}} onPointerDown={event=>{if(event.pointerType==='mouse'&&actionsMenuOpen)event.preventDefault()}} onFocus={()=>setActionsMenuOpen(true)}><Ellipsis size={15}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="canvas-file-menu canvas-selection-menu" side="right" sideOffset={8} collisionPadding={10}>
       {multiSelection&&<DropdownMenu.Item disabled={!canEdit} onSelect={groupSelection}><Group size={15}/>编组</DropdownMenu.Item>}
-      <DropdownMenu.Item disabled={resourceDisabled||assetSaving||(!textShortcut&&!imageShortcut)} onSelect={event=>openSave(event.currentTarget as HTMLElement)}><Save size={15}/>添加为资产</DropdownMenu.Item>
+      <DropdownMenu.Item disabled={resourceDisabled||assetSaving||(!textShortcut&&!imageShortcut)} onSelect={event=>openSave(event.currentTarget as HTMLElement)}><Save size={15}/>保存为资产</DropdownMenu.Item>
       {canShowOutputAction&&server?.onAddToOutput&&<DropdownMenu.Item disabled={outputSelectionDisabled} onSelect={event=>server.onAddToOutput?.(selectedObjects.map(object=>object.id),event.currentTarget as HTMLElement)}><PackagePlus size={15}/>添加到 Output Card</DropdownMenu.Item>}
       {!multiSelection&&(textShortcut||imageShortcut)&&server?.onApplyWorkflow&&<DropdownMenu.Item disabled={canvas.saveState!=='Saved'||applyingWorkflow||!canEdit||lockedIds.has(selectedObject.id)} onSelect={event=>{modalOpener.current=event.currentTarget as HTMLElement;setApplyWorkflowError('');setApplyWorkflowOpen(true)}}><Workflow size={15}/>套用 Workflow</DropdownMenu.Item>}
       {imageShortcut&&server?.visualAnchors?.canEdit&&<><DropdownMenu.Item disabled={server.visualAnchors.busy} onSelect={()=>{void server.visualAnchors?.requestSetStyleAnchor(anchorTargetForObject(imageShortcut)).then(anchor=>{if(anchor)setMessage(`已设为项目主画风：${anchor.name}`)})}}><Palette size={15}/>设为项目画风</DropdownMenu.Item><DropdownMenu.Item disabled={server.visualAnchors.busy} onSelect={()=>server.visualAnchors?.requestCreateCharacterAnchor(anchorTargetForObject(imageShortcut))}><UserPlus size={15}/>设为角色锚点</DropdownMenu.Item></>}
-      <DropdownMenu.Item disabled={!canEdit} onSelect={duplicate}><Copy size={15}/>复制对象</DropdownMenu.Item>
+      <DropdownMenu.Item disabled={!canEdit} onSelect={duplicate}><Copy size={15}/>创建副本</DropdownMenu.Item>
      </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
-     <button type="button" disabled={!canEdit} onClick={()=>deleteSelected()} title="删除对象" aria-label="删除对象"><Trash2 size={15}/></button>
+     <Button variant="ghost" className="danger-trigger canvas-delete-separated" type="button" disabled={!canEdit} onClick={()=>deleteSelected()} title="删除对象" aria-label="删除对象"><Trash2 size={15}/></Button>
      {server&&imageShortcut&&imageAction?.id===imageShortcut.id&&<div className={`canvas-image-prompt-anchor${imageAction.left?' is-left':''}`} style={{top:imageAction.offset}}>
       <CanvasImagePrompt key={imageAction.id} name={imageShortcut.name} modelControl={server.imageModelControl}
        onClose={()=>setImageAction(null)} onSend={(prompt,includeReference)=>server.onImageAction(imageShortcut,'prompt',prompt,includeReference)}/>
@@ -3137,7 +3143,7 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
     event.preventDefault()
     boardRef.current?.focus({preventScroll:true})
    }}>
-    {planNodeSelected?<ContextMenu.Item onSelect={()=>deleteSelected()}>删除</ContextMenu.Item>:menuOnObject&&selectedObject?<>
+    {planNodeSelected?<ContextMenu.Item className="danger-trigger" onSelect={()=>deleteSelected()}>删除对象</ContextMenu.Item>:menuOnObject&&selectedObject?<>
      <ContextMenu.Item onSelect={()=>openPanel('properties')}>属性</ContextMenu.Item>
      <ContextMenu.Item onSelect={zoomSelection}>缩放到选区</ContextMenu.Item>
      <ContextMenu.Separator/>
@@ -3158,7 +3164,7 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
      </>}
      {selectedObjects.some(object=>object.container)&&<ContextMenu.Item disabled={!canEdit} onSelect={releaseContainer}>解组或移除画框</ContextMenu.Item>}
      <ContextMenu.Separator/>
-     <ContextMenu.Item disabled={!canEdit||selectedObjects.every(object=>lockedIds.has(object.id))} onSelect={()=>deleteSelected()}>删除</ContextMenu.Item>
+     <ContextMenu.Item disabled={!canEdit||selectedObjects.every(object=>lockedIds.has(object.id))} className="danger-trigger" onSelect={()=>deleteSelected()}>删除对象</ContextMenu.Item>
     </>:<>
      <ContextMenu.Item disabled={!canEdit||!canPaste} onSelect={()=>pasteLayers(clipboard.current)}>粘贴</ContextMenu.Item>
      <ContextMenu.Item disabled={!canEdit} onSelect={addNote}>新建便笺</ContextMenu.Item>
@@ -3179,12 +3185,13 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
      const progress=playableJob&&playableJob.perspective===playableConfig.perspective?computeSequenceJobProgress(playableJob):null
      return progress?`${label} · 正在生成 ${progress.total} 张图 · ${progress.completed}/${progress.total}`:`${label} · 正在准备序列帧…`
     })()}</span>}
+    {playableAutoStatus==='fallback'&&<><span className="canvas-playbar-badge" role="status">序列帧未就绪，当前以原图试玩</span>{canEdit&&<Button size="sm" variant="outline" onClick={()=>void ensurePlayableFrames(playableHero,playableConfig.perspective)}>重试生成</Button>}</>}
     {playableAutoStatus==='ready'&&<span className="canvas-playbar-badge is-ready">序列帧已就绪</span>}
     <div className="canvas-playbar-toggle" role="group" aria-label="移动视角">
      <button type="button" aria-pressed={playableConfig.perspective==='side'} className={playableConfig.perspective==='side'?'active':''} disabled={!canEdit} onClick={()=>void switchPlayablePerspective('side')}>横版</button>
      <button type="button" aria-pressed={playableConfig.perspective==='topdown'} className={playableConfig.perspective==='topdown'?'active':''} disabled={!canEdit} onClick={()=>void switchPlayablePerspective('topdown')}>俯视角</button>
     </div>
-    {playableAutoStatus==='generating'&&playableJob&&isSequenceJobActive(playableJob)&&<button type="button" className="canvas-playbar-btn" onClick={()=>void cancelPlayableGeneration()} title="停止生成并退出试玩，已画好的会保留">取消</button>}
+    {playableAutoStatus==='generating'&&playableJob&&isSequenceJobActive(playableJob)&&<Button variant="outline" type="button" className="canvas-playbar-btn danger-trigger" onClick={()=>void cancelPlayableGeneration()} title="停止生成，已画好的帧会保留">停止生成</Button>}
    </div>
    <div className="canvas-playbar-controls">
     <button type="button" className="canvas-playbar-btn" onClick={()=>{
@@ -3382,7 +3389,7 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
     {resourcesOpen?<>
      {sidebarTarget&&<ContextMenu.Item disabled={resourceDisabled} onSelect={()=>void addResources([sidebarTarget])}>添加此资源到画布</ContextMenu.Item>}
      <ContextMenu.Item disabled={resourceDisabled||!resourceSelection.length} onSelect={()=>void addResources(resourceSelection)}>添加已选资源</ContextMenu.Item>
-     {canEdit&&(sidebarTarget||resourceSelection.length>0)&&<ContextMenu.Item className="canvas-resource-danger" disabled={resourceDisabled} onSelect={()=>requestResourceDelete(sidebarTarget)}><Trash2 size={14}/>删除资源</ContextMenu.Item>}
+     {canEdit&&(sidebarTarget||resourceSelection.length>0)&&<ContextMenu.Item className="canvas-resource-danger danger-trigger" disabled={resourceDisabled} onSelect={()=>requestResourceDelete(sidebarTarget)}><Trash2 size={14}/>移入垃圾箱</ContextMenu.Item>}
      <ContextMenu.Item onSelect={showLayers}>切换到图层</ContextMenu.Item>
      <ContextMenu.Item onSelect={()=>setResourcesOpen(false)}>关闭资源库</ContextMenu.Item>
     </>:<>
@@ -3391,7 +3398,7 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
       <ContextMenu.Item disabled={!canEdit} onSelect={()=>patch(sidebarLayer.id,{hidden:!sidebarLayer.hidden})}>{sidebarLayer.hidden?'显示图层':'隐藏图层'}</ContextMenu.Item>
       <ContextMenu.Item disabled={!canEdit} onSelect={()=>patch(sidebarLayer.id,{locked:!sidebarLayer.locked})}>{sidebarLayer.locked?'解锁图层':'锁定图层'}</ContextMenu.Item>
       <ContextMenu.Item disabled={!canEdit||!selected.some(id=>!lockedIds.has(id))} onSelect={duplicate}>创建副本</ContextMenu.Item>
-      <ContextMenu.Item disabled={!canEdit||!selected.some(id=>!lockedIds.has(id))} onSelect={()=>deleteSelected()}>删除</ContextMenu.Item>
+      <ContextMenu.Item disabled={!canEdit||!selected.some(id=>!lockedIds.has(id))} className="danger-trigger" onSelect={()=>deleteSelected()}>删除对象</ContextMenu.Item>
       <ContextMenu.Separator/>
      </>}
      <ContextMenu.Item onSelect={showResources}>切换到资源</ContextMenu.Item>
@@ -3621,7 +3628,7 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
       </>}
      </fieldset>
     </>
-   })()}<div className="canvas-side-section"><h3>排列</h3><div className="canvas-arrange"><button onClick={duplicate} title="复制" aria-label="复制对象"><Copy size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([...objectsRef.current.filter(o=>o.id!==item.id),item])}} title="置于顶层" aria-label="置于顶层"><ArrowUp size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([item,...objectsRef.current.filter(o=>o.id!==item.id)])}} title="置于底层" aria-label="置于底层"><ArrowDown size={16}/></button><button onClick={()=>deleteSelected()} title="删除" aria-label="删除对象"><Trash2 size={16}/></button></div>{isImageLayer(selectedObject)&&<Button className="ui-button canvas-wide" disabled={!canReplace} onClick={event=>openReplace(event.currentTarget)}><ImagePlus size={14}/>替换图片</Button>}</div><div className="canvas-side-section"><h3>图层</h3><p>{selectedWorkflowImage?'Workflow 结果':groups[selectedObject.group]} / {layerTitle(selectedObject)}</p>{!selectedWorkflowImage&&isTextLayer(selectedObject)&&<>
+   })()}<div className="canvas-side-section"><h3>排列</h3><div className="canvas-arrange"><button onClick={duplicate} title="复制" aria-label="创建副本"><Copy size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([...objectsRef.current.filter(o=>o.id!==item.id),item])}} title="置于顶层" aria-label="置于顶层"><ArrowUp size={16}/></button><button onClick={()=>{const item=objectsRef.current.find(o=>o.id===selectedObject.id);if(item)commit([item,...objectsRef.current.filter(o=>o.id!==item.id)])}} title="置于底层" aria-label="置于底层"><ArrowDown size={16}/></button><Button variant="ghost" className="danger-trigger" onClick={()=>deleteSelected()} title="删除对象" aria-label="删除对象"><Trash2 size={16}/></Button></div>{isImageLayer(selectedObject)&&<Button className="ui-button canvas-wide" disabled={!canReplace} onClick={event=>openReplace(event.currentTarget)}><ImagePlus size={14}/>替换图片</Button>}</div><div className="canvas-side-section"><h3>图层</h3><p>{selectedWorkflowImage?'Workflow 结果':groups[selectedObject.group]} / {layerTitle(selectedObject)}</p>{!selectedWorkflowImage&&isTextLayer(selectedObject)&&<>
  <div className="canvas-note-properties">
   <label className="canvas-field">用途<Select label="便签用途" options={canvasTextPurposes.map(purpose=>({...purpose}))} value={selectedObject.textPurpose??'none'} disabled={!canEdit||lockedIds.has(selectedObject.id)} onValueChange={value=>{
    const purpose=canvasTextPurposes.find(option=>option.value===value)
@@ -3673,7 +3680,7 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
       <span>{message.role==='user'?'你':'Game Director'}</span><p>{message.state==='pending'?<span className="generation-status-inline"><GenerationSpinner size={14}/>{message.text}</span>:message.text}</p>
      </div>):<p className="canvas-agent-empty">{selectedObject?.gameHtml?'想怎么修改这个游戏？':'想做一个什么样的游戏？'}</p>}
     </div>
-    <details className="canvas-agent-local-tools"><summary>画布对象任务</summary><div className="canvas-side-section"><h3>交给 Game Director</h3><p>{selectedObject?`当前对象：${selectedObject.name}`:'先选择一个画布对象'}</p><Button className="ui-button primary canvas-wide" disabled={!selectedObject||!agentPrompt.trim()||agentSubmitting||canvas.saveState!=='Saved'||selectedObject.id.startsWith('draft:')} onClick={async()=>{if(!selectedObject||agentSubmitting)return;setAgentSubmitting(true);try{const result=await canvas.submitAgentTask({objectId:selectedObject.id,intent:agentPrompt});if(result.ok){setAgentTaskResult(result);const label=result.status==='succeeded'?'已完成':result.status==='failed'?'失败':result.status==='running'?'执行中':'已创建';setMessage(`正式任务${label} · ${result.runId}`)}else setMessage(result.message)}catch{setMessage('任务提交异常，原画布内容已保留。')}finally{setAgentSubmitting(false)}}}>{agentSubmitting?'执行中…':'创建关联任务'}</Button>{canvas.agentTasks.filter(item=>item.task.source.canvasObjectId===selectedObject?.id).map(item=><p key={item.task.id}>正式任务 {item.task.id} · {item.run?.status||'已创建'} · 来源对象 {item.task.source.canvasObjectId}</p>)}{agentTaskResult&&agentTaskResult.sourceObjectId===selectedObject?.id&&<p role="status">正式任务 {agentTaskResult.taskId} · {agentTaskResult.status==='succeeded'?'已完成':agentTaskResult.status} · 来源对象 {agentTaskResult.sourceObjectId}{agentTaskResult.assetId?` · 资产 ${agentTaskResult.assetId}`:''}</p>}<p>结果是所选对象的本地副本，可撤销画布操作。</p></div><div className="canvas-side-section"><label className="canvas-field">你的指令<textarea value={agentPrompt} onChange={e=>{setAgentPrompt(e.target.value);setAgentPreview(false)}} rows={4}/></label><h3>引用的画布上下文</h3><p>{selected.length?`已选择 ${selected.length} 个对象`:`角色概念 · ${agentIds.length} 项`}</p></div><div className="canvas-side-section"><h3>执行步骤</h3><p><Check size={14}/> 读取画布对象</p><p><Check size={14}/> 分析对象与空间关系</p><p><span className="agent-step">3</span> 预览排列建议</p></div><div className="canvas-side-section"><h3>操作预览</h3><p>{agentPreview?`将排列 ${agentIds.length} 个画布对象。`:'演示操作将排列选中对象；先预览，再决定是否应用。'}</p>{agentPreview?<div className="button-row"><Button className="ui-button" onClick={()=>setAgentPreview(false)}>取消</Button><Button className="ui-button primary" onClick={applyAgent}>确认应用</Button></div>:<Button className="ui-button primary canvas-wide" disabled={!agentPrompt.trim()||!agentIds.length} onClick={()=>setAgentPreview(true)}>预览排列建议</Button>}<p>演示仅支持排列对象；应用后可撤销</p></div></details>
+
     <AgentComposer label="描述或修改游戏" value={gamePrompt} onChange={setGamePrompt} onSend={()=>void generateGame()}
       disabled={!gamePrompt.trim()||gameGenerating||canvas.saveState!=='Saved'} generating={gameGenerating} sendLabel={gameGenerating?'生成中…':'发送'}/>
    </div>}
@@ -3688,20 +3695,8 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
   </ContextMenu.Content></ContextMenu.Portal>
   </ContextMenu.Root></div>
   <div className="pp-status-host" ref={setBatchStatusHost}/>
-  <AlertModalDialog open={!!confirmPlanDelete} onOpenChange={open=>{if(!open)setConfirmPlanDelete(null)}} size="sm" contentClassName="modal canvas-resource-delete-dialog" onCloseAutoFocus={event=>{event.preventDefault();boardRef.current?.focus()}}>
-    <ModalHeader title="删除所选对象？" description={confirmPlanDelete?.description}/>
-    <ModalFooter>
-      <AlertDialog.Cancel asChild><Button variant="outline">取消</Button></AlertDialog.Cancel>
-      <AlertDialog.Action asChild><Button variant="destructive" onClick={()=>confirmPlanDelete?.run()}>删除</Button></AlertDialog.Action>
-    </ModalFooter>
-  </AlertModalDialog>
-  <AlertModalDialog open={resourceDelete?.projectId===project.id} onOpenChange={open=>{if(!open&&!deleteRequest.current)setResourceDelete(null)}} size="sm" busy={deletingResources} contentClassName="modal canvas-resource-delete-dialog" onCloseAutoFocus={event=>{event.preventDefault();(resourceDelete?.fromImage?boardRef.current:document.querySelector<HTMLInputElement>('#canvas-resources input')??boardRef.current)?.focus()}} onEscapeKeyDown={event=>{if(deleteRequest.current)event.preventDefault()}}>
-    <ModalHeader title={resourceDelete?.fromImage?'移除资产？':'删除资源？'} description={<>{resourceDelete?.items.length===1?`「${resourceDelete.items[0]?.assetName}」`:`${resourceDelete?.items.length??0} 个资源`}将移入项目垃圾箱。画布中已使用的内容会保留。</>}/>
-    <ModalFooter error={resourceDeleteError} className="modal-actions">
-      <AlertDialog.Cancel asChild><Button variant="outline" className="ui-button" disabled={deletingResources}>取消</Button></AlertDialog.Cancel>
-      <AlertDialog.Action asChild><Button variant="destructive" className="canvas-resource-delete-confirm" disabled={deletingResources} onClick={event=>{event.preventDefault();void confirmResourceDelete()}}><Trash2 size={15}/>{deletingResources?'正在处理…':resourceDelete?.fromImage?'移除资产':'删除资源'}</Button></AlertDialog.Action>
-    </ModalFooter>
-  </AlertModalDialog>
+
+  {resourceDeleteError&&<p role="alert">{resourceDeleteError}<Button variant="outline" onClick={()=>void confirmResourceDelete()}>重试移入垃圾箱</Button></p>}
   <ModalDialog open={replaceImageOpen} onOpenChange={open=>{if(!open&&!imageUploading)setReplaceImageOpen(false)}} size="md" busy={imageUploading} contentClassName="modal canvas-radix-dialog" onCloseAutoFocus={closeCanvasDialog}>
     <ModalHeader title="替换图片" className="modal-head" closeLabel="关闭"/>
     <ModalBody className="form-stack">
@@ -3777,6 +3772,8 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
     await server.onAdoptCharacterDirection!({canvasId:selectedCanvasId,groupId:activeCharacterPreview.id,outputAssetId:activeCharacterPreview.payload.output_asset_id,direction,versionId})
    }:undefined}
    onClose={()=>setCharacterPreviewGroupId(null)}/></Suspense>}
+  {undoToast.toast}
+  {uxConfirmation&&<DangerConfirmation action={uxConfirmation} onClose={()=>setUxConfirmation(null)}/>}
   {(()=>{
    const modalTarget=sequenceModalState&&canvasMode==='orchestration'?objects.find(o=>o.id===sequenceModalState.objectId):null
    if(!modalTarget)return null
@@ -3804,6 +3801,7 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
     onNotify={msg=>setMessage(msg)}
     job={modalJob}
     onGenerate={sequenceServer?only=>startSequenceJob(modalTarget,{perspective:inferred.perspective,facing:inferred.facing},only):undefined}
+    onStop={modalJob?()=>cancelSequenceJobRequest(modalJob.id):undefined}
     onResume={modalJob?()=>resumeSequenceJobRequest(modalJob.id):undefined}
    />
   })()}

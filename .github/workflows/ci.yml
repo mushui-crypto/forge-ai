@@ -133,6 +133,8 @@ jobs:
           path: ${{ runner.temp }}/item43-evidence/interaction-*.json
           if-no-files-found: ignore
           retention-days: 7
+      - name: Site UX safety and undo in Chrome
+        run: node --experimental-strip-types --test scripts/site-ux-policy.test.mjs scripts/site-ux-browser.mjs
       - name: Sequence frame sheets, mirroring and server jobs
         env:
           DATABASE_URL_TEST: postgresql://postgres@127.0.0.1:54330/forge_ai_test

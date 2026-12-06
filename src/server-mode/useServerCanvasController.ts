@@ -400,6 +400,13 @@ export function useServerCanvasController({data,actorId,canEdit,onSaved,direct=f
     document:data.document,isSavePending,retrySave:!direct&&retryable?retrySave:undefined,discardChanges:direct?undefined:()=>readCanvas(true),directSave,objects,status:'ready',error:direct?directSave.error:error,saveState:direct?directSave.status:saveState,load,persist,readyProjectId:projectId,
     prepareWorkflowEdit,refreshAfterWorkflowSave,connectionPort:port,refreshConnections:load,workflowDefinitions,workflowBindings,workflowBindingError,retryWorkflowBindings,objectIdMap:objectIdMap.current,
     bindWorkflowNode:({objectId,...input})=>binding(objectId,input),unbindWorkflowNode:objectId=>binding(objectId),
+    async restoreResource(assetId){
+      if(!canEdit)throw new Error('当前账号无法恢复资源。')
+      const route=`${path}/assets/${encodeURIComponent(assetId)}` as const
+      const {asset}=await apiClient.get<{asset:{revision:number;deletedAt?:string|null}}>(route)
+      if(asset.deletedAt)await apiClient.post(`${route}/restore`,{expectedRevision:asset.revision})
+      invalidateCanvasResourceCache(projectId)
+    },
     async trashResource(assetId){
       if(!canEdit)throw new Error('当前账号无法删除资源。')
       const assetRoute=`${path}/assets/${encodeURIComponent(assetId)}` as const

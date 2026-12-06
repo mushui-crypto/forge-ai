@@ -86,6 +86,7 @@ const fixture=`(() => {
     else if(path.endsWith('/sequence-frames/viewpoint')){status=current.viewpointStatus??200;data={viewpoint:current.viewpoint}}
     else if(path.endsWith('/sequence-frames/infer-viewpoint'))data={perspective:current.viewpoint?.perspective??'side',perspectiveSource:'model',facing:'right',symmetric:true,reason:''}
     else if(path.endsWith('/sequence-frames/jobs')&&method==='POST'){
+      if(scenario==='jobs-unavailable')return Response.json({data:null,error:{code:'UNAVAILABLE',message:'暂时无法生成'},meta:{}},{status:503})
       const body=JSON.parse(options.body);playtest.started.push(body)
       const topdown=body.perspective==='topdown'
       data={job:withResult(job('running',topdown?topdownSheets():sideSheets(['running','pending','pending']),{id:'job-new',perspective:body.perspective,directions:topdown?topdownDirections:['right','left']})),created:true}
@@ -122,6 +123,12 @@ try{
       await browser.navigate(new URL('?view=canvas&project=project&canvas=canvas&scenario='+scenario,vite.resolvedUrls.local[0]).href)
       await browser.wait(`document.querySelector(${JSON.stringify(hero+' img')})?.naturalWidth>0`,'hero image loaded')
       await browser.clickSelector(hero)
+      if(scenario==='no-frames'){
+        await browser.clickSelector('button[aria-label="AI 工具"]')
+        await browser.wait('!!document.querySelector("[role=menu]")','AI menu opened by click')
+        assert.equal(await browser.evaluate('!!document.querySelector("[role=dialog]")'),false,'AI trigger only opens menu')
+        await browser.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+      }
       await browser.clickSelector('button[aria-label="画布试玩"]')
       const crashed='Boolean(document.querySelector(".workspace-route-not-found"))'
       if(scenario==='malformed-job'){
@@ -148,8 +155,26 @@ try{
       assert.equal(state.playbar,true,scenario+': play controls missing\n'+errors.join('\n'))
       assert.deepEqual(errors,[],scenario+': errors while playing')
       console.log(scenario+' · '+(state.badge??'no badge')+' · played without errors')
+      if(scenario==='running'){
+        await browser.click('停止生成',playbar+' button')
+        await browser.wait('window.playtestFixture.cancelled.length===1','server cancellation')
+        assert.equal(await browser.evaluate(`!!document.querySelector(${JSON.stringify(playbar)})`),true,'stop leaves user in play')
+      }
+      if(scenario==='jobs-unavailable'){
+        assert.match(await browser.evaluate(`document.querySelector(${JSON.stringify(playbar)}).textContent`),/序列帧未就绪，当前以原图试玩/)
+        assert.equal(await browser.evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(playbar+' button')})).some(button=>button.textContent==='重试生成')`),true)
+      }
+      if(scenario==='no-frames'){
+        const before=await browser.evaluate('window.playtestFixture.started.length')
+        await browser.click('俯视角',playbar+' button')
+        await browser.wait('!!document.querySelector("[role=alertdialog]")','cost review')
+        assert.match(await browser.evaluate('document.querySelector("[role=alertdialog]").textContent'),/15 张图 · 约 10 分钟/)
+        assert.equal(await browser.evaluate('window.playtestFixture.started.length'),before,'switch does not generate before confirmation')
+        await browser.click('取消','[role=alertdialog] button')
+        assert.equal(await browser.evaluate('window.playtestFixture.started.length'),before,'cancel preserves current perspective')
+      }
       await browser.clickSelector('.canvas-playbar-btn.is-exit')
       await browser.wait(`!document.querySelector(${JSON.stringify(playbar)})`,'left play')
     }
-  }finally{await browser.close()}
+  }catch(error){console.error(await browser.evaluate('document.body.innerText'));console.error(browser.errors);throw error}finally{await browser.close()}
 }finally{await vite.close()}

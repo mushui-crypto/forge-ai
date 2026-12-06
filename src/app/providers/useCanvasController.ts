@@ -259,16 +259,19 @@ export function useCanvasController(projectId:string){
   if(!api){const connected=await runtime.connectExisting();if(!connected.ok)return connected;api=connected.value;accessRef.current=api}
   return api.prototype.generateGame(input)
  },[runtime])
- const trashResource=async(assetId:string)=>{
+ const changeResourceTrash=async(assetId:string,restore=false)=>{
   const api=accessRef.current
   if(!api)throw new Error('资源服务尚未就绪。')
   const detail=await api.asset.details({projectId,assetId})
   if(!detail.ok)throw new Error(detail.error.message)
-  if(!detail.value.asset.deletedAt){
-   const result=await api.asset.changeMetadata({projectId,assetId,expectedRevision:detail.value.asset.revision,action:'trash',actorId:'local-user',idempotencyKey:crypto.randomUUID()})
+  if(Boolean(detail.value.asset.deletedAt)===restore){
+   const result=await api.asset.changeMetadata({projectId,assetId,expectedRevision:detail.value.asset.revision,action:restore?'restore_asset':'trash',actorId:'local-user',idempotencyKey:crypto.randomUUID()})
    if(!result.ok)throw new Error(result.error.message)
   }
-  if(alive.current&&projectRef.current===projectId)setMaterials(items=>items.filter(item=>item.assetId!==assetId))
+  if(alive.current&&projectRef.current===projectId){if(restore)await load();else setMaterials(items=>items.filter(item=>item.assetId!==assetId))}
  }
- return{document,objects,status,error,saveState,load,persist,connectionPort,refreshConnections,add,generateGame,submitAgentTask,placeAgentOutput,bindWorkflowNode,unbindWorkflowNode,workflowDefinitions,workflowBindings,workflowBindingError,retryWorkflowBindings:()=>{void load()},agentTasks,objectIdMap,materials,trashResource,importImage,addMaterialReference,saveAsset,readyProjectId,recoveryWarning,recovery}
+ const trashResource=(id:string)=>changeResourceTrash(id)
+ const restoreResource=(id:string)=>changeResourceTrash(id,true)
+
+ return{document,objects,status,error,saveState,load,persist,connectionPort,refreshConnections,add,generateGame,submitAgentTask,placeAgentOutput,bindWorkflowNode,unbindWorkflowNode,workflowDefinitions,workflowBindings,workflowBindingError,retryWorkflowBindings:()=>{void load()},agentTasks,objectIdMap,materials,trashResource,restoreResource,importImage,addMaterialReference,saveAsset,readyProjectId,recoveryWarning,recovery}
 }

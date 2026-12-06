@@ -219,8 +219,8 @@ test('real browser interactions verify export flow, canvas save sync, asset auto
     return true
   })()`)
 
-  await browser.wait('document.querySelector("button[aria-label=\'添加到画布\']") !== null', 'add-to-canvas action rendered')
-  await browser.clickSelector('button[aria-label="添加到画布"]')
+  await browser.wait('document.querySelector("button[aria-label=\'转为画布文本\']") !== null', 'add-to-canvas action rendered')
+  await browser.clickSelector('button[aria-label="转为画布文本"]')
   await browser.wait('document.querySelector(".director-reply-feedback")?.textContent === "已添加到画布，等待保存。"', 'waiting save feedback')
   addTextCalls = await browser.evaluate('window.__addTextCalls')
   assert.equal(addTextCalls, 1)

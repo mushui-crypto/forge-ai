@@ -5,7 +5,7 @@ import { restoreDialogFocus } from '@/components/ui/dialog-focus'
 import { demoCover } from './demo-covers'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useMaterialResource } from '@/app/service-access/material-preview'
-import { Dialog, Popover } from 'radix-ui'
+import { Dialog, Popover, DropdownMenu } from 'radix-ui'
 import { ArrowRight, Box, ClipboardCheck, ArrowDownToLine, Grid2X2, Layers3, Sparkles, Workflow, Check, ChevronDown, FolderKanban, Image, FileText, AudioLines, Film, PenLine, Plus } from 'lucide-react'
 import { classifyProjectAsset, type ProjectAssetCategory } from '@/presentation/project-asset-categories'
 import { apiClient, ApiClientError } from '@/api/client'
@@ -221,7 +221,7 @@ const homePromptTemplates = [
   { label: '轻量叙事解谜', prompt: '我想做一个手绘悬疑风格的轻量叙事解谜游戏，通过场景线索和角色对白推进剧情，请帮我生成世界观设定、视觉方向与开发计划。' },
 ] as const
 
-export function CreationHome({ projects, entries, projectId, assets, prompt, onPrompt, onSelect, onCreate, onEntry, onAsset, onSend, onTools, sending, sendDisabled, retrying, draftBusy }: {
+export function CreationHome({ projects, entries, projectId, assets, prompt, onPrompt, onSelect, onCreate, onEntry, onDeleteProject, onAsset, onSend, onTools, sending, sendDisabled, retrying, draftBusy }: {
   projects: WorkspaceProject[]
   entries: WorkspaceEntry[]
   projectId: string
@@ -231,6 +231,7 @@ export function CreationHome({ projects, entries, projectId, assets, prompt, onP
   onSelect: (id: string) => void
   onCreate: (opener: HTMLElement | null) => void
   onEntry: (entry: WorkspaceEntry) => void
+  onDeleteProject?: (id:string,opener:HTMLElement) => void
   onAsset: (asset: LibraryAsset) => void
   onSend: () => void
   onTools: (tab: typeof homeTools[number][0] | 'projects') => void
@@ -256,7 +257,7 @@ export function CreationHome({ projects, entries, projectId, assets, prompt, onP
           next?.click()
         }}>
           {(['agents','tools'] as const).map(value=><button key={value} id={`home-${value}-tab`} aria-controls="home-mode-panel" role="tab" tabIndex={mode===value?0:-1} aria-selected={mode===value} onClick={()=>setMode(value)}>
-            {value==='agents'?<>{mode==='agents'?<img src={homeAgentsSelectedIcon} alt=""/>:<Sparkles size={16} aria-hidden="true"/>}Agents</>:<><Grid2X2 size={16} aria-hidden="true"/>Tools</>}
+            {value==='agents'?<>{mode==='agents'?<img src={homeAgentsSelectedIcon} alt=""/>:<Sparkles size={16} aria-hidden="true"/>}AI 导演</>:<><Grid2X2 size={16} aria-hidden="true"/>创作工具</>}
           </button>)}
         </div>
         {mode==='agents'?<div key="agents" className="home-composer"><form id="home-mode-panel" role="tabpanel" aria-labelledby="home-agents-tab" className="home-agent-panel" onSubmit={event=>{event.preventDefault();if(canSend)onSend()}}>
@@ -266,7 +267,7 @@ export function CreationHome({ projects, entries, projectId, assets, prompt, onP
           </div>
           <div className="home-composer-footer">
             <ProjectPicker projects={projects} projectId={projectId} onSelect={onSelect} onCreate={onCreate}/>
-            <span><Sparkles size={16}/>Game Director</span>
+            <span><Sparkles size={16}/>AI 导演</span>
             <Button className="ui-button primary home-submit" aria-label={sending?'发送中…':retrying?'重试发送':'发送创作需求'} title={sending?'发送中…':retrying?'重试发送':'发送创作需求'} disabled={!canSend}>{sending?<span role="status">…</span>:<ArrowRight size={18}/>}</Button>
           </div>
         </form></div>:<div key="tools" id="home-mode-panel" role="tabpanel" aria-labelledby="home-tools-tab" className="home-tool-grid">
@@ -280,11 +281,11 @@ export function CreationHome({ projects, entries, projectId, assets, prompt, onP
         {!draftBusy&&!recentEntries.length&&<EmptyState title="暂无最近项目"/>}
         {recentEntries.map(entry=>{
           const draft=entry.kind==='draft'
-          return <button type="button" className="home-project-card" key={entry.kind+':'+entry.id}
+          return <div className="home-project-card-wrap" key={entry.kind+':'+entry.id}><button type="button" className="home-project-card"
             aria-label={draft?`草稿：${entry.name}`:undefined} disabled={draft&&draftBusy} onClick={()=>onEntry(entry)}>
             <ProjectCover entry={entry} className="home-project-art"/>
-            <div className="home-project-info"><strong>{entry.name}</strong><ArrowRight size={16} aria-hidden="true"/></div>
-          </button>
+            <div className="home-project-info"><strong>{entry.name}</strong>{draft&&<small>草稿</small>}<ArrowRight size={16} aria-hidden="true"/></div>
+          </button>{!draft&&projects.find(p=>p.id===entry.id)?.role==='owner'&&onDeleteProject&&<DropdownMenu.Root><DropdownMenu.Trigger asChild><Button variant="ghost" aria-label={`项目操作：${entry.name}`}>⋯</Button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="canvas-file-menu"><DropdownMenu.Separator/><DropdownMenu.Item className="danger-trigger" onSelect={()=>onDeleteProject(entry.id,document.activeElement as HTMLElement)}>删除项目</DropdownMenu.Item></DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>}</div>
         })}
       </div>
     </section>

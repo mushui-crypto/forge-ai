@@ -160,37 +160,37 @@ export function DirectorHistory({projects,onOpen,onNew,refreshKey,activeId,compa
     })
     return ()=>signal.abort()
   },[projects,refreshKey])
-  const [editing,setEditing]=useState<{id:string;title:string;deleting:boolean}|null>(null)
+  const [historyDanger,setHistoryDanger]=useState<DangerAction|null>(null)
+  const [editing,setEditing]=useState<{id:string;title:string}|null>(null)
   const [saving,setSaving]=useState(false)
   async function update(row:Conversation){
-    if(!editing||saving||(!editing.deleting&&!editing.title.trim()))return
-    if(editing.deleting&&canDelete&&!canDelete(row.id)){setStatus('请先完成这条消息的发送。');return}
+    if(!editing||saving||!editing.title.trim())return
     setSaving(true);setStatus('')
     try{
       const route=`${path(row.projectId)}/conversations/${encodeURIComponent(row.id)}` as const
-      if(editing.deleting)await apiClient.delete(route)
-      else await apiClient.patch(route,{title:editing.title.trim()})
-      onChanged?.(row.id,editing.deleting)
+      await apiClient.patch(route,{title:editing.title.trim()})
+      onChanged?.(row.id,false)
       setEditing(null)
     }catch(error){setStatus(error instanceof Error?error.message:'更新会话失败。')}
     finally{setSaving(false)}
   }
   const rows=<>
+    {historyDanger&&<DangerConfirmation action={historyDanger} onClose={()=>setHistoryDanger(null)}/>}
     {status&&<p role="status">{status}</p>}
     {projects.map(project=>{
       const conversations=entries.filter(row=>row.projectId===project.id)
       return conversations.length>0&&<section key={project.id} aria-label={project.name}>{(!compact||projects.length>1)&&<h3>{project.name}</h3>}
         {conversations.map(row=><div className="director-history-row" key={row.id}>
           {editing?.id===row.id?<form onSubmit={event=>{event.preventDefault();void update(row)}}>
-            {editing.deleting?<span>删除「{row.title}」？</span>:<input aria-label="会话名称" autoFocus maxLength={80} value={editing.title} onChange={event=>setEditing({...editing,title:event.target.value})}/>}
-            <Button size="sm" disabled={saving||(!editing.deleting&&!editing.title.trim())}>{editing.deleting?'确认删除':'保存'}</Button>
+            {<input aria-label="会话名称" autoFocus maxLength={80} value={editing.title} onChange={event=>setEditing({...editing,title:event.target.value})}/>}
+            <Button size="sm" disabled={saving||!editing.title.trim()}>保存</Button>
             <Button type="button" size="sm" disabled={saving} onClick={()=>setEditing(null)}>取消</Button>
           </form>:<>
             <Button className="ui-button director-history-name" title={row.title} aria-current={row.id===activeId?'true':undefined}
               onClick={()=>{setOpen(false);onOpen(target(row))}}>{row.title}</Button>
             {canManage&&<div className="director-history-row-actions" role="group" aria-label={`会话操作：${row.title}`}>
-              <Button variant="ghost" size="icon-sm" aria-label={`重命名：${row.title}`} onClick={()=>setEditing({id:row.id,title:row.title,deleting:false})}><Pencil size={14}/></Button>
-              <Button variant="ghost" size="icon-sm" aria-label={`删除：${row.title}`} onClick={()=>setEditing({id:row.id,title:row.title,deleting:true})}><Trash2 size={14}/></Button>
+              <Button variant="ghost" size="icon-sm" aria-label={`重命名：${row.title}`} onClick={()=>setEditing({id:row.id,title:row.title})}><Pencil size={14}/></Button>
+              <Button variant="ghost" size="icon-sm" aria-label={`删除：${row.title}`} className="danger-trigger" onClick={event=>setHistoryDanger({title:`删除对话「${row.title}」？`,description:'全部对话消息与产物引用记录将被永久移除，无法撤销。已保存的画布内容和资产会保留。',confirmLabel:'删除对话',opener:event.currentTarget,run:async()=>{if(canDelete&&!canDelete(row.id))throw new Error('请先完成这条消息的发送。');await apiClient.delete(`${path(row.projectId)}/conversations/${encodeURIComponent(row.id)}`);setEntries(items=>items.filter(item=>item.id!==row.id));onChanged?.(row.id,true)}})}><Trash2 size={14}/></Button>
             </div>}
           </>}
         </div>)}
@@ -458,7 +458,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
   async function rerun(id:string,action:'rerun'|'continue'='rerun'){
     if(writing.current)return
     if(action==='rerun'){
-      setConfirmation({title:'重新执行？',description:'重新执行会创建独立执行记录，可能产生额外费用。',confirmLabel:'重新执行',opener:document.activeElement instanceof HTMLElement?document.activeElement:null,run:()=>executeRun(id,action)})
+      setConfirmation({title:'重新执行？',description:'重新执行会保留已有产物和执行记录，并创建新的执行记录，可能产生额外费用。',confirmLabel:'重新执行',opener:document.activeElement instanceof HTMLElement?document.activeElement:null,run:()=>executeRun(id,action)})
     }else await executeRun(id,action)
   }
   async function executeRun(id:string,action:'rerun'|'continue'){
@@ -532,7 +532,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
     {detail&&<>
       {resolvedExperience&&!compact&&<DirectorExperienceRoutingCard experience={resolvedExperience} onOpenExport={onOpenExport} onOpenCanvas={onOpenCanvas}/>}
       {!compact&&<h3>{detail.conversation.title}</h3>}
-      {!compact&&<details><summary>对话累计 Token</summary><p>{usageText(invocations)}</p></details>}
+      {!compact&&<details><summary>技术信息</summary><p>{usageText(invocations)}</p></details>}
       <div className="server-director-messages" ref={messagesRef} role="log" aria-label="对话消息" onScroll={event=>{
         const list=event.currentTarget
         followMessages.current=list.scrollHeight-list.scrollTop-list.clientHeight<32
@@ -621,7 +621,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                   <div><span>当前</span><p>{contextValueText(change.before)||'（空）'}</p></div>
                   <div><span>替换为</span><p>{contextValueText(change.after)||'（空）'}</p></div>
                 </div>)}
-                {proposalResolution?.status==='applied'?<p className="director-context-resolution" role="status">已写回项目上下文{proposalResolution.projectRevision?` · Revision ${proposalResolution.projectRevision}`:''}</p>
+                {proposalResolution?.status==='applied'?<p className="director-context-resolution" role="status">已同步到项目信息</p>
                   :proposalResolution?.status==='cancelled'?<p className="director-context-resolution" role="status">已取消</p>
                   :proposalResolution?.status==='stale'?<p className="director-context-resolution" role="status">项目上下文已变化，请重新生成草稿。</p>
                   :<div className="director-context-proposal-actions">
@@ -641,7 +641,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
               {reply&&visibleMessage&&!artifact&&<Tooltip.Provider delayDuration={200}><div className="director-reply-actions" role="group" aria-label="回复操作">
                 <ReplyAction boundary={messagesRef.current?.parentElement} action="copy" label="复制" tooltip={copied===reply.id?'已复制':'复制'} onClick={()=>void copyReply(visibleMessage,false,reply.id)}>{copied===reply.id?<Check/>:<Copy/>}</ReplyAction>
                 {planConfirmation&&confirmationPlanId&&<Button type="button" size="sm" variant="ghost" onClick={()=>openPlanBoard(confirmationPlanId)}>{canvasActions?'定位制作规划':'查看制作画布'}</Button>}{planConfirmation&&confirmationPlanId&&<SequenceFramePanel projectId={detail.conversation.projectId} anchorId={confirmationPlanId} assetId={run?.id??reply?.id??'asset'} />}
-                {!planConfirmation&&canWrite&&canvasActions&&<ReplyAction boundary={messagesRef.current?.parentElement} action="add-to-canvas" label="添加到画布" onClick={()=>addTextToCanvas(visibleMessage)}><FilePlus2 aria-hidden="true"/></ReplyAction>}
+                {!planConfirmation&&canWrite&&canvasActions&&<ReplyAction boundary={messagesRef.current?.parentElement} action="add-to-canvas" label="转为画布文本" onClick={()=>addTextToCanvas(visibleMessage)}><FilePlus2 aria-hidden="true"/></ReplyAction>}
                 {canWrite&&<ReplyAction boundary={messagesRef.current?.parentElement} action="quote" label="引用回复" disabled={busy||retrying} onClick={()=>quoteReply(reply.id)}><Quote aria-hidden="true"/></ReplyAction>}
                 <ReplyAction boundary={messagesRef.current?.parentElement} action="read" label="完整阅读" onClick={event=>openReading({reference:messageRef!,title:'完整回复',text:visibleMessage,allowAddToCanvas:!planConfirmation},event.currentTarget)}><Maximize2 aria-hidden="true"/></ReplyAction>
               </div></Tooltip.Provider>}
@@ -654,7 +654,7 @@ export function DirectorThread({active,userId,scope,canWrite,canManageProject=fa
                 }}>{linkedPlan?'查看制作画布':waiting?'正在拆解任务…':local?.error||conversionRun?'重新拆解任务':'自动拆解任务清单'}<ArrowRight aria-hidden="true" size={16}/></Button>
                 {canManageProject&&!scope&&<Button type="button" variant="outline" size="sm" disabled={Boolean(syncingContextId)||busy} onClick={()=>void syncProjectContext(reply.id,visibleMessage)}><FolderSync size={14} aria-hidden="true"/>{syncingContextId===reply.id?'正在同步…':'同步到项目信息'}</Button>}
               </div>}
-              {reply&&reply.id===latestReply?.id&&(!run||run.jobState==='completed')&&canWrite&&!working&&!busy&&!retrying&&!pendingContextProposalId&&
+              {reply&&reply.id===latestReply?.id&&(!run||run.jobState==='completed')&&canWrite&&!working&&!busy&&!retrying&&!pendingContextProposalId&&!contextProposal&&!isProductionBrief(visibleMessage??'',artifact,run?planIntent.get(run.id):undefined)&&
                 <div className="director-suggested-actions" role="group" aria-label="下一步">{latestActions.map(action=><Button key={action.label} type="button" size="sm" variant="outline"
                   onClick={()=>void send({},undefined,action.prompt,{quotedReplyId:reply.id,autoReferenceDelivery:imageForReply(reply.id),contextObjectId:run?.deliveries?.length===1&&run.deliveries[0]?.kind==='text'?run.deliveries[0].canvasObjectId??run.deliveries[0].id:undefined})}>{action.label}<ArrowUpRight size={13} aria-hidden="true"/></Button>)}</div>}
             </article>}
