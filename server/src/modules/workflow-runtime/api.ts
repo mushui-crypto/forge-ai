@@ -1,4 +1,5 @@
 import { isWorkflowImageSize, supportsImageSizeSelection, type WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
+import { imageSizeSelectionModels } from '../admin/route-resolver.ts'
 import {countWorkflowDispatches,generationMedia,workflowGenerationLimit} from './generation-policy.ts'
 import {fixtureMultiReference,isMultiReferenceGenerator,orderedReferenceSources,validateMultiReferenceSources} from './multi-reference.ts'
 import { getCanvasOutputNodes,maxCanvasOutputs,readCanvasOutputStrategy } from './canvas-projection.ts'
@@ -125,7 +126,7 @@ export class WorkflowExecutionApi {
           outputError(503,'UNSUPPORTED_NODE_CAPABILITY','此项目未开启 Output 的生成能力。')
         }
         if ((command.aspectRatio || command.imageSize) &&
-          (source.generationType !== 'image' || command.imageSize && !supportsImageSizeSelection(model))) {
+          (source.generationType !== 'image' || command.imageSize && !supportsImageSizeSelection(model, imageSizeSelectionModels()))) {
           outputError(422,'INVALID_REQUEST','当前 Output 不支持所选图片设置。')
         }
         if(source.generationType==='image')await this.requireImageMedia()
@@ -169,7 +170,7 @@ export class WorkflowExecutionApi {
           aspectRatio=snapshot?.settings?.aspectRatio
           const baseNode=snapshot?.graph?.nodes.find(item=>item.id===snapshot.settings?.nodeId)
           const baseSize=snapshot?.settings?.imageSize??(baseNode?.parameters as {size?:unknown}|null)?.size
-          if(supportsImageSizeSelection(model)&&isWorkflowImageSize(baseSize))imageSize=baseSize
+          if(supportsImageSizeSelection(model, imageSizeSelectionModels())&&isWorkflowImageSize(baseSize))imageSize=baseSize
         }
         const prompt=joinWorkflowPrompts(frozenOutputValues(node.inputs,inputs).prompt)
         if(typeof prompt==='string'&&this.maxPromptBytes!==undefined&&Buffer.byteLength(prompt)>this.maxPromptBytes){

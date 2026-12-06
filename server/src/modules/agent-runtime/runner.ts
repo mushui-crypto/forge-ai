@@ -13,7 +13,7 @@ import sharp from 'sharp'
 import { parseCanvasRatio } from '../../../../src/infrastructure/repository/canvas-generation.ts'
 import { isProjectContextProposal, parseProjectContextProposal, serializeProjectContextProposal, type ProjectContextChange } from '../../../../src/agent/project-context-proposal.ts'
 import type { CanvasGeneration, CanvasGenerationCandidate } from '../../../../src/infrastructure/repository/canvas-generation.ts'
-import { getTokenBoxConfig } from '../../../tokenbox-gateway.mjs'
+import { createRouteResolver } from '../admin/route-resolver.ts'
 import { ConversationRepository } from './conversation-repository.ts'
 import { productionCanvasWriteIntent, routeDirectorConversation, directorChatImageRestriction, decodeDirectorPlanResponse, decodeDirectorControlResponse, directorDecision, directorPrompt, directorSchema, directorControlSchema } from './director-plan.ts'
 import { createHash, randomUUID } from 'node:crypto'
@@ -121,9 +121,8 @@ export class ServerAgentRunner {
     })
     const director='director'in stored?stored.director:undefined
     if(director?.modelId){
-      const config=getTokenBoxConfig()
-      const selected=director.generationType==='image'?config.image:config.llm
-      if(!selected.configured||selected.modelId!==director.modelId)throw new ModelProviderError('not_configured')
+      const resolved=await createRouteResolver(this.pool)(director.generationType==='image'?'image':'llm')
+      if(!resolved||resolved.modelId!==director.modelId)throw new ModelProviderError('not_configured')
     }
     const detail=director?await this.prepareDirector(job,stored as DirectorRunDetail&{run:RuntimeRunPayload},signal):stored as RuntimeDetail&{run:RuntimeRunPayload}
     if(!detail)return

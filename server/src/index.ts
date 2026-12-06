@@ -20,7 +20,7 @@ import { createStorageProviderFromEnvironment } from './modules/storage/provider
 import { MaterialDerivativeRunner } from './modules/storage/derivative-runner.ts'
 import { getTokenBoxConfig, imageRequestTimeout } from '../tokenbox-gateway.mjs'
 import { importDefaultProvidersFromEnv } from './modules/admin/provider-repository.ts'
-import { createRouteResolver } from './modules/admin/route-resolver.ts'
+import { createRouteResolver, imageSizeSelectionModels } from './modules/admin/route-resolver.ts'
 import { createD2TextRuntime, type WorkflowTextProvider, type WorkflowImagePolicy } from './modules/workflow-runtime/d2-text.ts'
 import { MembershipService } from './modules/membership/service.ts'
 import type { Pool } from 'pg'
@@ -96,7 +96,7 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
     projectId,model:textModel,dispatchLimit,
     maxPromptBytes:textMaxPromptBytes,maxOutputTokens:256,timeoutMs:testText?.timeoutMs??90000,
   },testText?'stub':'tokenbox',testImage??(imageModel?{model:imageModel.modelId,dispatchLimit:imageLimit,referenceImages:true,
-    resolutionSelection:supportsImageSizeSelection(imageModel.modelId),timeoutMs:imageRequestTimeout(),
+    resolutionSelection:supportsImageSizeSelection(imageModel.modelId, imageSizeSelectionModels()),timeoutMs:imageRequestTimeout(),
     orderedReferences:process.env.FORGE_WORKFLOW_IMAGE_MULTI_REFERENCE_ENABLED==='true',
     generate:input=>adapter.image({...input,source:'workflow.image',invocationId:input.taskId})}:undefined)):undefined
   // T2: 启动时幂等导入默认 Provider（表为空才导入）；失败不阻断启动。

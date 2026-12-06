@@ -24,6 +24,13 @@ export function invalidateRouteCache(role?: ModelRole): void {
   else cache.clear()
 }
 
+/** 支持分辨率选择（2048/4096）的图片模型，可由环境变量扩展，默认含 gpt-image-2.6。 */
+export function imageSizeSelectionModels(env: NodeJS.ProcessEnv = process.env): string[] {
+  const raw = env.FORGE_IMAGE_SIZE_SELECTION_MODELS
+  if (!raw) return []
+  return raw.split(',').map(item => item.trim()).filter(Boolean)
+}
+
 /**
  * 每次派发解析一次路由：优先读 model_route（短 TTL 缓存），无可用路由时回退环境变量。
  * 返回的配置在本次请求内固定（含整个流式过程）。
