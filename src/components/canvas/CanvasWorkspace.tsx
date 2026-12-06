@@ -592,7 +592,6 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
  const [canvasMode,setCanvasMode]=useState<'orchestration'|'playable'>('orchestration')
  const [playableHeroId,setPlayableHeroId]=useState<string|null>(null)
  const [playableRender,setPlayableRender]=useState<{x:number;y:number;facing:SequenceFacing;action:'idle'|'move'|'action';frameIndex:number}|null>(null)
- const undoToast=useUndoToast(project.id)
  const [uxConfirmation,setUxConfirmation]=useState<DangerAction|null>(null)
  const [playableAutoStatus,setPlayableAutoStatus]=useState<'idle'|'generating'|'ready'|'fallback'>('idle')
  const [playableFrameUrls,setPlayableFrameUrls]=useState<Record<string,string>>({})
@@ -957,6 +956,7 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
  const prototypeStarted=useRef(false)
  const [,setAgentTaskResult]=useState<{taskId:string;runId:string;status:string;assetId:string|null;sourceObjectId:string}|null>(null)
  const [past,setPast]=useState<CanvasHistory[]>([])
+ const undoToast=useUndoToast(project.id+':'+(canvas.document?.id??''),past.at(-1))
  const [future,setFuture]=useState<CanvasHistory[]>([])
  const modalOpener=useRef<HTMLElement|null>(null)
  const closeCanvasDialog=(event:Event)=>restoreDialogFocus(event,modalOpener.current,boardRef.current)
@@ -1423,7 +1423,7 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
  const commit=(next:CanvasObject[],before=objectsRef.current)=>{if(!canEdit||planEditBusy.current)return;next=fitTextHeights(next,before);setPast(p=>[...p.slice(-39),{before,after:next}]);setFuture([]);objectsRef.current=next;setObjects(next);canvas.persist(next)}
  const canStepHistory=(entry:CanvasHistory|undefined):entry is CanvasHistory=>
   historyStepAllowed(entry,canEdit,planEditBusy.current,canvas.saveState,isSavePending)
- const undo=()=>{
+ const undoStep=(propagateError=false)=>{
   const entry=past.at(-1)
   if(!canStepHistory(entry))return
   if('connection' in entry){boardRef.current?.dispatchEvent(new CustomEvent('forge-connection-history',{detail:'undo'}));return}
@@ -1432,13 +1432,14 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
   if(entry.planInverse){
    return persistPlanEdit(previous,{inverse:entry.planInverse}).then(planInverse=>{
     setPast(stack=>stack.slice(0,-1));setFuture(stack=>[...stack,{...entry,planInverse}])
-   }).catch(error=>setMessage(error.message));return
+   }).catch(error=>{setMessage(error.message);if(propagateError)throw error});
   }
   setFuture(f=>[...f,entry]);setPast(p=>p.slice(0,-1))
   objectsRef.current=previous;setObjects(previous);canvas.persist(previous,'history');setSelected([]);if(panel!=='agent')setPanel('info')
  }
+ const undo=()=>{void undoStep()}
  const undoLatest=useRef<()=>void|Promise<void>>(()=>{})
- useEffect(()=>{undoLatest.current=()=>{if(!canStepHistory(past.at(-1)))throw new Error('正在保存画布，请稍后撤销。');boardRef.current?.focus({preventScroll:true});return undo()}})
+ useEffect(()=>{undoLatest.current=()=>{if(!canStepHistory(past.at(-1)))throw new Error('正在保存画布，请稍后撤销。');boardRef.current?.focus({preventScroll:true});return undoStep(true)}})
  const redo=()=>{
   const entry=future.at(-1)
   if(!canStepHistory(entry))return
@@ -2093,13 +2094,13 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
   setConfirmPlanDelete({description:`将移除 ${removed.size} 个普通对象、${plans.filter(plan=>plan.remove).length} 份规划、${plans.reduce((sum,p)=>sum+p.groupCount,0)} 个阶段和 ${plans.reduce((sum,p)=>sum+p.taskCount,0)} 项任务。运行成果保留，删除后可以撤销。`,run:()=>{setConfirmPlanDelete(null);
   if(objectsRef.current!==before){setMessage('画布已更新，请重新选择要删除的对象。');return}
   void persistPlanEdit(after,{plans}).then(planInverse=>{
-    setPast(p=>[...p.slice(-39),{...entry,planInverse}]);setFuture([]);setMessage('已删除所选对象。');undoToast.notify('已删除所选对象',()=>undoLatest.current())
+    const deletionEntry={...entry,planInverse};setPast(p=>[...p.slice(-39),deletionEntry]);setFuture([]);setMessage('已删除所选对象。');undoToast.notify('已删除所选对象',()=>undoLatest.current(),deletionEntry)
   }).catch(error=>setMessage(error.message))}})
   return
  }
  setPast(p=>[...p.slice(-39),entry])
  setFuture([]);objectsRef.current=after;setObjects(after);canvas.persist(after)
- setSelected([]);setReference(r=>r.filter(id=>!selected.includes(id)));undoToast.notify('已删除所选对象',()=>undoLatest.current());if(panel!=='agent')setPanel('info');if(runningNodeRemoved){setNodeRuns(current=>current.filter(run=>!removed.has(run.targetId)));setMessage('已删除 Output，正在运行的结果不会写回画布。')}}
+ setSelected([]);setReference(r=>r.filter(id=>!selected.includes(id)));undoToast.notify('已删除所选对象',()=>undoLatest.current(),entry);if(panel!=='agent')setPanel('info');if(runningNodeRemoved){setNodeRuns(current=>current.filter(run=>!removed.has(run.targetId)));setMessage('已删除 Output，正在运行的结果不会写回画布。')}}
  const pasteLayers=(items:CanvasObject[],suffix='')=>{
   const ids=new Map(items.map(item=>[item.id,`draft:${crypto.randomUUID()}`]))
   const copies=items.map(item=>({...item,id:ids.get(item.id)!,parentId:item.parentId?(ids.get(item.parentId)??(objectsRef.current.some(o=>o.id===item.parentId)?item.parentId:null)):null,

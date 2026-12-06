@@ -328,9 +328,9 @@ export function VisualAnchorsPopover({
                         size="icon-sm"
                         className="visual-anchor-remove danger-trigger"
                         aria-label={`移除主画风 ${styleAnchor.name}`}
-                        title="取消主画风"
+                        title="移除主画风"
                         disabled={busy}
-                        onClick={() => void deleteAnchor(styleAnchor.id)}
+                        onClick={event => setConfirmation({title:`移除主画风「${styleAnchor.name}」？`,description:'当前项目的主画风绑定将被移除，无法撤销。原始图片、画布对象和已生成的资产会保留。',confirmLabel:'移除主画风',opener:event.currentTarget,run:async()=>{if(!await deleteAnchor(styleAnchor.id))throw new Error('移除失败，请重试。')}})}
                       >
                         <X size={14} aria-hidden="true" />
                       </Button>

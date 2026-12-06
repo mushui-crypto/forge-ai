@@ -110,7 +110,9 @@ try {
   const key=async(key,code,modifiers=0,windowsVirtualKeyCode)=>{
     for(const type of ['keyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key,code,modifiers,windowsVirtualKeyCode})
   }
+  await call('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{const original=window.fetch.bind(window);window.fetch=(url,options)=>{if(window.failPlanUndo&&options?.method==='PATCH'&&JSON.parse(options.body??'{}').planEdit?.inverse){window.failPlanUndo=false;return Promise.resolve(Response.json({data:null,error:{code:'CONFLICT',message:'注入规划撤销失败，请重试'},meta:{}},{status:409}))}return original(url,options)}})()`})
   await call('Page.enable');await call('Runtime.enable');await call('Log.enable')
+  await call('Page.reload')
   await call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
   await wait(()=>document.querySelectorAll('button').length>0,'local startup')
   const api=(url,method='GET',body,requestKey)=>run(async(url,method,body,requestKey)=>{
@@ -341,8 +343,14 @@ try {
   assert.equal(failedUndo.status,422)
   assert.deepEqual((await api(planPath)).data.plans,[])
   assert.deepEqual((await api(path)).data.document.objectIds,[])
-  await key('z','KeyZ',modifiers)
-  await wait(()=>!!document.querySelector('.pp-stage')&&!!document.querySelector('.canvas-object'),'undo all')
+  await run(()=>{window.failPlanUndo=true})
+  await button('撤销','.undo-toast')
+  await wait(()=>document.querySelector('.undo-toast')?.textContent.includes('注入规划撤销失败'),'failed inverse retains retry notice')
+  if(process.env.FORGE_PP12_UNDO_FAILURE_SCREENSHOT){const {data}=await call('Page.captureScreenshot',{format:'png'});await writeFile(process.env.FORGE_PP12_UNDO_FAILURE_SCREENSHOT,Buffer.from(data,'base64'))}
+  assert.equal(await run(()=>!!document.querySelector('.pp-stage')),false,'failed undo does not restore plan')
+  assert.deepEqual((await api(planPath)).data.plans,[],'failed inverse keeps archived plan')
+  await button('撤销','.undo-toast')
+  await wait(()=>!!document.querySelector('.pp-stage')&&!!document.querySelector('.canvas-object')&&!document.querySelector('.undo-toast'),'undo retry succeeds')
   assert.deepEqual((await api(planPath)).data.plans[0].draft,plan.draft)
   assert.deepEqual((await api(path)).data.document.objectIds,[old.id])
   await key('z','KeyZ',modifiers|8)

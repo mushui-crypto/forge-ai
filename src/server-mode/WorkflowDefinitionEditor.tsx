@@ -1,7 +1,7 @@
 import {useUndoToast} from '@/components/ui/undo-toast'
 import {useModalDepth, modalMenuStyle} from '@/components/ui/modal'
 import {isWorkflowImageSize,workflowImageSizes,type WorkflowImageSize} from '@/infrastructure/repository/workflow-image-sizes'
-import {useEffect,useLayoutEffect,useRef,useState,type PointerEvent,type ReactNode} from 'react'
+import {useEffect,useLayoutEffect,useMemo,useRef,useState,type PointerEvent,type ReactNode} from 'react'
 import {Copy,Maximize,Minus,Plus,Redo2,Trash2,Undo2} from 'lucide-react'
 import {DropdownMenu} from 'radix-ui'
 import {Select} from '@/components/ui/select'
@@ -386,7 +386,9 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
   const [selected,setSelected]=useState('')
   const [levels,setLevels]=useState<ReadonlyMap<string,number>>(()=>new Map())
   const [swaps,setSwaps]=useState<GraphSnapshot['swaps']>([])
-  const undoToast=useUndoToast(definition?.id)
+  const graphToken=useMemo(()=>({nodes,edges,workflowOutputs,levels,swaps}),[nodes,edges,workflowOutputs,levels,swaps])
+  const undoToast=useUndoToast(definition?.id,graphToken)
+  const pendingDeleteToast=useRef(false)
   const [historyCounts,setHistoryCounts]=useState({undo:0,redo:0})
   const undoStack=useRef<GraphSnapshot[]>([])
   const redoStack=useRef<GraphSnapshot[]>([])
@@ -453,6 +455,13 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
     setNodes(next.nodes);setEdges(next.edges);setWorkflowOutputs(next.workflowOutputs);setLevels(next.levels);setSwaps(next.swaps)
     setHistoryCounts({undo:undoStack.current.length,redo:redoStack.current.length})
   }
+  const undoGraphLatest=useRef<()=>void>(()=>{})
+  undoGraphLatest.current=()=>{if(busy||uploads.size)throw new Error('正在保存，请稍后撤销。');replayGraph(false)}
+  useEffect(()=>{
+    if(!pendingDeleteToast.current)return
+    pendingDeleteToast.current=false
+    undoToast.notify('已删除节点',()=>undoGraphLatest.current(),graphToken)
+  },[graphToken])
   const activeNode=nodes.find(node=>node.id===selected)??nodes[0]
   useEffect(()=>{
     if(!creating||!initialInput)return
@@ -540,7 +549,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
     setNodes(current=>current.filter(node=>node.id!==id))
     setEdges(current=>current.filter(edge=>edge.from.nodeId!==id&&edge.to.nodeId!==id))
     setSelected(current=>current===id?'':current)
-    undoToast.notify('已删除节点',()=>replayGraph(false))
+    pendingDeleteToast.current=true
   }
 
   function changeNodeType(node:Node,next:NodeManifest){
