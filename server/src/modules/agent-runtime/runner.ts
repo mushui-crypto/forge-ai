@@ -220,7 +220,7 @@ export class ServerAgentRunner {
               publication=save.catch(()=>{})
               await save
             }
-            return {usage:image.usage,requestId:image.requestId,modelId:image.modelId,byteLength:image.bytes.byteLength,sha256:createHash('sha256').update(image.bytes).digest('hex')}
+            return {usage:image.usage,requestId:image.requestId,modelId:image.modelId,providerId:image.providerId,byteLength:image.bytes.byteLength,sha256:createHash('sha256').update(image.bytes).digest('hex')}
           }))
           const failure=results.find(result=>result.status==='rejected'&&result.reason instanceof ModelProviderError&&['timeout','unavailable','rate_limited'].includes(result.reason.kind))
             ??results.find(result=>result.status==='rejected')
@@ -237,7 +237,7 @@ export class ServerAgentRunner {
           if(images.length>1)for(const key of ['inputTokens','outputTokens','totalTokens'] as const){
             usage[key]=images.every(item=>item.usage[key]!=null)?images.reduce((total,item)=>total+(item.usage[key]??0),0):null
           }
-          const imageRecord={...modelInvocation,status:'succeeded' as const,completedAt:new Date().toISOString(),requestId:image.requestId,model:image.modelId,usage,output:{byteLength:image.byteLength,sha256:image.sha256,...(images.length>1?{imageCount:images.length,requestIds:images.map(item=>item.requestId)}:{})}}
+          const imageRecord={...modelInvocation,status:'succeeded' as const,completedAt:new Date().toISOString(),requestId:image.requestId,model:image.modelId,providerId:image.providerId,usage,output:{byteLength:image.byteLength,sha256:image.sha256,...(images.length>1?{imageCount:images.length,requestIds:images.map(item=>item.requestId)}:{})}}
           try{await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,imageRecord)})}
           catch{
             try{await withTransaction(this.pool,async({client})=>{const existing=await client.query<{payload:AgentInvocation}>('SELECT payload FROM agent_invocations WHERE project_id=$1 AND id=$2 FOR UPDATE',[job.project_id,modelInvocation.id]);if(existing.rows[0]?.payload.status==='pending')await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...imageRecord,status:'outcome_unknown',error:'Provider response could not be committed safely.'})})}catch{/* keep the durable pending Invocation; the run will also become outcome_unknown */}
@@ -644,7 +644,7 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?'A source
         const repos=createPostgresRepositories(this.pool,{client})
         await repos.invocations.save(job.project_id,{...invocation,status:unknown?'outcome_unknown':'failed',completedAt:new Date().toISOString(),
           diagnostic:name==='director.reply'?{...auditInput,...diagnostic}:diagnostic,error:providerError?.kind??'invalid_response',...(!providerError?{errorCode:validationCode}:{}),requestId:response?.requestId??providerError?.requestId,
-          model:response?.usage.modelId??providerError?.modelId,usage:response?.usage??providerError?.usage})
+          model:response?.usage.modelId??providerError?.modelId,providerId:response?.providerId??providerError?.providerId,usage:response?.usage??providerError?.usage})
       })
       if(unknown)throw Object.assign(new Error('DIRECTOR_MODEL_OUTCOME_UNKNOWN'),{outcomeUnknown:true})
       throw error
@@ -657,7 +657,7 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?'A source
         if(savedPreview&&(!publicReply||!output.message.startsWith(savedPreview)))
           await new ConversationRepository(client).discardReplyPreview(job.project_id,job.task_run_id)
         await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...invocation,status:'succeeded',
-          completedAt:new Date().toISOString(),requestId:response.requestId,model:response.usage.modelId,usage:response.usage,output,
+          completedAt:new Date().toISOString(),requestId:response.requestId,model:response.usage.modelId,providerId:response.providerId,usage:response.usage,output,
           diagnostic:{...diagnostic,...(decision?{intent:decision.intent??'legacy',decision:decision.mode??'unknown',selectedCapabilities:decision.steps?.map(step=>step.tool).join(', ')||'none',...(decision.intent==='production_canvas_create'||decision.intent==='production_canvas_patch'?{selectedCapabilities:decision.intent==='production_canvas_create'?'production_plan.create_canvas':'production_plan.patch_canvas'}:{}),...(decision.proposedCapabilities?{proposedCapabilities:decision.proposedCapabilities.join(', ')}:{}),...(decision.routeReason?{routeReason:decision.routeReason}:{})}:auditInput)}})
       })
     }catch(error){
@@ -678,7 +678,7 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?'A source
     try{
       const request=buildNextStepRequest(decisionInput),providerResponse=await this.provider.structuredStreaming({projectId:job.project_id,taskId:job.task_id,prompt:request.prompt,context:request.context,schema:request.schema,signal,source:invocation.name,invocationId:invocation.id,
         beforeDispatch:()=>withTransaction(this.pool,({client})=>this.assertCurrent(client,job))});response=providerResponse;const chosen=validateNextStepDecision(providerResponse.result,ready),output={nextStepIndex:chosen.index,input:chosen.input,reason:(providerResponse.result as {reason:string}).reason}
-      try{await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...invocation,status:'succeeded',completedAt:new Date().toISOString(),requestId:providerResponse.requestId,model:providerResponse.usage.modelId,usage:providerResponse.usage,output})})}
+      try{await withTransaction(this.pool,async({client})=>{await this.assertCurrent(client,job);await createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...invocation,status:'succeeded',completedAt:new Date().toISOString(),requestId:providerResponse.requestId,model:providerResponse.usage.modelId,providerId:providerResponse.providerId,usage:providerResponse.usage,output})})}
       catch{throw Object.assign(new Error('NEXT_STEP_RESPONSE_NOT_COMMITTED'),{outcomeUnknown:true})}
       prior.push({...invocation,status:'succeeded',completedAt:new Date().toISOString(),...(providerResponse.requestId?{requestId:providerResponse.requestId}:{}),model:providerResponse.usage.modelId,usage:providerResponse.usage,output})
       return{index:chosen.index,input:chosen.input}
@@ -686,7 +686,7 @@ ${detail.director.referenceMaterialId&&!detail.director.productionTask?'A source
       if(error&&typeof error==='object'&&'outcomeUnknown'in error)throw error
       const unknown=error instanceof ModelProviderError&&['timeout','unavailable'].includes(error.kind)
       const validationError=error instanceof ModelProviderError?undefined:error instanceof Error?error.message:'NEXT_STEP_INVALID'
-      try{await withTransaction(this.pool,async({client})=>createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...invocation,status:unknown?'outcome_unknown':'failed',completedAt:new Date().toISOString(),error:error instanceof ModelProviderError?error.kind:validationError,...(response?{requestId:response.requestId,model:response.usage.modelId,usage:response.usage,...(validationError?{validationError}:{})}:{})}))}catch{if(unknown)throw Object.assign(new Error('NEXT_STEP_OUTCOME_UNRESOLVED'),{outcomeUnknown:true})}
+      try{await withTransaction(this.pool,async({client})=>createPostgresRepositories(this.pool,{client}).invocations.save(job.project_id,{...invocation,status:unknown?'outcome_unknown':'failed',completedAt:new Date().toISOString(),error:error instanceof ModelProviderError?error.kind:validationError,...(response?{requestId:response.requestId,model:response.usage.modelId,providerId:response.providerId,usage:response.usage,...(validationError?{validationError}:{})}:{})}))}catch{if(unknown)throw Object.assign(new Error('NEXT_STEP_OUTCOME_UNRESOLVED'),{outcomeUnknown:true})}
       if(unknown)throw Object.assign(new Error('NEXT_STEP_OUTCOME_UNKNOWN'),{outcomeUnknown:true})
       throw error
     }

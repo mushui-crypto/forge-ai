@@ -81,7 +81,7 @@ export class ServerAgentOrchestrator{
       await withTransaction(this.pool,async({client})=>{
         await this.identity.lockActiveSession(client,input.session)
         const repositories=createPostgresRepositories(this.pool,{client})
-        await repositories.invocations.save(input.projectId,{...started.invocation,status:state,completedAt:at,errorCode:providerError.kind,...(!(error instanceof ModelProviderError)?{validationError:error instanceof Error?error.message:'Invalid Agent plan.'}:{}),...(providerError.requestId?{requestId:providerError.requestId}:{}),...(providerError.modelId?{model:providerError.modelId}:{}),...(providerError.usage?{usage:{...providerError.usage,modelId:providerError.modelId??undefined}}:{})})
+        await repositories.invocations.save(input.projectId,{...started.invocation,status:state,completedAt:at,errorCode:providerError.kind,...(!(error instanceof ModelProviderError)?{validationError:error instanceof Error?error.message:'Invalid Agent plan.'}:{}),...(providerError.requestId?{requestId:providerError.requestId}:{}),...(providerError.modelId?{model:providerError.modelId}:{}),...(providerError.providerId?{providerId:providerError.providerId}:{}),...(providerError.usage?{usage:{...providerError.usage,modelId:providerError.modelId??undefined}}:{})})
         if(providerError.kind==='disabled'||providerError.kind==='overloaded')
           await client.query("DELETE FROM server_agent_model_operations WHERE project_id=$1 AND operation_key=$2 AND state='pending'",[input.projectId,started.operationKey])
         else await client.query('UPDATE server_agent_model_operations SET state=$3,error_code=$4,updated_at=now() WHERE project_id=$1 AND operation_key=$2 AND state=\'pending\'',[input.projectId,started.operationKey,state,providerError.kind])
@@ -100,14 +100,14 @@ export class ServerAgentOrchestrator{
       await repositories.agentPlans.save(input.projectId,updatedPlan)
       const detail:ServerPlanDetail={id:randomUUID(),planKey:input.taskId+':'+updatedPlan.revision,projectId:input.projectId,taskId:input.taskId,planRevision:updatedPlan.revision,schemaVersion:1,serverToolSchemaVersion,runtimeMode:mode,goal:plan.goal,steps:plan.steps,createdAt:at}
       await repositories.agentPlanDetails.save(input.projectId,input.taskId,Number(updatedPlan.revision),detail)
-      await repositories.invocations.save(input.projectId,{...started.invocation,status:'succeeded',completedAt:at,provider:mode==='mock'?'mock':'tokenbox',model:providerResult?.usage.modelId??null,requestId:providerResult?.requestId??null,usage:providerResult?.usage??null,output:{goal:plan.goal,stepCount:plan.steps.length}})
+      await repositories.invocations.save(input.projectId,{...started.invocation,status:'succeeded',completedAt:at,provider:mode==='mock'?'mock':'tokenbox',providerId:providerResult?.providerId??null,model:providerResult?.usage.modelId??null,requestId:providerResult?.requestId??null,usage:providerResult?.usage??null,output:{goal:plan.goal,stepCount:plan.steps.length}})
       const result={task:current.task,plan:updatedPlan,planDetail:detail,runtimeMode:mode}
       await client.query('UPDATE server_agent_model_operations SET state=\'completed\',result_snapshot=$3,updated_at=now() WHERE project_id=$1 AND operation_key=$2 AND state=\'pending\'',[input.projectId,started.operationKey,result])
       await repositories.journal.recordReceipt(input.projectId,{id:randomUUID(),service:'ServerModeApi',operationName:'task.plan',actorId:input.actorId,idempotencyKey:input.idempotencyKey,payloadHash,resultSnapshot:result,committedAt:at})
       await new SecurityAuditService(client).record({actorId:input.actorId,projectId:input.projectId,action:'post.agent-plan',resourceType:'task',resourceId:input.taskId,result:'success',requestId:input.requestId})
       return result
     })}catch{
-      const uncertain={provider:mode==='mock'?'mock':'tokenbox',model:providerResult?.usage.modelId??null,requestId:providerResult?.requestId??null,usage:providerResult?.usage??null,output:{goal:plan.goal,stepCount:plan.steps.length},errorCode:'persistence_after_provider_response'}
+      const uncertain={provider:mode==='mock'?'mock':'tokenbox',providerId:providerResult?.providerId??null,model:providerResult?.usage.modelId??null,requestId:providerResult?.requestId??null,usage:providerResult?.usage??null,output:{goal:plan.goal,stepCount:plan.steps.length},errorCode:'persistence_after_provider_response'}
       try{
         const recovered=await withTransaction(this.pool,async({client})=>{
           const operation=await client.query<{state:string;result_snapshot:Record<string,unknown>|null}>('SELECT state,result_snapshot FROM server_agent_model_operations WHERE project_id=$1 AND operation_key=$2 FOR UPDATE',[input.projectId,started.operationKey])

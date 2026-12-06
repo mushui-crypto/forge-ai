@@ -3,14 +3,15 @@ import { channel } from 'node:diagnostics_channel'
 import { getTokenBoxConfig, imageRequestTimeout, usageFromResponse } from '../../../tokenbox-gateway.mjs'
 import type { ModelRole, ResolvedRoute, RouteResolver } from '../admin/route-resolver.ts'
 
-export type StructuredResult={result:Record<string,unknown>;requestId:string|null;usage:{modelId:string;inputTokens:number|null;outputTokens:number|null;totalTokens:number|null}}
+export type StructuredResult={result:Record<string,unknown>;requestId:string|null;usage:{modelId:string;inputTokens:number|null;outputTokens:number|null;totalTokens:number|null};providerId:string}
 export class ModelProviderError extends Error {
   readonly kind:'not_configured'|'timeout'|'rate_limited'|'rejected'|'unavailable'|'invalid_response'|'disabled'|'overloaded'
   readonly retryable:boolean
   readonly requestId:string|null
   readonly modelId:string|null
+  readonly providerId:string|null
   readonly usage:{inputTokens:number|null;outputTokens:number|null;totalTokens:number|null}|null
-  constructor(kind:ModelProviderError['kind'],retryable=false,details?:{requestId?:string|null;modelId?:string|null;usage?:{inputTokens:number|null;outputTokens:number|null;totalTokens:number|null}|null}){super(`TokenBox request ${kind.replaceAll('_',' ')}.`);this.kind=kind;this.retryable=retryable;this.requestId=details?.requestId??null;this.modelId=details?.modelId??null;this.usage=details?.usage??null;this.name='ModelProviderError'}
+  constructor(kind:ModelProviderError['kind'],retryable=false,details?:{requestId?:string|null;modelId?:string|null;providerId?:string|null;usage?:{inputTokens:number|null;outputTokens:number|null;totalTokens:number|null}|null}){super(`TokenBox request ${kind.replaceAll('_',' ')}.`);this.kind=kind;this.retryable=retryable;this.requestId=details?.requestId??null;this.modelId=details?.modelId??null;this.providerId=details?.providerId??null;this.usage=details?.usage??null;this.name='ModelProviderError'}
 }
 
 type DispatchContext = {
@@ -88,7 +89,7 @@ export class TokenBoxAdapter {
           : new ModelProviderError(error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'unavailable')
         console.info(JSON.stringify({...context, status:isModelOutcomeUnknown(providerError) ? 'outcome_unknown' : 'failed',
           errorCode:providerError.kind, elapsedMs:Date.now()-startedAt, requestId:providerError.requestId, usage:providerError.usage}))
-        throw new ModelProviderError(providerError.kind, providerError.retryable, {modelId:providerError.modelId ?? cfg.modelId, requestId:providerError.requestId, usage:providerError.usage})
+        throw new ModelProviderError(providerError.kind, providerError.retryable, {modelId:providerError.modelId ?? cfg.modelId, providerId:providerError.providerId ?? cfg.providerId, requestId:providerError.requestId, usage:providerError.usage})
       }
     } finally {
       inFlight--
@@ -161,7 +162,7 @@ export class TokenBoxAdapter {
     if(typeof text!=='string'||choice?.finish_reason!=='stop')throw new ModelProviderError('invalid_response')
     return {text,model:typeof data.model==='string'?data.model:null,
       requestId:response.headers.get('x-request-id')||response.headers.get('request-id')||(typeof data.id==='string'?data.id:null),
-      usage:usageFromResponse(data.usage)}
+      usage:usageFromResponse(data.usage),providerId:cfg.providerId}
   }
 
   private async requestStructured(input:{projectId:string;taskId:string;prompt:string;context:string;schema:Record<string,unknown>;maxOutputTokens?:number;signal?:AbortSignal}, cfg: ResolvedRoute):Promise<StructuredResult>{
@@ -179,7 +180,7 @@ export class TokenBoxAdapter {
       const result=JSON.parse(raw) as unknown
       if(!result||typeof result!=='object'||Array.isArray(result))throw new Error('invalid structured object')
       const requestId=response.headers.get('x-request-id')||response.headers.get('request-id')||(typeof data.id==='string'?data.id:null)
-      return{result:result as Record<string,unknown>,requestId,usage:{...usageFromResponse(data.usage),modelId:cfg.modelId}}
+      return{result:result as Record<string,unknown>,requestId,usage:{...usageFromResponse(data.usage),modelId:cfg.modelId},providerId:cfg.providerId}
     }catch{throw new ModelProviderError('invalid_response')}
   }
 
@@ -392,7 +393,7 @@ export class TokenBoxAdapter {
     if(input.plainText){
       report('complete')
       if(!content.trim()){diagnostic.failureReason='empty_content';report('complete');throw new ModelProviderError('invalid_response',false,evidence())}
-      return {result:{message:content},requestId:evidence().requestId,usage:{...usageFromResponse(usage),modelId:cfg.modelId}}
+      return {result:{message:content},requestId:evidence().requestId,usage:{...usageFromResponse(usage),modelId:cfg.modelId},providerId:cfg.providerId}
     }
     report('parse')
     try {
@@ -402,6 +403,7 @@ export class TokenBoxAdapter {
         result: result as Record<string, unknown>,
         requestId: evidence().requestId,
         usage: { ...usageFromResponse(usage), modelId: cfg.modelId },
+        providerId: cfg.providerId,
       }
     } catch {
       diagnostic.failureReason='invalid_structured_json'
@@ -470,7 +472,7 @@ export class TokenBoxAdapter {
     await this.requireSuccessfulResponse(response, true)
     const data=await this.readJson<{data?:{b64_json?:unknown;revised_prompt?:unknown}[];usage?:unknown}>(response)
     report('response_body_received')
-    try{const base64=data.data?.[0]?.b64_json;if(typeof base64!=='string'||base64.length>24*1024*1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(base64))throw new Error('invalid image payload');return{bytes:Buffer.from(base64,'base64'),revisedPrompt:typeof data.data?.[0]?.revised_prompt==='string'?data.data[0].revised_prompt:null,requestId:response.headers.get('x-request-id')||response.headers.get('request-id'),usage:usageFromResponse(data.usage),modelId:cfg.modelId}}
+    try{const base64=data.data?.[0]?.b64_json;if(typeof base64!=='string'||base64.length>24*1024*1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(base64))throw new Error('invalid image payload');return{bytes:Buffer.from(base64,'base64'),revisedPrompt:typeof data.data?.[0]?.revised_prompt==='string'?data.data[0].revised_prompt:null,requestId:response.headers.get('x-request-id')||response.headers.get('request-id'),usage:usageFromResponse(data.usage),modelId:cfg.modelId,providerId:cfg.providerId}}
     catch{throw new ModelProviderError('invalid_response',false,{requestId:response.headers.get('x-request-id')||response.headers.get('request-id'),usage:usageFromResponse(data.usage)})}
   }
 }
