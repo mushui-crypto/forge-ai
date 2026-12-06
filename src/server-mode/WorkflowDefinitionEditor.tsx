@@ -432,7 +432,6 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
     incompatibleEdges.size?`${incompatibleEdges.size} 条连线类型不匹配，请调整输入类型或重新连线。`:''
   const outputIssue=workflowOutputs.some(output=>!output.name.trim())?'请输入流程结果名称。':''
   useLayoutEffect(()=>{
-    if(!visualEditor)return
     const previous=currentGraph.current
     currentGraph.current={nodes,edges,workflowOutputs,levels,swaps}
     if(!previous?.nodes.length||(previous.nodes===nodes&&previous.edges===edges&&previous.workflowOutputs===workflowOutputs&&previous.levels===levels&&previous.swaps===swaps))return
@@ -440,7 +439,7 @@ export function WorkflowDefinitionEditor({root,definition,boundCanvasId,canvasTa
     if(undoStack.current.length>80)undoStack.current.shift()
     redoStack.current=[]
     setHistoryCounts({undo:undoStack.current.length,redo:0})
-  },[visualEditor,nodes,edges,workflowOutputs,levels,swaps])
+  },[nodes,edges,workflowOutputs,levels,swaps])
 
   function replayGraph(redo:boolean){
     if(busy||uploads.size)return
