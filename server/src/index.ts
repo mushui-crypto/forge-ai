@@ -20,6 +20,7 @@ import { createStorageProviderFromEnvironment } from './modules/storage/provider
 import { MaterialDerivativeRunner } from './modules/storage/derivative-runner.ts'
 import { getTokenBoxConfig, imageRequestTimeout } from '../tokenbox-gateway.mjs'
 import { importDefaultProvidersFromEnv } from './modules/admin/provider-repository.ts'
+import { createRouteResolver } from './modules/admin/route-resolver.ts'
 import { createD2TextRuntime, type WorkflowTextProvider, type WorkflowImagePolicy } from './modules/workflow-runtime/d2-text.ts'
 import { MembershipService } from './modules/membership/service.ts'
 import type { Pool } from 'pg'
@@ -80,7 +81,9 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
     const provider=getTokenBoxConfig()
     if(!provider.llm.configured||provider.llm.modelId!==textModel||!provider.baseUrl.startsWith('https://'))throw new Error('Workflow Text model configuration is invalid.')
   }
-  const adapter=testAdapter??new TokenBoxAdapter()
+  const ownsPool = !injectedPool
+  const pool: Pool | undefined = injectedPool || (config.databaseUrl ? createPostgresPool(config.databaseUrl) : undefined)
+  const adapter=testAdapter??new TokenBoxAdapter(process.env, fetch, pool ? createRouteResolver(pool) : undefined)
   const imageEnabled=liveText&&process.env.FORGE_WORKFLOW_IMAGE_ENABLED==='true'
   const imageModel=imageEnabled?getTokenBoxConfig().image:null
   const testImage=testText?.image
@@ -96,8 +99,6 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
     resolutionSelection:supportsImageSizeSelection(imageModel.modelId),timeoutMs:imageRequestTimeout(),
     orderedReferences:process.env.FORGE_WORKFLOW_IMAGE_MULTI_REFERENCE_ENABLED==='true',
     generate:input=>adapter.image({...input,source:'workflow.image',invocationId:input.taskId})}:undefined)):undefined
-  const ownsPool = !injectedPool
-  const pool: Pool | undefined = injectedPool || (config.databaseUrl ? createPostgresPool(config.databaseUrl) : undefined)
   // T2: 启动时幂等导入默认 Provider（表为空才导入）；失败不阻断启动。
   // 运行期在路由表无可用路由时仍由 tokenbox-adapter 直接读 env，行为与改造前一致。
   if (ownsPool && pool && config.environment !== 'test') {
