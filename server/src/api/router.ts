@@ -10,6 +10,8 @@ import { MembershipService } from '../modules/membership/service.ts'
 import { apiFailure, apiSuccess } from '../shared/api-response.ts'
 import { BusinessApiError, createBusinessApiHandler, isBusinessPath } from './business-router.ts'
 import type { ObjectStorageProvider } from '../modules/storage/provider.ts'
+import { SecurityAuditService } from '../modules/authorization/security-audit.ts'
+import { ADMIN_CAPABILITIES, ADMIN_PREFIX, AdminApiError, adminDispatch } from '../modules/admin/admin-service.ts'
 
 const REQUEST_ID = /^[\w.-]{1,100}$/
 const SERVICE_NAME = 'FORGE AI API'
@@ -329,6 +331,60 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
         send(response,status,apiSuccess(result,requestId),requestId)
       }catch(error){writeIdentityError(response,error,requestId)}
       logRequest(request,response,requestId,startedAt);return true
+    }
+
+    if (requestUrl.pathname === ADMIN_PREFIX || requestUrl.pathname.startsWith(`${ADMIN_PREFIX}/`)) {
+      if (!identity || !pool) {
+        send(response, 503, apiFailure('SERVICE_UNAVAILABLE', 'Admin storage is not configured.', requestId, true), requestId)
+        logRequest(request, response, requestId, startedAt)
+        return true
+      }
+      try {
+        const method = request.method || 'GET'
+        const cookies = parseCookies(request)
+        const token = cookies.get(cookieName(config.environment))
+        const session = await identity.authenticate(token)
+        const audit = new SecurityAuditService(pool)
+
+        if (method === 'GET' && requestUrl.pathname === `${ADMIN_PREFIX}/session`) {
+          if (!session) throw new IdentityError('UNAUTHENTICATED', '请先登录。', 401)
+          const admin = isSiteAdmin(session.userId)
+          send(response, 200, apiSuccess({ user: session.user, isSiteAdmin: admin, capabilities: admin ? [...ADMIN_CAPABILITIES] : [] }, requestId), requestId)
+          logRequest(request, response, requestId, startedAt)
+          return true
+        }
+
+        const deny = async (error: IdentityError) => {
+          if (error.code === 'UNAUTHENTICATED' || error.code === 'FORBIDDEN') {
+            await audit.record({ actorId: session?.userId ?? null, action: 'admin.access', resourceType: 'admin', resourceId: requestUrl.pathname, result: 'denied', requestId })
+          }
+          throw error
+        }
+        if (!session) return deny(new IdentityError('UNAUTHENTICATED', '请先登录。', 401))
+        if (!isSiteAdmin(session.userId)) return deny(new IdentityError('FORBIDDEN', '需要站点管理员权限。', 403))
+
+        let body: Record<string, unknown> = {}
+        if (bodyText.trim()) {
+          if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) throw new IdentityError('VALIDATION', 'A JSON request body is required.', 415)
+          try { const parsed: unknown = JSON.parse(bodyText); if (!isRecord(parsed)) throw new Error(); body = parsed }
+          catch { throw new IdentityError('VALIDATION', 'Request body must be a valid JSON object.', 400) }
+        }
+        if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(method)) {
+          if (!trustedMutationOrigin(request, config.corsOrigins)) throw new IdentityError('CSRF', 'Request origin could not be verified.', 403)
+          const csrf = csrfHeader(request)
+          if (!identity.verifyCsrf(session, csrf) || csrf !== cookies.get(CSRF_COOKIE)) throw new IdentityError('CSRF', 'A valid CSRF token is required.', 403)
+          const key = request.headers['idempotency-key']
+          if (key === undefined || typeof key !== 'string' || key.length < 8 || key.length > 160) throw new IdentityError('VALIDATION', 'A valid Idempotency-Key header is required.', 422)
+        }
+        const actor = { actorId: session.userId, ip: requestIp(request, config.environment), userAgent: safeUserAgent(request) }
+        const result = await adminDispatch(pool, actor, requestUrl, method, body, requestId)
+        send(response, result.status, apiSuccess(result.data, requestId), requestId)
+      } catch (error) {
+        if (error instanceof AdminApiError) send(response, error.status, apiFailure(error.code, error.message, requestId, error.retryable), requestId)
+        else writeIdentityError(response, error, requestId)
+      }
+      logRequest(request, response, requestId, startedAt)
+      return true
     }
 
     response.setHeader('allow', 'GET, OPTIONS')
