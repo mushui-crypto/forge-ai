@@ -70,8 +70,13 @@ function parseRequest(value:unknown):CreateRequest{if(!record(value)||!exact(val
 
 /** Project-scoped Workflow execution controls. This service never invokes a node executor or provider. */
 export class WorkflowExecutionApi {
-  private readonly pool:Pool;private readonly identity:IdentityService;private readonly authorization=new AuthorizationService();private readonly persistence:WorkflowPersistence;private readonly registry:NodeRegistry;private readonly d2ProjectId:string|null|undefined;private readonly windowMs:number;private readonly maxStarts:number;private readonly simulation:boolean;private readonly multiImageFixture:boolean;private readonly productionTaskFixture:boolean;private readonly d2ImageModel?:string;private readonly d2TextModel?:string;private readonly maxPromptBytes?:number;private readonly dispatchLimits?:{text:number|null;image:number|null};private readonly attempts=new Map<string,number[]>()
-  constructor(pool:Pool,identity:IdentityService,options:{registry?:NodeRegistry;d2ProjectId?:string|null;windowMs?:number;maxStarts?:number;simulation?:boolean;multiImageFixture?:boolean;productionTaskFixture?:boolean;d2ImageModel?:string;d2TextModel?:string;maxPromptBytes?:number;dispatchLimits?:{text:number|null;image:number|null}}={}){this.pool=pool;this.identity=identity;this.simulation=options.simulation===true;this.multiImageFixture=this.simulation&&options.multiImageFixture===true;this.productionTaskFixture=this.simulation&&options.productionTaskFixture===true;this.d2ImageModel=options.d2ImageModel;this.d2TextModel=options.d2TextModel;this.maxPromptBytes=options.maxPromptBytes;this.dispatchLimits=options.dispatchLimits;this.persistence=new WorkflowPersistence(pool);this.registry=options.registry??workflowNodeRegistry;this.d2ProjectId=options.d2ProjectId;this.windowMs=options.windowMs??60_000;this.maxStarts=options.maxStarts??30}
+  private readonly pool:Pool;private readonly identity:IdentityService;private readonly authorization=new AuthorizationService();private readonly persistence:WorkflowPersistence;private readonly registry:NodeRegistry;private readonly d2ProjectId:string|null|undefined;private readonly windowMs:number;private readonly maxStarts:number;private readonly simulation:boolean;private readonly multiImageFixture:boolean;private readonly productionTaskFixture:boolean;private readonly d2ImageModel?:string;private readonly d2TextModel?:string;private readonly resolveActiveModel?:(role:'llm'|'image')=>Promise<string|null>;private readonly maxPromptBytes?:number;private readonly dispatchLimits?:{text:number|null;image:number|null};private readonly attempts=new Map<string,number[]>()
+  constructor(pool:Pool,identity:IdentityService,options:{registry?:NodeRegistry;d2ProjectId?:string|null;windowMs?:number;maxStarts?:number;simulation?:boolean;multiImageFixture?:boolean;productionTaskFixture?:boolean;d2ImageModel?:string;d2TextModel?:string;resolveActiveModel?:(role:'llm'|'image')=>Promise<string|null>;maxPromptBytes?:number;dispatchLimits?:{text:number|null;image:number|null}}={}){this.pool=pool;this.identity=identity;this.simulation=options.simulation===true;this.multiImageFixture=this.simulation&&options.multiImageFixture===true;this.productionTaskFixture=this.simulation&&options.productionTaskFixture===true;this.d2ImageModel=options.d2ImageModel;this.d2TextModel=options.d2TextModel;this.resolveActiveModel=options.resolveActiveModel;this.maxPromptBytes=options.maxPromptBytes;this.dispatchLimits=options.dispatchLimits;this.persistence=new WorkflowPersistence(pool);this.registry=options.registry??workflowNodeRegistry;this.d2ProjectId=options.d2ProjectId;this.windowMs=options.windowMs??60_000;this.maxStarts=options.maxStarts??30}
+  private async activeModel(kind:'text'|'image'):Promise<string|undefined>{
+    const fallback=kind==='image'?this.d2ImageModel:this.d2TextModel
+    if(!fallback)return undefined
+    return (await this.resolveActiveModel?.(kind==='image'?'image':'llm'))??fallback
+  }
   private async authorize(projectId:string,actorId:string,action:'workflow.read'|'workflow.execute',client?:PoolClient):Promise<ProjectRole>{try{return await this.authorization.authorizeProject(client??this.pool,actorId,projectId,action,Boolean(client))}catch(error){if(error&&typeof error==='object'&&'status'in error)throw new WorkflowExecutionApiError(Number((error as {status:number}).status),String((error as {code?:string}).code??'NOT_FOUND'),'Project resource is not available.');throw error}}
   private checkStartLimit(projectId:string,actorId:string):void{const key=`${projectId}:${actorId}`,now=Date.now(),live=(this.attempts.get(key)??[]).filter(at=>now-at<this.windowMs);if(live.length>=this.maxStarts){this.attempts.set(key,live);const wait=Math.max(1,Math.ceil((live[0]!+this.windowMs-now)/1000));throw new WorkflowExecutionApiError(429,'RATE_LIMITED','Workflow execution requests are temporarily rate limited.',true,wait)}live.push(now);this.attempts.set(key,live);if(this.attempts.size>5000)for(const [id,times] of this.attempts)if(!times.some(at=>now-at<this.windowMs))this.attempts.delete(id)}
   async create(projectId:string,actorId:string,session:Pick<AuthenticatedSession,'id'|'userId'|'tokenHash'>,key:string,raw:unknown,requestId:string,canvas?:CanvasExecutionGuard,fixture?:ProductionFixtureLink,productionTask?:ProductionFixtureLink):Promise<{result:CreatedWorkflowJob;status:number}>{
@@ -119,7 +124,7 @@ export class WorkflowExecutionApi {
         const bound=await authoring.bound(source)
         await authoring.validateRunBinding(bound.definition,command.expectedCanvasRevision)
         const manifest=this.registry.resolve(bound.node.type,bound.node.nodeSchemaVersion,bound.node.registryVersion)
-        const model=source.generationType==='image'?this.d2ImageModel:this.d2TextModel
+        const model=await this.activeModel(source.generationType)
         if(!manifest?.executable || manifest.availability!=='available' || !model ||
           (bound.node.parameters as {model?:unknown}|null)?.model!==model ||
           this.d2ProjectId!==undefined && this.d2ProjectId!==null && this.d2ProjectId!==projectId){
@@ -279,8 +284,9 @@ export class WorkflowExecutionApi {
       graph.nodes.filter(node=>node.type===canvasOutputType).length!==sinks.length||
       !generators.length||generators.some(node=>node.type!=='ai.image.generate@1')||(!multi.length&&images.length>1)))
       fail(422,'INVALID_WORKFLOW_GRAPH','Canvas Workflow requires image generators and one or more Canvas Outputs.')
-    if(multi.some(node=>!this.simulation||!this.d2ImageModel||
-      (node.parameters as {model?:unknown}|null)?.model!==this.d2ImageModel))
+    const activeImageModel=multi.length?await this.activeModel('image'):undefined
+    if(multi.some(node=>!this.simulation||!activeImageModel||
+      (node.parameters as {model?:unknown}|null)?.model!==activeImageModel))
       fail(503,'UNSUPPORTED_NODE_CAPABILITY','Ordered reference images require a qualified fixture model.')
     if(multi.some(node=>!validateMultiReferenceSources(graph,node.id,canvasInputs)))
       fail(422,'INVALID_CANVAS_INPUT','Ordered reference images must each have a valid Canvas input and meet the model limits.')

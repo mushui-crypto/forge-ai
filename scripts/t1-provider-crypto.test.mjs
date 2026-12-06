@@ -113,8 +113,18 @@ test('invalid key version env raises KEY_VERSION_INVALID', () => {
   })
 })
 
-test('providerKeyPreview returns the last four characters', () => {
+test('providerKeyPreview masks short keys without ever exposing the full secret', () => {
   assert.equal(providerKeyPreview('sk-live-abcdef1234567890'), '7890')
-  assert.equal(providerKeyPreview('abcd'), 'abcd')
-  assert.equal(providerKeyPreview('xy'), 'xy')
+  assert.equal(providerKeyPreview('12345678'), '5678')
+  assert.equal(providerKeyPreview('12345'), '****45')
+  assert.equal(providerKeyPreview('abcd'), '****')
+  assert.equal(providerKeyPreview('abc'), '****')
+  assert.equal(providerKeyPreview('xy'), '****')
+  assert.equal(providerKeyPreview('a'), '****')
+  assert.equal(providerKeyPreview('****'), '••••')
+  for (const sample of ['a', 'xy', 'abc', 'abcd', '****', '12345', '1234567', '12345678', 'sk-live-abcdef1234567890']) {
+    const preview = providerKeyPreview(sample)
+    assert.notEqual(preview, sample)
+    assert.ok(!preview.includes(sample))
+  }
 })

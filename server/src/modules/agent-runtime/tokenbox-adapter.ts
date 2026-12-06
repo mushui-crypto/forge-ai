@@ -68,6 +68,16 @@ export class TokenBoxAdapter {
     return {text:llm.configured?llm.modelId:null,image:image.configured?image.modelId:null}
   }
 
+  async currentModel(role: ModelRole): Promise<string | null> {
+    if (this.resolveRoute) {
+      const resolved = await this.resolveRoute(role, this.env)
+      if (resolved) return resolved.modelId
+    }
+    const config = getTokenBoxConfig(this.env)
+    const part = role === 'llm' ? config.llm : config.image
+    return part.configured ? part.modelId : null
+  }
+
   private async dispatch<T extends {requestId: string | null; usage: ModelProviderError['usage']}>(input: DispatchContext, source: string, role: ModelRole, run: (cfg: ResolvedRoute) => Promise<T>): Promise<T> {
     const limit = dispatchLimit(this.env)
     if (!limit) throw new ModelProviderError('disabled')

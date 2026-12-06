@@ -79,7 +79,7 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
   const liveText=textEnabled&&!testText&&config.environment!=='test'&&!injectedPool&&Boolean(config.databaseUrl)&&workerEnabled
   if(liveText){
     const provider=getTokenBoxConfig()
-    if(!provider.llm.configured||provider.llm.modelId!==textModel||!provider.baseUrl.startsWith('https://'))throw new Error('Workflow Text model configuration is invalid.')
+    if(!provider.llm.configured||!provider.baseUrl.startsWith('https://'))throw new Error('Workflow Text model configuration is invalid.')
   }
   const ownsPool = !injectedPool
   const pool: Pool | undefined = injectedPool || (config.databaseUrl ? createPostgresPool(config.databaseUrl) : undefined)
@@ -92,11 +92,14 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
   const projectId=testText ? testText.projectId : process.env.FORGE_WORKFLOW_TEXT_ALL_PROJECTS==='true' ? null : soulProjectId
   const configuredLimit=process.env.FORGE_WORKFLOW_TEXT_PROJECT_DISPATCH_LIMIT
   const dispatchLimit=testText?.dispatchLimit??(configuredLimit===undefined||configuredLimit===''?null:Number(configuredLimit))
+  const resolvedTextModel=liveText?(getTokenBoxConfig().llm.modelId||textModel):textModel
   const d2=textEnabled&&(liveText||testText)?createD2TextRuntime(testText?.provider??adapter,{
-    projectId,model:textModel,dispatchLimit,
+    projectId,model:resolvedTextModel,resolveModel:testText?undefined:()=>adapter.currentModel('llm'),dispatchLimit,
     maxPromptBytes:textMaxPromptBytes,maxOutputTokens:256,timeoutMs:testText?.timeoutMs??90000,
-  },testText?'stub':'tokenbox',testImage??(imageModel?{model:imageModel.modelId,dispatchLimit:imageLimit,referenceImages:true,
-    resolutionSelection:supportsImageSizeSelection(imageModel.modelId, imageSizeSelectionModels()),timeoutMs:imageRequestTimeout(),
+  },testText?'stub':'tokenbox',testImage??(imageModel?{model:imageModel.modelId,resolveModel:()=>adapter.currentModel('image'),dispatchLimit:imageLimit,referenceImages:true,
+    resolutionSelection:supportsImageSizeSelection(imageModel.modelId, imageSizeSelectionModels()),
+    supportsResolutionSelection:modelId=>supportsImageSizeSelection(modelId, imageSizeSelectionModels()),
+    timeoutMs:imageRequestTimeout(),
     orderedReferences:process.env.FORGE_WORKFLOW_IMAGE_MULTI_REFERENCE_ENABLED==='true',
     generate:input=>adapter.image({...input,source:'workflow.image',invocationId:input.taskId})}:undefined)):undefined
   // T2: 启动时幂等导入默认 Provider（表为空才导入）；失败不阻断启动。
@@ -109,7 +112,10 @@ export function createForgeServer(config = loadServerConfig(), injectedPool?: Po
   const derivativeProvider=ownsPool&&pool&&config.environment!=='test'?createStorageProviderFromEnvironment():null
   const productionBatchEnabled=process.env.FORGE_PRODUCTION_BATCH_ENABLED==='true'
   const identity=pool?new IdentityService(pool,config):undefined
-  const integration=d2?{registry:d2.registry,projectId,model:textModel,imageModel:testImage?.model??imageModel?.modelId,
+  const integration=d2?{registry:d2.registry,projectId,model:resolvedTextModel,
+    ...(testText?{}:{resolveModel:()=>adapter.currentModel('llm')}),
+    imageModel:testImage?.model??imageModel?.modelId,
+    ...(testText||!imageModel?{}:{resolveImageModel:()=>adapter.currentModel('image')}),
     maxPromptBytes:textMaxPromptBytes,dispatchLimits:{text:dispatchLimit,image:testImage?.dispatchLimit??(imageModel?imageLimit:null)},
     simulation:Boolean(testText),multiImageFixture:testText?.multiImageFixture}:undefined
   const workflowOptions=integration?{registry:integration.registry,d2ProjectId:integration.projectId,d2ImageModel:integration.imageModel,

@@ -1,5 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { directorPrompt } from '../server/src/modules/agent-runtime/director-plan.ts'
 import { directorSystemWrapper } from '../server/src/modules/agent-runtime/tokenbox-adapter.ts'
 import {
@@ -9,28 +12,107 @@ import {
   sha256Hex,
   snapshotText,
   resolveSourceRevision,
+  readAuthorizedRunPromptSnapshots,
 } from '../server/src/modules/agent-runtime/prompt-snapshot.ts'
+import { readTrace } from '../server/src/modules/agent-runtime/trace-read.ts'
+import { createPostgresPool, migratePostgres, withTransaction } from '../server/src/persistence/postgres.ts'
 
-// Fixed fixture hashes lock the exact prompt/wrapper text. If a template changes, these break,
-// forcing a corresponding DIRECTOR_PROMPT_VERSION / WRAPPER_PROMPT_VERSION bump.
-test('T5 directorPrompt fixture: system rules are stable and keep the canvas id verbatim', () => {
-  const text = directorPrompt('canvas-fixture', 'image', true, false)
-  assert.equal(sha256Hex(text), 'fa369b0bd5989eb7f644714785d86eae9fbf69be9d6f754e66faaaf8c6e7e824')
-  assert.ok(text.includes('The current Canvas ID is canvas-fixture.'), 'canvas id must remain verbatim')
-  assert.ok(text.includes('Tools: {'), 'tool schemas are part of the snapshot')
-  const snap = snapshotText(text, DIRECTOR_PROMPT_VERSION)
-  assert.equal(snap.promptVersion, DIRECTOR_PROMPT_VERSION)
-  assert.equal(snap.text, text)
-  assert.equal(snap.sha256, sha256Hex(text))
+const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
+try { process.loadEnvFile(resolve(root, '.env.postgres')) } catch { /* caller may provide isolated DATABASE_URL_TEST */ }
+const connectionString = process.env.DATABASE_URL_TEST
+
+function normalizeDirectorTemplate(canvasId, generationType, controlOnly, withAsset) {
+  return directorPrompt(canvasId, generationType, controlOnly, withAsset)
+    .replace(`The current Canvas ID is ${canvasId}.`, 'The current Canvas ID is <CANVAS_ID>.')
+}
+
+// Immutable historical version -> canonical digest registry.
+// Historical entries must never be edited in-place; template changes require bumping the version constant.
+const DIRECTOR_PROMPT_VERSION_REGISTRY = Object.freeze({
+  '1': Object.freeze({
+    'text:false:false': 'ebfedaaa3d43582cd583da6c4f130768e5182766404325344bc944eb45e0f8bb',
+    'image:true:false': '862cacdd7d7974a7f0fb3bb31c17f33ddd9556c2f976a09df3cb1c5852fac5e8',
+    'image:false:true': 'f70d32211ff73f9470b5373466c494ace4b7212c79dc07e9712316604cf3dbe8',
+  }),
 })
 
-test('T5 directorSystemWrapper fixture: four branch combinations are stable', () => {
-  assert.equal(sha256Hex(directorSystemWrapper({})), '97d720fe96b95cfb6e48b6cb759c49fb0427fc7a09bc7d146ab86faa250c28dc')
-  assert.equal(sha256Hex(directorSystemWrapper({ plainText: true })), '9404cc90754de2e19fa5d0fe8b93085a59a64c46e496ad8f7a54cacbb4236760')
-  assert.equal(sha256Hex(directorSystemWrapper({ verifiedDeliverySummary: true })), 'eb74d2a16b13f7424acff6019c6743fcdf5351646ff7f89cb9c85ff0aa51784a')
-  assert.equal(sha256Hex(directorSystemWrapper({ plainText: true, verifiedDeliverySummary: true })), 'd6722881c13afd0dc0e846f293c86204505cb97fc47d131cb6310fda417d227f')
-  const snap = snapshotText(directorSystemWrapper({}), WRAPPER_PROMPT_VERSION)
-  assert.equal(snap.promptVersion, WRAPPER_PROMPT_VERSION)
+const WRAPPER_PROMPT_VERSION_REGISTRY = Object.freeze({
+  '1': Object.freeze({
+    'plain=false,summary=false': '97d720fe96b95cfb6e48b6cb759c49fb0427fc7a09bc7d146ab86faa250c28dc',
+    'plain=true,summary=false': '9404cc90754de2e19fa5d0fe8b93085a59a64c46e496ad8f7a54cacbb4236760',
+    'plain=false,summary=true': 'eb74d2a16b13f7424acff6019c6743fcdf5351646ff7f89cb9c85ff0aa51784a',
+    'plain=true,summary=true': 'd6722881c13afd0dc0e846f293c86204505cb97fc47d131cb6310fda417d227f',
+  }),
+})
+
+function assertDirectorVersionMatchesTemplate(version, canvasId, generationType, controlOnly, withAsset, textOverride) {
+  const entry = DIRECTOR_PROMPT_VERSION_REGISTRY[version]
+  assert.ok(entry, `DIRECTOR_PROMPT_VERSION=${version} must be registered in DIRECTOR_PROMPT_VERSION_REGISTRY`)
+  const key = `${generationType}:${controlOnly}:${withAsset}`
+  const expected = entry[key]
+  assert.ok(expected, `Missing canonical digest for ${key} under version ${version}`)
+  const normalized = textOverride ?? normalizeDirectorTemplate(canvasId, generationType, controlOnly, withAsset)
+  assert.equal(sha256Hex(normalized), expected, `Template changed for ${key} without bumping DIRECTOR_PROMPT_VERSION`)
+}
+
+function assertWrapperVersionMatchesTemplate(version, options, textOverride) {
+  const entry = WRAPPER_PROMPT_VERSION_REGISTRY[version]
+  assert.ok(entry, `WRAPPER_PROMPT_VERSION=${version} must be registered in WRAPPER_PROMPT_VERSION_REGISTRY`)
+  const key = `plain=${Boolean(options.plainText)},summary=${Boolean(options.verifiedDeliverySummary)}`
+  const actual = sha256Hex(textOverride ?? directorSystemWrapper(options))
+  assert.equal(actual, entry[key], `Wrapper changed for ${key} without bumping WRAPPER_PROMPT_VERSION`)
+}
+
+test('T5 directorPrompt version-to-template guard: immutable mapping & runtime parameter invariance', () => {
+  assert.ok(Object.isFrozen(DIRECTOR_PROMPT_VERSION_REGISTRY))
+  assert.ok(Object.isFrozen(DIRECTOR_PROMPT_VERSION_REGISTRY['1']))
+
+  // Runtime parameters (canvasId, generationType, controlOnly, withAsset) do not require version bump.
+  for (const canvasId of ['canvas-fixture', 'canvas-alpha-01', 'c_999']) {
+    assertDirectorVersionMatchesTemplate(DIRECTOR_PROMPT_VERSION, canvasId, 'text', false, false)
+    assertDirectorVersionMatchesTemplate(DIRECTOR_PROMPT_VERSION, canvasId, 'image', true, false)
+    assertDirectorVersionMatchesTemplate(DIRECTOR_PROMPT_VERSION, canvasId, 'image', false, true)
+  }
+
+  // Full-text SHA-256 still tracks actual canvasId verbatim.
+  const a = snapshotText(directorPrompt('canvas-a', 'image', true, false), DIRECTOR_PROMPT_VERSION)
+  const b = snapshotText(directorPrompt('canvas-b', 'image', true, false), DIRECTOR_PROMPT_VERSION)
+  assert.equal(a.promptVersion, b.promptVersion)
+  assert.notEqual(a.sha256, b.sha256)
+  assert.ok(a.text.includes('The current Canvas ID is canvas-a.'))
+  assert.ok(b.text.includes('The current Canvas ID is canvas-b.'))
+
+  // Modifying template without bumping DIRECTOR_PROMPT_VERSION must fail.
+  assert.throws(
+    () => assertDirectorVersionMatchesTemplate(
+      DIRECTOR_PROMPT_VERSION,
+      'canvas-fixture',
+      'image',
+      true,
+      false,
+      normalizeDirectorTemplate('canvas-fixture', 'image', true, false) + '\nExtra rule.',
+    ),
+    /Template changed/,
+  )
+})
+
+test('T5 directorSystemWrapper version-to-template guard: four branches & unbumped change fails', () => {
+  assert.ok(Object.isFrozen(WRAPPER_PROMPT_VERSION_REGISTRY))
+  assert.ok(Object.isFrozen(WRAPPER_PROMPT_VERSION_REGISTRY['1']))
+
+  for (const options of [
+    {},
+    { plainText: true },
+    { verifiedDeliverySummary: true },
+    { plainText: true, verifiedDeliverySummary: true },
+  ]) {
+    assertWrapperVersionMatchesTemplate(WRAPPER_PROMPT_VERSION, options)
+  }
+
+  assert.throws(
+    () => assertWrapperVersionMatchesTemplate(WRAPPER_PROMPT_VERSION, {}, directorSystemWrapper({}) + ' '),
+    /Wrapper changed/,
+  )
 })
 
 test('T5 sha256Hex known vector', () => {
@@ -65,4 +147,110 @@ test('T5 resolveSourceRevision: local dev reads git and marks dirty', () => {
 
 test('T5 resolveSourceRevision: git failure falls back to unknown', () => {
   assert.equal(resolveSourceRevision({}, () => { throw new Error('no git') }), 'unknown')
+})
+
+test('T5 PG: authorized Run snapshot restore, cross-project isolation, and trace redaction', { skip: !connectionString }, async t => {
+  const pool = createPostgresPool(connectionString, { max: 2 })
+  await migratePostgres(pool)
+  const suffix = randomUUID().slice(0, 8)
+  const userA = randomUUID()
+  const userB = randomUUID()
+  const projectA = `proj-t5-a-${suffix}`
+  const projectB = `proj-t5-b-${suffix}`
+  const taskId = `task-t5-${suffix}`
+  const runId = `run-t5-${suffix}`
+  const canvasId = `canvas-t5-${suffix}`
+  const invId = randomUUID()
+
+  t.after(async () => {
+    await pool.query('DELETE FROM agent_invocations WHERE project_id = ANY($1::text[])', [[projectA, projectB]])
+    await pool.query('DELETE FROM task_runs WHERE project_id = ANY($1::text[])', [[projectA, projectB]])
+    await pool.query('DELETE FROM tasks WHERE project_id = ANY($1::text[])', [[projectA, projectB]])
+    await pool.query('DELETE FROM project_memberships WHERE project_id = ANY($1::text[])', [[projectA, projectB]])
+    await pool.query('DELETE FROM projects WHERE id = ANY($1::text[])', [[projectA, projectB]])
+    await pool.query('DELETE FROM identity_users WHERE id = ANY($1::text[])', [[userA, userB]])
+    await pool.end()
+  })
+
+  await pool.query(
+    `INSERT INTO identity_users(id, email, email_normalized, display_name, password_hash, status)
+     VALUES ($1, $2, $2, 'T5 User A', 'hash', 'active'), ($3, $4, $4, 'T5 User B', 'hash', 'active')`,
+    [userA, `t5-a-${suffix}@example.test`, userB, `t5-b-${suffix}@example.test`],
+  )
+  await pool.query(
+    `INSERT INTO projects(id, name, current_context_id, revision, created_at, updated_at, payload)
+     VALUES ($1, 'T5 A', $3, 1, now(), now(), '{}'::jsonb), ($2, 'T5 B', $4, 1, now(), now(), '{}'::jsonb)`,
+    [projectA, projectB, `ctx-a-${suffix}`, `ctx-b-${suffix}`],
+  )
+  await pool.query(
+    `INSERT INTO project_memberships(id, project_id, user_id, role, status)
+     VALUES ($1, $2, $3, 'owner', 'active'), ($4, $5, $6, 'owner', 'active')`,
+    [randomUUID(), projectA, userA, randomUUID(), projectB, userB],
+  )
+  await pool.query(
+    `INSERT INTO tasks(id, project_id, revision, created_at, updated_at, creation_context_snapshot, payload)
+     VALUES($1, $2, 1, now(), now(), '{}'::jsonb, $3::jsonb)`,
+    [taskId, projectA, JSON.stringify({ id: taskId, projectId: projectA, title: 'T5 Task', status: 'running', createdAt: new Date().toISOString() })],
+  )
+  await pool.query(
+    `INSERT INTO task_runs(id, project_id, task_id, run_number, status, created_at, plan_snapshot, context_snapshot, payload)
+     VALUES($1, $2, $3, 1, 'succeeded', now(), '{}'::jsonb, '{}'::jsonb, $4::jsonb)`,
+    [runId, projectA, taskId, JSON.stringify({ id: runId, taskId, projectId: projectA, status: 'succeeded', startedAt: new Date().toISOString() })],
+  )
+
+  const rulesText = directorPrompt(canvasId, 'image', true, false)
+  const wrapperText = directorSystemWrapper({ plainText: false, verifiedDeliverySummary: false })
+  const snapshot = {
+    schemaVersion: PROMPT_SNAPSHOT_SCHEMA_VERSION,
+    sourceRevision: 'deadbeef1234567890',
+    systemRules: snapshotText(rulesText, DIRECTOR_PROMPT_VERSION),
+    wrapper: snapshotText(wrapperText, WRAPPER_PROMPT_VERSION),
+  }
+
+  await pool.query(
+    `INSERT INTO agent_invocations(id, project_id, task_id, task_run_id, kind, model, status, started_at, payload)
+     VALUES ($1, $2, $3, $4, 'model', 'gpt-6.1-sol', 'succeeded', now(), $5::jsonb)`,
+    [invId, projectA, taskId, runId, JSON.stringify({
+      id: invId,
+      projectId: projectA,
+      taskId,
+      taskRunId: runId,
+      kind: 'model',
+      name: 'director.plan',
+      status: 'succeeded',
+      model: 'gpt-6.1-sol',
+      promptSnapshot: snapshot,
+    })],
+  )
+
+  // 1. Authorized project member restores exact Run PromptSnapshot.
+  const restored = await withTransaction(pool, ({ client }) =>
+    readAuthorizedRunPromptSnapshots(client, userA, projectA, runId))
+  assert.equal(restored.length, 1)
+  assert.equal(restored[0].invocationId, invId)
+  assert.equal(restored[0].name, 'director.plan')
+  assert.equal(restored[0].promptSnapshot.sourceRevision, 'deadbeef1234567890')
+  assert.equal(restored[0].promptSnapshot.systemRules.promptVersion, DIRECTOR_PROMPT_VERSION)
+  assert.equal(restored[0].promptSnapshot.systemRules.sha256, sha256Hex(rulesText))
+  assert.ok(restored[0].promptSnapshot.systemRules.text.includes(`The current Canvas ID is ${canvasId}.`))
+  assert.equal(restored[0].promptSnapshot.wrapper.promptVersion, WRAPPER_PROMPT_VERSION)
+  assert.equal(restored[0].promptSnapshot.wrapper.sha256, sha256Hex(wrapperText))
+
+  // 2. Unauthorized / cross-project user is rejected.
+  await assert.rejects(
+    () => withTransaction(pool, ({ client }) => readAuthorizedRunPromptSnapshots(client, userB, projectA, runId)),
+    error => Boolean(error),
+  )
+  const crossProject = await withTransaction(pool, ({ client }) =>
+    readAuthorizedRunPromptSnapshots(client, userB, projectB, runId))
+  assert.equal(crossProject.length, 0)
+
+  // 3. Trace output must remain redacted (never expose promptSnapshot or prompt text).
+  const trace = await withTransaction(pool, ({ client }) => readTrace(client, projectA, 'runs', runId, false, false))
+  assert.ok(trace)
+  const serialized = JSON.stringify(trace)
+  assert.ok(!serialized.includes('promptSnapshot'))
+  assert.ok(!serialized.includes('systemRules'))
+  assert.ok(!serialized.includes(`The current Canvas ID is ${canvasId}.`))
+  assert.ok(!serialized.includes(wrapperText))
 })

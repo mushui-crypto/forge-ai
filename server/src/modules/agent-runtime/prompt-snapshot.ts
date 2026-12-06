@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
+import type { PoolClient } from 'pg'
+import { AuthorizationService } from '../authorization/service.ts'
 
 // Snapshot structure version. Bump only when the shape of PromptSnapshot changes.
 export const PROMPT_SNAPSHOT_SCHEMA_VERSION = 1 as const
@@ -51,4 +53,62 @@ export function sourceRevision(): string {
   const git = (args: string) => execFileSync('git', args.split(' '), { stdio: ['ignore', 'pipe', 'ignore'] }).toString()
   cachedSourceRevision = resolveSourceRevision(process.env, git, process.env.NODE_ENV === 'production')
   return cachedSourceRevision
+}
+
+export type RunPromptSnapshotRecord = {
+  invocationId: string
+  name: string
+  model: string | null
+  providerId: string | null
+  startedAt: string
+  promptSnapshot: PromptSnapshot
+}
+
+/**
+ * Restores all PromptSnapshot records persisted for a specific project Run from `agent_invocations`.
+ * Trace endpoints must never expose this payload; callers must authorize project access first.
+ */
+export async function readRunPromptSnapshots(
+  db: Pick<PoolClient, 'query'>,
+  projectId: string,
+  runId: string,
+): Promise<RunPromptSnapshotRecord[]> {
+  const { rows } = await db.query<{
+    id: string
+    kind: string
+    model: string | null
+    provider_id: string | null
+    started_at: Date | string
+    payload: { name?: unknown; promptSnapshot?: PromptSnapshot } | null
+  }>(
+    `SELECT id, kind, model, provider_id, started_at, payload
+     FROM agent_invocations
+     WHERE project_id = $1 AND task_run_id = $2 AND payload ? 'promptSnapshot'
+     ORDER BY started_at ASC, id ASC`,
+    [projectId, runId],
+  )
+  return rows
+    .filter(row => row.payload?.promptSnapshot && typeof row.payload.promptSnapshot === 'object')
+    .map(row => ({
+      invocationId: row.id,
+      name: typeof row.payload?.name === 'string' ? row.payload.name : row.kind,
+      model: row.model ?? null,
+      providerId: row.provider_id ?? null,
+      startedAt: new Date(row.started_at).toISOString(),
+      promptSnapshot: row.payload!.promptSnapshot!,
+    }))
+}
+
+/**
+ * Project-authorized Run PromptSnapshot restore helper.
+ * Rejects non-members and cross-project callers via AuthorizationService before reading snapshots.
+ */
+export async function readAuthorizedRunPromptSnapshots(
+  client: PoolClient,
+  actorId: string,
+  projectId: string,
+  runId: string,
+): Promise<RunPromptSnapshotRecord[]> {
+  await new AuthorizationService().authorizeProject(client, actorId, projectId, 'project.read', true)
+  return readRunPromptSnapshots(client, projectId, runId)
 }

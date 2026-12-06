@@ -131,17 +131,25 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
   const authorization=new AuthorizationService()
   const agentRuntime=pool&&identity?new ServerAgentOrchestrator(pool,identity,adapter):undefined
   const textForProject=(projectId:string)=>d2&&(d2.projectId===null||d2.projectId===projectId)?d2:undefined
-  const workflowRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,d2?{registry:d2.registry,d2ProjectId:d2.projectId,d2ImageModel:d2.imageModel,d2TextModel:d2.model,maxPromptBytes:d2.maxPromptBytes,dispatchLimits:d2.dispatchLimits,simulation:d2.simulation,multiImageFixture:d2.multiImageFixture}:workflowOptions):undefined
+  const workflowRuntime=pool&&identity?new WorkflowExecutionApi(pool,identity,d2?{registry:d2.registry,d2ProjectId:d2.projectId,d2ImageModel:d2.imageModel,d2TextModel:d2.model,resolveActiveModel:d2.simulation?undefined:role=>adapter.currentModel(role),maxPromptBytes:d2.maxPromptBytes,dispatchLimits:d2.dispatchLimits,simulation:d2.simulation,multiImageFixture:d2.multiImageFixture}:workflowOptions):undefined
   const storageProvider=providedStorageProvider??createStorageProviderFromEnvironment()
   const storage=storageProvider?new StorageService(storageProvider,pool):undefined
   const agentModels=()=>{
     const {text,image}=adapter.availableModels
     return {text,image:storage?image:null}
   }
-  const imageModelFor=(integration:WorkflowTextIntegration|undefined)=>storage?integration?.imageModel:undefined
-  const canvasWorkflowCapability=(integration:WorkflowTextIntegration|undefined)=>integration
-    ?{enabled:true,model:integration.model,maxPromptBytes:integration.maxPromptBytes,...(imageModelFor(integration)?{imageModel:integration.imageModel}:{})}
-    :{enabled:false}
+  const imageModelFor=async(integration:WorkflowTextIntegration|undefined)=>storage&&integration?.imageModel
+    ?((await integration.resolveImageModel?.())??integration.imageModel)
+    :undefined
+  const textModelFor=async(integration:WorkflowTextIntegration|undefined)=>integration
+    ?((await integration.resolveModel?.())??integration.model)
+    :undefined
+  const canvasWorkflowCapability=async(integration:WorkflowTextIntegration|undefined)=>{
+    if(!integration)return {enabled:false}
+    const model=await textModelFor(integration)
+    const imageModel=await imageModelFor(integration)
+    return {enabled:true,model,maxPromptBytes:integration.maxPromptBytes,...(imageModel?{imageModel}:{})}
+  }
   return async function handle(request:IncomingMessage,path:string,body:Record<string,unknown>,requestId:string):Promise<Result|null>{
     const draftRoute=path==='/api/v1/canvas-drafts'||path.startsWith('/api/v1/canvas-drafts/')
     if(!draftRoute&&!isBusinessPath(path))return null
@@ -187,7 +195,8 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
             await identity.lockActiveSession(client,session)
             const active=await client.query("SELECT id FROM identity_users WHERE id=$1 AND status='active' FOR SHARE",[actor.userId])
             if(!active.rowCount)throw new BusinessApiError(401,'UNAUTHENTICATED','Sign in is required.')
-            return saveCanvasDraft(pool,client,{id:projectId,actor,key,body,image:suffix==='image',integration:integration&&{...integration,imageModel:imageModelFor(integration)},
+            const resolvedImageModel=await imageModelFor(integration)
+            return saveCanvasDraft(pool,client,{id:projectId,actor,key,body,image:suffix==='image',integration:integration&&{...integration,imageModel:resolvedImageModel},
               storage:storageProvider?new StorageService(storageProvider):undefined})
           })
           return {status:201,data}
@@ -1353,19 +1362,23 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
         const role=await read('workflow.read')
         const integration=textForProject(projectId)
         const enabled=Boolean(integration&&(role==='owner'||role==='editor'))
+        const currentImageModel=enabled?await imageModelFor(integration):undefined
         result={enabled,templates:enabled&&integration?[
           {id:workflowTextTemplateId,maxPromptBytes:integration.maxPromptBytes},
           ...(integration.imageModel?[{id:workflowImageTextTemplateId,maxPromptBytes:integration.maxPromptBytes}]:[]),
-          ...(imageModelFor(integration)?[{id:workflowImageTemplateId,maxPromptBytes:integration.maxPromptBytes,model:integration.imageModel}]:[]),
+          ...(currentImageModel?[{id:workflowImageTemplateId,maxPromptBytes:integration.maxPromptBytes,model:currentImageModel}]:[]),
         ]:[]}
       }
       else if(tail[0]==='workflows'&&tail[1]==='text-runs'&&tail.length===2&&method==='POST'){
         await authorization.authorizeProject(pool,actor.userId,projectId,'workflow.execute')
         const integration=textForProject(projectId)
         if(!workflowRuntime||!integration)throw new BusinessApiError(503,'CAPABILITY_UNAVAILABLE','Text generation is unavailable for this project.')
-        if(body.templateId===workflowImageTemplateId&&!imageModelFor(integration))
+        const currentTextModel=(await textModelFor(integration))??integration.model
+        const currentImageModel=await imageModelFor(integration)
+        if(body.templateId===workflowImageTemplateId&&!currentImageModel)
           throw new BusinessApiError(503,'CAPABILITY_UNAVAILABLE','Image generation is unavailable for this project.')
-        const input=readTextTemplateInput(body,integration.maxPromptBytes,Boolean(integration.imageModel),imageModelFor(integration))
+        const input=readTextTemplateInput(body,integration.maxPromptBytes,Boolean(currentImageModel),currentImageModel)
+        const resolvedIntegration={...integration,model:currentTextModel,...(currentImageModel?{imageModel:currentImageModel}:{})}
         const payloadHash=hash(JSON.stringify(input))
         const operation='workflow.text-template.prepare'
         const actorKey=hash(JSON.stringify([actor.userId,key]))
@@ -1376,7 +1389,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
             if(previous.payload_hash!==payloadHash)throw new BusinessApiError(409,'IDEMPOTENCY_CONFLICT','Idempotency key was reused with different template input.')
             return previous.result_snapshot as {definitionId:string;definitionRevision:number}
           }
-          const definition=await service.saveWorkflowDefinition(projectId,textTemplateDefinition(integration,input.prompt,input.templateId===workflowImageTemplateId?'image':input.templateId===workflowImageTextTemplateId))
+          const definition=await service.saveWorkflowDefinition(projectId,textTemplateDefinition(resolvedIntegration,input.prompt,input.templateId===workflowImageTemplateId?'image':input.templateId===workflowImageTextTemplateId))
           const snapshot={definitionId:definition.id,definitionRevision:definition.revision}
           await repositories.journal.recordReceipt(projectId,{id:randomUUID(),service:'ServerModeApi',operationName:operation,actorId:actor.userId,idempotencyKey:actorKey,payloadHash,resultSnapshot:snapshot,committedAt:new Date().toISOString()})
           return snapshot
@@ -1396,7 +1409,7 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
       else if(tail[0]==='canvases'&&tail[2]==='workflow-authoring'&&tail[3]==='text'&&tail.length===4&&method==='GET'){
         const role=await read('canvas.read','canvases',tail[1])
         const integration=textForProject(projectId)
-        result=canvasWorkflowCapability(role==='owner'||role==='editor'?integration:undefined)
+        result=await canvasWorkflowCapability(role==='owner'||role==='editor'?integration:undefined)
       }
       else if(tail[0]==='canvases'&&tail[2]==='workflow-authoring'&&tail[3]==='text'&&tail.length===4&&method==='POST'){
         result=await write('canvas.write','canvas-text-workflow',tail[1]!,async(service,repos,_audit,client)=>{
@@ -1404,7 +1417,8 @@ export function createBusinessApiHandler(pool:Pool|undefined, identity:IdentityS
           const integration=textForProject(projectId)
           if(!integration)throw new BusinessApiError(503,'CAPABILITY_UNAVAILABLE','此项目尚未启用文本 Workflow。')
           await client.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[projectId,tail[1]])
-          return createCanvasTextWorkflow(service,repos,{...integration,imageModel:imageModelFor(integration)},projectId,tail[1]!,actor.userId,key!,body)
+          const imageModel=await imageModelFor(integration)
+          return createCanvasTextWorkflow(service,repos,{...integration,imageModel},projectId,tail[1]!,actor.userId,key!,body)
         })
         status=201
       }

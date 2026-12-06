@@ -354,14 +354,14 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
           return true
         }
 
-        const deny = async (error: IdentityError) => {
+        const deny = async (error: IdentityError): Promise<never> => {
           if (error.code === 'UNAUTHENTICATED' || error.code === 'FORBIDDEN') {
             await audit.record({ actorId: session?.userId ?? null, action: 'admin.access', resourceType: 'admin', resourceId: requestUrl.pathname, result: 'denied', requestId })
           }
           throw error
         }
-        if (!session) return deny(new IdentityError('UNAUTHENTICATED', '请先登录。', 401))
-        if (!isSiteAdmin(session.userId)) return deny(new IdentityError('FORBIDDEN', '需要站点管理员权限。', 403))
+        if (!session) return await deny(new IdentityError('FORBIDDEN', '需要站点管理员权限。', 403))
+        if (!isSiteAdmin(session.userId)) return await deny(new IdentityError('FORBIDDEN', '需要站点管理员权限。', 403))
 
         let body: Record<string, unknown> = {}
         if (bodyText.trim()) {

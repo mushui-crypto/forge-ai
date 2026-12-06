@@ -85,5 +85,11 @@ export function decryptProviderKey(ciphertext: string): string {
 }
 
 export function providerKeyPreview(plaintext: string): string {
+  if (plaintext.length <= 4) {
+    return plaintext === '****' ? '••••' : '****'
+  }
+  if (plaintext.length < 8) {
+    return `****${plaintext.slice(-2)}`
+  }
   return plaintext.slice(-4)
 }

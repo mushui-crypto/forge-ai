@@ -15,7 +15,10 @@ export async function createCanvasTextWorkflow(service:ServerModeService,repos:P
     throw new IdentityError('VALIDATION','文本 Workflow 参数无效。',422)
   if(!Number.isSafeInteger(expectedCanvasRevision)||Number(expectedCanvasRevision)<1)
     throw new IdentityError('VALIDATION','画布版本无效。',422)
-  const {prompt}=readTextTemplateInput({prompt:rawPrompt,templateId:image?workflowImageTemplateId:workflowTextTemplateId,...(image?{model}:{})},integration.maxPromptBytes,false,integration.imageModel)
+  const activeTextModel=(await integration.resolveModel?.())??integration.model
+  const activeImageModel=integration.imageModel?((await integration.resolveImageModel?.())??integration.imageModel):undefined
+  const resolvedIntegration={...integration,model:activeTextModel,...(activeImageModel?{imageModel:activeImageModel}:{})}
+  const {prompt}=readTextTemplateInput({prompt:rawPrompt,templateId:image?workflowImageTemplateId:workflowTextTemplateId,...(image?{model}:{})},resolvedIntegration.maxPromptBytes,false,resolvedIntegration.imageModel)
   const receiptService='CanvasWorkflow',operationName=image?'create-image':'create-text'
   const requestKey=JSON.stringify([actorId,canvasId,key])
   const payloadHash=createHash('sha256').update(JSON.stringify([expectedCanvasRevision,prompt,...(image?[model]:[])])).digest('hex')
@@ -28,7 +31,7 @@ export async function createCanvasTextWorkflow(service:ServerModeService,repos:P
   const canvas=await service.canvas(projectId,canvasId)
   if(canvas.document.revision!==expectedCanvasRevision)
     throw new IdentityError('VALIDATION','画布版本已变化，请重新读取。',409)
-  const definition=await service.saveWorkflowDefinition(projectId,{...textTemplateDefinition(integration,prompt,image?'image':false),name:image?'图片生成':'文本生成'})
+  const definition=await service.saveWorkflowDefinition(projectId,{...textTemplateDefinition(resolvedIntegration,prompt,image?'image':false),name:image?'图片生成':'文本生成'})
   const width=192,height=88,left=80,spacing=240
   let y=80
   const neighbors=canvas.objects.filter(object=>
