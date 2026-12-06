@@ -5,6 +5,7 @@ import {
   encryptProviderKey,
   decryptProviderKey,
   providerKeyPreview,
+  resolveProviderKeyPreview,
   ProviderCryptoError,
 } from '../server/src/modules/admin/provider-crypto.ts'
 
@@ -127,4 +128,22 @@ test('providerKeyPreview masks short keys without ever exposing the full secret'
     assert.notEqual(preview, sample)
     assert.ok(!preview.includes(sample))
   }
+})
+
+test('resolveProviderKeyPreview recomputes from ciphertext and safely degrades on failure', () => {
+  withEnv(TEST_KEY_B64, '1', () => {
+    const shortCipher = encryptProviderKey('abcd')
+    assert.deepEqual(resolveProviderKeyPreview(shortCipher, 'abcd'), { preview: '****', fromPlaintext: true })
+
+    const longCipher = encryptProviderKey('sk-legacy-0000007890')
+    assert.deepEqual(resolveProviderKeyPreview(longCipher, '7890'), { preview: '7890', fromPlaintext: true })
+
+    assert.deepEqual(resolveProviderKeyPreview('malformed', 'abcd'), { preview: '****', fromPlaintext: false })
+    assert.deepEqual(resolveProviderKeyPreview('malformed', '****'), { preview: '••••', fromPlaintext: false })
+  })
+
+  withEnv(undefined, undefined, () => {
+    assert.deepEqual(resolveProviderKeyPreview('v1.iv.tag.data', 'abcd'), { preview: '****', fromPlaintext: false })
+    assert.deepEqual(resolveProviderKeyPreview('v1.iv.tag.data', '****'), { preview: '••••', fromPlaintext: false })
+  })
 })

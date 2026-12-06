@@ -93,3 +93,23 @@ export function providerKeyPreview(plaintext: string): string {
   }
   return plaintext.slice(-4)
 }
+
+/**
+ * Computes a safe key preview from encrypted ciphertext when decryptable;
+ * otherwise falls back to a non-leaking mask without echoing short-key previews.
+ */
+export function resolveProviderKeyPreview(
+  apiKeyEncrypted: unknown,
+  storedPreview: unknown,
+): { preview: string; fromPlaintext: boolean } {
+  if (typeof apiKeyEncrypted === 'string' && apiKeyEncrypted.length > 0) {
+    try {
+      const plaintext = decryptProviderKey(apiKeyEncrypted)
+      return { preview: providerKeyPreview(plaintext), fromPlaintext: true }
+    } catch {
+      // Fall through to safe mask when master key is absent/mismatched or ciphertext is invalid.
+    }
+  }
+  const raw = typeof storedPreview === 'string' ? storedPreview : ''
+  return { preview: raw === '****' ? '••••' : '****', fromPlaintext: false }
+}

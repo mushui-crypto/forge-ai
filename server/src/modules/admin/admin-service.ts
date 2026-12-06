@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { getTokenBoxConfig } from '../../../tokenbox-gateway.mjs'
-import { encryptProviderKey, providerKeyPreview } from './provider-crypto.ts'
+import { encryptProviderKey, providerKeyPreview, resolveProviderKeyPreview } from './provider-crypto.ts'
 import { findActiveRoute, listActiveRoutes } from './provider-repository.ts'
 import { invalidateRouteCache } from './route-resolver.ts'
 import { PersistenceError, withTransaction } from '../../persistence/postgres.ts'
@@ -118,7 +118,7 @@ function providerDto(row: Record<string, unknown>, inUseByRoles: Role[] = []): P
     id: String(row.id),
     name: String(row.name),
     baseUrl: String(row.base_url),
-    keyPreview: String(row.key_preview),
+    keyPreview: resolveProviderKeyPreview(row.api_key_encrypted, row.key_preview).preview,
     keyVersion: Number(row.key_version),
     enabled: Boolean(row.enabled),
     createdAt: new Date(String(row.created_at)).toISOString(),
@@ -129,7 +129,7 @@ function providerDto(row: Record<string, unknown>, inUseByRoles: Role[] = []): P
 
 export async function listProviders(pool: Pool): Promise<ProviderListItem[]> {
   const { rows } = await pool.query(`
-    SELECT p.id, p.name, p.base_url, p.key_preview, p.key_version, p.enabled, p.created_at, p.updated_at,
+    SELECT p.id, p.name, p.base_url, p.api_key_encrypted, p.key_preview, p.key_version, p.enabled, p.created_at, p.updated_at,
       COALESCE(jsonb_agg(r.role ORDER BY r.role) FILTER (WHERE r.role IS NOT NULL), '[]'::jsonb) AS roles
     FROM provider p LEFT JOIN model_route r ON r.provider_id = p.id AND r.active = true
     GROUP BY p.id ORDER BY p.created_at, p.id`)
@@ -152,7 +152,7 @@ export async function createProvider(pool: Pool, actor: AdminActor, body: Record
   const created = await adminTransaction(pool, async ({ client }) => {
     const { rows } = await client.query(
       `INSERT INTO provider(id, name, base_url, api_key_encrypted, key_version, key_preview, enabled)
-       VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id, name, base_url, key_preview, key_version, enabled, created_at, updated_at`,
+       VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id, name, base_url, api_key_encrypted, key_preview, key_version, enabled, created_at, updated_at`,
       [id, name, baseUrl, ciphertext, version, preview, enabled],
     )
     await insertAudit(client, { actorId: actor.actorId, action: 'provider.create', targetType: 'provider', targetId: id, before: null, after, result: 'success', requestId, ip: actor.ip, userAgent: actor.userAgent })
@@ -172,7 +172,8 @@ export async function updateProvider(pool: Pool, actor: AdminActor, id: string, 
     const { rows } = await client.query('SELECT id, name, base_url, api_key_encrypted, key_version, key_preview, enabled FROM provider WHERE id=$1 FOR UPDATE', [id])
     if (!rows.length) return { kind: 'not_found' as const }
     const existing = rows[0]
-    const before = { name: String(existing.name), baseUrl: String(existing.base_url), keyPreview: String(existing.key_preview), keyVersion: Number(existing.key_version), enabled: Boolean(existing.enabled) }
+    const existingPreview = resolveProviderKeyPreview(existing.api_key_encrypted, existing.key_preview)
+    const before = { name: String(existing.name), baseUrl: String(existing.base_url), keyPreview: existingPreview.preview, keyVersion: Number(existing.key_version), enabled: Boolean(existing.enabled) }
     const nextEnabled = enabled ?? Boolean(existing.enabled)
     if (Boolean(existing.enabled) && !nextEnabled) {
       const inUse = await client.query('SELECT role FROM model_route WHERE provider_id=$1 AND active=true', [id])
@@ -189,13 +190,14 @@ export async function updateProvider(pool: Pool, actor: AdminActor, id: string, 
     }
     const nextName = name ?? String(existing.name)
     const nextBaseUrl = baseUrl ?? String(existing.base_url)
-    const nextPreview = preview ?? String(existing.key_preview)
+    const nextPreview = preview ?? existingPreview.preview
+    const persistedPreview = preview ?? (existingPreview.fromPlaintext ? existingPreview.preview : String(existing.key_preview))
     const nextVersion = version ?? Number(existing.key_version)
     const after = { name: nextName, baseUrl: nextBaseUrl, keyPreview: nextPreview, keyVersion: nextVersion, enabled: nextEnabled }
     const result = await client.query(
       `UPDATE provider SET name=$2, base_url=$3, api_key_encrypted=$4, key_version=$5, key_preview=$6, enabled=$7, updated_at=now()
-       WHERE id=$1 RETURNING id, name, base_url, key_preview, key_version, enabled, created_at, updated_at`,
-      [id, nextName, nextBaseUrl, ciphertext ?? existing.api_key_encrypted, nextVersion, nextPreview, nextEnabled],
+       WHERE id=$1 RETURNING id, name, base_url, api_key_encrypted, key_preview, key_version, enabled, created_at, updated_at`,
+      [id, nextName, nextBaseUrl, ciphertext ?? existing.api_key_encrypted, nextVersion, persistedPreview, nextEnabled],
     )
     await insertAudit(client, { actorId: actor.actorId, action: 'provider.update', targetType: 'provider', targetId: id, before, after, result: 'success', requestId, ip: actor.ip, userAgent: actor.userAgent })
     return { kind: 'updated' as const, row: result.rows[0] }

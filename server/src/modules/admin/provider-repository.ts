@@ -1,6 +1,6 @@
 import type { Pool } from 'pg'
 import { getTokenBoxConfig } from '../../../tokenbox-gateway.mjs'
-import { encryptProviderKey, providerKeyPreview, ProviderCryptoError } from './provider-crypto.ts'
+import { encryptProviderKey, providerKeyPreview, ProviderCryptoError, resolveProviderKeyPreview } from './provider-crypto.ts'
 
 export type ProviderRole = 'llm' | 'image'
 
@@ -37,7 +37,7 @@ function mapProvider(row: Record<string, unknown>): ProviderRow {
     baseUrl: String(row.base_url),
     apiKeyEncrypted: String(row.api_key_encrypted),
     keyVersion: Number(row.key_version),
-    keyPreview: String(row.key_preview),
+    keyPreview: resolveProviderKeyPreview(row.api_key_encrypted, row.key_preview).preview,
     enabled: Boolean(row.enabled),
   }
 }

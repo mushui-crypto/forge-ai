@@ -9,6 +9,8 @@ import { createForgeServer } from '../server/src/index.ts'
 import { createApiHandler } from '../server/src/api/router.ts'
 import { createPostgresPool, migratePostgres } from '../server/src/persistence/postgres.ts'
 import { createRouteResolver, invalidateRouteCache } from '../server/src/modules/admin/route-resolver.ts'
+import { encryptProviderKey } from '../server/src/modules/admin/provider-crypto.ts'
+import { findActiveRoute } from '../server/src/modules/admin/provider-repository.ts'
 import { TokenBoxAdapter } from '../server/src/modules/agent-runtime/tokenbox-adapter.ts'
 import { createD2TextRuntime } from '../server/src/modules/workflow-runtime/d2-text.ts'
 import { WorkflowScheduler } from '../server/src/modules/workflow-runtime/scheduler.ts'
@@ -470,4 +472,143 @@ test('P1-2: Workflow text and image execution succeed after switching llm and im
   const traceRes = await httpJson(baseUrl, `/api/v1/projects/${projectId}/agent-traces/runs/${oldRunId}`, { actor: admin })
   assert.equal(traceRes.status, 200)
   assert.ok(traceRes.json.data.execution.models.includes('legacy-model-v0'))
+})
+
+test('Upgrade compatibility: legacy persisted short-key previews are masked on read and degrade safely when undecryptable', { skip: !connectionString, timeout: 60000 }, async t => {
+  const prevMasterKey = process.env.FORGE_PROVIDER_MASTER_KEY
+  const prevMasterVer = process.env.FORGE_PROVIDER_MASTER_KEY_VERSION
+  const prevAdmins = process.env.FORGE_SITE_ADMIN_USER_IDS
+
+  process.env.FORGE_PROVIDER_MASTER_KEY = randomBytes(32).toString('base64')
+  process.env.FORGE_PROVIDER_MASTER_KEY_VERSION = '1'
+
+  const pool = createPostgresPool(connectionString, { max: 4 })
+  await migratePostgres(pool)
+
+  const server = createForgeServer({
+    environment: 'test',
+    corsOrigins: new Set([origin]),
+    maxBodyBytes: 262144,
+    apiOnly: true,
+    sessionTtlSeconds: 3600,
+    sessionIdleSeconds: 1800,
+    registrationEnabled: true,
+    loginFailureLimit: 5,
+    loginFailureWindowSeconds: 60,
+  }, pool)
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const { port } = server.address()
+  const baseUrl = `http://127.0.0.1:${port}`
+
+  const createdUserIds = []
+  t.after(async () => {
+    invalidateRouteCache()
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections() })
+    await pool.query('DELETE FROM model_route')
+    await pool.query('DELETE FROM provider')
+    if (createdUserIds.length) {
+      await pool.query('DELETE FROM identity_sessions WHERE user_id = ANY($1::text[])', [createdUserIds])
+      await pool.query('DELETE FROM project_memberships WHERE user_id = ANY($1::text[])', [createdUserIds])
+      await pool.query('DELETE FROM identity_users WHERE id = ANY($1::text[])', [createdUserIds])
+    }
+    await pool.end()
+    if (prevMasterKey === undefined) delete process.env.FORGE_PROVIDER_MASTER_KEY
+    else process.env.FORGE_PROVIDER_MASTER_KEY = prevMasterKey
+    if (prevMasterVer === undefined) delete process.env.FORGE_PROVIDER_MASTER_KEY_VERSION
+    else process.env.FORGE_PROVIDER_MASTER_KEY_VERSION = prevMasterVer
+    if (prevAdmins === undefined) delete process.env.FORGE_SITE_ADMIN_USER_IDS
+    else process.env.FORGE_SITE_ADMIN_USER_IDS = prevAdmins
+  })
+
+  const adminEmail = `legacy-admin-${randomUUID()}@example.com`
+  const reg = await httpJson(baseUrl, '/api/v1/auth/register', { method: 'POST', body: { displayName: 'Legacy Admin', email: adminEmail, password } })
+  assert.equal(reg.status, 201)
+  createdUserIds.push(reg.json.data.user.id)
+  process.env.FORGE_SITE_ADMIN_USER_IDS = reg.json.data.user.id
+  const login = await httpJson(baseUrl, '/api/v1/auth/login', { method: 'POST', body: { email: adminEmail, password } })
+  assert.equal(login.status, 200)
+  const admin = { cookie: login.cookie, csrfToken: login.json.data.csrfToken }
+
+  const legacyCases = [
+    { id: `legacy-1-${randomUUID().slice(0, 8)}`, secret: 'a', storedPreview: 'a' },
+    { id: `legacy-2-${randomUUID().slice(0, 8)}`, secret: 'xy', storedPreview: 'xy' },
+    { id: `legacy-3-${randomUUID().slice(0, 8)}`, secret: 'abc', storedPreview: 'abc' },
+    { id: `legacy-4-${randomUUID().slice(0, 8)}`, secret: 'abcd', storedPreview: 'abcd' },
+    { id: `legacy-5-${randomUUID().slice(0, 8)}`, secret: '12345', storedPreview: '2345' },
+    { id: `legacy-7-${randomUUID().slice(0, 8)}`, secret: '1234567', storedPreview: '4567' },
+    { id: `legacy-stars-${randomUUID().slice(0, 8)}`, secret: '****', storedPreview: '****' },
+  ]
+  const legacyLong = { id: `legacy-20-${randomUUID().slice(0, 8)}`, secret: 'sk-legacy-1234567890', storedPreview: '7890' }
+
+  for (const item of [...legacyCases, legacyLong]) {
+    await pool.query(
+      `INSERT INTO provider(id, name, base_url, api_key_encrypted, key_version, key_preview, enabled)
+       VALUES($1, $2, 'https://legacy.example.com', $3, 1, $4, true)`,
+      [item.id, `Name-${item.id}`, encryptProviderKey(item.secret), item.storedPreview],
+    )
+  }
+
+  // Corrupted / undecryptable rows must not cause 500 or leak storedPreview.
+  const corruptAbcdId = `corrupt-abcd-${randomUUID().slice(0, 8)}`
+  const corruptStarsId = `corrupt-stars-${randomUUID().slice(0, 8)}`
+  await pool.query(
+    `INSERT INTO provider(id, name, base_url, api_key_encrypted, key_version, key_preview, enabled)
+     VALUES($1, 'CorruptAbcd', 'https://legacy.example.com', 'v1.bad.cipher.data', 1, 'abcd', true),
+           ($2, 'CorruptStars', 'https://legacy.example.com', 'v99.bad.cipher.data', 99, '****', true)`,
+    [corruptAbcdId, corruptStarsId],
+  )
+
+  // Read directly via GET /api/v1/admin/providers without calling PATCH.
+  const listRes = await httpJson(baseUrl, '/api/v1/admin/providers', { actor: admin })
+  assert.equal(listRes.status, 200)
+  const byId = new Map(listRes.json.data.providers.map(p => [p.id, p]))
+
+  for (const item of legacyCases) {
+    const dto = byId.get(item.id)
+    assert.ok(dto, `missing ${item.id}`)
+    assert.notEqual(dto.keyPreview, item.secret, `list DTO leaked legacy secret for ${item.id}`)
+    assert.ok(!dto.keyPreview.includes(item.secret), `list DTO contains legacy secret for ${item.id}`)
+  }
+  assert.equal(byId.get(legacyLong.id).keyPreview, '7890')
+  assert.equal(byId.get(corruptAbcdId).keyPreview, '****')
+  assert.equal(byId.get(corruptStarsId).keyPreview, '••••')
+
+  // Verify repository mapProvider also masks legacy preview when bound to an active route.
+  const fourCharRow = legacyCases.find(c => c.secret === 'abcd')
+  await pool.query(
+    `INSERT INTO model_route(role, provider_id, model_id, active) VALUES('llm', $1, 'legacy-model', true)
+     ON CONFLICT (role) DO UPDATE SET provider_id=EXCLUDED.provider_id, model_id=EXCLUDED.model_id, active=true`,
+    [fourCharRow.id],
+  )
+  const activeRoute = await findActiveRoute(pool, 'llm')
+  assert.ok(activeRoute)
+  assert.equal(activeRoute.provider.keyPreview, '****')
+
+  // Verify PATCH without apiKey on a legacy short-key row neither leaks in response nor in audit log.
+  const patchRes = await httpJson(baseUrl, `/api/v1/admin/providers/${fourCharRow.id}`, {
+    method: 'PATCH',
+    actor: admin,
+    body: { name: 'Renamed Legacy' },
+  })
+  assert.equal(patchRes.status, 200)
+  assert.equal(patchRes.json.data.provider.keyPreview, '****')
+  const patchAudit = await pool.query(
+    `SELECT before, after FROM admin_audit_log WHERE target_type='provider' AND target_id=$1 ORDER BY id DESC LIMIT 1`,
+    [fourCharRow.id],
+  )
+  assert.equal(patchAudit.rows[0].before.keyPreview, '****')
+  assert.equal(patchAudit.rows[0].after.keyPreview, '****')
+
+  // When master key is missing, list endpoint still returns 200 and safely degrades all rows.
+  delete process.env.FORGE_PROVIDER_MASTER_KEY
+  const noKeyList = await httpJson(baseUrl, '/api/v1/admin/providers', { actor: admin })
+  assert.equal(noKeyList.status, 200)
+  const noKeyById = new Map(noKeyList.json.data.providers.map(p => [p.id, p]))
+  for (const item of legacyCases) {
+    const dto = noKeyById.get(item.id)
+    assert.notEqual(dto.keyPreview, item.secret)
+    assert.ok(!dto.keyPreview.includes(item.secret))
+  }
+  assert.equal(noKeyById.get(corruptStarsId).keyPreview, '••••')
 })
