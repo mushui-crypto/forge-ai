@@ -15,7 +15,7 @@ const date = (value: unknown) => {
 }
 const integer = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000 ? value : undefined
 const entry = (value: unknown, allowed: readonly string[]) => typeof value === 'string' && allowed.includes(value) ? value : undefined
-const models = /^(?:gpt-(?:image-)?[0-9]+(?:\.[0-9]+)?(?:-(?:mini|nano|pro|sol|terra|astra|luna|[0-9]{4}-[0-9]{2}-[0-9]{2})){0,2}|o[1-9](?:-mini|-pro)?)$/
+const models = /^[a-z0-9][a-z0-9._:/-]{0,199}$/i
 const model = (value: unknown) => typeof value === 'string' && models.test(value) ? value : undefined
 const runStates = ['pending','running','paused','succeeded','failed','cancelled']
 const planStates = ['draft','awaiting_confirmation','confirmed','cancelled']

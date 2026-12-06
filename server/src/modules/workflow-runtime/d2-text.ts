@@ -14,17 +14,19 @@ export interface WorkflowTextProvider {
 }
 export type WorkflowImagePolicy = {
   model:string
+  resolveModel?:()=>Promise<string|null>
   dispatchLimit:number
   timeoutMs?:number
   referenceImages?:boolean
   resolutionSelection?:boolean
+  supportsResolutionSelection?:(modelId:string)=>boolean
   orderedReferences?:boolean
   fixtureOrderedReferences?:boolean
   generate(input:{projectId:string;taskId:string;prompt:string;size?:WorkflowImageSize;reference?:VerifiedImageInput;references?:readonly VerifiedImageInput[];signal:AbortSignal}):Promise<{
     bytes:Uint8Array;modelId:string;requestId:string|null;usage:{inputTokens:number|null;outputTokens:number|null;totalTokens:number|null}
   }>
 }
-export type D2TextPolicy={projectId:string|null;model:string;dispatchLimit:number|null;maxPromptBytes:number;maxOutputTokens:number;timeoutMs:number}
+export type D2TextPolicy={projectId:string|null;model:string;resolveModel?:()=>Promise<string|null>;dispatchLimit:number|null;maxPromptBytes:number;maxOutputTokens:number;timeoutMs:number}
 export function joinWorkflowPrompts(value:unknown):unknown {
   return Array.isArray(value)&&value.length&&value.every(item=>typeof item==='string'&&item.trim())?
     value.map((item:string)=>item.trim()).join('\n\n'):value
@@ -215,8 +217,9 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
       const input=context.inputs.prompt
       let prompt=joinWorkflowPrompts(input)
       if(manifest.typeId==='ai.image.generate@1'){
+        const activeImageModel=image?((await image.resolveModel?.())??image.model):undefined
         const size=context.outputImage?.imageSize??parameters.size
-        const sizeAllowed=context.outputImage?.imageSize?image?.resolutionSelection:manifest.configSchema.properties.size
+        const sizeAllowed=context.outputImage?.imageSize?(activeImageModel&&image?.supportsResolutionSelection?image.supportsResolutionSelection(activeImageModel):image?.resolutionSelection):manifest.configSchema.properties.size
         if(size!==undefined&&(!sizeAllowed||!isWorkflowImageSize(size)))
           throw new NodeExecutionError('input_validation')
         const allowsMany=manifest.inputs.some(port=>port.id==='reference'&&port.multiple)
@@ -230,7 +233,7 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
           references.reduce((total,item)=>total+item.bytes.byteLength,0)>fixtureMultiReference.maxTotalBytes)throw new NodeExecutionError('input_validation')
         if(input===undefined&&(reference||references.length))
           prompt='Create a new image inspired by the reference images. Preserve their main subjects and visual character, and blend their compatible elements into one coherent composition.'
-        if(!image||parameters.model!==image.model||typeof prompt!=='string'||!prompt.trim())throw new NodeExecutionError('input_validation')
+        if(!image||!activeImageModel||parameters.model!==activeImageModel||typeof prompt!=='string'||!prompt.trim())throw new NodeExecutionError('input_validation')
         const ratioSetting=context.outputImage?.aspectRatio
         const ratio=ratioSetting===undefined?1:parseCanvasRatio(ratioSetting)
         if(ratio===null)throw new NodeExecutionError('input_validation')
@@ -242,7 +245,7 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
         const signal=AbortSignal.any([context.signal,AbortSignal.timeout(image.timeoutMs??600000)])
         const result=await image.generate({projectId:context.projectId,taskId:context.operationId,prompt,signal,...(size?{size}:{}),...(reference?{reference}:references.length?{references}:{})})
         if(signal.aborted)throw new NodeExecutionError('outcome_unknown')
-        recordResult(context,{...result,model:result.modelId},image.model)
+        recordResult(context,{...result,model:result.modelId},activeImageModel)
         const b=result.bytes
         const png=b[0]===137&&b[1]===80&&b[2]===78&&b[3]===71
         const jpeg=b[0]===255&&b[1]===216&&b[2]===255
@@ -263,19 +266,21 @@ export function createD2TextRuntime(provider:WorkflowTextProvider,policy:D2TextP
           !['image/png','image/jpeg','image/webp'].includes(visionImage.mediaType)))throw new NodeExecutionError('input_validation')
       const imageOnly=visionImage&&input===undefined
       if(imageOnly)prompt=defaultVisionPrompt
-      if(parameters.model!==limits.model||typeof prompt!=='string'||!prompt.trim())throw new NodeExecutionError('input_validation')
+      const activeTextModel=(await limits.resolveModel?.())??limits.model
+      if(parameters.model!==activeTextModel||typeof prompt!=='string'||!prompt.trim())throw new NodeExecutionError('input_validation')
       if(Buffer.byteLength(prompt)>limits.maxPromptBytes)throw new NodeExecutionError('prompt_too_long')
-      return {outputs:{text:(await invoke(context,prompt,visionImage)).text}}
+      return {outputs:{text:(await invoke(context,prompt,visionImage,activeTextModel)).text}}
     },
   })
-  async function invoke(context:NodeExecutionContext,prompt:string,image?:VerifiedImageInput){
+  async function invoke(context:NodeExecutionContext,prompt:string,image?:VerifiedImageInput,resolvedModel?:string){
     if(!context.reserveModelDispatch||!context.recordModelResult)throw new NodeExecutionError('executor_unavailable')
+    const activeTextModel=resolvedModel??(await limits.resolveModel?.())??limits.model
     await context.reserveModelDispatch(limits.dispatchLimit,providerId,'text',limits.maxOutputTokens)
     if(context.signal.aborted)throw new NodeExecutionError('cancelled')
     const signal=AbortSignal.any([context.signal,AbortSignal.timeout(limits.timeoutMs)])
-    const result=await provider.generateText({projectId:context.projectId,invocationId:context.operationId,prompt,model:limits.model,maxOutputTokens:limits.maxOutputTokens,signal,...(image?{image}:{})})
+    const result=await provider.generateText({projectId:context.projectId,invocationId:context.operationId,prompt,model:activeTextModel,maxOutputTokens:limits.maxOutputTokens,signal,...(image?{image}:{})})
     if(signal.aborted)throw new NodeExecutionError('outcome_unknown')
-    recordResult(context,result,limits.model)
+    recordResult(context,result,activeTextModel)
     if(typeof result.text!=='string'||!result.text.trim()||Buffer.byteLength(result.text)>1024*1024||!safeNodeValue(result.text))throw new NodeExecutionError('output_validation')
     return result
   }

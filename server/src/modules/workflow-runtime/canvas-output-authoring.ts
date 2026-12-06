@@ -1,4 +1,5 @@
 import { isWorkflowImageSize, supportsImageSizeSelection } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
+import { imageSizeSelectionModels } from '../admin/route-resolver.ts'
 import { randomUUID } from 'node:crypto'
 import { createPostgresRepositories } from '../../persistence/postgres.ts'
 import type { Pool, PoolClient } from 'pg'
@@ -95,7 +96,7 @@ export class CanvasOutputAuthoring {
     const binding = instance.generationType === 'image' || instance.currentExecutionId ? await this.bound(instance) : undefined
     const parameters = binding?.node.parameters as {size?: unknown; model?: unknown} | undefined
     const imageDefaults = instance.generationType === 'image' ? {
-      resolutionSelection: supportsImageSizeSelection(parameters?.model),
+      resolutionSelection: supportsImageSizeSelection(parameters?.model, imageSizeSelectionModels()),
       ...(isWorkflowImageSize(parameters?.size) && {size: parameters.size}),
     } : undefined
     const settings = imageDefaults ? {imageDefaults} : {}

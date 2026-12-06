@@ -9,7 +9,9 @@ export type WorkflowTextIntegration = {
   registry: NodeRegistry
   projectId: string | null
   model: string
+  resolveModel?: () => Promise<string | null>
   imageModel?: string
+  resolveImageModel?: () => Promise<string | null>
   maxPromptBytes: number
   simulation: boolean
   multiImageFixture?: boolean

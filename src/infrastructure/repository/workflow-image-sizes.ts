@@ -14,6 +14,9 @@ export function isWorkflowImageSize(value: unknown): value is WorkflowImageSize 
   return workflowImageSizes.some(size => size === value)
 }
 
-export function supportsImageSizeSelection(model: unknown): boolean {
-  return model === 'gpt-image-2.6'
+const DEFAULT_IMAGE_SIZE_SELECTION_MODELS = ['gpt-image-2.6'] as const
+
+export function supportsImageSizeSelection(model: unknown, extraModels?: readonly string[]): boolean {
+  if (typeof model !== 'string' || !model) return false
+  return (DEFAULT_IMAGE_SIZE_SELECTION_MODELS as readonly string[]).includes(model) || Boolean(extraModels?.includes(model))
 }

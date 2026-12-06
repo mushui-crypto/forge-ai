@@ -5,7 +5,7 @@ import { recoveryForRun } from './recovery-policy.ts'
 import { isWorkflowImageSize, supportsImageSizeSelection, type WorkflowImageSize } from '../../../../src/infrastructure/repository/workflow-image-sizes.ts'
 import { canvasInputSeparator, collectCanvasInputs, canvasImageMaterialId, eligibleCanvasContext } from './canvas-inputs.ts'
 import { canvasNodeLifetime, readCanvasReferenceSelection, isCanvasGenerationNode, parseCanvasRatio, readCanvasOutputDraft, reserveCanvasGeneration } from '../../../../src/infrastructure/repository/canvas-generation.ts'
-import { getTokenBoxConfig } from '../../../tokenbox-gateway.mjs'
+import { createRouteResolver, imageSizeSelectionModels } from '../admin/route-resolver.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { createPostgresRepositories, withTransaction } from '../../persistence/postgres.ts'
@@ -44,9 +44,8 @@ export class DirectorService {
       throw new AgentRuntimeError(422,'VALIDATION','生成类型必须为图片或文本。')
     const modelId=input.modelId
     if(modelId!==undefined){
-      const config=getTokenBoxConfig()
-      const model=generationType==='image'?config.image:config.llm
-      if(!model.configured||modelId!==model.modelId)
+      const resolved=await createRouteResolver(this.pool)(generationType==='image'?'image':'llm')
+      if(!resolved||resolved.modelId!==modelId)
         throw new AgentRuntimeError(422,'VALIDATION','所选模型当前不可用，请重新选择。')
     }
     const optionalId=(value:unknown)=>{
@@ -61,9 +60,9 @@ export class DirectorService {
       throw new AgentRuntimeError(422,'VALIDATION','请选择当前画布上的图片。')
     const imageSize=input.imageSize
     if(imageSize!==undefined){
-      const imageModel=getTokenBoxConfig().image
-      if(generationType!=='image'||!isWorkflowImageSize(imageSize)||!imageModel.configured||
-        !supportsImageSizeSelection(modelId??imageModel.modelId))
+      const resolved=await createRouteResolver(this.pool)('image')
+      if(generationType!=='image'||!isWorkflowImageSize(imageSize)||!resolved||
+        !supportsImageSizeSelection(modelId??resolved.modelId, imageSizeSelectionModels()))
         throw new AgentRuntimeError(422,'VALIDATION','所选分辨率当前不可用，请重新选择。')
     }
     const aspectRatio=input.aspectRatio

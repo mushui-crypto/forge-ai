@@ -10,7 +10,7 @@ export type PlannedTool=AgentToolName
 export type ValidatedPlanStep={id:string;title:string;tool:PlannedTool;input:Record<string,unknown>;dependsOn:number[];expectedOutput:string;completionCriteria:string}
 export type AgentPlanDetail={id:string;planKey:string;projectId:string;taskId:string;planRevision:number;schemaVersion:1;runtimeMode:'mock'|'tokenbox';goal:string;steps:ValidatedPlanStep[];createdAt:string}
 export type AgentRunDetail={taskRunId:string;projectId:string;taskId:string;runtimeMode:'mock'|'tokenbox';schemaVersion:1;planDetail:AgentPlanDetail;createdAt:string}
-export type AgentInvocation={id:string;projectId:string;taskId:string;taskRunId:string|null;kind:'model'|'tool';name:string;status:'pending'|'succeeded'|'failed'|'outcome_unknown';startedAt:string;completedAt:string|null;requestId?:string;provider?:string;model?:string;usage?:unknown;input:unknown;output?:unknown;error?:string;errorCode?:string;diagnostic?:Record<string,unknown>}
+export type AgentInvocation={id:string;projectId:string;taskId:string;taskRunId:string|null;kind:'model'|'tool';name:string;status:'pending'|'succeeded'|'failed'|'outcome_unknown';startedAt:string;completedAt:string|null;requestId?:string;provider?:string;model?:string;usage?:unknown;input:unknown;output?:unknown;error?:string;errorCode?:string;diagnostic?:Record<string,unknown>;promptSnapshot?:unknown}
 type Config={db:DatabaseManager;guard:WriteGuard;context:LockContext}
 const validString=(value:unknown)=>typeof value==='string'&&value.trim().length>0
 export function createAgentRuntimeRepository(config:Config){
