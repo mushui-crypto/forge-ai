@@ -360,7 +360,7 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
     }
 
     if (requestUrl.pathname === ADMIN_PREFIX || requestUrl.pathname.startsWith(`${ADMIN_PREFIX}/`)) {
-      recordRoute(ADMIN_PREFIX)
+      recordRoute('/api/v1/admin')
       if (!identity || !pool) {
         send(response, 503, apiFailure('SERVICE_UNAVAILABLE', 'Admin storage is not configured.', requestId, true), requestId)
         logRequest(request, response, requestId, startedAt, route)
@@ -374,7 +374,7 @@ export function createApiHandler(config: Pick<ServerConfig, 'corsOrigins' | 'max
         const audit = new SecurityAuditService(pool)
 
         if (method === 'GET' && requestUrl.pathname === `${ADMIN_PREFIX}/session`) {
-          recordRoute(`${ADMIN_PREFIX}/session`)
+          recordRoute('/api/v1/admin/session')
           if (!session) throw new IdentityError('UNAUTHENTICATED', '请先登录。', 401)
           const admin = isSiteAdmin(session.userId)
           send(response, 200, apiSuccess({ user: session.user, isSiteAdmin: admin, capabilities: admin ? [...ADMIN_CAPABILITIES] : [] }, requestId), requestId)
