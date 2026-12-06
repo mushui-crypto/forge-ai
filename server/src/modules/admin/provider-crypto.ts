@@ -32,7 +32,7 @@ function readKeyVersion(): number {
   return version
 }
 
-function readMasterKey(version: number): Buffer {
+function readMasterKey(): Buffer {
   const raw = process.env[MASTER_KEY_ENV]
   if (raw === undefined || raw === '') {
     throw new ProviderCryptoError('MASTER_KEY_MISSING', `${MASTER_KEY_ENV} is not configured`)
@@ -51,7 +51,7 @@ function readMasterKey(version: number): Buffer {
 
 export function encryptProviderKey(plaintext: string): string {
   const version = readKeyVersion()
-  const key = readMasterKey(version)
+  const key = readMasterKey()
   const iv = randomBytes(IV_BYTES)
   const cipher = createCipheriv('aes-256-gcm', key, iv)
   const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()])
@@ -69,7 +69,7 @@ export function decryptProviderKey(ciphertext: string): string {
   if (version !== currentVersion) {
     throw new ProviderCryptoError('KEY_VERSION_UNKNOWN', `No master key configured for key version ${version}`)
   }
-  const key = readMasterKey(version)
+  const key = readMasterKey()
   try {
     const iv = Buffer.from(parts[1], 'base64url')
     const tag = Buffer.from(parts[2], 'base64url')
