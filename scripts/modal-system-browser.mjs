@@ -108,12 +108,9 @@ try {
   await checkIteration(browser,escape)
   await checkRunOutputCard(browser,escape,origin,projectId)
   await checkProjectDeletion(browser,origin,projectId)
-  await evaluate(`(async()=>{
-    const host=document.body.appendChild(document.createElement('div'))
-    host.style.cssText='position:fixed;top:0;left:0;z-index:calc(var(--layer-modal,60) - 1)'
-    const fixture=await import('/scripts/lib/modal-depth-fixture.tsx')
-    window.unmountDepthFixture=fixture.mount(host)
-  })()`)
+  // Depth fixture owns its document: background project purge must not unmount or steal focus from it.
+  await browser.navigate(origin+'/scripts/fixtures/modal-depth.html')
+  await wait('typeof window.unmountDepthFixture==="function"','isolated depth fixture loaded')
   await checkComposition(browser,escape)
   await checkLongConfirmation(browser)
   await checkOutputReader(browser,escape)
