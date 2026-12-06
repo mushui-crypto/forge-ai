@@ -192,7 +192,7 @@ try {
   const expectImpact=async(objects,plans,stages,tasks)=>{
     await find('[role=alertdialog]')
     const description=await run(()=>document.getElementById(document.querySelector('[role=alertdialog]').getAttribute('aria-describedby')).textContent)
-    assert.equal(description,`将移除 ${objects} 个普通对象、${plans} 份规划、${stages} 个阶段和 ${tasks} 项任务。`)
+    assert.equal(description,`将移除 ${objects} 个普通对象、${plans} 份规划、${stages} 个阶段和 ${tasks} 项任务。运行成果保留，删除后可以撤销。`)
   }
   const toolbar=label=>`.canvas-topbar button[aria-label="${label}"]`
   const clickToolbar=async label=>{

@@ -1430,15 +1430,15 @@ function CanvasWorkspaceContent({project,onNavigate,canvas,server,onPlayModeChan
   const current=objectsRef.current
   const previous=historyObjects(current,entry,true,canvas.objectIdMap)
   if(entry.planInverse){
-   void persistPlanEdit(previous,{inverse:entry.planInverse}).then(planInverse=>{
+   return persistPlanEdit(previous,{inverse:entry.planInverse}).then(planInverse=>{
     setPast(stack=>stack.slice(0,-1));setFuture(stack=>[...stack,{...entry,planInverse}])
    }).catch(error=>setMessage(error.message));return
   }
   setFuture(f=>[...f,entry]);setPast(p=>p.slice(0,-1))
   objectsRef.current=previous;setObjects(previous);canvas.persist(previous,'history');setSelected([]);if(panel!=='agent')setPanel('info')
  }
- const undoLatest=useRef<()=>void>(()=>{})
- useEffect(()=>{undoLatest.current=()=>{if(!canStepHistory(past.at(-1)))throw new Error('正在保存画布，请稍后撤销。');undo()}})
+ const undoLatest=useRef<()=>void|Promise<void>>(()=>{})
+ useEffect(()=>{undoLatest.current=()=>{if(!canStepHistory(past.at(-1)))throw new Error('正在保存画布，请稍后撤销。');boardRef.current?.focus({preventScroll:true});return undo()}})
  const redo=()=>{
   const entry=future.at(-1)
   if(!canStepHistory(entry))return
